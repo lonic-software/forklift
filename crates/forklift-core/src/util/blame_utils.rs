@@ -17,15 +17,14 @@
 //! first-parent walk, and the natural reading of "where did this line enter this pallet".
 
 use crate::util::{graph_utils, lcs, object_utils};
-use std::collections::HashMap;
 
 /// The most steps the search for one version's match may take (see
 /// [`lcs::myers_matches_within`]), a fraction of a second per version; it bounds each version,
 /// not the whole blame. A version whose search would take more (two long versions with many
-/// shared lines in a thoroughly different order) skips the line-level attribution, and its
-/// whole content is attributed to the introducing parcel. Its length alone never does: a long
-/// file edited lightly costs about its length. The slide that follows the search is not
-/// counted; like git's, it can cost more than linear on long runs of a repeated line.
+/// shared lines in another order, or many recurring lines added or deleted) skips the line-level
+/// attribution, and its whole content is attributed to the introducing parcel. Its length alone
+/// never does: a long file edited lightly costs about its length. The slide that follows the
+/// search is not counted; like git's, it can cost more than linear on long runs of a repeated line.
 const MAX_BLAME_STEPS: u64 = 50_000_000;
 
 /// One attributed line of the blamed file.
@@ -151,21 +150,6 @@ pub fn blame(head: &str, path: &str) -> Result<FileBlame, String> {
     Ok(FileBlame { path: path.to_string(), revision: head.to_string(), lines: current })
 }
 
-/// The id of `line` in `ids`, giving it the next unused one if it has none yet.
-fn intern<'a>(ids: &mut HashMap<&'a [u8], u32>, line: &'a [u8]) -> u32 {
-    let next = ids.len() as u32;
-    *ids.entry(line).or_insert(next)
-}
-
-/// Which ids, of `count`, occur in `line_ids`.
-fn present(line_ids: &[u32], count: usize) -> Vec<bool> {
-    let mut seen = vec![false; count];
-    for &id in line_ids {
-        seen[id as usize] = true;
-    }
-    seen
-}
-
 /// Attribute the lines of a new version of the file: a line that matches one of the
 /// previous version's lines (under a longest common subsequence) inherits its attribution;
 /// every other line is attributed to `parcel`, which introduced it.
@@ -183,43 +167,18 @@ fn present(line_ids: &[u32], count: usize) -> Vec<bool> {
 fn attribute_version(previous: &[BlameLine], content: &[u8], parcel: &str) -> Vec<BlameLine> {
     let new_lines = split_lines(content);
 
-    // Lines as small integer ids, so the matcher compares integers, not line bytes.
-    let mut ids: HashMap<&[u8], u32> = HashMap::new();
-    let old_ids: Vec<u32> = previous.iter().map(|line| intern(&mut ids, &line.content)).collect();
-    let new_ids: Vec<u32> = new_lines.iter().map(|line| intern(&mut ids, line)).collect();
-
-    // A line only one side holds can never match, so the search runs without them: the
-    // longest subsequence is the same, and a version that rewrote most of the file leaves
-    // little to search. `old_kept[i]` is the old line the i-th searched one stands for.
-    let in_old = present(&old_ids, ids.len());
-    let in_new = present(&new_ids, ids.len());
-    let old_kept: Vec<usize> =
-        (0..old_ids.len()).filter(|&i| in_new[old_ids[i] as usize]).collect();
-    let new_kept: Vec<usize> =
-        (0..new_ids.len()).filter(|&j| in_old[new_ids[j] as usize]).collect();
-    let old_searched: Vec<u32> = old_kept.iter().map(|&i| old_ids[i]).collect();
-    let new_searched: Vec<u32> = new_kept.iter().map(|&j| new_ids[j]).collect();
-
     // Past the budget, skip the match and attribute the whole version to the introducing
     // parcel: coarse, but bounded.
-    let Some(searched) = lcs::myers_matches_within(&old_searched, &new_searched, MAX_BLAME_STEPS)
-    else {
+    let old_lines: Vec<&[u8]> = previous.iter().map(|line| line.content.as_slice()).collect();
+    let Some(matches) = lcs::line_matches_within(&old_lines, &new_lines, MAX_BLAME_STEPS) else {
         return new_lines
             .into_iter()
             .map(|line| BlameLine { content: line.to_vec(), parcel: parcel.to_string() })
             .collect();
     };
-    let mut found = vec![None; old_ids.len()];
-    for (index, matched) in searched.iter().enumerate() {
-        if let Some(new_index) = matched {
-            found[old_kept[index]] = Some(new_kept[*new_index]);
-        }
-    }
 
     // For each old line, the new line it maps to (or none). A new line so matched inherits
     // the old line's attribution.
-    let matches = lcs::slide_changes(&old_ids, &new_ids, &found);
-
     let mut inherited: Vec<Option<&str>> = vec![None; new_lines.len()];
 
     for (old_index, matched) in matches.iter().enumerate() {
