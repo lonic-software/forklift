@@ -1030,8 +1030,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 - **A slow disk no longer makes a download that is still arriving time out.** On a machine
   with few cores and slow storage, writing or checking the objects just fetched could keep Forklift
-  from reading its other downloads. One left unread for longer than the silence limit was reported
-  as a remote that had stopped answering, although its data had arrived.
+  from reading its other downloads. One left unread for longer than the silence limit could be
+  reported as a remote that had stopped answering, although its data had arrived.
 
 - **A remote of another protocol version is refused with the side to update.** The message said
   "Update the older side." without saying which side that was. It now says either to update this

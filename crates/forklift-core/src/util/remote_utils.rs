@@ -6775,7 +6775,7 @@ async fn fetch_recipe_chunks(client: &RemoteClient, recipe_hashes: &[String]) ->
 /// runtime's worker.
 ///
 /// A request's silence budget, for its headers and between the pieces of its body, is a timer that
-/// is judged before the response is looked at, so a task left unpolled past its budget reports a
+/// is judged before the response is looked at, so a task left unpolled past its budget can report a
 /// timeout even when its bytes have arrived. Blocking work on every worker does that to each other
 /// transfer in flight.
 ///
