@@ -2471,11 +2471,10 @@ mod tests {
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
-        inventory_utils::replace_all_inventories(&BTreeMap::from([(
-            String::new(),
-            Inventory::new(),
-        )]))
-        .unwrap();
+        inventory_utils::ShardLedger::read()
+            .unwrap()
+            .replace_subtree("", &BTreeMap::from([(String::new(), Inventory::new())]))
+            .unwrap();
         let batch = file_utils::WriteBatch::new();
         load_guard_utils::stage_start_marker(&batch, "new").unwrap();
         batch.finish().unwrap();
