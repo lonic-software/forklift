@@ -82,7 +82,7 @@ fn stage_rollup_clear(
 /// stage 2b) — every ancestor's clear is staged first, then fsynced, renamed and its directory
 /// fsynced together in [`file_utils::WriteBatch::finish`], instead of once per ancestor. For a
 /// funnel that removes (rather than rewrites) the shards at and below `key` —
-/// [`remove_inventories_under`], [`ShardLedger::replace_subtree`] — which must run it to completion,
+/// [`remove_inventories_under`] — which must run it to completion,
 /// holding [`SHARD_MUTATION_LOCK`], before anything is removed.
 fn clear_ancestors_batched(ledger: &ShardLedger, key: &str) -> Result<(), String> {
     let batch = file_utils::WriteBatch::new();
@@ -325,9 +325,7 @@ impl ShardLedger {
     ) -> Result<(), String> {
         // The subtree at `key` is about to be replaced wholesale — a content change from any
         // ancestor's point of view — so their rollups (if any) must be cleared before the new
-        // content lands, exactly as `publish_shards` orders it. `shards` itself carries
-        // correctly-stamped rollups already (the caller builds them from a known tree), so nothing
-        // further is needed for `key` and below.
+        // content lands, exactly as `publish_shards` orders it.
         let _guard = SHARD_MUTATION_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         // `path_utils::covers("", _)` is always true, so the root replaces everything.
@@ -367,17 +365,27 @@ impl ShardLedger {
 
         self.update(&removed, &shards.keys().cloned().collect())?;
 
-        // One durability barrier for the whole replacement burst instead of one per shard
-        // (DESIGN.html §5.0 D item 8, stage 2b) — every shard here carries a caller-computed,
-        // already-correct rollup (or none), so these writes have no ordering requirement against
-        // each other, only against the ancestor clear above (already durable by the time this runs).
-        let batch = file_utils::WriteBatch::new();
+        // A stamp names everything below its folder, so a folder with another one below it gets its
+        // stamp only once those are durable. Stamped beside them, a stop could leave it over
+        // entries still to be replaced, and a clean check would skip them.
+        let folders_above: BTreeSet<String> =
+            shards.keys().flat_map(|shard_key| ancestor_keys_root_first(shard_key)).collect();
+        let content_batch = file_utils::WriteBatch::new();
+        let stamp_batch = file_utils::WriteBatch::new();
 
         for (shard_key, inventory) in shards {
-            save_inventory_deferred(self, shard_key, inventory, &batch)?;
+            if inventory.get_rollup_hash().is_some() && folders_above.contains(shard_key) {
+                let mut unstamped = inventory.clone();
+                unstamped.clear_rollup();
+                save_inventory_deferred(self, shard_key, &unstamped, &content_batch)?;
+                save_inventory_deferred(self, shard_key, inventory, &stamp_batch)?;
+            } else {
+                save_inventory_deferred(self, shard_key, inventory, &content_batch)?;
+            }
         }
 
-        batch.finish()?;
+        content_batch.finish()?;
+        stamp_batch.finish()?;
 
         load_guard_utils::clear_recorded_under(key);
 
@@ -386,20 +394,19 @@ impl ShardLedger {
         Ok(())
     }
 
-    /// The rollup stamp of each of `keys` that has a shard, or `None` when any of them is damaged:
+    /// The rollup stamp of each of `keys`, `None` when any of them has a damaged shard:
     /// one that cannot be read, parsed or written over.
     fn stamps_of(&self, keys: &BTreeSet<String>) -> Option<Vec<(String, Option<String>)>> {
-        let mut stamps = Vec::new();
+        let keys: Vec<&String> = keys.iter().collect();
 
-        for key in keys {
+        fanout_utils::fanout_map(&keys, |key| {
             self.shard_path_for_write(key).ok()?;
-
-            if let Some(inventory) = self.inventory(key).ok()? {
-                stamps.push((key.clone(), inventory.get_rollup_hash().cloned()));
-            }
-        }
-
-        Some(stamps)
+            let stamp =
+                self.inventory(key).ok()?.and_then(|shard| shard.get_rollup_hash().cloned());
+            Some((key.to_string(), stamp))
+        })
+        .into_iter()
+        .collect()
     }
 
     /// The shard path of `key` in the active checkout, for a write. It is refused when `key` is

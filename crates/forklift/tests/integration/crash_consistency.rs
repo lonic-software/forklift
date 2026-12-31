@@ -537,6 +537,44 @@ fn loading_after_a_stopped_folder_unload_keeps_every_tracked_file() {
     stop_a_folder_unload("load");
 }
 
+/// An edit deep in the folder stays in sight at every stop: after the `load` a refusal names, the
+/// next `stack` records it. A folder marked as the head's while a folder below it still holds the
+/// staged entries would hide it, and a `shift` would then write over it.
+///
+/// Revert: publish the stamps with the content in `ShardLedger::replace_subtree` → "Nothing to
+/// stack", red.
+#[test]
+fn a_stopped_folder_unload_never_hides_a_nested_edit() {
+    let area = Area::new("unload-nested");
+    let warehouse = area.warehouse();
+    let deep = warehouse.join("dir0/inner/deep.dat");
+    spread_corpus(&warehouse, 1, 1);
+    std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+    std::fs::write(&deep, "deep\n").unwrap();
+
+    assert!(area.run(&["prepare"]).status.success());
+    assert!(area.run(&["config", "set", "operator.identifier", "crash@forklift"]).status.success());
+    settle(&area, "base");
+
+    crash_at_every_rename(
+        &area,
+        &["unload", "dir0"],
+        |at| {
+            std::fs::write(&deep, format!("deep {at}\n")).unwrap();
+            assert!(area.run(&["load", "."]).status.success());
+        },
+        |at, _| {
+            assert!(area.run(&["load", "dir0"]).status.success());
+            let stack = area.run(&["stack", "-m", &format!("deep {at}")]);
+            assert!(
+                stack.status.success(),
+                "a stop at {at} hid the edit: {}",
+                String::from_utf8_lossy(&stack.stderr)
+            );
+        },
+    );
+}
+
 /// The number of parked parcels currently recorded, read directly via `forklift-core` (not the
 /// CLI) so a torn or malformed `.forklift/parked` file panics this test loudly instead of being
 /// silently swallowed by output parsing.
