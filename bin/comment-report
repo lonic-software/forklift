@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Lists the comments that are mostly new on a branch and longer than docs/guide/code-rules.md (S11)
+# aims for: over 4 lines for //, over 8 for ///. A // comment above an item is held to 4 as well,
+# since its marker is all this script goes by. A comment ends at the first line with another marker
+# or none; //! and /* */ are not measured. It informs the author and the reviewer, and never fails
+# because of what it finds.
+#
+#   bin/comment-report [<base>]       committed changes since the merge base with <base>
+#                                     (default origin/main)
+#   bin/comment-report --history <n>  one line for each of the last <n> commits on origin/main
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+usage() {
+    sed -n '8,10s/^# *//p' "$0" >&2
+    exit 2
+}
+
+# The added lines between two blobs, as "<first line>:<count> ...". Only the @@ lines are read, and a
+# line of content never starts with one.
+added_ranges() {
+    git diff --no-color --no-ext-diff --no-textconv --inter-hunk-context=0 -U0 "$1" "$2" |
+        awk '/^@@ / { n = split(substr($3, 2), at, ",") == 1 ? 1 : at[2]; if (n > 0) printf "%s:%s ", at[1], n }'
+}
+
+# Reads one file on stdin and prints "sum\t<code>\t<comment>" for its added lines and
+# "long\t<file>:<line>\t<lines>" for each over-long comment of which at least half is added.
+measure() {
+    awk -v ranges="$2" '
+        BEGIN { name = ARGV[1]; ARGV[1] = ""
+                n = split(ranges, r, " ")
+                for (i = 1; i <= n; i++) { split(r[i], p, ":"); for (j = 0; j < p[2]; j++) added[p[1] + j] = 1 } }
+        function close_run() {
+            if (fresh * 2 >= len && len > (kind == "doc" ? 8 : 4)) print "long\t" name ":" start "\t" len
+            len = 0; fresh = 0; kind = ""
+        }
+        { sub(/\r$/, ""); line = $0; sub(/^[ \t]+/, "", line)
+          is = line ~ /^\/\/!/ ? "file" : line ~ /^\/\/\// ? "doc" : line ~ /^\/\// ? "inline" : ""
+          if (len && is != kind) close_run()
+          if (is == "doc" || is == "inline") { if (!len) start = NR; kind = is; len++; if (NR in added) fresh++ }
+          if (NR in added && line != "" && is != "file") { if (is == "") code++; else comment++ } }
+        END { if (len) close_run(); print "sum\t" code + 0 "\t" comment + 0 }' "$1"
+}
+
+# Measures every Rust file changed between two commits. Each step exits on failure by itself, because
+# bash switches -e off inside $(...).
+report() {
+    local mode old new status file ranges
+    git diff --raw -z --no-abbrev --no-relative -M --diff-filter=AMRT "$1" "$2" -- '*.rs' |
+        while IFS=' ' read -r -d '' _ mode old new status; do
+            IFS= read -r -d '' file
+            case "$status" in R*) IFS= read -r -d '' file ;; esac
+            case "$mode" in 100*) ;; *) continue ;; esac # A link or a submodule has no code.
+            case "$old" in
+                *[!0]*) ranges="$(added_ranges "$old" "$new")" || exit 1 ;;
+                *) ranges="1:$(git cat-file blob "$new" | awk 'END { print NR }')" || exit 1 ;;
+            esac
+            git cat-file blob "$new" | measure "$file" "$ranges" || exit 1
+        done
+}
+
+# "<code> <comment> <long comments>" of a report on stdin.
+totals() {
+    awk -F '\t' '$1 == "sum" { code += $2; comment += $3 } $1 == "long" { long++ }
+         END { print code + 0, comment + 0, long + 0 }'
+}
+
+if [ "${1:-}" = "--history" ]; then
+    [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] && [ $# -eq 2 ] || usage
+    printf '%-9s %7s %8s %5s  %s\n' commit code comment long subject
+    git log --first-parent -n "$2" --format='%h %s' origin/main | while read -r commit subject; do
+        parent="$(git rev-parse -q --verify "$commit^" || git hash-object -t tree /dev/null)"
+        found="$(report "$parent" "$commit")"
+        read -r code comment long <<<"$(printf '%s\n' "$found" | totals)"
+        printf '%-9s %7s %8s %5s  %.70s\n' "$commit" "$code" "$comment" "$long" "$subject"
+    done
+    exit 0
+fi
+
+case "${1:-}" in -*) usage ;; esac
+[ $# -le 1 ] || usage
+base="$(git merge-base "${1:-origin/main}" HEAD)"
+found="$(report "$base" HEAD)"
+read -r code comment long <<<"$(printf '%s\n' "$found" | totals)"
+echo "comment-report: $comment comment lines added beside $code lines of code; $long longer than S11 aims for"
+printf '%s\n' "$found" | awk -F '\t' '$1 == "long" { print "  " $2 " (" $3 " lines)" }'

@@ -1,13 +1,79 @@
 # Working on Forklift
 
+Claude Code loads this file into every session. It has two parts: the code rules, which stay, and
+[the pre-1.0 licence to change anything](#pre-10-no-backward-compatibility), which is deleted at v1.0.
+
+## Code rules
+
+All new and changed code follows these rules. The full text, with examples and valid exceptions, is
+in [`docs/guide/code-rules.md`](docs/guide/code-rules.md): **read it before writing or reviewing
+code.** Durability, verification and crash order come before every rule here. Apart from the "Fine
+when" cases listed there, break a rule only with a note beside the code: `// EXCEPTION P1: <reason>`. A small fix does not
+have to split a file or function that was already too long, only not make it longer; leave the rest
+of the file alone.
+
+**Performance**, in this order: avoid work, do it once, in bulk, cheaply, and only then in parallel.
+
+- **P1. Work on what changed, not on the whole repository.** Cost grows with the size of the
+  change; if it must grow with the repository, the comment says so.
+- **P2. Read or compute each thing once.** One command or request reads each record once and
+  passes it on.
+- **P3. Ask and save in bulk.** No network call, flush or durable write per item in a loop, unless
+  each item must be durable before the next; use the batch helpers.
+- **P4. Keep the repeated step cheap.** In a loop, no new process, repeated folder check,
+  current-directory lookup or text built only as a key.
+- **P5. A retry continues, it does not start over.** Interrupted work skips what is done, found
+  out in bulk; every attempt makes progress.
+- **P6. Wait only for what you need.** No blocking file work on an async thread. No file or network
+  work under a lock that other requests wait on, unless the lock exists to protect that work. No
+  flush for disposable data.
+- **P7. Run in parallel last, through the shared helpers.** Only after P1 to P6. File and
+  processor work goes through `fanout_map`, `prefetch_in_order` or `TaskExecutor`; network requests
+  run as async tasks with a limit on how many at once.
+- **P8. Limit memory in bytes.** Stream instead of collecting; every cache states its limit;
+  server limits count bytes.
+
+**Style**
+
+- **S1. One topic per file, at most 1,000 lines of code.** Split by topic. Comments, blank lines
+  and tests do not count.
+- **S2. Long tests get their own file.** Over about 300 lines, move them to `foo/tests.rs`.
+- **S3. A file starts with what it is for.** A few `//!` lines: its purpose, and what does not
+  belong in it.
+- **S4. One job per function, at most 100 lines of code.** Over 60, look for a split.
+- **S5. Command files read input, call core and show the result.** Decisions live in
+  `forklift-core`.
+- **S6. More than seven parameters become a struct.** With named fields.
+- **S7. One implementation per job.** Look for an existing helper first; both server heads share
+  decisions through core.
+- **S8. One verb, one meaning.** `read_` disk or a body, `load_` object store, `fetch_` network,
+  `parse_` bytes to value, `check_` returns an error, `is_` changes nothing.
+- **S9. An error the caller reacts to has a type or a code.** Never decide by searching message
+  text.
+- **S10. No `unwrap()` outside tests.** Return the error, or `expect("why it cannot fail")`.
+- **S11. Comments say why, and stay short.** Aim for 4 lines inside a function, 8 above one. Do
+  not restate the code. Longer is fine, without a note, for ordering, safety, caller contracts,
+  outside surprises and rejected alternatives.
+- **S12. Comments describe the code as it is now.** No review rounds, pull request numbers or
+  accounts of what the code used to do.
+- **S13. Code that does the same thing looks the same.** Imports at the top, one `use` per module,
+  no long paths inside functions.
+- **S14. A test's name says what must hold.** `a_link_to_a_missing_page_is_broken`, not
+  `test_links_2`.
+
+Before opening a pull request, run `bin/comment-report` and shorten the comments it lists, unless
+they earn their length.
+
+## Pre-1.0: no backward compatibility
+
 **Forklift is pre-1.0 with no users. Do not design around backward compatibility — there is nothing
 behind it, and pretending otherwise has already produced worse work than the breaking change would
 have.** Reinvent what needs reinventing.
 
-> **Temporary file — delete it when v1.0 ships.** Everything below follows from that status and stops
-> being true the moment Forklift has an installed base.
+> **Temporary section — delete it when v1.0 ships.** Everything below follows from that status and
+> stops being true the moment Forklift has an installed base.
 
-## There is no installed base to protect
+### There is no installed base to protect
 
 The only warehouses that exist are the maintainer's own test and dogfood repositories, and they are
 expendable. Nobody is running a version we owe compatibility to.
@@ -26,7 +92,7 @@ Treat that as a standing licence to **get things right**, not merely as permissi
   would break" is inadmissible until v1. If you find yourself designing compatibility machinery,
   stop and ask who it is for; the answer is usually nobody.
 
-## What the anxiety actually costs — a worked example
+### What the anxiety actually costs — a worked example
 
 This is not hypothetical. A permissions design was drafted in one session under an unexamined
 assumption that a shipped record shape had to be preserved. What that single assumption produced:
@@ -47,7 +113,7 @@ an extra invariant to police — introduced with a reasonable-sounding tradeoff 
 notice yourself justifying a design as the price of not disturbing something, stop and ask who is
 actually behind that thing. Right now, the answer is nobody.
 
-## What this does *not* relax
+### What this does *not* relax
 
 The freedom is from **backward** compatibility, and from nothing else. The rest matters more while
 the design is still moving, not less:
@@ -64,8 +130,8 @@ the design is still moving, not less:
   version that cannot be parsed should say so, never guess, and never fall back to a permissive
   default.
 
-## When this expires
+### When this expires
 
-Delete this file at **v1.0**, or earlier if Forklift gains a real user or an external deployment —
+Delete this section at **v1.0**, or earlier if Forklift gains a real user or an external deployment —
 whichever comes first. From that point the ordinary compatibility rules apply, and any design written
 under this licence should be re-read knowing it assumed a freedom that no longer exists.
