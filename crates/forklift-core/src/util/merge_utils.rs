@@ -1638,7 +1638,7 @@ fn refuse_file_against_folder(
 
     Err(format!(
         "\"{}\" is a {} on our side and a {} on theirs, and both sides changed it, so they cannot be \
-        merged. No file was changed. Rename it on one side, stack that, then try again.",
+        merged. This merge changed no file. Rename it on one side, stack that, then try again.",
         path, our_kind, their_kind
     ))
 }
