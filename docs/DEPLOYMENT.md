@@ -158,11 +158,10 @@ the threshold itself); at or above it, a blob or chunk is **never** buffered —
 stream-hashed in chunks and promoted with a server-side `CopyObject`, so memory use there is
 bounded by one read chunk, not by the object's size (up to the hard `MAX_STAGED_OBJECT_BYTES` cap
 of 5 GiB, S3's own single-`PUT` maximum). A tree, parcel or recipe at or above it is held whole, up
-to `MAX_OBJECT_BYTES` (64 MiB), and checked. Checking a tree takes its longest entry's bytes
-beside its own, which sit in a buffer that may be twice their size. A recipe is parsed, which holds its bytes, the
-parsed value and the rebuilt bytes compared against them: measured in `forklift-core` at about four
-times its size. The control plane also holds the body it read from S3 beside these, which the figures
-do not include.
+to `MAX_OBJECT_BYTES` (64 MiB), and checked. Checking a tree takes a buffer of
+its longest entry beside its own bytes, which sit in a buffer that may be twice their size. A recipe
+is parsed, which holds its bytes, the parsed value and the rebuilt bytes compared against them:
+measured in `forklift-core` at about four times its size.
 
 * **Verifier Lambda:** only ever calls `verify_and_promote`, and leaves a large tree, parcel or
   recipe staged for the lift commit rather than hold it, so its memory floor is small and flat
@@ -181,7 +180,7 @@ do not include.
   overhead, not one 8 MiB buffer. What it parses from a tree comes on top, and for a very large
   directory that is the larger part (the recommended default, below).
 
-  The `batch` endpoint is the third sink, and the largest: the bundle it answers with is held
+  The `batch` endpoint is the third sink, and the largest unless a directory is very large: the bundle it answers with is held
   whole until it is offloaded. `Head::batch` stops adding objects once the bundle holds
   `BATCH_BYTE_BUDGET` (32 MiB) of object data and marks the answer cut at its budget, so the
   client asks again for the rest and a bundle is at most 32 MiB plus the one object that crossed
