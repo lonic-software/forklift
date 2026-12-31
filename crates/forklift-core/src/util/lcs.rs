@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 /// For each element of `a`, find the index of the element it maps to in `b` under the
 /// longest common subsequence of the two slices (`None` for unmatched elements).
 ///
-/// Classic O(n·m) dynamic program — exact, no heuristics. Used by the merge (diff3) and
-/// as the fallback of the display diff for regions without a usable anchor. Callers are
+/// Classic O(n·m) dynamic program — exact, no heuristics. Used as the fallback of the display diff
+/// for regions without a usable anchor. Callers are
 /// responsible for keeping the inputs small enough for the quadratic table.
 ///
 /// # Arguments
@@ -52,8 +54,8 @@ pub fn lcs_matches<T: Eq>(a: &[T], b: &[T]) -> Vec<Option<usize>> {
 /// [`lcs_matches`] finds, though where several subsequences are equally long it may pick a
 /// different one.
 ///
-/// Myers' O((n+m)·D) algorithm in linear space (D being the number of elements only one side
-/// holds), so two long, similar inputs cost about their length rather than the product of their
+/// Myers' O((n+m)·D) algorithm in linear space (D being the number of elements left
+/// unmatched), so two long, similar inputs cost about their length rather than the product of their
 /// lengths. The common prefix and suffix are matched first; what remains is split at the middle
 /// snake of a shortest edit script, which halves D, and each half is solved the same way.
 ///
@@ -114,6 +116,66 @@ pub fn myers_matches_within<T: Eq>(a: &[T], b: &[T], budget: u64) -> Option<Vec<
     }
 
     Some(matches)
+}
+
+/// The line matches between two versions of a file, for `blame` and the merge: a longest common
+/// subsequence ([`myers_matches_within`]) whose changed runs are then slid to where git puts them
+/// ([`slide_changes`]). The slide is not counted against the budget.
+///
+/// # Arguments
+/// * `old` - The lines of the old version (the returned vector has one entry per line).
+/// * `new` - The lines of the new version.
+/// * `budget` - The most steps the search may take.
+///
+/// # Returns
+/// * `Some(Vec<Option<usize>>)` - For each old line, the new line it maps to, if any.
+/// * `None` - The budget ran out first.
+pub fn line_matches_within(
+    old: &[&[u8]],
+    new: &[&[u8]],
+    budget: u64,
+) -> Option<Vec<Option<usize>>> {
+    // Lines as small integer ids, so the matcher compares integers, not line bytes.
+    let mut ids: HashMap<&[u8], u32> = HashMap::new();
+    let old_ids: Vec<u32> = old.iter().map(|line| intern(&mut ids, line)).collect();
+    let new_ids: Vec<u32> = new.iter().map(|line| intern(&mut ids, line)).collect();
+
+    // A line only one side holds can never match, so the search runs without them: the
+    // longest subsequence is the same, and a version that rewrote most of the file leaves
+    // little to search. `old_kept[i]` is the old line the i-th searched one stands for.
+    let in_old = present(&old_ids, ids.len());
+    let in_new = present(&new_ids, ids.len());
+    let old_kept: Vec<usize> =
+        (0..old_ids.len()).filter(|&i| in_new[old_ids[i] as usize]).collect();
+    let new_kept: Vec<usize> =
+        (0..new_ids.len()).filter(|&j| in_old[new_ids[j] as usize]).collect();
+    let old_searched: Vec<u32> = old_kept.iter().map(|&i| old_ids[i]).collect();
+    let new_searched: Vec<u32> = new_kept.iter().map(|&j| new_ids[j]).collect();
+
+    let searched = myers_matches_within(&old_searched, &new_searched, budget)?;
+    let mut found = vec![None; old_ids.len()];
+    for (index, matched) in searched.iter().enumerate() {
+        if let Some(new_index) = matched {
+            found[old_kept[index]] = Some(new_kept[*new_index]);
+        }
+    }
+
+    Some(slide_changes(&old_ids, &new_ids, &found))
+}
+
+/// The id of `line` in `ids`, giving it the next unused one if it has none yet.
+fn intern<'a>(ids: &mut HashMap<&'a [u8], u32>, line: &'a [u8]) -> u32 {
+    let next = ids.len() as u32;
+    *ids.entry(line).or_insert(next)
+}
+
+/// Which ids, of `count`, occur in `line_ids`.
+fn present(line_ids: &[u32], count: usize) -> Vec<bool> {
+    let mut seen = vec![false; count];
+    for &id in line_ids {
+        seen[id as usize] = true;
+    }
+    seen
 }
 
 /// Shift each run of unmatched elements of `matches` (from `a` to `b`) along equal neighbours to

@@ -24,9 +24,11 @@ pub(crate) const FILE_NAME_CONSOLIDATION: &str = "consolidation";
 /// (see [`write_record_and_copy`]), which `heal` restores a damaged state from.
 pub(crate) const FILE_NAME_CONSOLIDATION_COPY: &str = "consolidation-copy";
 
-/// The maximum number of lines (per side) the line-level merge attempts. Larger files are
-/// not merged line by line; they fall back to a whole-file conflict.
-const MAX_MERGE_LINES: usize = 20_000;
+/// The most steps the search for one side's line matches may take (see
+/// [`lcs::line_matches_within`]), a few seconds; past it the file becomes a whole-file conflict. A
+/// file's length alone never gets there: it takes many shared lines in another order, or many
+/// recurring lines added or deleted.
+const MAX_MERGE_STEPS: u64 = 1_000_000_000;
 
 /// The result of a three-way content merge.
 pub struct MergeResult {
@@ -1016,19 +1018,18 @@ pub fn merge_file_contents(
     let our_lines = split_lines(ours);
     let their_lines = split_lines(theirs);
 
-    let too_large = base_lines.len() > MAX_MERGE_LINES
-        || our_lines.len() > MAX_MERGE_LINES
-        || their_lines.len() > MAX_MERGE_LINES;
+    // For each base line: the index of the matching line in ours / theirs, or None where the side
+    // diverges.
+    let matches =
+        lcs::line_matches_within(&base_lines, &our_lines, MAX_MERGE_STEPS).and_then(|ours| {
+            let theirs = lcs::line_matches_within(&base_lines, &their_lines, MAX_MERGE_STEPS)?;
+            Some((ours, theirs))
+        });
 
-    if too_large {
+    let Some((matches_ours, matches_theirs)) = matches else {
         // Fall back to a whole-file conflict: correctness over cleverness.
         return conflict_chunk(&our_lines, &base_lines, &their_lines, ours_label, theirs_label);
-    }
-
-    // For each base line: the index of the matching line in ours / theirs (from the
-    // longest common subsequence), or None where the side diverges.
-    let matches_ours = lcs::lcs_matches(&base_lines, &our_lines);
-    let matches_theirs = lcs::lcs_matches(&base_lines, &their_lines);
+    };
 
     let mut content: Vec<u8> = Vec::new();
     let mut has_conflicts = false;
@@ -1608,6 +1609,41 @@ fn merge_skips_subtree(base: Option<&str>, ours: Option<&str>, theirs: Option<&s
     ours == theirs || theirs == base
 }
 
+/// Refuse a name that is a file on one side and a folder on the other when both sides changed it.
+/// [`merge_directory`] compares files and folders apart, and no merged tree can hold both.
+///
+/// # Arguments
+/// * `files`   - The file at `path` in the base, ours and theirs.
+/// * `folders` - The hash of the folder at `path` in the base, ours and theirs.
+fn refuse_file_against_folder(
+    path: &str,
+    files: [Option<&(String, DirEntryType)>; 3],
+    folders: [Option<&str>; 3],
+    scope: &PathScope,
+) -> Result<(), String> {
+    let [base, ours, theirs] = [0, 1, 2].map(|side| (files[side], folders[side]));
+
+    let (our_kind, their_kind) = match (ours, theirs) {
+        ((Some(_), None), (None, Some(_))) => ("file", "folder"),
+        ((None, Some(_)), (Some(_), None)) => ("folder", "file"),
+        _ => return Ok(()),
+    };
+
+    if ours == base || theirs == base {
+        return Ok(());
+    }
+
+    if scope.classify(path) == ScopeClass::OutOfScope {
+        return Err(scope_utils::out_of_scope_conflict_refusal(path).into());
+    }
+
+    Err(format!(
+        "\"{}\" is a {} on our side and a {} on theirs, and both sides changed it, so they cannot be \
+        merged. This merge changed no file. Rename it on one side, stack that, then try again.",
+        path, our_kind, their_kind
+    ))
+}
+
 /// Merge one directory level of the three trees (recursively).
 ///
 /// In a scoped bay the `scope` classifier gates every entry **before** any content is loaded:
@@ -1624,7 +1660,6 @@ fn merge_directory(
     scope: &PathScope,
     pending: &mut Vec<PendingAction>,
 ) -> Result<(), String> {
-    use crate::enums::dir_entry_type::DirEntryType;
     use crate::model::tree_item::TreeItem;
     use std::collections::BTreeMap;
 
@@ -1640,6 +1675,17 @@ fn merge_directory(
     let base_files = collect_files(base);
     let our_files = collect_files(ours);
     let their_files = collect_files(theirs);
+
+    let collect_subtrees = |tree: Option<&TreeItem>| -> BTreeMap<String, String> {
+        tree.map(|t| {
+            t.get_subtrees().map(|(name, item)| (name.clone(), item.hash.clone())).collect()
+        })
+        .unwrap_or_default()
+    };
+
+    let base_subtrees = collect_subtrees(base);
+    let our_subtrees = collect_subtrees(ours);
+    let their_subtrees = collect_subtrees(theirs);
 
     let mut names: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
     names.extend(base_files.keys());
@@ -1660,6 +1706,13 @@ fn merge_directory(
         if scope.requires_directory(&path) {
             return Err(scope_utils::type_changed_refusal(&path).into());
         }
+
+        let folders = [
+            base_subtrees.get(name).map(String::as_str),
+            our_subtrees.get(name).map(String::as_str),
+            their_subtrees.get(name).map(String::as_str),
+        ];
+        refuse_file_against_folder(&path, [b, o, t], folders, scope)?;
 
         // Nothing to do when both sides agree, or their side is unchanged since the base.
         if o == t || t == b {
@@ -1849,17 +1902,6 @@ fn merge_directory(
     }
 
     // Recurse into subtrees.
-    let collect_subtrees = |tree: Option<&TreeItem>| -> BTreeMap<String, String> {
-        tree.map(|t| {
-            t.get_subtrees().map(|(name, item)| (name.clone(), item.hash.clone())).collect()
-        })
-        .unwrap_or_default()
-    };
-
-    let base_subtrees = collect_subtrees(base);
-    let our_subtrees = collect_subtrees(ours);
-    let their_subtrees = collect_subtrees(theirs);
-
     let mut subtree_names: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
     subtree_names.extend(base_subtrees.keys());
     subtree_names.extend(our_subtrees.keys());
@@ -2302,6 +2344,28 @@ mod tests {
         let (merged, conflicts) = merge(base, ours, theirs);
         assert!(!conflicts);
         assert_eq!(merged, "ONE\ntwo\nthree\nfour\nFIVE\n");
+    }
+
+    /// Revert: give up on files over 20,000 lines → a conflict, red.
+    #[test]
+    fn far_apart_changes_to_a_long_file_merge_cleanly() {
+        let lines: Vec<String> = (0..60_000).map(|i| format!("line {}\n", i % 7_000)).collect();
+        let edited = |at: usize, text: &str| {
+            let mut lines = lines.clone();
+            lines[at] = text.to_string();
+            lines
+        };
+        let mut both = edited(10, "ours\n");
+        both[59_000] = "theirs\n".to_string();
+
+        let (merged, conflicts) = merge(
+            &lines.concat(),
+            &edited(10, "ours\n").concat(),
+            &edited(59_000, "theirs\n").concat(),
+        );
+
+        assert!(!conflicts);
+        assert!(merged == both.concat());
     }
 
     #[test]

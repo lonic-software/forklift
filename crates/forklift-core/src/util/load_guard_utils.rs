@@ -4,7 +4,7 @@
 //! staged inventory into a durable parcel — a wrong result indistinguishable from a correct one.
 //! This module closes that: durable markers recorded at the *start* of every load, cleared only
 //! once that load (or a later operation that makes the same region consistent again) resolves
-//! them. `stack` and `park` both refuse while any marker is present (see
+//! them. An `unload` of a folder records one too. `stack` and `park` both refuse while any marker is present (see
 //! [`check_no_incomplete_load`]).
 //!
 //! Built on [`marker_utils`], the generic durable path-**set** primitive: this module owns only
@@ -40,6 +40,12 @@
 //! inventory root folder itself — so none of them can delete the marker in passing; those same
 //! two functions are also where this module's clearing side of the contract is wired in (see
 //! [`clear_recorded_under`] and [`clear_all_recorded`]).
+//!
+//! ## A subtree reset records one too
+//!
+//! `inventory_utils::ShardLedger::replace_subtree` (`unload <folder>`, a partial `park`'s reset)
+//! writes the new shards over the old ones. Stopped part-way, the folder is partly reset, a state
+//! nobody staged, so it records its root before the first change, as a load does.
 //!
 //! ## Folding the marker's durability into a load's own barrier
 //!
@@ -263,20 +269,23 @@ fn incomplete_load_refusal(recorded: &BTreeSet<String>) -> CoreError {
 /// a placeholder step that lists every root.
 fn incomplete_load_refusal_when(recorded: &BTreeSet<String>, windows: bool) -> CoreError {
     let description = if recorded.len() == 1 {
-        format!("The load of \"{}\"", display_path(recorded.iter().next().expect("len == 1")))
+        format!(
+            "Loading or unloading \"{}\"",
+            display_path(recorded.iter().next().expect("len == 1"))
+        )
     } else {
-        format!("{} loads ({})", recorded.len(), format_roots(recorded))
+        format!("Loading or unloading {} paths ({})", recorded.len(), format_roots(recorded))
     };
 
     let next_step = if recorded.len() == 1 {
         match tree_utils::remedy_path_when(display_path(recorded.iter().next().expect("len == 1")), windows) {
             Some(path) => format!(
                 "From the working tree's root, run \"forklift load {}\" again, or \"forklift unload {}\" \
-                to abandon it.",
+                to reset it to the pallet head.",
                 path, path
             ),
             None => "From the working tree's root, run \"forklift load -- <path>\" again, or \"forklift \
-                unload -- <path>\" to abandon it, with that path quoted for your shell.".to_string(),
+                unload -- <path>\" to reset it to the pallet head, with that path quoted for your shell.".to_string(),
         }
     } else {
         // Every root is named here, not just the ones the description shows: each needs its own
@@ -289,7 +298,7 @@ fn incomplete_load_refusal_when(recorded: &BTreeSet<String>, windows: bool) -> C
         {
             Some(arguments) => format!(
                 "From the working tree's root, run each of these again, or \"forklift unload\" with the \
-                same path to abandon it: {}.",
+                same path to reset it to the pallet head: {}.",
                 arguments
                     .iter()
                     .map(|argument| format!("\"forklift load {}\"", argument))
@@ -298,7 +307,7 @@ fn incomplete_load_refusal_when(recorded: &BTreeSet<String>, windows: bool) -> C
             ),
             None => format!(
                 "From the working tree's root, run \"forklift load -- <path>\" again for each of these \
-                paths, or \"forklift unload -- <path>\" to abandon it, with the path quoted for your \
+                paths, or \"forklift unload -- <path>\" to reset it to the pallet head, with the path quoted for your \
                 shell: {}.",
                 paths.iter().map(|path| format!("\"{}\"", path)).collect::<Vec<_>>().join(", ")
             ),
@@ -635,7 +644,7 @@ mod tests {
                 &["my dir"],
                 true,
                 "run \"forklift load -- <path>\" again, or \"forklift unload -- <path>\" to \
-                abandon it, with that path quoted for your shell.",
+                reset it to the pallet head, with that path quoted for your shell.",
             ),
             (
                 &["-draft"],
@@ -651,20 +660,20 @@ mod tests {
                 &["a, b", "c"],
                 false,
                 "run each of these again, or \"forklift unload\" with the same path \
-                to abandon it: \"forklift load 'a, b'\", \"forklift load c\".",
+                to reset it to the pallet head: \"forklift load 'a, b'\", \"forklift load c\".",
             ),
             (
                 &["a", "b", "c", "d", "e"],
                 false,
                 "run each of these again, or \"forklift unload\" with the \
-                same path to abandon it: \"forklift load a\", \"forklift load b\", \"forklift load c\", \
+                same path to reset it to the pallet head: \"forklift load a\", \"forklift load b\", \"forklift load c\", \
                 \"forklift load d\", \"forklift load e\".",
             ),
             (
                 &["my dir", "src"],
                 true,
                 "run \"forklift load -- <path>\" again for each of these paths, or \
-                \"forklift unload -- <path>\" to abandon it, with the path quoted for your shell: \
+                \"forklift unload -- <path>\" to reset it to the pallet head, with the path quoted for your shell: \
                 \"my dir\", \"src\".",
             ),
         ];
