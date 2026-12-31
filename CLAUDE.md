@@ -7,10 +7,24 @@ Claude Code loads this file into every session. It has two parts: the code rules
 
 All new and changed code follows these rules. The full text, with examples and valid exceptions, is
 in [`docs/guide/code-rules.md`](docs/guide/code-rules.md): **read it before writing or reviewing
-code.** Durability, verification and crash order come before every rule here. Apart from the "Fine
+code.** Durability, verification and crash order come before the P and S rules. Apart from the "Fine
 when" cases listed there, break a rule only with a note beside the code: `// EXCEPTION P1: <reason>`. A small fix does not
 have to split a file or function that was already too long, only not make it longer; leave the rest
 of the file alone.
+
+When reviewing, also ask: is there a second way to do this, and does it give the same result?
+
+**Data**: the user's files and history come first.
+
+- **D1. Replace a user's file, never write into it.** Temporary file, then rename; keep the
+  permissions the user chose.
+- **D2. Check everything that can refuse before the first change.** A check made during a write has
+  a twin before the first write.
+- **D3. Keep the old state until the new one is safe.** Or let a marker say that the operation is
+  unfinished.
+- **D4. Only "not found" means gone.** Any other error stops the operation and changes nothing.
+- **D5. Never write what the reader refuses.** "This cannot happen" is a check in the code, not a
+  comment, where data would be lost.
 
 **Performance**, in this order: avoid work, do it once, in bulk, cheaply, and only then in parallel.
 
@@ -42,7 +56,7 @@ of the file alone.
   belong in it.
 - **S4. One job per function, at most 100 lines of code.** Over 60, look for a split.
 - **S5. Command files read input, call core and show the result.** Decisions live in
-  `forklift-core`.
+  `forklift-core`; a command never calls another command's module.
 - **S6. More than seven parameters become a struct.** With named fields.
 - **S7. One implementation per job.** Look for an existing helper first; both server heads share
   decisions through core.
@@ -51,9 +65,10 @@ of the file alone.
 - **S9. An error the caller reacts to has a type or a code.** Never decide by searching message
   text.
 - **S10. No `unwrap()` outside tests.** Return the error, or `expect("why it cannot fail")`.
-- **S11. Comments say why, and stay short.** Aim for 4 lines inside a function, 8 above one. Do
-  not restate the code. Longer is fine, without a note, for ordering, safety, caller contracts,
-  outside surprises and rejected alternatives.
+- **S11. Comments say why, and stay short.** Aim for 4 lines inside a function, 8 above one; CI
+  fails on a new one over 20. Do not restate the code, or list arguments and results that need no
+  explaining. Between the aim and the limit: ordering, safety, caller contracts, outside surprises
+  and rejected alternatives, each written once.
 - **S12. Comments describe the code as it is now.** No review rounds, pull request numbers or
   accounts of what the code used to do.
 - **S13. Code that does the same thing looks the same.** Imports at the top, one `use` per module,
