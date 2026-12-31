@@ -18,6 +18,7 @@ use crate::util::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -368,14 +369,20 @@ pub fn tracked_kind(ledger: &ShardLedger, path: &WarehousePath) -> Result<Tracke
 }
 
 /// The metadata of what stands at the warehouse path `key`, links not followed, or `None` when
-/// nothing does, which includes a file standing where a folder of the path should be. Any other
-/// failure, such as a folder that cannot be searched, is an error: it does not say the file is gone.
+/// nothing does: also when a file stands where a folder of the path should be, or the file system
+/// cannot hold the name. Any other failure, such as a folder that cannot be searched, is an error:
+/// it does not say the file is gone.
 fn metadata_if_present(key: &str) -> Result<Option<std::fs::Metadata>, String> {
-    use std::io::ErrorKind::{NotADirectory, NotFound};
-
     match std::fs::symlink_metadata(key) {
         Ok(metadata) => Ok(Some(metadata)),
-        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename
+            ) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(format!("Error while getting metadata for path \"{}\": {}", key, e)),
     }
 }

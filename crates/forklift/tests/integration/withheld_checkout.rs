@@ -339,6 +339,26 @@ fn unload_restore_and_park_keep_a_file_not_checked_out() {
     );
 }
 
+/// A park stages the removal of a file not checked out where something else stands in its place, as
+/// `stocktake` reports it: a folder at the file's path, or a file at its folder's.
+#[test]
+fn a_park_ends_a_file_not_checked_out_where_something_stands_in_its_place() {
+    let (warehouse, _) = withheld_feature("park-over-unavailable");
+    warehouse.run_ok(&["shift", "feature"]);
+    warehouse.write("film.mkv/notes.txt", "untracked\n");
+    warehouse.write("extra", "untracked\n");
+
+    let park = warehouse.run(&["park"]);
+
+    assert!(!park.status.success(), "the reset would write over the untracked files");
+    let report = warehouse.stocktake();
+    let staged = changes(&report["staged"]);
+    for path in ["film.mkv", "extra/new.bin"] {
+        assert!(staged.contains(&("removed".to_string(), path.to_string())), "{}", report);
+    }
+    assert!(report.get("unavailable").is_none(), "{}", report);
+}
+
 /// A file put at a path not checked out is loaded as a change at its own hash, never taken for the
 /// withheld content: bytes equal to it are stored, which makes the entry an ordinary one and drops
 /// the record's entry, and other bytes are a modification. `forklift remove` stages a removal on
