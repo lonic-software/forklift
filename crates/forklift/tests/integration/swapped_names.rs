@@ -259,6 +259,11 @@ fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
             for (way_out, expected) in [("load", whole), ("unload", &[]), ("load", whole)] {
                 warehouse.run_ok(&[way_out, target]);
                 assert_eq!(warehouse.staged(), expected, "{way_out} {target}, rename {at}");
+
+                if way_out == "unload" {
+                    let stack = warehouse.run(&["stack", "-m", "nothing"]);
+                    assert!(stderr(&stack).contains("Nothing to stack"), "{}", stderr(&stack));
+                }
             }
             warehouse.run_ok(&["stack", "-m", "whole"]);
         }
