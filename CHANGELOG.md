@@ -1028,6 +1028,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **The first lift to a new remote no longer fails over a redaction it brings itself.** Lifting a
+  warehouse that holds an applied redaction to a remote that had never seen it, as when moving to
+  another server, sent `@redactions` first, so the remote applied the redaction and then refused the
+  working pallet's history (`content_redacted`, exit 49). A second lift went through. One lift now
+  lands the history without the redacted content.
+
 - **One damaged file in the AWS head's temporary folder no longer fails every request that needs it.**
   The function keeps copies of objects it has read in its temporary folder for as long as its
   container lives. A copy that no longer read, such as one cut short when the function was stopped,
