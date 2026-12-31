@@ -493,8 +493,8 @@ play — and the client hash-verifies every record on import regardless.
 
 A head may also **cut its answer short**: stop before it has sent or ruled out every requested
 object, to bound its memory or to answer inside its own time limit. An object is ruled out when
-the head looked for it and will not send it, such as one the remote lacks. It marks such an answer with the
-header `Forklift-Batch`, on the answer to the `POST` itself — the `200` carrying the bundle, or
+the head has settled that it will not send it: the remote lacks it, or it is redacted or withheld.
+The head marks an answer cut short with the header `Forklift-Batch`, on the answer to the `POST` itself — the `200` carrying the bundle, or
 the `303` to it, so a client reads the mark before following the redirect. The mark says only
 that the head stopped; the objects it skipped may or may not be ones it holds. A cut
 answer is still a valid bundle and is imported. Its value says why the head stopped:
