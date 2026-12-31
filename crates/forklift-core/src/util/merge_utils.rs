@@ -235,7 +235,7 @@ pub fn read_consolidation_state_in(dir: &Path) -> Result<Option<ConsolidationSta
         merge_state_heal::damaged_in(dir, &found(&reason), MergeRecord::State, None)
     };
 
-    let Some(bytes) = read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, &damaged))? else {
+    let Some(bytes) = read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, damaged))? else {
         return Ok(None);
     };
 

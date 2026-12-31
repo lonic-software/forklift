@@ -4692,7 +4692,7 @@ impl RemoteClient {
 
                 let redirect_posture = Posture::BoundedObjectReads;
                 let own_origin = reqwest::Url::parse(&self.base)
-                    .map_or(false, |base| base.origin() == location.origin());
+                    .is_ok_and(|base| base.origin() == location.origin());
                 let outcome = if own_origin {
                     self.send_on_own_origin(redirect_posture, reqwest::Method::GET, &location).await
                 } else {
@@ -6231,7 +6231,7 @@ async fn fetch_tree_closures(
             for (_, file) in tree.get_files() {
                 // A file the command skips (see `RemoteClient::skip_files`) is never asked for,
                 // nor its recipe descended.
-                if !client.skips_file(&skip, &file.hash) && seen.blobs.insert(file.hash.clone()) {
+                if !client.skips_file(skip, &file.hash) && seen.blobs.insert(file.hash.clone()) {
                     blob_wave.push(file.hash.clone());
 
                     // A chunked file's entry names a recipe: fetch it with the blob wave, then
@@ -11993,7 +11993,7 @@ mod tests {
         let _scratch = Scratch::new("known-complete-absent");
 
         let phantom_hash = "f".repeat(64);
-        assert!(!is_known_complete(&phantom_hash, &[phantom_hash.clone()]).unwrap());
+        assert!(!is_known_complete(&phantom_hash, std::slice::from_ref(&phantom_hash)).unwrap());
     }
 
     #[test]
@@ -12001,7 +12001,7 @@ mod tests {
         let _scratch = Scratch::new("known-complete-self");
 
         let head = stack(Vec::new(), "head");
-        assert!(is_known_complete(&head, &[head.clone()]).unwrap());
+        assert!(is_known_complete(&head, std::slice::from_ref(&head)).unwrap());
     }
 
     #[test]
@@ -12423,7 +12423,10 @@ mod tests {
         let r = stack(vec![b.clone()], "R another pallet's head");
         let n = stack(vec![r.clone()], "N new");
 
-        assert_eq!(new_parcels_parents_first(&n, None, &[r.clone()]).unwrap(), vec![n.clone()]);
+        assert_eq!(
+            new_parcels_parents_first(&n, None, std::slice::from_ref(&r)).unwrap(),
+            vec![n.clone()]
+        );
         assert_eq!(new_parcels_parents_first(&n, None, &[]).unwrap().len(), 3);
 
         let unreadable = stack(vec!["f".repeat(64)], "U a head over an absent parent");
@@ -12433,7 +12436,7 @@ mod tests {
         let own = stack(vec![], "O the pallet's own remote head");
         let merges_head = stack(vec![own.clone(), n.clone()], "M merges the held head N in");
         assert_eq!(
-            new_parcels_parents_first(&merges_head, Some(&own), &[n.clone()]).unwrap(),
+            new_parcels_parents_first(&merges_head, Some(&own), std::slice::from_ref(&n)).unwrap(),
             vec![merges_head]
         );
         let merges_older = stack(vec![own.clone(), r.clone()], "M merges R, an ancestor of N, in");
@@ -12774,7 +12777,7 @@ mod tests {
         // and confirm the walk still succeeds and never collects it — a load on the "two" path
         // would fail (and the walk would error) because the object is gone.
         let (folder, file_name) = crate::util::file_utils::get_path_for_object(&shared).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file_name))
+        crate::util::file_utils::remove_file(folder.join(file_name))
             .expect("the shared tree object must exist to delete");
 
         let mut seen_trees = HashSet::new();
@@ -13924,8 +13927,9 @@ mod tests {
         let client = RemoteClient::new("http://127.0.0.1:1", None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let error =
-            runtime.block_on(upload_objects(&client, &[hash.clone()], &mut || {})).unwrap_err();
+        let error = runtime
+            .block_on(upload_objects(&client, std::slice::from_ref(&hash), &mut || {}))
+            .unwrap_err();
         let (code, message, next_step) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");
 
@@ -15653,7 +15657,8 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(outer_ceiling, client.fetch_batch(&[hash.clone()])).await
+            tokio::time::timeout(outer_ceiling, client.fetch_batch(std::slice::from_ref(&hash)))
+                .await
         });
 
         let stats = outcome
@@ -19048,7 +19053,8 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(outer_ceiling, client.fetch_batch(&[hash.clone()])).await
+            tokio::time::timeout(outer_ceiling, client.fetch_batch(std::slice::from_ref(&hash)))
+                .await
         });
 
         let stats = outcome

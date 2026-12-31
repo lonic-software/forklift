@@ -713,7 +713,7 @@ mod tests {
                 (shared.clone(), vec![withheld_recipe.clone()])
             ])
         );
-        assert_eq!(answered_recipes(&asked, &[lone.clone()]), one);
+        assert_eq!(answered_recipes(&asked, std::slice::from_ref(&lone)), one);
         assert!(
             answered_recipes(&asked, &[]).is_empty(),
             "a chunk the server holds leaves the recipe out"
@@ -725,7 +725,7 @@ mod tests {
             leaned_asks(&HashSet::from([withheld_recipe.clone(), twin.clone()]), &withheld)
                 .unwrap();
         assert_eq!(
-            answered_recipes(&asked, &[lone.clone()]),
+            answered_recipes(&asked, std::slice::from_ref(&lone)),
             HashSet::from([withheld_recipe.clone(), twin.clone()])
         );
         let mut withholding_chunk = withheld.clone();

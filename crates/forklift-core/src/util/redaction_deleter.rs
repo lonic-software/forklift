@@ -1161,7 +1161,7 @@ mod tests {
         let foreign = b"/forklift-redactions-chunks-owed 99\n".to_vec();
         std::fs::write(chunks_owed_path(), &foreign).unwrap();
 
-        let refused = delete().err().expect("an unreadable journal refuses the deletion");
+        let refused = delete().expect_err("an unreadable journal refuses the deletion");
 
         assert!(refused.contains("redactions-chunks-owed"), "{}", refused);
         assert!(present(&recipe));

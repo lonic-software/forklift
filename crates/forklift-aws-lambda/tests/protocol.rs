@@ -9428,9 +9428,8 @@ fn a_direct_upload_of_a_respelled_blob_or_chunk_is_refused() {
 
     for (what, respelled, canonical) in respelled_objects() {
         let hash = object_utils::hash_object_bytes(&respelled);
-        let err = head
-            .object_put(&Principal::Static, Some("lift-1"), &hash, &respelled)
-            .expect_err(what);
+        let err =
+            head.object_put(&Principal::Static, Some("lift-1"), &hash, &respelled).expect_err(what);
         assert_eq!(err.status, Status::Unprocessable, "{}: {}", what, err.message);
         assert!(err.message.contains("not a well-formed object"), "{}: {}", what, err.message);
         assert!(

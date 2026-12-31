@@ -309,7 +309,7 @@ fn diff_directory(
         }
     }
 
-    for (name, _) in &from_files {
+    for name in from_files.keys() {
         let child_key = join_key(key, name);
 
         // Out-of-scope files were never materialized, so there is nothing to remove there.
@@ -897,7 +897,7 @@ const PREFETCH_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 /// The blob a write loads ahead of time, if any: a chunked entry is streamed at write time
 /// instead, so nothing is loaded for it.
-fn prefetched<'a>(blob: Option<(&'a str, DirEntryType)>) -> Option<&'a str> {
+fn prefetched(blob: Option<(&str, DirEntryType)>) -> Option<&str> {
     blob.filter(|(_, item_type)| !item_type.is_chunked()).map(|(hash, _)| hash)
 }
 

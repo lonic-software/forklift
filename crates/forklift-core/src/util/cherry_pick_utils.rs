@@ -92,7 +92,7 @@ pub fn read_state_in(dir: &Path) -> Result<Option<CherryPickState>, String> {
     };
 
     let Some(bytes) =
-        merge_utils::read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, &damaged))?
+        merge_utils::read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, damaged))?
     else {
         return Ok(None);
     };

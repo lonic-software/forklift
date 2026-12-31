@@ -532,7 +532,7 @@ pub fn verify_parcel_signature(
 pub(crate) fn get_signature_path(parcel_hash: &str) -> Result<PathBuf, String> {
     let (folder, filename) = file_utils::get_path_for_object(parcel_hash)?;
 
-    Ok(PathBuf::from(folder).join(format!("{}{}", filename, FILE_SUFFIX_SIGNATURE)))
+    Ok(folder.join(format!("{}{}", filename, FILE_SUFFIX_SIGNATURE)))
 }
 
 /// Write a parcel's signature sidecar (atomically). The signature lives *next to* the
@@ -941,7 +941,7 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
     let mut cursor = 0usize;
 
     let (version, read) =
-        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, bytes).map_err(|_| malformed())?;
     cursor += read;
 
     if version != 1 {
@@ -952,7 +952,7 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
     }
 
     let (key_id_length, read) =
-        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, bytes).map_err(|_| malformed())?;
     cursor += read;
 
     let key_id_end = cursor + key_id_length as usize;
@@ -965,7 +965,7 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
     cursor = key_id_end;
 
     let (signature_length, read) =
-        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, bytes).map_err(|_| malformed())?;
     cursor += read;
 
     let signature_end = cursor + signature_length as usize;
@@ -1002,7 +1002,8 @@ pub fn from_hex_any_case(hex: &str) -> Result<Vec<u8>, ()> {
 /// is refused: a signed record holding a key or a signature in hex would otherwise have a
 /// second spelling, with another hash, that decodes and verifies the same.
 pub fn from_hex(hex: &str) -> Result<Vec<u8>, ()> {
-    if hex.len() % 2 != 0 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err(());
     }
 

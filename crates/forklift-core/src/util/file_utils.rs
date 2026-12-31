@@ -9948,8 +9948,8 @@ pub(crate) mod tests {
         batch.stage(&alpha_path, &alpha_compressed).unwrap();
         batch.stage(&beta_path, &beta_compressed).unwrap();
 
-        let inode_alpha_before = std::fs::metadata(&alpha).map(|m| m.ino()).ok();
-        let inode_beta_before = std::fs::metadata(&beta).map(|m| m.ino()).ok();
+        let inode_alpha_before = std::fs::metadata(alpha).map(|m| m.ino()).ok();
+        let inode_beta_before = std::fs::metadata(beta).map(|m| m.ino()).ok();
         assert!(
             inode_alpha_before.is_none() && inode_beta_before.is_none(),
             "neither final path may exist before the batch runs"
@@ -9969,8 +9969,8 @@ pub(crate) mod tests {
         );
         assert!(!taint_utils::read_taints(&forklift).unwrap().recorded.is_empty());
 
-        let inode_alpha_before = std::fs::metadata(&alpha).unwrap().ino();
-        let inode_beta_before = std::fs::metadata(&beta).unwrap().ino();
+        let inode_alpha_before = std::fs::metadata(alpha).unwrap().ino();
+        let inode_beta_before = std::fs::metadata(beta).unwrap().ino();
         let dir_syncs_before = dir_sync_count();
 
         crate::util::heal_utils::heal_if_tainted().expect("a clean batched restage must heal");
@@ -9981,22 +9981,22 @@ pub(crate) mod tests {
         );
 
         assert_ne!(
-            std::fs::metadata(&alpha).unwrap().ino(),
+            std::fs::metadata(alpha).unwrap().ino(),
             inode_alpha_before,
             "mutation check: alpha's dentry must actually be rewritten, not just fsynced"
         );
         assert_ne!(
-            std::fs::metadata(&beta).unwrap().ino(),
+            std::fs::metadata(beta).unwrap().ino(),
             inode_beta_before,
             "mutation check: beta's dentry must actually be rewritten, not just fsynced"
         );
 
-        let restaged_alpha = std::fs::read(&alpha).unwrap();
+        let restaged_alpha = std::fs::read(alpha).unwrap();
         // Trusted bytes: this test's own fixture content, read back to check the restage.
         #[allow(clippy::disallowed_methods)]
         let alpha_decoded = zstd::stream::decode_all(restaged_alpha.as_slice()).unwrap();
         assert_eq!(alpha_decoded, alpha_content);
-        let restaged_beta = std::fs::read(&beta).unwrap();
+        let restaged_beta = std::fs::read(beta).unwrap();
         #[allow(clippy::disallowed_methods)]
         let beta_decoded = zstd::stream::decode_all(restaged_beta.as_slice()).unwrap();
         assert_eq!(beta_decoded, beta_content);
@@ -10226,7 +10226,7 @@ pub(crate) mod tests {
         let error = write_file_atomically(&target_path, b"new bytes").unwrap_err();
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
         assert_eq!(
-            std::fs::read(&target).unwrap(),
+            std::fs::read(target).unwrap(),
             b"old bytes",
             "a refused write leaves the final path as it was"
         );
@@ -10264,14 +10264,14 @@ pub(crate) mod tests {
         let _seam = PostRenameTaintSeam::arm();
         let error = write_file_atomically(&target_path, b"new bytes").unwrap_err();
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
-        assert_eq!(std::fs::read(&target).unwrap(), b"new bytes", "the refused write has landed");
+        assert_eq!(std::fs::read(target).unwrap(), b"new bytes", "the refused write has landed");
 
         assert!(
             !taint_utils::read_taints(&forklift).unwrap().standing(),
             "the seam's taint is cleared"
         );
         write_file_atomically(&target_path, b"later bytes").expect("the seam fires once");
-        assert_eq!(std::fs::read(&target).unwrap(), b"later bytes");
+        assert_eq!(std::fs::read(target).unwrap(), b"later bytes");
 
         remove_dir_all(&temp).ok();
     }
@@ -10311,13 +10311,13 @@ pub(crate) mod tests {
 
         let put_back = write_file_compensating(&target_path, b"before the command");
 
-        assert_eq!(std::fs::read(&target).unwrap(), b"before the command", "the put-back landed");
+        assert_eq!(std::fs::read(target).unwrap(), b"before the command", "the put-back landed");
         assert_eq!(put_back, Ok(()), "a put-back that landed with its folder synced reports Ok");
 
         let ordinary = write_file_atomically(&target_path, b"an ordinary write")
             .expect_err("an ordinary write keeps the check");
         assert!(ordinary.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", ordinary);
-        assert_eq!(std::fs::read(&target).unwrap(), b"before the command");
+        assert_eq!(std::fs::read(target).unwrap(), b"before the command");
 
         // Inside a bulk-store session a put-back is refused, with nothing written or staged.
         // Revert: land it at once → the bytes change → red. Revert: stage it like any write →
@@ -10372,7 +10372,7 @@ pub(crate) mod tests {
         };
 
         assert!(failed.is_err(), "a failed folder sync is reported");
-        assert_eq!(std::fs::read(&target).unwrap(), b"put back", "the put-back landed");
+        assert_eq!(std::fs::read(target).unwrap(), b"put back", "the put-back landed");
         assert!(
             taint_utils::read_taints(&forklift).unwrap().standing(),
             "the failed sync is recorded"
@@ -10418,7 +10418,7 @@ pub(crate) mod tests {
         drop(outer);
         let error = write_file_atomically(&target_path, b"after").unwrap_err();
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
-        assert_eq!(std::fs::read(&target).unwrap(), b"outer");
+        assert_eq!(std::fs::read(target).unwrap(), b"outer");
 
         remove_dir_all(&temp).ok();
     }

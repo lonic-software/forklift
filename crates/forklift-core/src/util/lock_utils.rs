@@ -554,7 +554,7 @@ pub fn raise_open_file_limit() -> Option<u64> {
             // SAFETY: `setrlimit` only reads the `rlimit` it is given.
             unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) == 0 }
         });
-        Some(u64::from(reached))
+        Some(reached)
     }
     #[cfg(not(unix))]
     None

@@ -127,14 +127,14 @@ pub async fn build_tree_from_inventory_deferred(
         context.send_task(Box::pin(build_tree_for_inventory_key(
             Arc::clone(&context),
             leaf,
-            Arc::clone(&children),
+            Arc::clone(children),
         )))?;
     }
 
     let root_task: Task<(), String> = Box::pin(build_tree_for_inventory_key(
         Arc::clone(&context),
         first_leaf,
-        Arc::clone(&children),
+        Arc::clone(children),
     ));
 
     executor.execute(root_task).await.map_err(|e| {

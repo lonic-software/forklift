@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(read_intent().unwrap().unwrap().phase, Phase::Checking);
 
         set_rewriting(&lock, &second, "http://second.example").unwrap();
-        assert_eq!(abandon(&lock, &second).unwrap(), false, "a failure keeps a rewriting intent");
+        assert!(!abandon(&lock, &second).unwrap(), "a failure keeps a rewriting intent");
         assert_eq!(
             abort(&move_lock, &lock).unwrap().map(|intent| intent.phase),
             Some(Phase::Rewriting)
@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(read_intent().unwrap(), None);
 
         let (third, _) = begin(&move_lock, &lock, "http://third.example").unwrap();
-        assert_eq!(abandon(&lock, &third).unwrap(), true, "a failure clears a checking intent");
+        assert!(abandon(&lock, &third).unwrap(), "a failure clears a checking intent");
         assert_eq!(read_intent().unwrap(), None);
         begin(&move_lock, &lock, "http://third.example").unwrap();
         assert_eq!(
@@ -783,12 +783,11 @@ mod tests {
                 error
             );
             assert_eq!(refusal_code(error), Some(RefusalCode::OriginMovePending), "{:?}", phase);
-            assert_eq!(
+            assert!(
                 ensure_none_pending()
                     .map_err(|e| e.to_string())
                     .unwrap_err()
-                    .contains("has not finished"),
-                true
+                    .contains("has not finished")
             );
             finish(&lock, &token).unwrap();
         }

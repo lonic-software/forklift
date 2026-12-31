@@ -2548,8 +2548,7 @@ fn a_meta_head_in_a_pack_the_store_cannot_read_in_full_is_unread() {
         let saved = area.base.join("saved");
         match case {
             "index lost" => {
-                forklift_core::util::file_utils::rename(pack.with_extension("idx"), &saved)
-                    .unwrap()
+                forklift_core::util::file_utils::rename(pack.with_extension("idx"), &saved).unwrap()
             }
             "data lost" => {
                 forklift_core::util::file_utils::rename(pack.with_extension("pack"), &saved)
@@ -3694,8 +3693,7 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
             "lost-deferred" | "torn-lost" => {
                 break_meta(&root, "tags", true);
                 second_object = Some(std::fs::read(loose_object(&root, &second)).unwrap());
-                forklift_core::util::file_utils::remove_file(loose_object(&root, &second))
-                    .unwrap();
+                forklift_core::util::file_utils::remove_file(loose_object(&root, &second)).unwrap();
             }
             _ => std::fs::write(meta_path(&root, "tags"), &second.as_bytes()[..32]).unwrap(),
         }

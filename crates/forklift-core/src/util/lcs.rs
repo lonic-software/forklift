@@ -387,7 +387,7 @@ mod tests {
             if let Some(j) = *matched {
                 assert_eq!(a[i], b[j], "a[{i}] is matched with an unequal b[{j}]: {a:?} / {b:?}");
                 assert!(
-                    last.map_or(true, |previous| j > previous),
+                    last.is_none_or(|previous| j > previous),
                     "matches must increase: {matches:?} for {a:?} / {b:?}"
                 );
                 last = Some(j);

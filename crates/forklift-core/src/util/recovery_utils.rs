@@ -1950,7 +1950,7 @@ fn rescan_walks_cover(relative: &Path, listed: &BTreeSet<PathBuf>) -> bool {
 /// panicking, matching this module's fail-loud-not-fail-hard discipline elsewhere).
 fn loose_remainder_path(root: &Path, hash: &str) -> Result<PathBuf, String> {
     let (folder, file_name) = file_utils::get_path_for_object(hash)?;
-    let absolute = PathBuf::from(folder).join(file_name);
+    let absolute = folder.join(file_name);
     absolute
         .strip_prefix(root)
         .map(Path::to_path_buf)
@@ -6525,7 +6525,7 @@ mod tests {
 
         let lost = find_lost_objects();
         assert_eq!(steps.get(), 8, "sanity: the snapshot's eight listings each met a compaction");
-        let error = lost.err().expect("a pack folder that cannot be told must fail the walk");
+        let error = lost.expect_err("a pack folder that cannot be told must fail the walk");
         assert!(error.contains("kept changing while it was read"), "{}", error);
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -9240,7 +9240,7 @@ mod tests {
                 plant_complete_taint(&forklift, &[relative]);
             }
 
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !durable {
@@ -9442,7 +9442,7 @@ mod tests {
                     std::fs::create_dir_all(bay_utils::bay_state_dir("B")).unwrap();
                 }
                 _ => {
-                    let _ = crate::util::file_utils::remove_file(&forklift.join(&relative));
+                    let _ = crate::util::file_utils::remove_file(forklift.join(&relative));
                 }
             }
             assert!(!forklift.join(&relative).exists(), "sanity: the recorded path is gone");
@@ -9621,7 +9621,7 @@ mod tests {
             } else {
                 plant_complete_taint(&forklift, &[relative]);
             }
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !*durable {
@@ -9756,7 +9756,7 @@ mod tests {
             } else {
                 plant_complete_taint(&forklift, &[relative]);
             }
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !*durable {
@@ -9859,7 +9859,7 @@ mod tests {
                 [PathBuf::from(relative)].into_iter().collect(),
                 "the record alone is recorded"
             );
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !*durable {
@@ -10201,7 +10201,7 @@ mod tests {
                 relative
             );
 
-            crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+            crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
 
             if !durable {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
@@ -10360,13 +10360,13 @@ mod tests {
                         false => PathScope::from_prefixes(prefixes.iter().copied()),
                     };
                     scope_utils::write_checkout_scope(&checkout, &scope).unwrap();
-                    crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+                    crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
                 }
                 Beside::Damaged => std::fs::write(&scope_file, b"").unwrap(),
                 Beside::Newer => {
                     scope_utils::write_checkout_scope(&checkout, &PathScope::from_prefixes(["a"]))
                         .unwrap();
-                    crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+                    crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
                     let text = String::from_utf8(std::fs::read(&scope_file).unwrap()).unwrap();
                     // The record's own kind, read from the header it was written with, at a version past this build's.
                     let header = text.lines().next().unwrap();
@@ -10528,7 +10528,7 @@ mod tests {
                 relative
             );
 
-            crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+            crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
 
             if !durable {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
@@ -11392,7 +11392,7 @@ mod tests {
         // X: the tree p's head names, gone from the store.
         let x = object_utils::load_parcel(&p).unwrap().tree_hash;
         let (folder, file) = file_utils::get_path_for_object(&x).unwrap();
-        file_utils::remove_file(&root.join(folder).join(file)).unwrap();
+        file_utils::remove_file(root.join(folder).join(file)).unwrap();
 
         // q: a user ref that does not parse; @tags: a meta ref that does not parse; @kv: a meta ref
         // lost beside its copy; @haul: unborn.
