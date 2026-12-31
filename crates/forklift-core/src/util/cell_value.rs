@@ -225,7 +225,7 @@ pub(crate) enum Refusal {
 }
 
 /// Reads the writer's spelling from the front of a text, and refuses where the text leaves it. A key
-/// out of order is the one thing refused later, once its value has been read.
+/// out of order or repeated is refused later, once its value has been read.
 ///
 /// It leaves these to the caller, who compares the text with what the writer writes for the value
 /// read: a quoted key that needs no quotes, a `\u` escape for a character that needs none or has a

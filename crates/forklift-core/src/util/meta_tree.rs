@@ -304,8 +304,9 @@ fn spell_cell(stamp: &Stamp, schema: &str, value: &Table) -> Vec<u8> {
 /// content named by its hash, so any second spelling of one envelope would be a second cell with the
 /// first one's meaning.
 ///
-/// The bytes may come from anyone's remote, so no general TOML parser reads them: `cell_value` reads
-/// only what [`encode_cell`] writes, and a cell over [`MAX_CELL_BYTES`] is refused before that.
+/// The bytes may come from anyone's remote, so no general TOML parser reads them. A cell over
+/// [`MAX_CELL_BYTES`] is refused first, then `cell_value` reads it, and the cell must match what
+/// [`encode_cell`] writes for what was read.
 pub fn parse_cell(bytes: &[u8]) -> Result<CellEnvelope, String> {
     if bytes.len() > MAX_CELL_BYTES {
         return Err(format!(

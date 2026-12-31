@@ -340,7 +340,8 @@ Not fuzzed, and why:
 A decoder that hands untrusted text to a general parser takes on that parser's memory, for every
 input the parser accepts and not only for the ones the format allows. toml_edit holds about 1000
 times the bytes of a dotted key, so meta cells have a reader of their own (`cell_value`), which
-accepts only the one spelling Forklift writes. A cell is at most `meta_tree::MAX_CELL_BYTES`
+knows only the forms Forklift writes; `parse_cell` then compares the cell with what the writer
+writes for it. A cell is at most `meta_tree::MAX_CELL_BYTES`
 (512 KiB) and takes under 64 times its size, which `a_costly_cell_stays_within_its_bound` checks
 over the costliest value shapes the format has. Office user and key records still go through
 toml_edit, under the object ceiling only.

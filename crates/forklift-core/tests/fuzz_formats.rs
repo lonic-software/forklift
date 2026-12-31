@@ -1249,9 +1249,10 @@ fn predicate_text_never_panics_the_decoder() {
 /// under 32 times its size: half the 64 that `docs/guide/contributing.md` states.
 ///
 /// The bound follows from the format. A value takes 32 bytes, and every element after an array's first
-/// takes at least three of text. An array grows by doubling, so it holds at most two slots per element,
-/// and three while its elements are moved, which the test allocator counts as two (`peak_alloc`). It
-/// gives the spare ones back when it ends, and at most 32 are open at once. A
+/// takes at least three of text. An array grows by doubling, so past the
+/// first it holds at most two slots per element, and three while its elements are moved, which the test
+/// allocator counts as two (`peak_alloc`). It gives the spare ones back when it ends, and at most 32
+/// are open at once. A
 /// table's entry takes 56 bytes, and a table keeps room for at least four, over the eight bytes that
 /// the shortest table with an entry adds around its value. The shapes below are the ones where each of
 /// those costs is the largest: the shortest values, nested to the limit, and lengths just past a
