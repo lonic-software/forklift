@@ -1249,13 +1249,15 @@ fn predicate_text_never_panics_the_decoder() {
 /// Every shape a cell's value can take, at the size limit and in its shortest spelling, stays under 64
 /// times its size, which makes 32 MiB the most one cell can take.
 ///
-/// The bound follows from the format. A value takes 32 bytes and an entry 56, over at least two bytes
-/// of text for each array or table and three for each element after the first. An array grows by
-/// doubling, so it holds at most three slots per element while it does, and gives the spare ones back
-/// when it ends; at most 32 are open at once. The shapes below are the ones where each of those costs
-/// is the largest: the shortest values, nested to the limit, and lengths just past a doubling.
+/// The bound follows from the format. A value takes 32 bytes, and every element after an array's first
+/// takes at least three of text. An array grows by doubling, so while it does it holds at most three
+/// slots per element; it gives the spare ones back when it ends, and at most 32 are open at once. A
+/// table's entry takes 56 bytes, and a table keeps room for at least four, over the eight bytes that
+/// the shortest table with an entry adds around its value. The shapes below are the ones where each of
+/// those costs is the largest: the shortest values, nested to the limit, and lengths just past a
+/// doubling.
 ///
-/// Revert: keep the spare room of a finished array or table and the nested shapes go over.
+/// Revert: keep the spare room of a finished array and the nested arrays go over.
 #[test]
 fn a_costly_cell_stays_within_its_bound() {
     const FACTOR: usize = 64;

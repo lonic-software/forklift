@@ -345,8 +345,8 @@ impl<'a> Reader<'a> {
             .map_err(|_| Refusal::AnotherSpelling)
     }
 
-    /// An array, after its opening bracket. What growing it left spare is given back, so that many
-    /// short arrays take no more than their elements.
+    /// An array, after its opening bracket. The first element makes room for four, 128 bytes for a
+    /// `[0]` that may take two of text, so what is spare at the end is given back.
     fn array(&mut self, levels: usize) -> Result<Value, Refusal> {
         let mut values = Vec::new();
 
@@ -367,7 +367,7 @@ impl<'a> Reader<'a> {
         Ok(Value::Array(values))
     }
 
-    /// A table written inline, from its opening brace. Spare room is given back as for an array.
+    /// A table written inline, from its opening brace.
     fn table(&mut self, levels: usize) -> Result<Value, Refusal> {
         let mut table = Table::new();
 
@@ -386,7 +386,6 @@ impl<'a> Reader<'a> {
         }
 
         self.expect(" }")?;
-        table.entries.shrink_to_fit();
         Ok(Value::Table(table))
     }
 }
