@@ -12067,12 +12067,12 @@ fn a_cache_heal_with_its_origin_unreachable_removes_nothing() {
         assert_success(&area.forklift("cached", &["show", &format!("{}:{}", feature, file)]));
     }
 
-    let objects = area.path("cached/.forklift/objects");
-    let objects_before = area.path("objects-before");
-    copy_dir(&objects, &objects_before);
+    let metadata = area.path("cached/.forklift");
+    let metadata_before = area.path("metadata-before");
+    copy_dir(&metadata, &metadata_before);
     let removed = area.path("cached/docs/one.txt");
     let content = std::fs::read(&removed).unwrap();
-    let marker = area.path("cached/.forklift").join(
+    let marker = metadata.join(
         forklift_core::util::operation_utils::marker_path().file_name().expect("a marker file"),
     );
     for at in 1..60 {
@@ -12088,13 +12088,14 @@ fn a_cache_heal_with_its_origin_unreachable_removes_nothing() {
         }
     }
     assert!(marker.exists(), "no stop left the shift unfinished");
-    // The stop may have come after the shift's own removals: put the file back as it was.
-    if !removed.exists() {
-        std::fs::create_dir_all(removed.parent().unwrap()).unwrap();
-        std::fs::write(&removed, &content).unwrap();
-    }
-    forklift_core::util::file_utils::remove_dir_all(&objects).unwrap();
-    copy_dir(&objects_before, &objects);
+
+    // As a shift stopped right after its marker, with nothing fetched and nothing removed.
+    let raised = std::fs::read(&marker).unwrap();
+    forklift_core::util::file_utils::remove_dir_all(&metadata).unwrap();
+    copy_dir(&metadata_before, &metadata);
+    std::fs::write(&marker, raised).unwrap();
+    std::fs::create_dir_all(removed.parent().unwrap()).unwrap();
+    std::fs::write(&removed, content).unwrap();
 
     server.stop();
     let refused = area.forklift("cached", &["heal"]);
