@@ -26,7 +26,7 @@ use serde::Serialize;
 /// still where its operation left it (`journal_utils::check_undoable`); otherwise an operation
 /// outside the journal ran since, and reversing the entry would undo an older operation than
 /// the user's last. Nor is one reversed that would put back a cherry-pick whose source is gone, or
-/// that ran with another checkout scope. A delete changed no bay state, so nothing the bay did
+/// that, unless it is a `shift`, ran with a checkout scope covering other files. A delete changed no bay state, so nothing the bay did
 /// since stops its undo.
 ///
 /// The journal entry is only ever consumed (`journal_utils::pop`) once its undo has fully
