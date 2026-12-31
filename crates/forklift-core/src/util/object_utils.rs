@@ -721,18 +721,29 @@ pub fn load_chunk(hash: &str) -> Result<Chunk, String> {
     }
 }
 
-/// Resolve a file inside a tree by its warehouse path, loading subtree objects along the
+/// [`resolve_tree_entry`], for a file only: `None` where the path is a folder.
+pub fn resolve_tree_file(
+    root_tree_hash: &str,
+    path: &str,
+) -> Result<Option<(String, DirEntryType)>, String> {
+    let entry = resolve_tree_entry(root_tree_hash, path)?;
+
+    Ok(entry.filter(|(_, item_type)| *item_type != DirEntryType::Tree))
+}
+
+/// Resolve a file or folder inside a tree by its warehouse path, loading subtree objects along the
 /// way.
 ///
 /// # Arguments
 /// * `root_tree_hash` - The hash of the root tree.
-/// * `path`           - The warehouse path of the file.
+/// * `path`           - The warehouse path, not the root.
 ///
 /// # Returns
-/// * `Ok(Some((String, DirEntryType)))` - The file's blob hash and entry type.
-/// * `Ok(None)`                         - If the path does not exist (or is a directory).
+/// * `Ok(Some((String, DirEntryType)))` - The entry's hash and type ([`DirEntryType::Tree`] for a
+///   folder).
+/// * `Ok(None)`                         - If the path does not exist.
 /// * `Err(String)`                      - If a tree object could not be loaded.
-pub fn resolve_tree_file(
+pub fn resolve_tree_entry(
     root_tree_hash: &str,
     path: &str,
 ) -> Result<Option<(String, DirEntryType)>, String> {
@@ -753,7 +764,12 @@ pub fn resolve_tree_file(
                 .find(|(name, _)| name == component)
                 .map(|(_, item)| (item.hash.clone(), item.item_type));
 
-            return Ok(file);
+            return Ok(file.or_else(|| {
+                current
+                    .get_subtrees()
+                    .find(|(name, _)| name == component)
+                    .map(|(_, item)| (item.hash.clone(), DirEntryType::Tree))
+            }));
         }
 
         let subtree = current

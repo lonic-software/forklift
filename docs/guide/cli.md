@@ -1785,7 +1785,11 @@ file keeps its working content and its staging, and the parked parcel holds the 
 everywhere else. A path where no tracked file or folder is, in the head or in the work in progress,
 refuses (an untracked file is never parked), and so does one outside a scoped bay's scope. A path spelled like a
 subcommand is written `./list`. `park apply` and `park pop` re-apply a park's changes as a clean re-apply
-— it must be applied onto the head it was parked on, or it reports a conflict. If
+— it must be applied onto the head it was parked on, or it reports a conflict. A file you changed
+again since the park, staged or not, is never overwritten: the command names it and applies nothing.
+Stack that change and `forklift pick <parcel>` (in a full bay) merges the parked work into it. What
+an earlier run already applied is skipped, so an un-park that was interrupted can be run again; a
+file it left half written counts as changed, so restore it first, or delete it if it is new. If
 staging the re-applied changes fails, the parcel stays parked, and the error says that the
 working directory already holds the changes. Without a name, `show`, `apply`, `pop` and `drop`
 take the newest park. `drop` leaves the working files alone; until gc frees the parked parcel,

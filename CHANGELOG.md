@@ -1063,6 +1063,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   from reading its other downloads. One left unread for longer than the silence limit could be
   reported as a remote that had stopped answering, although its data had arrived.
 
+- **`park pop` and `park apply` no longer overwrite a file changed since the park.** They replaced it
+  with the parked version, or deleted it, without a word. They now name such files and apply
+  nothing. A parked file where a folder stands now, or the reverse, is refused up front too instead
+  of stopping halfway, and running either command again skips what is already applied.
+
 - **A file on one side of a merge no longer replaces a folder of the same name on the other.** In a
   bay that checks out only some folders, such a merge outside them dropped our side without a
   conflict; in a full bay it could stop halfway. Both are now refused before anything is written.
