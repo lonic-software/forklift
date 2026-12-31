@@ -99,7 +99,11 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
             reset_file_entry(&ledger, path, hash, *item_type, &not_checked_out)?;
             true
         }
-        _ => false,
+        Some(HeadEntry::Tree { .. }) => false,
+        None => {
+            put_back_file_above(&ledger, path, head_tree_hash.as_deref(), &not_checked_out)?;
+            false
+        }
     };
 
     let treat_as_directory = path.is_root()
@@ -146,6 +150,7 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
     match head_entry {
         Some(HeadEntry::File { .. }) => {
             drop_files_in_the_way(&ledger, path.as_key(), true, true)?;
+            load_guard_utils::clear_recorded_under(path.as_key());
         }
         Some(HeadEntry::Tree { .. }) => unreachable!("directories are handled above"),
         None => {
@@ -228,6 +233,63 @@ fn reset_file_entry(
     let mut batch = inventory_utils::ShardMutationBatch::over(ledger);
     batch.update(parent.as_key(), |inventory| inventory.add_item(entry))?;
     batch.publish()
+}
+
+/// Put back the head's file at a folder above `path`, whose removal a `load` below that folder
+/// staged, when nothing else is staged in its place. Without this the removal would outlive the
+/// load it came from.
+fn put_back_file_above(
+    ledger: &inventory_utils::ShardLedger,
+    path: &WarehousePath,
+    head_tree_hash: Option<&str>,
+    not_checked_out: &shift_utils::NotCheckedOut,
+) -> Result<(), String> {
+    let Some(tree_hash) = head_tree_hash.filter(|_| !path.is_root()) else { return Ok(()) };
+
+    let (mut above, _) = path.split_parent()?;
+    let (hash, item_type) = loop {
+        match resolve_head_entry(tree_hash, above.as_key())? {
+            Some(HeadEntry::File { hash, item_type }) => break (hash, item_type),
+            // Only a folder stands above a folder.
+            Some(HeadEntry::Tree { .. }) => return Ok(()),
+            None => above = above.split_parent()?.0,
+        }
+    };
+
+    // A path with nothing staged and no stopped load has nothing to undo. One that cannot be read
+    // is reset all the same.
+    let stopped = || {
+        load_guard_utils::recorded()
+            .is_none_or(|roots| roots.iter().any(|root| path_utils::covers(path.as_key(), root)))
+    };
+    let untouched = matches!(nothing_staged_under(ledger, path), Ok(true)) && !stopped();
+
+    if untouched || holds_live_beside(ledger, above.as_key(), path.as_key()) {
+        return Ok(());
+    }
+
+    reset_file_entry(ledger, &above, &hash, item_type, not_checked_out)
+}
+
+/// Whether the inventory holds a live entry at or under `above` that is not at or under `key`. A
+/// shard that cannot be read counts as one.
+fn holds_live_beside(ledger: &inventory_utils::ShardLedger, above: &str, key: &str) -> bool {
+    let live = |shard_key: &str, wanted: &dyn Fn(&str) -> bool| match ledger.inventory(shard_key) {
+        Ok(inventory) => inventory.is_some_and(|inventory| {
+            inventory
+                .get_items()
+                .any(|(name, item)| item.state != InventoryItemState::Deleted && wanted(name))
+        }),
+        Err(_) => true,
+    };
+    let (parent, file) = inventory_utils::split_path_key(above);
+    let (folder, unloaded) = inventory_utils::split_path_key(key);
+
+    live(parent, &|name| name == file)
+        || ledger
+            .keys()
+            .filter(|shard| path_utils::covers(above, shard) && !path_utils::covers(key, shard))
+            .any(|shard| live(shard, &|name| shard != folder || name != unloaded))
 }
 
 /// Drop the file entries that stand where the head has no file, once `key` is reset: the one at

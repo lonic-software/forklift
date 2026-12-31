@@ -164,7 +164,7 @@ pub async fn add_changes_to_inventory(
     // spelling it is registered by, whatever spelling was typed.
     let opened = check.resolve(path.as_key())?;
 
-    refuse_load_through_link(path.as_key())?;
+    refuse_load_through_link(opened.as_deref().unwrap_or(path.as_key()))?;
 
     // A named path never meets the walk's nested-working-tree boundary as an entry of its parent
     // (`load sub` walks from `sub` itself, and `load sub/x` does not walk), so test every
@@ -3439,9 +3439,9 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
         }
     }
 
-    // The incomplete-load marker for `path` rides this publish instead of paying a barrier of its
-    // own: see `ShardPublish::extra`, and `load_guard_utils`'s doc comment (folding section) for
-    // the crash-ordering argument.
+    // The incomplete-load marker for `path` rides one of this publish's barriers: see
+    // `ShardPublish::extra`, and `load_guard_utils`'s doc comment (folding section) for the
+    // crash-ordering argument.
     //
     // The parent is registered before its shard is written (see `ShardLedger`). A crash between
     // the two leaves it registered with no shard, which stages nothing.

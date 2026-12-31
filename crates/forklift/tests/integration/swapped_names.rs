@@ -141,6 +141,31 @@ fn loading_a_file_that_replaced_a_folder_stages_the_folders_removal() {
     assert_stages("file", Form::Folder, &[&["load", "x"]], all);
 }
 
+/// Unloading what was loaded inside the folder brings the file back once nothing else is staged in
+/// its place, and not before.
+#[test]
+fn unloading_inside_a_swapped_folder_undoes_the_load() {
+    let drop_a: &[&str] = &["unload", "x/a"];
+    assert_stages("undo-file", Form::File, &[&["load", "x/a"], drop_a], &[]);
+    assert_stages("undo-folder", Form::File, &[&["load", "x/s"], &["unload", "x/s"]], &[]);
+    assert_stages("undo-deep", Form::File, &[&["load", "x/s/b"], &["unload", "x/s/b"]], &[]);
+    assert_stages("undo-all", Form::File, &[&["load", "x"], drop_a, &["unload", "x/s"]], &[]);
+
+    let warehouse = Warehouse::swapped("undo-then-stack", Form::File);
+    warehouse.run_ok(&["load", "x/a"]);
+    warehouse.run_ok(&["unload", "x/a"]);
+    std::fs::write(warehouse.root.join("keep"), "changed\n").unwrap();
+    warehouse.run_ok(&["load", "keep"]);
+    assert_eq!(warehouse.staged(), ["modified keep"]);
+    warehouse.run_ok(&["stack", "-m", "keep"]);
+
+    // A removal staged by name is not a load's to undo.
+    file_utils::remove_dir_all(warehouse.root.join("x")).unwrap();
+    warehouse.run_ok(&["remove", "x"]);
+    assert!(!warehouse.run(&["unload", "x/a"]).status.success());
+    assert_eq!(warehouse.staged(), ["removed x"]);
+}
+
 #[test]
 fn unloading_a_swapped_name_resets_both_sides() {
     let load: &[&str] = &["load", "."];
@@ -191,7 +216,8 @@ fn a_name_held_as_a_file_and_a_folder_is_refused_with_a_way_out() {
 }
 
 /// A load that stops between the shards it writes never leaves a parcel to stack that holds only
-/// the removal: either nothing is staged yet, or `stack` refuses until the load is run again.
+/// the removal: either nothing is staged yet, or `stack` refuses until the load is run again or
+/// undone.
 #[test]
 fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
     for (name, stacked, target, whole) in [
@@ -218,13 +244,53 @@ fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
                 stopped_between = true;
                 assert!(!stack.status.success(), "{target}, rename {at}: stacked {staged:?}");
             }
-            if !stack.status.success() {
-                warehouse.run_ok(&["load", target]);
-                assert_eq!(warehouse.staged(), whole, "{target}, rename {at}");
+            if stack.status.success() {
+                continue;
             }
+
+            for (way_out, expected) in [("load", whole), ("unload", &[]), ("load", whole)] {
+                warehouse.run_ok(&[way_out, target]);
+                assert_eq!(warehouse.staged(), expected, "{way_out} {target}, rename {at}");
+            }
+            warehouse.run_ok(&["stack", "-m", "whole"]);
         }
 
         assert!(stopped_between, "{target}: no stop fell between two shards");
+    }
+}
+
+/// An unload that stops part way leaves what was staged, the head's form, or a refusal to stack.
+#[test]
+fn an_unload_of_a_swapped_name_stopped_half_way_is_never_stacked() {
+    for (name, stacked, target) in [
+        ("unload-in", Form::File, "x/a"),
+        ("unload-sub", Form::File, "x/s"),
+        ("unload-folder", Form::File, "x"),
+        ("unload-file", Form::Folder, "x"),
+    ] {
+        for at in 1.. {
+            assert!(at < 60, "unload never got past its renames");
+            let warehouse = Warehouse::swapped(name, stacked);
+            warehouse.run_ok(&["load", target]);
+            let loaded = warehouse.staged();
+            let unload = warehouse
+                .command(&["unload", target])
+                .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+                .output()
+                .unwrap();
+            if unload.status.success() {
+                assert!(at > 1, "{name}: no rename to stop at");
+                break;
+            }
+
+            let staged = warehouse.staged();
+            let stacked = warehouse.run(&["stack", "-m", "half"]).status.success();
+            assert!(!stacked || staged == loaded, "{name}, rename {at}: stacked {staged:?}");
+            if !stacked {
+                warehouse.run_ok(&["unload", target]);
+                assert_eq!(warehouse.staged(), Vec::<String>::new(), "{name}, rename {at}");
+            }
+        }
     }
 }
 
