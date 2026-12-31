@@ -468,7 +468,7 @@ runs, so two forklift processes never interleave.
 clears it only once that walk finishes cleanly — so a load that fails partway (or is
 interrupted outright, e.g. a crash) leaves it behind. Several independent failed loads
 over different paths are all recorded at once — healing one never silently clears
-another. `stack` and `park` both check for these markers and refuse while any is
+another. `stack`, `park` and `lower` check for these markers and refuse while any is
 present (see below), rather than silently commit whatever happened to make it into the
 inventory. Two remedies clear an affected marker: re-running `load` over the same
 path, or `unload` over a path that covers it — the second one

@@ -908,7 +908,7 @@ impl ErrorCode {
                 "\"forklift history\" was asked to walk a pallet that has nothing stacked on it yet"
             }
             ErrorCode::IncompleteLoad => {
-                "\"forklift stack\", \"forklift park\", \"forklift consolidate\" or \"forklift pick\" refused because a \
+                "\"forklift stack\", \"forklift park\", \"forklift consolidate\", \"forklift pick\" or \"forklift lower\" refused because a \
                  \"forklift load\" or \"forklift unload\" that never finished cleanly is still recorded, or a command refused \
                  because an operation that rewrites the whole staging area was interrupted (\"forklift heal\" finishes or undoes it)"
             }

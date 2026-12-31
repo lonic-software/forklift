@@ -4,7 +4,7 @@
 //! staged inventory into a durable parcel — a wrong result indistinguishable from a correct one.
 //! This module closes that: durable markers recorded at the *start* of every load, cleared only
 //! once that load (or a later operation that makes the same region consistent again) resolves
-//! them. `stack` and `park` both refuse while any marker is present (see
+//! them. An `unload` of a folder records one too. `stack` and `park` both refuse while any marker is present (see
 //! [`check_no_incomplete_load`]).
 //!
 //! Built on [`marker_utils`], the generic durable path-**set** primitive: this module owns only
@@ -44,8 +44,8 @@
 //! ## A subtree reset records one too
 //!
 //! `inventory_utils::ShardLedger::replace_subtree` (`unload <folder>`, a partial `park`'s reset)
-//! removes the old shards before it writes the new ones. Stopped between the two, the folder's
-//! files would read as deleted, so it records its root before the first removal, as a load does.
+//! writes the new shards over the old ones. Stopped part-way, the folder is partly reset, a state
+//! nobody staged, so it records its root before the first change, as a load does.
 //!
 //! ## Folding the marker's durability into a load's own barrier
 //!

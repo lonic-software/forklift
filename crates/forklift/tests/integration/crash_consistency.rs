@@ -468,14 +468,11 @@ fn stopping_load_at_every_rename_never_leaves_a_shard_referencing_a_missing_or_t
     );
 }
 
-/// `unload <folder>` removes the folder's staged entries before it writes the head's back. Stopped
-/// in between, the folder's files read as deleted, so a `stack` right after a stop must refuse or
-/// leave them in the parcel; unloading again always clears the refusal.
-///
-/// Revert: do not stage the marker in `ShardLedger::replace_subtree` → a stack drops them, red.
-#[test]
-fn a_stopped_folder_unload_never_becomes_a_deletion() {
-    let area = Area::new("unload");
+/// Stop `unload <folder>` at every rename. A `stack` right after a stop must refuse or keep every
+/// file, and so must one after the refusal's `remedy` is run: a tracked file an ignore rule covers
+/// is the one a `load` drops if the stop forgot that it is tracked.
+fn stop_a_folder_unload(remedy: &str) {
+    let area = Area::new(&format!("unload-{remedy}"));
     let warehouse = area.warehouse();
     let files = spread_corpus(&warehouse, 2, 1);
     std::fs::create_dir_all(warehouse.join("dir0/inner")).unwrap();
@@ -483,7 +480,9 @@ fn a_stopped_folder_unload_never_becomes_a_deletion() {
 
     assert!(area.run(&["prepare"]).status.success());
     assert!(area.run(&["config", "set", "operator.identifier", "crash@forklift"]).status.success());
+    std::fs::write(warehouse.join("dir0/kept.log"), "kept\n").unwrap();
     settle(&area, "base");
+    std::fs::write(warehouse.join(".forkliftignore"), "*.log\n").unwrap();
 
     let mut refused = 0usize;
 
@@ -503,8 +502,8 @@ fn a_stopped_folder_unload_never_becomes_a_deletion() {
                 assert!(stderr.contains("did not finish cleanly"), "at {at}: {stderr}");
                 refused += 1;
 
-                assert!(area.run(&["unload", "dir0"]).status.success());
-                assert!(area.run(&["stack", "-m", "after the unload"]).status.success());
+                assert!(area.run(&[remedy, "dir0"]).status.success());
+                assert!(area.run(&["stack", "-m", "after the remedy"]).status.success());
             }
 
             // Everything the parcel holds, put back over an emptied folder.
@@ -517,12 +516,25 @@ fn a_stopped_folder_unload_never_becomes_a_deletion() {
             );
             assert!(files[0].is_file(), "a stop at {at} deleted dir0/file0.dat");
             assert!(warehouse.join("dir0/inner/deep.dat").is_file(), "at {at}");
+            assert!(warehouse.join("dir0/kept.log").is_file(), "at {at}");
         },
     );
 
     assert!(stopped >= 2, "unload must have been stopped at its renames: {stopped}");
     assert!(refused >= 1, "no stop left the folder half reset");
     area.assert_consistent("final");
+}
+
+/// Revert: do not stage the marker in `ShardLedger::replace_subtree` → no `stack` refuses, red.
+#[test]
+fn a_stopped_folder_unload_never_becomes_a_deletion() {
+    stop_a_folder_unload("unload");
+}
+
+/// Revert: remove the replaced shards before the new ones are written → `kept.log` goes, red.
+#[test]
+fn loading_after_a_stopped_folder_unload_keeps_every_tracked_file() {
+    stop_a_folder_unload("load");
 }
 
 /// The number of parked parcels currently recorded, read directly via `forklift-core` (not the

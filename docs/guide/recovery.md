@@ -71,7 +71,7 @@ next command and a restarted server go ahead on their own.
 ### `incomplete_load` (exit 20)
 
 A `load` or `unload` failed part-way, or a command that rewrites the staging area was killed. Stacking now could
-record a half-written staging area, so `stack`, `park`, `consolidate` and `pick` refuse. After an
+record a half-written staging area, so `stack`, `park`, `consolidate`, `pick` and `lower` refuse. After an
 interrupted command, so does anything else that changes the bay, including `load`. The message says
 which case you are in.
 

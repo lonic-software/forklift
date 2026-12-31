@@ -1614,7 +1614,12 @@ pub struct CarriedItem {
 /// an untracked file, which the rebuild leaves out whether carried with no entry or not carried.
 /// A caller that must refuse a file in the way of its writes judges the new path as any untracked
 /// file, not through [`carried_overlaps`].
+///
+/// Refuses over an unfinished `load` or `unload`: the rebuild would carry its half-staged state
+/// across and clear the record of it.
 pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry>, String> {
+    load_guard_utils::check_no_incomplete_load()?;
+
     let (staged, unstaged) = tokio::try_join!(
         stocktake_utils::collect_staged_changes(head_tree),
         stocktake_utils::collect_unstaged_tracked_changes()
