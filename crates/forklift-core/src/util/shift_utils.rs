@@ -1297,15 +1297,16 @@ fn check_folder_is_writable(path: &str, folder: &Path) -> Result<(), String> {
         )
     };
 
+    // Not `EPERM`: an old container sandbox answers that to a system call it does not know.
     if answer != 0
         && matches!(
-            std::io::Error::last_os_error().kind(),
-            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EACCES | libc::EROFS)
         )
     {
         return Err(format!(
-            "Refusing to change {:?}: you have no permission to write to its folder {:?}. Give \
-            yourself that permission, then run the command again.",
+            "Refusing to change {:?}: you have no permission to write to its folder {:?}. Make \
+            that folder writable, then run the command again.",
             path,
             folder.to_string_lossy()
         ));
@@ -1609,22 +1610,23 @@ impl FileMode {
     }
 
     /// Give `file` the group and owner, as far as this user may, and the bits of a kept mode that
-    /// its creation left out. No `chmod` on a volume that keeps no executable bit (see
-    /// [`file_utils::executable_bit_is_observable`]), where one may be refused.
+    /// its creation left out; a new file keeps what the umask allowed. No `chmod` on a volume that
+    /// keeps no executable bit (see [`file_utils::executable_bit_is_observable`]), where one may be
+    /// refused.
     #[cfg(unix)]
     fn apply_to(self, file: &std::fs::File) -> std::io::Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 
         let metadata = file.metadata()?;
-        let mut bits = self.bits;
+        let created = metadata.permissions().mode() & 0o777;
+        let mut bits = if self.kept { self.bits } else { created };
 
         // Only a member may give a file to a group: another group must not get its bits.
         if metadata.gid() != self.group && fchown(file, None, Some(self.group)).is_err() {
             bits = without_group_privilege(bits);
         }
 
-        if self.kept
-            && metadata.permissions().mode() & 0o777 != bits
+        if created != bits
             && file_utils::executable_bit_is_observable(&metadata).map_err(std::io::Error::other)?
         {
             file.set_permissions(std::fs::Permissions::from_mode(bits))?;
@@ -1716,8 +1718,9 @@ pub(crate) fn clear_assembly_leftovers() {
 }
 
 /// Fresh temp names in the folder of `fs_path`, short and not a name a user would choose. Only for
-/// a volume mounted inside the working directory, where a rename from the assembly folder cannot
-/// reach: a process killed before it renames such a file leaves it there.
+/// a file on another volume than the assembly folder (one mounted inside the working directory, or
+/// a `.forklift` that is a link to another): a process killed before it renames such a file leaves
+/// it there.
 fn names_beside(fs_path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2790,6 +2793,37 @@ mod tests {
             1,
             "a temp file was left beside it"
         );
+        let _ = file_utils::remove_dir_all(&dir);
+    }
+
+    /// Where the file cannot be given to its group, the group it has gets no more than everyone,
+    /// whether the bits were kept from a replaced file or are what the umask allowed.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_get_its_group_gives_the_one_it_has_nothing_extra() {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let dir = std::env::temp_dir().join(format!("forklift-group-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let _scope = crate::globals::StorageRootScope::enter(&dir);
+
+        for (kept, bits, expected) in [(true, 0o664, 0o644), (false, 0o666, 0o600)] {
+            let path = dir.join(format!("kept-{kept}"));
+            let mut options = std::fs::OpenOptions::new();
+            let file = options.write(true).create_new(true).mode(0o640).open(&path).unwrap();
+            // A group nobody is in.
+            let mode = FileMode { bits, kept, owner: None, group: 2_000_000_011 };
+
+            // Root may give a file to any group.
+            if std::os::unix::fs::fchown(&file, None, Some(mode.group)).is_ok() {
+                return;
+            }
+            mode.apply_to(&file).unwrap();
+
+            let bits = file.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(bits, expected, "kept: {kept}: {bits:o}");
+        }
         let _ = file_utils::remove_dir_all(&dir);
     }
 
