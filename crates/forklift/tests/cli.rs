@@ -4810,6 +4810,158 @@ fn park_pop_refuses_conflicting_head_changes() {
     assert!(stdout(&warehouse.run(&["park", "list"])).contains(" main 20"));
 }
 
+/// A warehouse on a base parcel holding `files`, with `park` run after `change`.
+fn with_parked(name: &str, files: &[&str], change: impl Fn(&TestWarehouse)) -> TestWarehouse {
+    let warehouse = TestWarehouse::new(name);
+    for file in files {
+        warehouse.write_file(file, "base\n");
+    }
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+    change(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["park"]));
+    warehouse
+}
+
+#[test]
+fn an_unpark_never_overwrites_a_later_edit() {
+    let remove = |warehouse: &TestWarehouse, path: &str| {
+        forklift_core::util::file_utils::remove_file(warehouse.root.join(path)).unwrap()
+    };
+
+    for (index, (removes, staged, command)) in [
+        (false, false, "pop"),
+        (false, true, "pop"),
+        (false, false, "apply"),
+        (true, false, "pop"),
+        (true, true, "pop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("park removes {}, edit staged {}, {}", removes, staged, command);
+        let name = format!("park-later-edit-{}", index);
+        let warehouse = with_parked(&name, &["a.txt", "b.txt"], |warehouse| {
+            warehouse.write_file("b.txt", "parked\n");
+            if removes {
+                remove(warehouse, "a.txt")
+            } else {
+                warehouse.write_file("a.txt", "parked\n")
+            }
+        });
+        warehouse.write_file("a.txt", "later edit\n");
+        if staged {
+            assert_success(&warehouse.run(&["load", "a.txt"]));
+        }
+
+        let refused = warehouse.run(&["park", command]);
+        assert!(!refused.status.success(), "{}", case);
+        assert!(stderr(&refused).contains("  a.txt\n"), "{}: {}", case, stderr(&refused));
+        let read = |path: &str| std::fs::read_to_string(warehouse.root.join(path)).unwrap();
+        assert_eq!((read("a.txt"), read("b.txt")), ("later edit\n".into(), "base\n".into()));
+        assert!(stdout(&warehouse.run(&["park", "list"])).contains(" main 20"), "{}", case);
+    }
+}
+
+#[test]
+fn a_refused_unpark_goes_through_as_a_pick_once_the_edit_is_stacked() {
+    let warehouse = with_parked("park-then-pick", &["b.txt"], |warehouse| {
+        warehouse.write_file("b.txt", "parked first line\nbase\n");
+    });
+    warehouse.write_file("b.txt", "base\nlater last line\n");
+    let refused = stderr(&warehouse.run(&["park", "pop"]));
+    let parcel = refused.split("forklift pick ").nth(1).unwrap().split('"').next().unwrap();
+
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "later edit"]));
+    let pick = warehouse.run(&["pick", parcel]);
+
+    let merged = std::fs::read_to_string(warehouse.root.join("b.txt")).unwrap();
+    assert!(merged.contains("parked first line"), "{}{}", merged, stderr(&pick));
+    assert!(merged.contains("later last line"), "{}{}", merged, stderr(&pick));
+}
+
+/// Work already applied is not a later edit: a pop after an apply, or after one that stopped
+/// halfway, finishes, while an unrelated change stays as it was.
+#[test]
+fn a_pop_skips_what_an_earlier_unpark_applied() {
+    let warehouse = with_parked("park-apply-pop", &["a.txt", "b.txt", "c.txt"], |warehouse| {
+        warehouse.write_file("a.txt", "parked\n");
+        warehouse.write_file("new/n.txt", "parked\n");
+        forklift_core::util::file_utils::remove_file(warehouse.root.join("b.txt")).unwrap();
+    });
+    warehouse.write_file("c.txt", "unrelated\n");
+    assert_success(&warehouse.run(&["park", "apply"]));
+    assert_success(&warehouse.run(&["unload", "a.txt"]));
+    assert_success(&warehouse.run(&["restore", "--confirm", "a.txt"]));
+
+    assert_success(&warehouse.run(&["park", "pop"]));
+
+    let read = |path: &str| std::fs::read_to_string(warehouse.root.join(path)).unwrap();
+    assert_eq!(read("a.txt"), "parked\n");
+    assert_eq!(read("new/n.txt"), "parked\n");
+    assert_eq!(read("c.txt"), "unrelated\n");
+    assert!(!warehouse.root.join("b.txt").exists());
+    assert!(!stdout(&warehouse.run(&["park", "list"])).contains(" main 20"));
+}
+
+/// Put `web` in place as a file or a folder, or remove it.
+fn set_web(warehouse: &TestWarehouse, kind: &str, text: &str) {
+    let web = warehouse.root.join("web");
+    if web.is_dir() {
+        forklift_core::util::file_utils::remove_dir_all(&web).unwrap();
+    } else if web.exists() {
+        forklift_core::util::file_utils::remove_file(&web).unwrap();
+    }
+    match kind {
+        "file" => warehouse.write_file("web", text),
+        "folder" => warehouse.write_file("web/page.txt", text),
+        _ => {}
+    }
+}
+
+#[test]
+fn an_unpark_refuses_a_file_against_a_folder_before_it_writes() {
+    for (index, (base, parked, now)) in [
+        ("none", "file", "folder"),
+        ("none", "folder", "file"),
+        ("folder", "file", "folder"),
+        ("file", "folder", "file"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for stacked in [true, false] {
+            let case = format!("base {}, parked {}, now {}, {}", base, parked, now, stacked);
+            let name = format!("park-file-folder-{}-{}", index, stacked);
+            let warehouse = TestWarehouse::new(&name);
+            warehouse.write_file("a.txt", "a\n");
+            set_web(&warehouse, base, "base");
+            assert_success(&warehouse.run(&["prepare"]));
+            configure_operator(&warehouse);
+            assert_success(&warehouse.run(&["load", "."]));
+            assert_success(&warehouse.run(&["stack", "-m", "base"]));
+            set_web(&warehouse, parked, "parked");
+            warehouse.write_file("first.txt", "parked\n");
+            assert_success(&warehouse.run(&["load", "."]));
+            assert_success(&warehouse.run(&["park"]));
+            set_web(&warehouse, now, "now");
+            assert_success(&warehouse.run(&["load", "."]));
+            if stacked {
+                assert_success(&warehouse.run(&["stack", "-m", "now"]));
+            }
+
+            let pop = warehouse.run(&["park", "pop"]);
+            assert!(!pop.status.success(), "{}", case);
+            assert!(stderr(&pop).contains("  web"), "{}: {}", case, stderr(&pop));
+            assert!(!warehouse.root.join("first.txt").exists(), "{}: the pop wrote a file", case);
+        }
+    }
+}
+
 /// Hold the kernel lock on the sidecar at `path` from this test process, as another forklift
 /// process would; dropping the handle releases it.
 fn hold_lock(path: &std::path::Path) -> std::fs::File {

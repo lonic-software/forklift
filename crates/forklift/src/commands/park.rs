@@ -2,6 +2,8 @@ use crate::commands::merge_abort;
 use crate::output::{self, CommandOutput};
 use chrono::Utc;
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+use forklift_core::enums::dir_entry_type::DirEntryType;
+use forklift_core::enums::inventory_item_state::InventoryItemState;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
 use forklift_core::error::sanitize;
 use forklift_core::model::parcel::Parcel;
@@ -10,8 +12,8 @@ use forklift_core::util::lock_utils::ParkedLock;
 use forklift_core::util::operation_utils::{Operation, OperationKind};
 use forklift_core::util::path_utils::{self, WarehousePath};
 use forklift_core::util::scope_utils::PathScope;
-use forklift_core::util::shift_utils::{Applied, FileOp};
-use forklift_core::util::stocktake_utils::ChangeKind;
+use forklift_core::util::shift_utils::{Applied, CarriedEntry, FileOp};
+use forklift_core::util::stocktake_utils::{self, ChangeKind};
 use forklift_core::util::{
     alias_utils, cherry_pick_utils, config_utils, file_utils, inventory_utils, journal_utils,
     load_guard_utils, merge_utils, object_utils, operation_utils, pallet_utils, park_utils,
@@ -424,13 +426,13 @@ fn park_refusal(path: &str, hash: &str) -> String {
 
 /// Re-apply the park named `name`, or the newest (staging its changes), and take it off the
 /// parked list.
-pub fn pop_parked(name: Option<&str>) -> Result<(), String> {
-    unpark(name, Unpark::Pop)
+pub async fn pop_parked(name: Option<&str>) -> Result<(), String> {
+    unpark(name, Unpark::Pop).await
 }
 
 /// Re-apply the park named `name`, or the newest (staging its changes), and keep it parked.
-pub fn apply_parked(name: Option<&str>) -> Result<(), String> {
-    unpark(name, Unpark::Apply)
+pub async fn apply_parked(name: Option<&str>) -> Result<(), String> {
+    unpark(name, Unpark::Apply).await
 }
 
 /// Whether an un-park keeps the park or takes it off the list.
@@ -440,11 +442,122 @@ enum Unpark {
     Pop,
 }
 
+/// What stands in the way of writing the new file `path`: a folder at `path`, or a file where one of
+/// its folders goes. One the parked work's base holds too is no obstacle, since the parked changes
+/// take it away.
+fn entry_in_the_way<'a>(base: &str, head: &str, path: &'a str) -> Result<Option<&'a str>, String> {
+    let above = path.match_indices('/').map(|(end, _)| (&path[..end], false));
+
+    for (place, is_the_file) in above.chain([(path, true)]) {
+        let Some(entry) = object_utils::resolve_tree_entry(head, place)? else { return Ok(None) };
+
+        if (entry.1 == DirEntryType::Tree) == is_the_file {
+            let in_base = object_utils::resolve_tree_entry(base, place)?;
+            return Ok((in_base != Some(entry)).then_some(place));
+        }
+    }
+
+    Ok(None)
+}
+
 /// The sentence an un-park of an entry `heal` recovered adds.
 const RECOVERED_NOTE: &str = "Heal recovered this park from the object store, so it may be work that was \
     already popped or dropped.";
 
-fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
+/// The paths `ops` touches that changed between the parked base and the head. Un-parking is a clean
+/// re-apply, not a merge, so any of them refuses it.
+fn head_conflicts(ops: &[FileOp], base: &str, head: &str) -> Result<Vec<String>, String> {
+    let mut conflicts: Vec<String> = Vec::new();
+
+    for op in ops {
+        let (FileOp::Write { path, .. } | FileOp::Remove { path }) = op;
+        let in_head = object_utils::resolve_tree_file(head, path)?;
+
+        let conflict = if object_utils::resolve_tree_file(base, path)? != in_head {
+            Some(path.as_str())
+        } else if let (FileOp::Write { .. }, None) = (op, &in_head) {
+            entry_in_the_way(base, head, path)?
+        } else {
+            None
+        };
+
+        if let Some(path) = conflict.filter(|path| !conflicts.iter().any(|known| known == path)) {
+            conflicts.push(path.to_string());
+        }
+    }
+
+    Ok(conflicts)
+}
+
+/// Compare `ops` with the bay's own staged and unstaged changes. Returns the operations still to
+/// apply, and the changed paths they would overwrite. An operation whose result is already staged
+/// and on disk is left out of both, so an un-park that stopped halfway can be run again.
+async fn without_local_changes(
+    mut ops: Vec<FileOp>,
+    removed_dirs: &[String],
+    head_tree: &str,
+) -> Result<(Vec<FileOp>, Vec<String>), String> {
+    let carried = shift_utils::collect_carried(Some(head_tree)).await?;
+    let mut reached: BTreeSet<String> = shift_utils::carried_overlaps(&carried, &ops, removed_dirs)
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    if reached.is_empty() {
+        return Ok((ops, Vec::new()));
+    }
+
+    let unstaged: BTreeSet<String> = stocktake_utils::collect_unstaged_tracked_changes()
+        .await?
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+
+    ops.retain(|op| {
+        let (FileOp::Write { path, .. } | FileOp::Remove { path }) = op;
+        let staged = carried.iter().find(|entry| &entry.path == path);
+        let applied = !unstaged.contains(path) && staged.is_some_and(|entry| holds(entry, op));
+
+        if applied {
+            reached.remove(path);
+        }
+
+        !applied
+    });
+
+    Ok((ops, reached.into_iter().collect()))
+}
+
+/// Whether the staged entry is what `op` stages.
+fn holds(staged: &CarriedEntry, op: &FileOp) -> bool {
+    match (op, &staged.entry) {
+        (FileOp::Write { hash, item_type, .. }, Some(entry)) => {
+            entry.hash == *hash
+                && entry.item_type == *item_type
+                && matches!(
+                    entry.state,
+                    InventoryItemState::Normal | InventoryItemState::Unavailable
+                )
+        }
+        (FileOp::Remove { .. }, entry) => {
+            entry.as_ref().is_none_or(|entry| entry.state == InventoryItemState::Deleted)
+        }
+        (FileOp::Write { .. }, None) => false,
+    }
+}
+
+/// The refusal of an un-park that would overwrite the local changes at `edited`.
+fn edited_refusal(edited: &[String], parcel: &str) -> String {
+    format!(
+        "These files have changes made since the park, and un-parking would overwrite them:\n  {}\n\
+        Nothing was applied. Stack your changes, then run \"forklift pick {}\" to merge the parked work \
+        into them, or discard them and un-park again. The work stays parked either way.",
+        edited.iter().map(|path| sanitize(path)).collect::<Vec<_>>().join("\n  "),
+        parcel
+    )
+}
+
+async fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
     let entry = {
         let parked = park_utils::read_parked()?;
         parked[park_utils::pick(&parked, name)?].clone()
@@ -505,39 +618,15 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
         ));
     }
 
-    // Safety: every file the parked changes touch must be unchanged between the parked
-    // base and the current head — this keeps un-parking a clean re-apply instead of a
-    // merge. Anything else must go through "consolidate".
-    let mut conflicts: Vec<&str> = Vec::new();
-
-    for op in &ops {
-        let path = match op {
-            FileOp::Write { path, .. } => path,
-            FileOp::Remove { path } => path,
-        };
-
-        let in_base = object_utils::resolve_tree_file(&parked_base_tree, path)?;
-        let in_head = object_utils::resolve_tree_file(&head_tree_hash, path)?;
-
-        if in_base != in_head {
-            conflicts.push(path);
-        }
-    }
+    let mut conflicts = head_conflicts(&ops, &parked_base_tree, &head_tree_hash)?;
+    let (ops, edited) = without_local_changes(ops, &removed_dirs, &head_tree_hash).await?;
 
     // Untracked files must not be overwritten either, nor another entry through a case alias.
     // A path new to the parked base is new to the head too (every touched path is the same in
     // both, checked above), so the diff's own `is_new` marks the writes to judge.
     let (untracked, aliases) =
         alias_utils::split_collisions(&shift_utils::collect_collisions(&ops, &removed_dirs)?);
-    conflicts.extend(untracked.iter().map(String::as_str));
-
-    if !aliases.is_empty() {
-        return Err(format!(
-            "Un-parking would write two entries this file system treats as one file:\n  {}\n\
-            Rename one of them on a case-sensitive file system first.",
-            aliases.join("\n  ")
-        ));
-    }
+    conflicts.extend(untracked);
 
     if !conflicts.is_empty() {
         return Err(format!(
@@ -547,6 +636,18 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
             conflicts.join("\n  "),
             parked_base,
             if entry.recovered { format!(" {}", RECOVERED_NOTE) } else { String::new() }
+        ));
+    }
+
+    if !edited.is_empty() {
+        return Err(edited_refusal(&edited, &parked_hash));
+    }
+
+    if !aliases.is_empty() {
+        return Err(format!(
+            "Un-parking would write two entries this file system treats as one file:\n  {}\n\
+            Rename one of them on a case-sensitive file system first.",
+            aliases.join("\n  ")
         ));
     }
 
@@ -1246,7 +1347,7 @@ mod tests {
         test_support::block_on(crate::commands::load::handle_command(".")).unwrap();
         test_support::block_on(park_changes(None, &[])).unwrap();
         let popped = park_utils::read_parked().unwrap()[1].parcel.clone();
-        pop_parked(None).unwrap();
+        test_support::block_on(pop_parked(None)).unwrap();
         next_second();
         std::fs::write(warehouse.root.join("a.txt"), b"c work\n").unwrap();
         test_support::block_on(crate::commands::load::handle_command(".")).unwrap();
@@ -1290,7 +1391,7 @@ mod tests {
                 park_utils::write_parked(&lock, &[])
             })))
         });
-        let error = pop_parked(None).unwrap_err();
+        let error = test_support::block_on(pop_parked(None)).unwrap_err();
         assert!(error.contains("popped or dropped by another command"), "{}", error);
         assert!(error.contains("Nothing was applied"), "{}", error);
         assert!(
@@ -1328,7 +1429,7 @@ mod tests {
                 Ok(())
             })))
         });
-        pop_parked(None).unwrap();
+        test_support::block_on(pop_parked(None)).unwrap();
         assert!(
             park_utils::read_parked().unwrap().is_empty(),
             "the pop took the park off the list"
@@ -1358,7 +1459,7 @@ mod tests {
                 park_utils::write_parked(&lock, &parked)
             })))
         });
-        pop_parked(None).unwrap();
+        test_support::block_on(pop_parked(None)).unwrap();
 
         assert!(
             test_support::file_holds(&warehouse.root, "a.txt", b"work\n"),
@@ -1389,7 +1490,7 @@ mod tests {
         };
         assert_eq!(names(), vec!["first", "second"]);
 
-        apply_parked(Some("first")).unwrap();
+        test_support::block_on(apply_parked(Some("first"))).unwrap();
         assert!(
             test_support::file_holds(&warehouse.root, "a.txt", b"work\n"),
             "the named park is applied"
@@ -1475,7 +1576,6 @@ mod tests {
     /// Store a tree of `folders` (each a name and its flat files) beside the flat `files`; returns
     /// the tree's hash.
     fn store_folders(folders: &[(&str, Files)], files: Files) -> String {
-        use forklift_core::enums::dir_entry_type::DirEntryType;
         use forklift_core::model::tree_item::TreeItem;
 
         let flat = object_utils::load_tree(&test_support::store_files(files)).unwrap();
@@ -1571,7 +1671,7 @@ mod tests {
         );
 
         // Popped, the work in a comes back staged beside b's.
-        pop_parked(Some("wip")).unwrap();
+        test_support::block_on(pop_parked(Some("wip"))).unwrap();
         assert!(test_support::file_holds(&warehouse.root, "a/x", b"work\n"));
         assert_eq!(staged_paths(&tree), vec!["a/x".to_string(), "b/y".to_string()]);
     }
