@@ -7,7 +7,8 @@ use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::stocktake_utils;
 use crate::util::{
     alias_utils, audit_utils, cache_miss, config_utils, fanout_utils, file_utils, inventory_utils,
-    object_utils, office_utils, path_utils, tree_utils, unavailable, warehouse_utils,
+    load_guard_utils, object_utils, office_utils, path_utils, tree_utils, unavailable,
+    warehouse_utils,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
@@ -1792,6 +1793,9 @@ pub fn reset_staging_under(
 
         if !shards.is_empty() || ledger.keys().any(|key| path_utils::covers(path, key)) {
             ledger.replace_subtree(path, &shards)?;
+        } else {
+            // A replacement stopped after its last removal leaves only its marker.
+            load_guard_utils::clear_recorded_under(path);
         }
     }
 

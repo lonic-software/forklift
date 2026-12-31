@@ -1048,6 +1048,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **An interrupted `unload <folder>` can no longer turn into a deletion.** Killed at the wrong moment,
+  it left the folder's files unstaged, and the next `stack` recorded them as deleted. `stack`,
+  `park`, `consolidate` and `pick` now refuse until the `unload` or a `load` of the folder is run
+  again.
+
 - **A merge in a bay that checks out only some folders keeps everything the other side added.**
   Where our side had deleted the last file under a folder that leads to the checked-out one, and the
   other side added files beside it, the merge succeeded but the merged parcel lacked those files.

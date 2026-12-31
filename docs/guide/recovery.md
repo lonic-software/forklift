@@ -70,13 +70,13 @@ next command and a restarted server go ahead on their own.
 
 ### `incomplete_load` (exit 20)
 
-A `load` failed part-way, or a command that rewrites the staging area was killed. Stacking now could
+A `load` or `unload` failed part-way, or a command that rewrites the staging area was killed. Stacking now could
 record a half-written staging area, so `stack`, `park`, `consolidate` and `pick` refuse. After an
 interrupted command, so does anything else that changes the bay, including `load`. The message says
 which case you are in.
 
-After a failed load, fix what stopped it (the load names the file), then do what the message says:
-run the same `forklift load` again, or `forklift unload` the same path to abandon it.
+After a failed load or unload, fix what stopped it (the command names the file), then do what the message says:
+run the same `forklift load` again, or `forklift unload` the same path to reset it to the pallet head.
 
 After an interrupted command, run:
 

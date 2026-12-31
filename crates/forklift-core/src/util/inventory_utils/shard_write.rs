@@ -86,12 +86,21 @@ fn stage_rollup_clear(
 /// holding [`SHARD_MUTATION_LOCK`], before anything is removed.
 fn clear_ancestors_batched(ledger: &ShardLedger, key: &str) -> Result<(), String> {
     let batch = file_utils::WriteBatch::new();
+    stage_ancestor_clears(ledger, key, &batch)?;
+    batch.finish()
+}
 
+/// Stage the rollup clears of every ancestor of `key` into `batch`.
+fn stage_ancestor_clears(
+    ledger: &ShardLedger,
+    key: &str,
+    batch: &file_utils::WriteBatch,
+) -> Result<(), String> {
     for ancestor_key in ancestor_keys_root_first(key) {
-        stage_rollup_clear(ledger, &ancestor_key, &batch)?;
+        stage_rollup_clear(ledger, &ancestor_key, batch)?;
     }
 
-    batch.finish()
+    Ok(())
 }
 
 /// Write one shard's new content through [`publish_shards`]: see [`ShardPublish::one`].
@@ -322,7 +331,12 @@ impl ShardLedger {
         // further is needed for `key` and below.
         let _guard = SHARD_MUTATION_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        clear_ancestors_batched(self, key)?;
+        // Until the new shards are written, the subtree is partly gone and would read as deleted.
+        // The marker, durable before the first removal, stops a parcel being made of it.
+        let first_batch = file_utils::WriteBatch::new();
+        stage_ancestor_clears(self, key, &first_batch)?;
+        load_guard_utils::stage_start_marker(&first_batch, key)?;
+        first_batch.finish()?;
 
         // `path_utils::covers("", _)` is always true, so this one predicate already subsumes the
         // former separate `key.is_empty()` case (drop everything) without a special-cased branch.
