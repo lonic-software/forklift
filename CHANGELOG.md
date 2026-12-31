@@ -430,7 +430,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   as the full scope. Such a record now refuses as damaged. A full scope is no longer the empty
   file, so an empty scope file refuses too. **Breaking:** these records written before this
   change refuse as an older version's, so clone or make the warehouse again. The undo journal
-  moves to version 5 as well, and an older one is refused, so undo history from before the
+  moves to version 6 as well, and an older one is refused, so undo history from before the
   upgrade is lost.
 - **A server's withheld record, tombstone list and served mark carry a digest.** Damage that still
   parsed, such as a flipped digit in a hash, was read as true: a takedown was served again under
@@ -1061,10 +1061,21 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   before it checked whether it could reset them, so after a refusal the next `stack` could record a
   deletion or an edit you had not loaded.
 
+- **An interrupted `unload <folder>` can no longer turn into a deletion.** Killed at the wrong moment,
+  it left the folder's files unstaged, and the next `stack` recorded them as deleted. `stack`,
+  `park`, `consolidate`, `pick` and `lower` now refuse until the `unload` or a `load` of the folder
+  is run again.
+
 - **A merge in a bay that checks out only some folders keeps everything the other side added.**
   Where our side had deleted the last file under a folder that leads to the checked-out one, and the
   other side added files beside it, the merge succeeded but the merged parcel lacked those files.
   `scope narrow` is now refused during a merge, because it could lose changes in the same way.
+
+- **`undo` after `scope narrow` no longer loses the change it undoes.** Files the undone operation
+  had changed in the folders narrowed away were gone from the checkout, so its changes there were
+  neither staged nor on disk, and the next `stack` recorded a parcel without them. Such an undo is
+  now refused. Undoing a `shift` or a pallet delete, or anything done after the narrowing, works as
+  before.
 
 - **Files over 20,000 lines merge line by line.** When both sides had changed one, the whole file
   became a conflict, however far apart the changes were. A merge now matches lines as `blame`
@@ -1075,6 +1086,15 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   with few cores and slow storage, writing or checking the objects just fetched could keep Forklift
   from reading its other downloads. One left unread for longer than the silence limit could be
   reported as a remote that had stopped answering, although its data had arrived.
+
+- **`park pop` and `park apply` no longer overwrite a file changed since the park.** They replaced it
+  with the parked version, or deleted it, without a word. They now name such files and apply
+  nothing. A parked file where a folder stands now, or the reverse, is refused up front too instead
+  of stopping halfway, and running either command again skips what is already applied.
+
+- **A file on one side of a merge no longer replaces a folder of the same name on the other.** In a
+  bay that checks out only some folders, such a merge outside them dropped our side without a
+  conflict; in a full bay it could stop halfway. Both are now refused before anything is written.
 
 - **A remote of another protocol version is refused with the side to update.** The message said
   "Update the older side." without saying which side that was. It now says either to update this

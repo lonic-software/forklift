@@ -6,6 +6,7 @@ use crate::util::lock_utils::StoreAccessLock;
 use crate::util::merge_utils::{self, ConsolidationState, OutOfScopeSkeleton};
 use crate::util::object_utils;
 use crate::util::pallet_utils::{self, PalletNamespace, PalletRef, RefUpdateError};
+use crate::util::scope_utils::{self, PathScope};
 use crate::util::taint_utils::{Checkout, DurablePath};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,14 +20,14 @@ use std::path::{Path, PathBuf};
 /// concern, not the journal's.
 pub(crate) const FILE_NAME_JOURNAL: &str = "journal.json";
 
-/// The journal file's format version. The file is `{"version":5,"entries":[...]}`; any other
+/// The journal file's format version. The file is `{"version":6,"entries":[...]}`; any other
 /// version, or anything that does not parse as this shape, is refused by name — never read as
 /// an empty journal, which would make `undo` report "nothing to undo" over a history it lost.
 ///
 /// Version 4 embeds the digested out-of-scope skeleton record, so an older journal's in-progress
 /// consolidation would not read: it is refused as another version, never as damage. Version 5 adds
-/// each entry's `undo_started` mark, which an older journal's entries lack.
-const JOURNAL_VERSION: u64 = 5;
+/// each entry's `undo_started` mark, and version 6 its `scope`, which older journals' entries lack.
+const JOURNAL_VERSION: u64 = 6;
 
 /// The op name a pallet delete is journaled under. Its entry records the removed ref with its head
 /// before and none after; the removal writes it itself (see
@@ -201,6 +202,11 @@ pub struct JournalEntry {
     /// [`check_undoable`]), and `restore_refs` rolls back only the refs still sitting here.
     pub after: Snapshot,
 
+    /// The paths this checkout held when the operation ran, none for the whole tree. An undo leaves
+    /// the operation's changes in the files checked out, so it needs all of them (see
+    /// [`refuse_another_scope`]).
+    pub scope: Vec<String>,
+
     /// Whether an undo of this entry has started, kept so that a retried undo can tell a bay its
     /// interrupted run left from one that only looks like it. False when the entry is pushed.
     /// The pop that finishes an undo removes it with the entry, and a merge abort or abandon, or a
@@ -352,7 +358,8 @@ pub fn push_if_changed(op: &str, mut before: Snapshot) -> Result<(), String> {
         return Ok(());
     }
 
-    let entry = JournalEntry { op: op.to_string(), before, after, undo_started: false };
+    let scope = scope_utils::current_scope()?.prefixes().to_vec();
+    let entry = JournalEntry { op: op.to_string(), before, after, scope, undo_started: false };
     validate_entry(&entry)?;
 
     let mut entries = read()?;
@@ -469,6 +476,7 @@ pub(crate) fn delete_entry_for_test(victim: &str, head: &str) -> JournalEntry {
             consolidation: None,
             cherry_pick: None,
         },
+        scope: Vec::new(),
         undo_started: false,
     }
 }
@@ -498,7 +506,8 @@ pub fn delete_entry(wire: &str, head: &str) -> Result<JournalEntry, String> {
     before.heads.insert(wire.to_string(), Some(head.to_string()));
     after.heads.insert(wire.to_string(), None);
 
-    Ok(JournalEntry { op: DELETE_OP.to_string(), before, after, undo_started: false })
+    let scope = scope_utils::current_scope()?.prefixes().to_vec();
+    Ok(JournalEntry { op: DELETE_OP.to_string(), before, after, scope, undo_started: false })
 }
 
 /// How [`restore_deleted`] brought a deleted pallet back.
@@ -946,10 +955,11 @@ pub fn left_in_progress(entry: &JournalEntry) -> bool {
 /// are shared by every bay, and `restore_refs` already leaves any that moved alone.
 ///
 /// A bay that matches is still refused when the entry would put back a cherry-pick whose source
-/// this store no longer holds (see [`refuse_a_pick_without_its_source`]), and, in a served
-/// warehouse, when it would put a user pallet back (see [`refuse_a_served_rewind`]). A resumed
-/// undo is judged by the first refusal only: the served one is skipped, so its retry settles the
-/// bay.
+/// this store no longer holds (see [`refuse_a_pick_without_its_source`]), when the checkout's scope
+/// changed since (see [`refuse_another_scope`]), and, in a served warehouse, when it would put a
+/// user pallet back (see [`refuse_a_served_rewind`]). A resumed undo skips the last two, so
+/// its retry settles the bay: once an undo has begun, the operation's changes are uncommitted work,
+/// which `scope narrow` refuses to drop.
 ///
 /// A delete is never refused here, nor is the bay read for it: it changed no bay state and puts
 /// none back, so nothing the bay did since stands between it and its undo.
@@ -980,6 +990,7 @@ pub fn check_undoable(entry: &JournalEntry) -> Result<(), String> {
     // Judged only once the bay still matches the entry, so a bay that moved on is refused for
     // that, as anywhere else, and never told to revert an operation that is no longer its last.
     if now == after {
+        refuse_another_scope(entry)?;
         refuse_a_served_rewind(entry)?;
         return refuse_a_pick_without_its_source(entry, false);
     }
@@ -1196,6 +1207,34 @@ pub fn refuse_over_an_unfinished_undo(not_done: &str) -> Result<(), CoreError> {
             merge
         ),
         "forklift undo",
+    ))
+}
+
+/// Refuses an undo in a checkout whose scope is not the one the operation ran with. The operation's
+/// changes to files that left the checkout would be neither staged nor on disk, and the next stack
+/// would drop them; a merge it puts back was worked out for the other scope. A `shift` is undone by
+/// shifting back, which writes what the scope holds now.
+fn refuse_another_scope(entry: &JournalEntry) -> Result<(), String> {
+    let now = scope_utils::current_scope()?;
+    let then = PathScope::from_prefixes(entry.scope.iter().map(String::as_str));
+
+    if entry.op == "shift" || (now.subset_of(&then) && then.subset_of(&now)) {
+        return Ok(());
+    }
+
+    let listed = |prefixes: &[String]| match prefixes {
+        [] => "the whole tree".to_string(),
+        _ => crate::error::sanitize(&prefixes.join(", ")),
+    };
+
+    Err(format!(
+        "This checkout held {} when \"{}\" ran and holds {} now, so undoing it could lose changes to \
+        the files that are gone from here. Nothing was undone, and undo cannot reach an older \
+        operation past this one. To take the change out, stack a parcel that reverts it, in a \
+        checkout that holds all of its files.",
+        listed(&entry.scope),
+        entry.op,
+        listed(now.prefixes())
     ))
 }
 
@@ -1907,6 +1946,7 @@ mod tests {
             op: op.to_string(),
             before: snapshot(pallet, before),
             after: snapshot(pallet, after),
+            scope: Vec::new(),
             undo_started: false,
         }
     }
@@ -2432,8 +2472,9 @@ mod tests {
 
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
-        assert_eq!(value["version"], 5);
+        assert_eq!(value["version"], 6);
         assert_eq!(value["entries"][0]["op"], "stack");
+        assert_eq!(value["entries"][0]["scope"], serde_json::json!([]));
         assert_eq!(value["entries"][0]["undo_started"], false);
         assert_eq!(value["entries"][0]["before"]["heads"]["main"], hash('1'));
         assert_eq!(value["entries"][0]["after"]["heads"]["main"], hash('2'));
@@ -2465,7 +2506,9 @@ mod tests {
         assert_refused_everywhere(r#"{"version":3,"entries":[]}"#, "has format version 3");
         // Version 4 is the format before entries carried an undo's mark.
         assert_refused_everywhere(r#"{"version":4,"entries":[]}"#, "has format version 4");
-        assert_refused_everywhere(r#"{"version":6,"entries":[]}"#, "has format version 6");
+        // Version 5 is the format before entries carried their checkout's scope.
+        assert_refused_everywhere(r#"{"version":5,"entries":[]}"#, "has format version 5");
+        assert_refused_everywhere(r#"{"version":7,"entries":[]}"#, "has format version 7");
         assert_refused_everywhere(
             r#"{"version":"1","entries":[]}"#,
             "has an unreadable format version (\"1\")",
@@ -2487,14 +2530,14 @@ mod tests {
         let _scratch = Scratch::new("no-after-journal");
 
         let content = format!(
-            r#"{{"version":5,"entries":[{{"op":"stack","before":{{"current_pallet":"main","heads":{{"main":"{}"}},"consolidation":null}},"undo_started":false}}]}}"#,
+            r#"{{"version":6,"entries":[{{"op":"stack","before":{{"current_pallet":"main","heads":{{"main":"{}"}},"consolidation":null}},"scope":[],"undo_started":false}}]}}"#,
             hash('1')
         );
 
         assert_refused_everywhere(&content, "is malformed");
     }
 
-    /// A version-5 entry without its undo mark is refused, never read as unmarked: the mark is
+    /// An entry without its undo mark is refused, never read as unmarked: the mark is
     /// what lets a retried undo resume, so a default would be a guess.
     #[test]
     fn an_entry_missing_its_undo_mark_is_refused() {
@@ -2506,6 +2549,19 @@ mod tests {
         assert_eq!(full.matches(r#","undo_started":false"#).count(), 1, "{}", full);
 
         assert_refused_everywhere(&full.replace(r#","undo_started":false"#, ""), "is malformed");
+    }
+
+    /// Read as the whole tree, a lost scope would let an undo in a narrowed checkout through, or
+    /// refuse one that is safe.
+    #[test]
+    fn an_entry_missing_its_scope_is_refused() {
+        let _scratch = Scratch::new("no-scope-journal");
+
+        write(&[entry("stack", "main", &hash('1'), &hash('2'))]).unwrap();
+        let full = std::fs::read_to_string(path()).unwrap();
+        assert_eq!(full.matches(r#","scope":[]"#).count(), 1, "{}", full);
+
+        assert_refused_everywhere(&full.replace(r#","scope":[]"#, ""), "is malformed");
     }
 
     #[test]
