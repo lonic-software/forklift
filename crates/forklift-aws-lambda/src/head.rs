@@ -1732,11 +1732,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// The answer stops early, with what it has, once the bundle holds [`BATCH_BYTE_BUDGET`]
     /// object bytes or the invocation deadline is within [`BATCH_ANSWER_RESERVE`] — a request
     /// may name 512 objects of up to 64 MiB each, and the function has neither the memory nor the
-    /// time for that. It always looks for the first requested object and the ones read along with
-    /// it, and the byte budget never stops an answer that carries nothing. An answer that stopped before looking for every
-    /// requested object is marked with why it stopped — whether or not the store holds the ones it
-    /// skipped, which it did not stop to find out. A budget cut sends the client back for the rest;
-    /// a deadline cut sends it to fetching the rest one object at a time.
+    /// time for that. It always looks for the first requested object, and the byte budget never
+    /// stops an answer that carries nothing. The deadline stops it only where it would read from
+    /// the store again: an object already read, or held by the scratch, is still carried. An answer
+    /// that stopped before looking for every requested object is marked with why it stopped —
+    /// whether or not the store holds the ones it skipped, which it did not stop to find out. A
+    /// budget cut sends the client back for the rest; a deadline cut sends it to fetching the rest
+    /// one object at a time.
     ///
     /// The bundle is the one *response* that has no small bound — it is as large as the
     /// objects asked for, up to that budget — so a store that can offload it hands back a
@@ -1777,9 +1779,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             let mut cut = None;
 
             for (index, hash) in wanted.into_iter().enumerate() {
-                // An object a round already read costs no more time, so the deadline does not
-                // stop short of it.
-                cut = self.batch_answer_cut(&bundle, index > 0 && !ahead.holds(hash));
+                cut = self.batch_answer_cut(&bundle, false);
                 if cut.is_some() {
                     break;
                 }
@@ -1799,6 +1799,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 } else {
                     None
                 };
+
+                // Neither in the scratch nor in hand, so it takes another read from the store.
+                if mirrored.is_none() && index > 0 && !ahead.holds(hash) {
+                    cut = self.batch_answer_cut(&bundle, true);
+                    if cut.is_some() {
+                        break;
+                    }
+                }
 
                 let object = match mirrored {
                     Some(bytes) => Some(bytes),
@@ -1840,23 +1848,22 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         Ok(BatchResult { delivery, cut })
     }
 
-    /// Whether a `batch` answer holding `bundle` stops before looking for its next object, and
-    /// why: the next object would take `another_read`, after a first one, and the invocation
-    /// deadline is within the answer reserve, or it carries an object and is past the byte budget.
-    /// The deadline counts lookups of objects the store lacks too, since on a slow store those
-    /// spend the time as surely as reads do. It is judged first, so an answer that meets both rules says it ran short of time — the
-    /// cut that tells the client not to ask again.
-    fn batch_answer_cut(&self, bundle: &bundle_utils::BundleWriter, another_read: bool) -> Option<BatchCut> {
-        let out_of_time = another_read && self.deadline.is_some_and(|deadline| {
+    /// Whether a `batch` answer holding `bundle` stops here, and why: it carries an object and is
+    /// past the byte budget, or its next object `needs_read` from the store and the invocation
+    /// deadline is within the answer reserve. The deadline counts lookups of objects the store
+    /// lacks too, since on a slow store those spend the time as surely as reads do. An answer that
+    /// meets both bounds says it ran short of time — the cut that tells the client not to ask
+    /// again.
+    fn batch_answer_cut(&self, bundle: &bundle_utils::BundleWriter, needs_read: bool) -> Option<BatchCut> {
+        let short_of_time = self.deadline.is_some_and(|deadline| {
             deadline.duration_since(SystemTime::now()).unwrap_or_default() < self.batch_answer_reserve
         });
 
-        if out_of_time {
-            Some(BatchCut::Deadline)
-        } else if bundle.is_full(self.batch_byte_budget) {
-            Some(BatchCut::Budget)
-        } else {
-            None
+        match (bundle.is_full(self.batch_byte_budget), short_of_time) {
+            (true, false) => Some(BatchCut::Budget),
+            (true, true) => Some(BatchCut::Deadline),
+            (false, true) if needs_read => Some(BatchCut::Deadline),
+            (false, _) => None,
         }
     }
 

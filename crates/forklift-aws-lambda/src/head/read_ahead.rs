@@ -39,7 +39,7 @@ impl<'a, O: ObjectStore + ?Sized> ReadAhead<'a, O> {
 
     /// The object at `hash`, or `None` when the store lacks it. When no round has looked for it,
     /// one is read now, of `hash` and those after it: no more of them than fit in `room` bytes,
-    /// the space the answer has left, so that the round holds nothing the answer has no place for.
+    /// the space the answer has left as the round starts, unless `hash` alone is larger.
     pub fn take(&mut self, hash: &str, room: u64) -> Result<Option<Vec<u8>>, String> {
         if let Some(read) = self.in_hand.remove(hash) {
             return read;

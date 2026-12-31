@@ -551,8 +551,8 @@ pub struct PartialBundle {
 
 /// A partial bundle written one object at a time, for a caller that has each object's bytes in
 /// hand already and so need not read them back from the store: a serverless head mirroring a
-/// batch from its object store pushes each object as it arrives, and stops when its answer is
-/// big enough.
+/// batch from its object store pushes each object once it has read it, and stops when its answer
+/// is big enough.
 pub struct BundleWriter {
     encoder: zstd::stream::Encoder<'static, Vec<u8>>,
     written: HashSet<String>,
