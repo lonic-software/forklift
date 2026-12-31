@@ -1599,15 +1599,13 @@ impl RefreshedShards {
 /// The staging is not written, so a park that refuses or is killed before it lists its parcel
 /// leaves it as it was.
 ///
-/// Each shard's decision takes its stat anchor at its start, before it stats anything. A file whose
-/// stat missed is classified the way `load`'s walk does (see [`classify_file_against_entry`]), in
-/// its entry's representation, so an unchanged file keeps its storage.
+/// A file whose stat missed is classified as in `load`'s walk (see
+/// [`classify_file_against_entry`]), so an unchanged file keeps its storage.
 ///
 /// A file whose content a redaction removes, in a changed shard, refuses with
 /// `refuse_redacted(path, hash)`.
 ///
-/// Shards are decided in parallel. If deciding one fails (an unreadable file, a corrupt shard), the
-/// first failure in metadata order is the pass's.
+/// Shards are decided in parallel, and the first failure in metadata order is the pass's.
 ///
 /// # Returns
 /// * `Ok(RefreshedShards)` - The shards whose entries change. Every blob they name that this pass
@@ -1687,7 +1685,7 @@ fn decide_tracked_refresh(
     under: Option<&[String]>,
     blob_batch: &file_utils::WriteBatch,
 ) -> Result<Option<Inventory>, String> {
-    // Before this decision stats anything below — see `refresh_tracked_entries`'s doc comment.
+    // Before this decision stats anything, so every entry it rebuilds proves itself.
     let anchor = file_utils::take_stat_anchor()?;
 
     let (_, bytes_opt) = file_utils::retrieve_inventory_or_none_by_key(key)?;
