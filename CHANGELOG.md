@@ -1073,9 +1073,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   permission, for example, left removals of its files staged. `park` now stops and names the file. A
   tracked file replaced by a folder counts as removed, where it used to fail with "Is a directory".
 
-- **A `park` that refuses leaves what is staged as it was.** It staged every change to a tracked file
-  before it checked whether it could reset them, so after a refusal the next `stack` could record a
-  deletion or an edit you had not loaded.
+- **A `park` that refuses or is killed leaves what is staged as it was.** It staged every change to a
+  tracked file before it checked whether it could reset them, so after a refusal, or a stop before
+  your work was saved, the next `stack` could record a deletion or an edit you had not loaded.
 
 - **An interrupted `unload <folder>` can no longer turn into a deletion.** Killed at the wrong moment,
   it left the folder's files unstaged, and the next `stack` recorded them as deleted. `stack`,

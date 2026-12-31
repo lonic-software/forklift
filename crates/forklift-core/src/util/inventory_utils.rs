@@ -1585,77 +1585,73 @@ fn directory_has_no_untracked_content(
     Ok(true)
 }
 
-/// The shards a refresh rewrote, each with its key and its bytes from before.
-pub struct ReplacedShards(Vec<(String, Vec<u8>)>);
+/// What a refresh would stage: the folders whose entries it changes, as they would be staged. The
+/// staging itself is left as it was.
+#[derive(Default)]
+pub struct RefreshedShards {
+    /// Each without a rollup, since its content is no longer the one the rollup was stamped for.
+    shards: BTreeMap<String, Inventory>,
 
-impl ReplacedShards {
-    /// Stage again what the refresh replaced, so a command that refuses after it leaves the
-    /// staging as it found it. A shard that only got fresh stat data keeps it. No rollup is put
-    /// back: the next stack works them out again.
-    pub fn put_back(self) -> Result<(), String> {
-        let mut ledger = ShardLedger::read()?;
-        let mut writes = BTreeMap::new();
+    /// Every folder above one of `shards`, whose rollup no longer holds either.
+    above: BTreeSet<String>,
+}
 
-        for (key, bytes) in self.0 {
-            let before = parser::inventory::inventory_parser::parse_inventory(&bytes)?;
-            let now = ledger.inventory(&key)?;
+impl RefreshedShards {
+    fn of(mut shards: BTreeMap<String, Inventory>) -> RefreshedShards {
+        shards.values_mut().for_each(Inventory::clear_rollup);
 
-            if !now.is_some_and(|now| inventory_content_matches(&before, &now)) {
-                writes.insert(key, before);
-            }
+        let changed: BTreeSet<&str> = shards.keys().map(String::as_str).collect();
+        let above = directory_relation(&changed).1.into_keys().collect();
+
+        RefreshedShards { shards, above }
+    }
+
+    /// [`read_stack_shard`], as the refresh would leave the shard.
+    fn read(&self, key: &str) -> Result<StackShard, String> {
+        if let Some(shard) = self.shards.get(key) {
+            return Ok(Some((shard.clone(), holds_conflict(shard))));
         }
 
-        publish_shards(&mut ledger, ShardPublish::of(writes))
+        let mut shard = read_stack_shard(key)?;
+        if let Some((inventory, _)) = shard.as_mut().filter(|_| self.above.contains(key)) {
+            inventory.clear_rollup();
+        }
+
+        Ok(shard)
     }
 }
 
-/// Refresh every *tracked* entry of the inventory from the working directory: modified
-/// files are re-hashed (their blobs stored) and re-staged, files gone from disk become
-/// staged removals. Untracked files are deliberately left alone — this is `park`'s way of
-/// staging the whole work in progress without swallowing untracked content.
+/// Work out what staging every change to a *tracked* file would leave: modified files are re-hashed
+/// (their blobs stored) and files gone from disk become removals. Untracked files are left alone.
+/// This is how `park` takes in the whole work in progress without swallowing untracked content.
 ///
-/// Decides every shard's new content first, without writing any of it (DESIGN.html §5.0 D item
-/// 10, finding #3) — the new content of every shard that needs rewriting, as `load`'s parallel
-/// walk decides per directory — then publishes through [`shard_write::publish_shards`], the
-/// funnel shared with `load`'s own `create_inventory_for_directory`. It decides every rollup from
-/// all of this pass's shards at once, so a shard whose stat data alone drifted never keeps a
-/// rollup over the ancestor clear a sibling's real content change requires, whichever of the two
-/// comes first in metadata order (finding #1).
+/// The staging is not written, so a park that refuses or is killed before it lists its parcel
+/// leaves it as it was.
 ///
-/// Each decision takes its stat anchor at its start, before it stats anything, so every entry it
-/// rebuilds proves itself (see [`file_utils::StatAnchor`]); when the shard is later published
-/// makes no difference to what its entries are trusted for. A file whose stat missed is
-/// classified the way `load`'s walk does (see [`classify_file_against_entry`]), in its entry's
-/// representation, so an unchanged file keeps its storage and is never restaged as a change of
-/// storage alone.
+/// A file whose stat missed is classified as in `load`'s walk (see
+/// [`classify_file_against_entry`]), so an unchanged file keeps its storage.
 ///
-/// Every rebuilt file's blob is staged into its own batch, finished on its own — durable —
-/// strictly before `shard_write::publish_shards` stages any shard content (DESIGN.html §5.0 D
-/// item 10, finding #7; see its doc comment for why the two must not share one batch).
+/// A file whose content a redaction removes, in a changed shard, refuses with
+/// `refuse_redacted(path, hash)`.
 ///
-/// A file whose content a redaction removes, in a shard this pass would publish, refuses the whole
-/// pass before any shard lands, with `refuse_redacted(path, hash)`; nothing is staged.
-///
-/// Shards are decided in parallel. If deciding one fails (an unreadable file, a corrupt shard), the
-/// first failure in metadata order is the pass's, and no shard is published.
+/// Shards are decided in parallel, and the first failure in metadata order is the pass's.
 ///
 /// # Returns
-/// * `Ok(ReplacedShards)` - What the refresh replaced, for a caller that stops after it.
-/// * `Err(String)`        - If a shard or file could not be processed, or a blob or shard not
-///   published. Only a failed shard publish can leave some of them staged.
+/// * `Ok(RefreshedShards)` - The shards whose entries change. Every blob they name that this pass
+///   read is durable.
+/// * `Err(String)`         - If a shard or file could not be processed, or a blob not stored.
 pub fn refresh_tracked_entries(
     refuse_redacted: impl Fn(&str, &str) -> String,
-) -> Result<ReplacedShards, String> {
+) -> Result<RefreshedShards, String> {
     refresh_tracked(None, refuse_redacted)
 }
 
 /// [`refresh_tracked_entries`] for the entries at or under `paths` (warehouse path keys) only: a
-/// partial park's. No other entry is rehashed, marked deleted or given fresh stat data, so what is
-/// staged outside `paths`, and what is not, stays as it was.
+/// partial park's. No other entry is rehashed or marked deleted.
 pub fn refresh_tracked_entries_under(
     paths: &[String],
     refuse_redacted: impl Fn(&str, &str) -> String,
-) -> Result<ReplacedShards, String> {
+) -> Result<RefreshedShards, String> {
     refresh_tracked(Some(paths), refuse_redacted)
 }
 
@@ -1663,24 +1659,15 @@ pub fn refresh_tracked_entries_under(
 fn refresh_tracked(
     under: Option<&[String]>,
     refuse_redacted: impl Fn(&str, &str) -> String,
-) -> Result<ReplacedShards, String> {
+) -> Result<RefreshedShards, String> {
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
 
     let Some(metadata) = metadata_opt else {
-        return Ok(ReplacedShards(Vec::new()));
+        return Ok(RefreshedShards::default());
     };
 
-    // Every key this pass decides is one it read from the metadata.
-    let mut ledger = ShardLedger { entries: metadata.clone() };
-
-    // Pass 1: decide every shard's new content without writing any of it yet — see the function's
-    // own doc comment for why this mirrors `load`'s per-directory decisions rather than the old
-    // immediate-write loop. Every rebuilt file's blob is staged into one shared batch instead of
-    // paying its own atomic-write barrier, finished below before any decision is published.
     let blob_batch = file_utils::WriteBatch::new();
 
-    // Every shard is decided across every core; each decision is independent of the others (its
-    // own anchor, its own shard, its own files), and the first failure in metadata order is taken.
     // Restricted, only a shard that can list a path at or under `under` is read: one at or under
     // a path, or an ancestor of one.
     let keys: Vec<&str> = metadata
@@ -1697,46 +1684,37 @@ fn refresh_tracked(
     let decisions =
         fanout_utils::fanout_map(&keys, |key| decide_tracked_refresh(key, under, &blob_batch));
 
-    let mut writes: BTreeMap<String, Inventory> = BTreeMap::new();
-    let mut replaced = Vec::new();
+    let mut shards: BTreeMap<String, Inventory> = BTreeMap::new();
 
     for (key, decision) in keys.iter().zip(decisions) {
-        // Whether only stat data went stale (the rollup kept) or content changed (every rollup
-        // above cleared) is the publish's to decide, against the shard on disk.
-        if let Some((inventory, bytes)) = decision? {
-            writes.insert(key.to_string(), inventory);
-            replaced.push((key.to_string(), bytes));
+        if let Some(inventory) = decision? {
+            shards.insert(key.to_string(), inventory);
         }
     }
 
-    // Every rebuilt file's blob is durable before a shard naming it is staged. A failure publishes
-    // no shard: it does not say which blobs landed. That covers a blob whose reservation another
-    // decision won and then failed to stage.
+    // A failure does not say which blobs landed, so it fails the pass.
     blob_batch.finish()?;
 
-    if let Some((path, hash)) = staged_redacted(&writes)? {
+    if let Some((path, hash)) = staged_redacted(&shards)? {
         return Err(refuse_redacted(&path, &hash));
     }
 
-    publish_shards(&mut ledger, ShardPublish::of(writes))?;
-
-    Ok(ReplacedShards(replaced))
+    Ok(RefreshedShards::of(shards))
 }
 
 /// Decide one tracked shard's refreshed content for [`refresh_tracked_entries`], writing nothing
 /// but staging every rebuilt file's blob into `blob_batch`.
 ///
 /// # Returns
-/// * `Ok(Some((Inventory, Vec<u8>)))` - The shard's new content, when any entry changed (stat data
-///   included), and the bytes it replaces.
-/// * `Ok(None)`    - When nothing about the shard changed, or it has no shard file.
-/// * `Err(String)` - If the shard could not be read or parsed, or a file not processed.
+/// * `Ok(Some(Inventory))` - The shard's new content, when an entry's hash, type or state changed.
+/// * `Ok(None)`            - When none did, or it has no shard file.
+/// * `Err(String)`         - If the shard could not be read or parsed, or a file not processed.
 fn decide_tracked_refresh(
     key: &str,
     under: Option<&[String]>,
     blob_batch: &file_utils::WriteBatch,
-) -> Result<Option<(Inventory, Vec<u8>)>, String> {
-    // Before this decision stats anything below — see `refresh_tracked_entries`'s doc comment.
+) -> Result<Option<Inventory>, String> {
+    // Before this decision stats anything, so every entry it rebuilds proves itself.
     let anchor = file_utils::take_stat_anchor()?;
 
     let (_, bytes_opt) = file_utils::retrieve_inventory_or_none_by_key(key)?;
@@ -1784,10 +1762,8 @@ fn decide_tracked_refresh(
 
         let item_type = file_utils::get_type_of_dir_entry(&metadata)?;
 
-        // The entry is rebuilt even when only the stat data went stale (same content), so the
-        // refreshed shard keeps the fast path warm. Blobs are staged, not stored immediately — see
-        // `refresh_tracked_entries`'s batch comment. Staging an unchanged file's blob too heals one
-        // that went missing from the store, as `load` does.
+        // Storing an unchanged file's blob too heals one that went missing from the store, as
+        // `load` does.
         let rebuilt = match classify_file_against_entry(
             &item,
             &metadata,
@@ -1806,12 +1782,14 @@ fn decide_tracked_refresh(
                 rebuilt
             }
         };
-        changed = true;
+        changed |= rebuilt.hash != item.hash
+            || rebuilt.item_type != item.item_type
+            || rebuilt.state != item.state;
 
         inventory.add_item(rebuilt);
     }
 
-    Ok(changed.then_some((inventory, bytes)))
+    Ok(changed.then_some(inventory))
 }
 
 /// One read-and-parse pass over the inventory shards a tree build can need.
@@ -1922,6 +1900,14 @@ pub struct RollupSkipPlan {
 pub fn prepare_stack_inventory(
     skip: Option<(&str, &PathScope)>,
 ) -> Result<PreparedInventory, String> {
+    prepare_refreshed_inventory(skip, &RefreshedShards::default())
+}
+
+/// [`prepare_stack_inventory`], with `refreshed` in place of what is staged for its folders.
+pub fn prepare_refreshed_inventory(
+    skip: Option<(&str, &PathScope)>,
+    refreshed: &RefreshedShards,
+) -> Result<PreparedInventory, String> {
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
 
     let Some(metadata) = metadata_opt else {
@@ -1945,7 +1931,7 @@ pub fn prepare_stack_inventory(
         None => {
             let keys: Vec<&str> = registered.iter().copied().collect();
             for (key, result) in
-                keys.iter().zip(fanout_utils::fanout_map(&keys, |key| read_stack_shard(key)))
+                keys.iter().zip(fanout_utils::fanout_map(&keys, |key| refreshed.read(key)))
             {
                 parsed.insert(key.to_string(), result);
             }
@@ -1956,6 +1942,7 @@ pub fn prepare_stack_inventory(
                 &children,
                 head_root_tree_hash,
                 scope,
+                refreshed,
                 &mut parsed,
                 &mut plan,
             )?;
@@ -2104,16 +2091,21 @@ fn read_stack_shard(key: &str) -> Result<StackShard, String> {
     let inventory = parser::inventory::inventory_parser::parse_inventory(&bytes)
         .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e))?;
 
-    let has_conflict = inventory.get_items().any(|(_, item)| {
+    let has_conflict = holds_conflict(&inventory);
+
+    Ok(Some((inventory, has_conflict)))
+}
+
+/// Whether a shard holds a conflict entry.
+fn holds_conflict(inventory: &Inventory) -> bool {
+    inventory.get_items().any(|(_, item)| {
         matches!(
             item.state,
             InventoryItemState::FirstParentConflict
                 | InventoryItemState::SecondParentConflict
                 | InventoryItemState::ThirdParentConflict
         )
-    });
-
-    Ok(Some((inventory, has_conflict)))
+    })
 }
 
 /// The top-down walk behind [`prepare_stack_inventory`]'s skip: read one depth of the tree at a
@@ -2123,6 +2115,7 @@ fn read_unskipped_shards(
     children: &BTreeMap<String, Vec<String>>,
     head_root_tree_hash: &str,
     scope: &PathScope,
+    refreshed: &RefreshedShards,
     parsed: &mut BTreeMap<String, Result<StackShard, String>>,
     plan: &mut RollupSkipPlan,
 ) -> Result<(), String> {
@@ -2142,7 +2135,7 @@ fn read_unskipped_shards(
             .collect();
 
         for (key, result) in
-            to_read.iter().zip(fanout_utils::fanout_map(&to_read, |key| read_stack_shard(key)))
+            to_read.iter().zip(fanout_utils::fanout_map(&to_read, |key| refreshed.read(key)))
         {
             parsed.insert(key.to_string(), result);
         }
