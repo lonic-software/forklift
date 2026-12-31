@@ -21,10 +21,10 @@ use crate::util::{graph_utils, lcs, object_utils};
 /// The most steps the search for one version's match may take (see
 /// [`lcs::myers_matches_within`]), a fraction of a second per version; it bounds each version,
 /// not the whole blame. A version whose search would take more (two long versions with many
-/// recurring lines deleted or in another order) skips the line-level attribution, and its
-/// whole content is attributed to the introducing parcel. Its length alone never does: a long
-/// file edited lightly costs about its length. The slide that follows the search is not
-/// counted; like git's, it can cost more than linear on long runs of a repeated line.
+/// shared lines in another order, or many recurring lines added or deleted) skips the line-level
+/// attribution, and its whole content is attributed to the introducing parcel. Its length alone
+/// never does: a long file edited lightly costs about its length. The slide that follows the
+/// search is not counted; like git's, it can cost more than linear on long runs of a repeated line.
 const MAX_BLAME_STEPS: u64 = 50_000_000;
 
 /// One attributed line of the blamed file.

@@ -26,8 +26,8 @@ pub(crate) const FILE_NAME_CONSOLIDATION_COPY: &str = "consolidation-copy";
 
 /// The most steps the search for one side's line matches may take (see
 /// [`lcs::line_matches_within`]), a few seconds; past it the file becomes a whole-file conflict. A
-/// file's length alone never gets there: it takes a long file of recurring lines, tens of thousands
-/// of them deleted or in another order.
+/// file's length alone never gets there: it takes tens of thousands of shared lines in another
+/// order, or of recurring lines added or deleted.
 const MAX_MERGE_STEPS: u64 = 1_000_000_000;
 
 /// The result of a three-way content merge.
