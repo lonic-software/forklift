@@ -6774,9 +6774,10 @@ async fn fetch_recipe_chunks(client: &RemoteClient, recipe_hashes: &[String]) ->
 /// Runs a transfer task's blocking work, a store read or write or a hash, without holding the
 /// runtime's worker.
 ///
-/// A response body's silence budget is a timer that is judged before the body is read, so a task
-/// left unpolled past its budget reports a timeout even when its bytes have arrived. Blocking work
-/// on every worker does that to each other transfer in flight.
+/// A request's silence budget, for its headers and between the pieces of its body, is a timer that
+/// is judged before the response is looked at, so a task left unpolled past its budget reports a
+/// timeout even when its bytes have arrived. Blocking work on every worker does that to each other
+/// transfer in flight.
 ///
 /// [`tokio::task::block_in_place`] and not `spawn_blocking`: the work then adds no await to its
 /// task, so [`join_all`] cannot cancel a task and leave its store running behind it.
@@ -7015,6 +7016,7 @@ pub(crate) async fn fetch_corrupt_replacements(
 
         tasks.spawn(async move {
             async {
+                // Held for the pack check too: it also bounds how many tasks block at once.
                 let _permit = semaphore.acquire().await
                     .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
