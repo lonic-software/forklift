@@ -24,15 +24,15 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::corpus::Corpus;
 use crate::damage::Warehouse;
 use crate::faulted::{self, Context, Programs};
 use crate::host::{Host, Restarted};
-use crate::kill::{self, Aim, Killed, Landing, Point, ScenarioKills, Settings, ATTEMPTS};
+use crate::kill::{self, ATTEMPTS, Aim, Killed, Landing, Point, ScenarioKills, Settings};
 use crate::proxy::{self, Exchange};
 use crate::routes::{Mode, RouteTable};
 use crate::runner::{self, RunError};
@@ -41,7 +41,8 @@ use crate::scrub::Scratch;
 use crate::trace::{self, Call, Root};
 
 /// What an injected run says when the server outlived the faulted command and its settling time.
-pub const NOT_KILLED: &str = "the server was never killed: no call the injection counts reached its position";
+pub const NOT_KILLED: &str =
+    "the server was never killed: no call the injection counts reached its position";
 
 /// How long past a point's moment in the counting run an injected run waits for the server's
 /// background work to reach it, at most.
@@ -93,21 +94,37 @@ fn unit_of(call: &Call, windows: &[Window]) -> (String, u64) {
     if call.when.is_none() {
         return ("serve unstamped".to_string(), 0);
     }
-    window_of(call, windows).map_or_else(|| ("serve background".to_string(), 0), |window| (format!("serve {}", window.route), window.from))
+    window_of(call, windows).map_or_else(
+        || ("serve background".to_string(), 0),
+        |window| (format!("serve {}", window.route), window.from),
+    )
 }
 
 /// The route `table` resolves `exchange` to, by its label.
 pub(crate) fn route_of(exchange: &Exchange, table: Option<&RouteTable>) -> String {
-    table.and_then(|table| table.resolve(Mode::Single, &exchange.method, &exchange.path).ok().flatten()).map(|route| route.label())
+    table
+        .and_then(|table| {
+            table.resolve(Mode::Single, &exchange.method, &exchange.path).ok().flatten()
+        })
+        .map(|route| route.label())
         .unwrap_or_else(|| format!("{} (no listed route)", exchange.method))
 }
 
 /// Each exchange's window and what names it, numbered in order.
 fn windows(exchanges: &[Exchange], table: Option<&RouteTable>) -> Vec<Window> {
-    exchanges.iter().enumerate().filter_map(|(at, exchange)| {
-        let from = exchange.forwarded?;
-        Some(Window { at, from, to: exchange.answered.unwrap_or(u64::MAX), route: route_of(exchange, table) })
-    }).collect()
+    exchanges
+        .iter()
+        .enumerate()
+        .filter_map(|(at, exchange)| {
+            let from = exchange.forwarded?;
+            Some(Window {
+                at,
+                from,
+                to: exchange.answered.unwrap_or(u64::MAX),
+                route: route_of(exchange, table),
+            })
+        })
+        .collect()
 }
 
 /// What a restart took, merged into the grade of the fault it followed: its removals are outside
@@ -118,7 +135,10 @@ pub(crate) fn merge(graded: &mut faulted::Graded, restarted: Restarted) {
     for (at, step) in outside_knowledge.into_iter().enumerate() {
         graded.recoverability.outside_knowledge.insert(at, step);
     }
-    for text in unextractable.into_iter().chain(refused.map(|said| format!("the restarted server refused: {}", said))) {
+    for text in unextractable
+        .into_iter()
+        .chain(refused.map(|said| format!("the restarted server refused: {}", said)))
+    {
         if !graded.unextractable.contains(&text) {
             graded.unextractable.push(text);
         }
@@ -131,62 +151,128 @@ pub(crate) fn keep(settings: &Settings, name: &str, text: &str) {
 }
 
 fn host_of<'a>(scenario: &Scenario, built: &'a runner::Built) -> Result<&'a Host, RunError> {
-    built.host.as_ref().ok_or_else(|| RunError::Io(format!("scenario {} hosts no warehouse", scenario.id)))
+    built
+        .host
+        .as_ref()
+        .ok_or_else(|| RunError::Io(format!("scenario {} hosts no warehouse", scenario.id)))
 }
 
 /// Builds `scenario` in `template` and runs its faulted command once against its host with a plain
 /// trace attached, every mutating or syncing call of the server a point.
-pub fn count(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings: &Settings, template: &Scratch, table: Option<&RouteTable>) -> Result<Counting, RunError> {
+pub fn count(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    table: Option<&RouteTable>,
+) -> Result<Counting, RunError> {
     if !scenario.hosts() {
         return Ok(Counting::NotRun("hosts no warehouse".to_string()));
     }
     let io = |error: std::io::Error| RunError::Io(error.to_string());
     let environment = kill::environment_of(settings, template)?;
-    let mut built = runner::build(scenario, corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), template, &environment, settings.limit, None)?;
+    let mut built = runner::build(
+        scenario,
+        corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        template,
+        &environment,
+        settings.limit,
+        None,
+    )?;
     let corpus = scenario.corpus(corpus);
     let (expected, faulted) = faulted::expected(scenario, &corpus, &built, Warehouse::Host)?;
     let root = Root::of(template.root()).map_err(io)?;
-    let label = template.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let label = template
+        .root()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let host = host_of(scenario, &built)?;
     let base = settings.traces.join(format!("{}-serve-count", label));
     if let Err(said) = host.trace_once(settings.strace, &base, &[], settings.limit) {
         return Ok(Counting::NotRun(format!("strace could not attach to the server: {}", said)));
     }
-    let pid = host.pid().ok_or_else(|| RunError::Io("the counted server is not running".to_string()))?;
+    let pid =
+        host.pid().ok_or_else(|| RunError::Io("the counted server is not running".to_string()))?;
     let since = proxy::now();
     let context = Context {
-        tool: Tool::Forklift, corpus: &corpus, programs, scratch: template, environment: &environment, limit: settings.limit, then: &scenario.then,
-        url: Some(host.url.as_str()), host: Some(host), scope: scenario.scope(), via_host: true, history: None,
+        tool: Tool::Forklift,
+        corpus: &corpus,
+        programs,
+        scratch: template,
+        environment: &environment,
+        limit: settings.limit,
+        then: &scenario.then,
+        url: Some(host.url.as_str()),
+        host: Some(host),
+        scope: scenario.scope(),
+        via_host: true,
+        history: None,
     };
     let mut steps = Vec::new();
     if !context.record(faulted, &mut steps)? {
         let refused = steps.last().map(|outcome| outcome.arguments.join(" ")).unwrap_or_default();
-        return Err(RunError::Io(format!("the faulted command refused against a traced server: {}", refused)));
+        return Err(RunError::Io(format!(
+            "the faulted command refused against a traced server: {}",
+            refused
+        )));
     }
     let host = built.host.take().expect("the host was found above");
     let (exchanges, traces) = host.finish();
-    let exchanges: Vec<Exchange> = exchanges.into_iter().filter(|exchange| exchange.forwarded.is_some_and(|forwarded| forwarded >= since)).collect();
-    let text = traces.into_iter().next().ok_or_else(|| RunError::Io("the counting server left no trace".to_string()))?.map_err(RunError::Io)?;
+    let exchanges: Vec<Exchange> = exchanges
+        .into_iter()
+        .filter(|exchange| exchange.forwarded.is_some_and(|forwarded| forwarded >= since))
+        .collect();
+    let text = traces
+        .into_iter()
+        .next()
+        .ok_or_else(|| RunError::Io("the counting server left no trace".to_string()))?
+        .map_err(RunError::Io)?;
     keep(settings, &format!("{}-serve-count", label), &text);
     let calls = trace::parse(&text).map_err(RunError::Io)?;
     let windows = windows(&exchanges, table);
     let last = exchanges.iter().filter_map(|exchange| exchange.answered).max().unwrap_or(since);
     let start = template.root().to_string_lossy().into_owned();
-    let (enumerated, refusals) = match kill::enumerate_served(&calls, pid, &|call| unit_of(call, &windows), &root, &start) {
-        Ok(enumerated) => (enumerated, Vec::new()),
-        Err(refusals) => (kill::Enumerated::default(), refusals),
-    };
-    let points = enumerated.points.into_iter().map(|point| {
-        let call = &calls[point.call];
-        let after = call.when.map_or(Duration::ZERO, |when| Duration::from_micros(when.saturating_sub(last)));
-        (point, window_of(call, &windows).map(|window| window.at), after)
-    }).collect();
-    Ok(Counting::Counted(Box::new(Counted { corpus, expected, faulted, root, points, children: enumerated.children, refusals })))
+    let (enumerated, refusals) =
+        match kill::enumerate_served(&calls, pid, &|call| unit_of(call, &windows), &root, &start) {
+            Ok(enumerated) => (enumerated, Vec::new()),
+            Err(refusals) => (kill::Enumerated::default(), refusals),
+        };
+    let points = enumerated
+        .points
+        .into_iter()
+        .map(|point| {
+            let call = &calls[point.call];
+            let after = call
+                .when
+                .map_or(Duration::ZERO, |when| Duration::from_micros(when.saturating_sub(last)));
+            (point, window_of(call, &windows).map(|window| window.at), after)
+        })
+        .collect();
+    Ok(Counting::Counted(Box::new(Counted {
+        corpus,
+        expected,
+        faulted,
+        root,
+        points,
+        children: enumerated.children,
+        refusals,
+    })))
 }
 
 /// Runs every server kill point `count` found, each injected run on a fresh build beside
 /// `template`.
-pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, template: &Scratch, counting: &Counting) -> ScenarioKills {
+pub fn run(
+    scenario: &Scenario,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    counting: &Counting,
+) -> ScenarioKills {
     let mut kills = ScenarioKills { scenario: scenario.id.clone(), ..Default::default() };
     let counted = match counting {
         Counting::Counted(counted) => counted,
@@ -205,12 +291,18 @@ pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, templa
     let workers = settings.jobs.clamp(1, counted.points.len().max(1));
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let at = next.fetch_add(1, Ordering::SeqCst);
-                let Some((point, window, after)) = counted.points.get(at) else { break };
-                let result = attempt(scenario, programs, settings, template, counted, point, *window, *after, at)
-                    .map_err(|error| format!("{} {}#{}: {}", point.command, point.name, point.when, error));
-                results.lock().expect("no worker panics holding the lock").push((at, result));
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((point, window, after)) = counted.points.get(at) else { break };
+                    let result = attempt(
+                        scenario, programs, settings, template, counted, point, *window, *after, at,
+                    )
+                    .map_err(|error| {
+                        format!("{} {}#{}: {}", point.command, point.name, point.when, error)
+                    });
+                    results.lock().expect("no worker panics holding the lock").push((at, result));
+                }
             });
         }
     });
@@ -226,11 +318,31 @@ pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, templa
 }
 
 #[allow(clippy::too_many_arguments)]
-fn attempt(scenario: &Scenario, programs: &Programs, settings: &Settings, template: &Scratch, counted: &Counted, point: &Point, window: Option<usize>, after: Duration, at: usize) -> Result<Killed, RunError> {
+fn attempt(
+    scenario: &Scenario,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    counted: &Counted,
+    point: &Point,
+    window: Option<usize>,
+    after: Duration,
+    at: usize,
+) -> Result<Killed, RunError> {
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let mut killed = inject(scenario, programs, settings, template, counted, point, window, after, &format!("{}-{}", at, attempts))?;
+        let mut killed = inject(
+            scenario,
+            programs,
+            settings,
+            template,
+            counted,
+            point,
+            window,
+            after,
+            &format!("{}-{}", at, attempts),
+        )?;
         killed.attempts = attempts;
         if killed.landing == Landing::Landed || attempts == ATTEMPTS {
             return Ok(killed);
@@ -245,15 +357,26 @@ pub fn filter(point: &Point, counting: &Root, root: &Root) -> Result<Vec<String>
     match &point.aim {
         Aim::Path { path } => {
             let aimed = if path.starts_with('/') {
-                counting.rebase(path, root).ok_or_else(|| format!("the aim {} is outside the counting run's root", path))?
+                counting
+                    .rebase(path, root)
+                    .ok_or_else(|| format!("the aim {} is outside the counting run's root", path))?
             } else {
                 path.clone()
             };
-            filter.extend(["-P".to_string(), aimed, "-e".to_string(), format!("trace={}", point.name)]);
+            filter.extend([
+                "-P".to_string(),
+                aimed,
+                "-e".to_string(),
+                format!("trace={}", point.name),
+            ]);
         }
-        Aim::Position => filter.extend(["-e".to_string(), format!("trace={},clone,clone3,fork,vfork", point.name)]),
+        Aim::Position => filter
+            .extend(["-e".to_string(), format!("trace={},clone,clone3,fork,vfork", point.name)]),
     }
-    filter.extend(["-e".to_string(), format!("inject={}:signal=KILL:when={}", point.name, point.when)]);
+    filter.extend([
+        "-e".to_string(),
+        format!("inject={}:signal=KILL:when={}", point.name, point.when),
+    ]);
     Ok(filter)
 }
 
@@ -264,7 +387,10 @@ fn killed_within(host: &Host, limit: Duration) -> Result<bool, RunError> {
     loop {
         if let Some(status) = host.ended() {
             if !killed_by_signal(&status) {
-                return Err(RunError::Io(format!("the server ended on its own ({}) while the faulted command ran", status)));
+                return Err(RunError::Io(format!(
+                    "the server ended on its own ({}) while the faulted command ran",
+                    status
+                )));
             }
             return Ok(true);
         }
@@ -276,18 +402,45 @@ fn killed_within(host: &Host, limit: Duration) -> Result<bool, RunError> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn inject(scenario: &Scenario, programs: &Programs, settings: &Settings, template: &Scratch, counted: &Counted, point: &Point, window: Option<usize>, after: Duration, at: &str) -> Result<Killed, RunError> {
+fn inject(
+    scenario: &Scenario,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    counted: &Counted,
+    point: &Point,
+    window: Option<usize>,
+    after: Duration,
+    at: &str,
+) -> Result<Killed, RunError> {
     let io = |error: std::io::Error| RunError::Io(error.to_string());
-    let scratch = Scratch::create(Path::new(&format!("{}-kill-{}", template.root().display(), at))).map_err(|error| RunError::Io(error.to_string()))?;
+    let scratch = Scratch::create(Path::new(&format!("{}-kill-{}", template.root().display(), at)))
+        .map_err(|error| RunError::Io(error.to_string()))?;
     let environment = kill::environment_of(settings, &scratch)?;
-    let mut built = runner::build(scenario, &counted.corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), &scratch, &environment, settings.limit, None)?;
+    let mut built = runner::build(
+        scenario,
+        &counted.corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        &scratch,
+        &environment,
+        settings.limit,
+        None,
+    )?;
     let root = Root::of(scratch.root()).map_err(io)?;
-    let label = scratch.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let label = scratch
+        .root()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let host = host_of(scenario, &built)?;
     let filter = filter(point, &counted.root, &root).map_err(RunError::Io)?;
-    let pid = host.pid().ok_or_else(|| RunError::Io("the injected server is not running".to_string()))?;
+    let pid =
+        host.pid().ok_or_else(|| RunError::Io("the injected server is not running".to_string()))?;
     let base = settings.traces.join(&label);
-    let attach = || host.trace_once(settings.strace, &base, &filter, settings.limit).map_err(RunError::Io);
+    let attach =
+        || host.trace_once(settings.strace, &base, &filter, settings.limit).map_err(RunError::Io);
     // A point in a request's window is counted from that request's start, so the trace is attached
     // just before the proxy forwards it; a background point's, before the faulted command starts.
     let (go, went) = std::sync::mpsc::channel::<()>();
@@ -309,8 +462,18 @@ fn inject(scenario: &Scenario, programs: &Programs, settings: &Settings, templat
         }
     }
     let context = Context {
-        tool: Tool::Forklift, corpus: &counted.corpus, programs, scratch: &scratch, environment: &environment, limit: settings.limit, then: &scenario.then,
-        url: Some(host.url.as_str()), host: Some(host), scope: scenario.scope(), via_host: true, history: None,
+        tool: Tool::Forklift,
+        corpus: &counted.corpus,
+        programs,
+        scratch: &scratch,
+        environment: &environment,
+        limit: settings.limit,
+        then: &scenario.then,
+        url: Some(host.url.as_str()),
+        host: Some(host),
+        scope: scenario.scope(),
+        via_host: true,
+        history: None,
     };
     let settle = (after + SETTLE).min(SETTLE_CAP);
     let mut restarted = None;
@@ -327,17 +490,22 @@ fn inject(scenario: &Scenario, programs: &Programs, settings: &Settings, templat
             }
             Ok(())
         });
-        let graded = faulted::grade_after(&context, &counted.expected, counted.faulted, |context, steps| {
-            let made = context.record(counted.faulted, steps);
-            host.proxy.clear_before();
-            if !killed_within(host, settle)? {
-                return Err(RunError::Io(NOT_KILLED.to_string()));
-            }
-            restarted = Some(host.restart(&scratch, &environment, settings.limit).map_err(RunError::Tool)?);
-            made.map(drop)
-        });
+        let graded =
+            faulted::grade_after(&context, &counted.expected, counted.faulted, |context, steps| {
+                let made = context.record(counted.faulted, steps);
+                host.proxy.clear_before();
+                if !killed_within(host, settle)? {
+                    return Err(RunError::Io(NOT_KILLED.to_string()));
+                }
+                restarted = Some(
+                    host.restart(&scratch, &environment, settings.limit).map_err(RunError::Tool)?,
+                );
+                made.map(drop)
+            });
         host.proxy.clear_before();
-        attached = waiter.join().unwrap_or_else(|_| Err(RunError::Io("the attaching thread panicked".to_string())));
+        attached = waiter
+            .join()
+            .unwrap_or_else(|_| Err(RunError::Io("the attaching thread panicked".to_string())));
         graded
     });
     attached?;
@@ -345,13 +513,25 @@ fn inject(scenario: &Scenario, programs: &Programs, settings: &Settings, templat
     let (_, traces) = host.finish();
     let graded = match graded {
         Err(RunError::Io(why)) if why == NOT_KILLED => {
-            #[allow(clippy::disallowed_methods, reason = "a scratch area the harness made itself, under its own output directory")]
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "a scratch area the harness made itself, under its own output directory"
+            )]
             let _ = std::fs::remove_dir_all(scratch.root());
-            return Ok(Killed { point: point.clone(), landing: Landing::NotReached { why }, graded: None, attempts: 1 });
+            return Ok(Killed {
+                point: point.clone(),
+                landing: Landing::NotReached { why },
+                graded: None,
+                attempts: 1,
+            });
         }
         graded => graded?,
     };
-    let text = traces.into_iter().next().ok_or_else(|| RunError::Io("the injected server left no trace".to_string()))?.map_err(RunError::Io)?;
+    let text = traces
+        .into_iter()
+        .next()
+        .ok_or_else(|| RunError::Io("the injected server left no trace".to_string()))?
+        .map_err(RunError::Io)?;
     keep(settings, &label, &text);
     let calls = trace::parse(&text).map_err(RunError::Io)?;
     let landing = kill::landing_served(&calls, point, &root, pid);
@@ -361,7 +541,10 @@ fn inject(scenario: &Scenario, programs: &Programs, settings: &Settings, templat
     }
     // An area that graded well holds nothing to look at; one that did not is kept for diagnosis.
     if graded.as_ref().is_none_or(|graded| !graded.grade.is_failure()) {
-        #[allow(clippy::disallowed_methods, reason = "a scratch area the harness made itself, under its own output directory")]
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a scratch area the harness made itself, under its own output directory"
+        )]
         let _ = std::fs::remove_dir_all(scratch.root());
     }
     Ok(Killed { point: point.clone(), landing, graded, attempts: 1 })
@@ -384,7 +567,9 @@ mod tests {
     use super::*;
 
     fn call(when: Option<u64>) -> Call {
-        let mut call = trace::parse("7 1.000000 unlinkat(AT_FDCWD</s>, \"/s/x\", 0) = 0\n").expect("one call").remove(0);
+        let mut call = trace::parse("7 1.000000 unlinkat(AT_FDCWD</s>, \"/s/x\", 0) = 0\n")
+            .expect("one call")
+            .remove(0);
         call.when = when;
         call
     }
@@ -430,19 +615,42 @@ mod tests {
     /// Revert: aim at the counting run's path → the injected server is never selected.
     #[test]
     fn the_filter_aims_at_the_injected_root() {
-        let counting = Root { given: "/out/a-served".to_string(), canonical: "/out/a-served".to_string() };
-        let root = Root { given: "/out/a-served-kill-0-1".to_string(), canonical: "/out/a-served-kill-0-1".to_string() };
-        let point = Point {
-            line: 0, call: 0, command: "serve background".to_string(), op: String::new(), name: "renameat2".to_string(),
-            aim: Aim::Path { path: "/out/a-served/host/.forklift/pallets/main".to_string() }, when: 2,
-            target: kill::Identity { detail: String::new(), paths: Vec::new() }, base: String::new(), sampled: false,
+        let counting =
+            Root { given: "/out/a-served".to_string(), canonical: "/out/a-served".to_string() };
+        let root = Root {
+            given: "/out/a-served-kill-0-1".to_string(),
+            canonical: "/out/a-served-kill-0-1".to_string(),
         };
-        assert_eq!(filter(&point, &counting, &root).expect("inside the root"), vec![
-            "-P", "/out/a-served-kill-0-1/host/.forklift/pallets/main", "-e", "trace=renameat2", "-e", "inject=renameat2:signal=KILL:when=2",
-        ]);
-        let outside = Point { aim: Aim::Path { path: "/elsewhere/x".to_string() }, ..point.clone() };
+        let point = Point {
+            line: 0,
+            call: 0,
+            command: "serve background".to_string(),
+            op: String::new(),
+            name: "renameat2".to_string(),
+            aim: Aim::Path { path: "/out/a-served/host/.forklift/pallets/main".to_string() },
+            when: 2,
+            target: kill::Identity { detail: String::new(), paths: Vec::new() },
+            base: String::new(),
+            sampled: false,
+        };
+        assert_eq!(
+            filter(&point, &counting, &root).expect("inside the root"),
+            vec![
+                "-P",
+                "/out/a-served-kill-0-1/host/.forklift/pallets/main",
+                "-e",
+                "trace=renameat2",
+                "-e",
+                "inject=renameat2:signal=KILL:when=2",
+            ]
+        );
+        let outside =
+            Point { aim: Aim::Path { path: "/elsewhere/x".to_string() }, ..point.clone() };
         assert!(filter(&outside, &counting, &root).is_err());
         let positional = Point { aim: Aim::Position, ..point };
-        assert_eq!(filter(&positional, &counting, &root).expect("no path")[1], "trace=renameat2,clone,clone3,fork,vfork");
+        assert_eq!(
+            filter(&positional, &counting, &root).expect("no path")[1],
+            "trace=renameat2,clone,clone3,fork,vfork"
+        );
     }
 }

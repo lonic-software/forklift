@@ -28,7 +28,8 @@ impl Drop for Area {
 
 impl Area {
     fn new(name: &str) -> Area {
-        let base = std::env::temp_dir().join(format!("forklift-ref-heal-{}-{}", name, std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("forklift-ref-heal-{}-{}", name, std::process::id()));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("home")).unwrap();
         let base = std::fs::canonicalize(&base).unwrap();
@@ -53,7 +54,14 @@ impl Area {
 
     fn run_ok(&self, dir: &Path, args: &[&str]) -> Output {
         let output = self.run(dir, args);
-        assert!(output.status.success(), "{:?} in {:?} failed: {}{}", args, dir, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} in {:?} failed: {}{}",
+            args,
+            dir,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     }
 
@@ -96,9 +104,16 @@ fn head(root: &Path, pallet: &str) -> String {
 
 /// The `--json` refusal of `output`, asserting it is `ref_damaged` with exit 53.
 fn ref_damaged(output: &Output) -> serde_json::Value {
-    assert_eq!(output.status.code(), Some(REF_DAMAGED_EXIT), "expected ref_damaged: {}{}", text(&output.stdout), text(&output.stderr));
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|e| panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr)));
+    assert_eq!(
+        output.status.code(),
+        Some(REF_DAMAGED_EXIT),
+        "expected ref_damaged: {}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr))
+    });
     assert_eq!(value["error"]["code"], "ref_damaged", "{}", value);
     value
 }
@@ -119,7 +134,8 @@ enum Damage {
     FlipByte,
 }
 
-const DAMAGES: [Damage; 5] = [Damage::Delete, Damage::DeleteFolder, Damage::Truncate, Damage::Zero, Damage::FlipByte];
+const DAMAGES: [Damage; 5] =
+    [Damage::Delete, Damage::DeleteFolder, Damage::Truncate, Damage::Zero, Damage::FlipByte];
 
 fn damage(root: &Path, pallet: &str, damage: Damage) {
     let path = ref_path(root, pallet);
@@ -127,7 +143,10 @@ fn damage(root: &Path, pallet: &str, damage: Damage) {
 
     match damage {
         Damage::Delete => forklift_core::util::file_utils::remove_file(&path).unwrap(),
-        Damage::DeleteFolder => forklift_core::util::file_utils::remove_dir_all(root.join(".forklift").join("pallets")).unwrap(),
+        Damage::DeleteFolder => {
+            forklift_core::util::file_utils::remove_dir_all(root.join(".forklift").join("pallets"))
+                .unwrap()
+        }
         Damage::Truncate => std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap(),
         Damage::Zero => std::fs::write(&path, vec![0u8; bytes.len()]).unwrap(),
         Damage::FlipByte => std::fs::write(&path, flipped(&bytes, 20)).unwrap(),
@@ -154,7 +173,12 @@ fn heals_in(area: &Area, root: &Path, dir: &Path, pallet: &str, kind: Damage) {
 
     let data = healed(area, dir);
     assert_eq!(data["refs_rebuilt"][0]["pallet"], pallet, "{:?}: {}", kind, data);
-    assert_eq!(head(root, pallet), before, "{:?}: the ref must be rebuilt at the head it held", kind);
+    assert_eq!(
+        head(root, pallet),
+        before,
+        "{:?}: the ref must be rebuilt at the head it held",
+        kind
+    );
 
     area.run_ok(dir, &["stack", "-m", "three"]);
 }
@@ -188,7 +212,8 @@ fn side_only_its_bytes_name(area: &Area) -> (PathBuf, String) {
     area.run_ok(&root, &["shift", "side"]);
     area.stack(&root, "s.txt", "side");
     area.run_ok(&root, &["shift", "main"]);
-    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json")).unwrap();
+    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json"))
+        .unwrap();
     let side = head(&root, "side");
     (root, side)
 }
@@ -196,7 +221,9 @@ fn side_only_its_bytes_name(area: &Area) -> (PathBuf, String) {
 #[test]
 fn a_ref_nothing_stands_on_is_salvaged_from_its_own_bytes() {
     // Mutation: make `salvage` return Nothing → each ref is refused as nothing naming its head → red.
-    for (name, at) in [("truncated", None), ("hex-flipped", Some(30)), ("newline-flipped", Some(64))] {
+    for (name, at) in
+        [("truncated", None), ("hex-flipped", Some(30)), ("newline-flipped", Some(64))]
+    {
         let area = Area::new(&format!("salvage-{}", name));
         let (root, side) = side_only_its_bytes_name(&area);
         let bytes = std::fs::read(ref_path(&root, "side")).unwrap();
@@ -208,7 +235,11 @@ fn a_ref_nothing_stands_on_is_salvaged_from_its_own_bytes() {
         std::fs::write(ref_path(&root, "side"), &damaged).unwrap();
 
         let data = healed(&area, &root);
-        assert_eq!(data["refs_rebuilt"][0]["source"], "what the ref's own bytes still name", "{}: {}", name, data);
+        assert_eq!(
+            data["refs_rebuilt"][0]["source"], "what the ref's own bytes still name",
+            "{}: {}",
+            name, data
+        );
         assert_eq!(head(&root, "side"), side, "{}", name);
     }
 }
@@ -239,10 +270,20 @@ fn a_salvage_through_a_fan_out_folder_that_cannot_be_listed_is_unknown() {
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let refused = ref_damaged(&output);
-    let reason = refused["error"]["details"]["refs_refused"][0]["reason"].as_str().unwrap().to_string();
+    let reason =
+        refused["error"]["details"]["refs_refused"][0]["reason"].as_str().unwrap().to_string();
     assert!(reason.starts_with("its salvage is unknown"), "{}", refused);
-    assert!(reason.contains("could not be listed") && reason.contains(&format!("objects/{}", &side[..2])), "{}", reason);
-    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), truncated, "the ref must be left alone");
+    assert!(
+        reason.contains("could not be listed")
+            && reason.contains(&format!("objects/{}", &side[..2])),
+        "{}",
+        reason
+    );
+    assert_eq!(
+        std::fs::read(ref_path(&root, "side")).unwrap(),
+        truncated,
+        "the ref must be left alone"
+    );
 
     healed(&area, &root);
     assert_eq!(head(&root, "side"), side, "once the folder lists, the salvage finds the head");
@@ -256,10 +297,22 @@ fn a_prefix_too_short_or_naming_no_parcel_salvages_nothing() {
     let (root, side) = side_only_its_bytes_name(&area);
     copy_names_nothing(&root, "side");
 
-    let blob_hash = forklift_core::util::object_utils::hash_object_bytes(&forklift_core::util::object_utils::blob_bytes(b"side\n"));
-    assert!(root.join(".forklift").join("objects").join(&blob_hash[..2]).join(&blob_hash[2..]).is_file(), "the fixture must name the blob");
+    let blob_hash = forklift_core::util::object_utils::hash_object_bytes(
+        &forklift_core::util::object_utils::blob_bytes(b"side\n"),
+    );
+    assert!(
+        root.join(".forklift")
+            .join("objects")
+            .join(&blob_hash[..2])
+            .join(&blob_hash[2..])
+            .is_file(),
+        "the fixture must name the blob"
+    );
 
-    let cases = vec![("short", side.as_bytes()[..7].to_vec()), ("blob", blob_hash.as_bytes()[..16].to_vec())];
+    let cases = vec![
+        ("short", side.as_bytes()[..7].to_vec()),
+        ("blob", blob_hash.as_bytes()[..16].to_vec()),
+    ];
 
     for (name, bytes) in cases {
         std::fs::write(ref_path(&root, "side"), &bytes).unwrap();
@@ -268,9 +321,13 @@ fn a_prefix_too_short_or_naming_no_parcel_salvages_nothing() {
         let refs = &refused["error"]["details"]["refs_refused"];
         assert_eq!(refs[0]["pallet"], "side", "{}: {}", name, refused);
         assert_eq!(refs[0]["candidates"].as_array().unwrap().len(), 0, "{}: {}", name, refused);
-        assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), bytes, "{}: the ref must be left alone", name);
+        assert_eq!(
+            std::fs::read(ref_path(&root, "side")).unwrap(),
+            bytes,
+            "{}: the ref must be left alone",
+            name
+        );
     }
-
 }
 
 // A damaged ref whose bytes begin with the full hash of a parcel the store decided is gone, with no
@@ -302,16 +359,43 @@ fn a_ref_whose_bytes_name_a_gone_parcel_is_refused_naming_it() {
         let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
         let refs = &refused["error"]["details"]["refs_refused"];
         assert_eq!(refs[0]["pallet"], "side", "{}: {}", row, refused);
-        assert_eq!(refs[0]["reason"], format!(
-            "its own bytes name {}, which is not in the store, nor is a parcel one character from it, so it is not rebuilt at another head in that parcel's place: if the parcel was lost, restore it from a backup of the warehouse, or clone it afresh from a remote that holds it, and run \"forklift heal\" again; otherwise set its head yourself",
-            gone
-        ), "{}: {}", row, refused);
-        assert_eq!(refs[0]["candidates"].as_array().unwrap().len(), candidates, "{}: {}", row, refused);
-        assert_eq!(refused["error"]["next_step"], "forklift heal --ref side=<parcel>", "{}: {}", row, refused);
+        assert_eq!(
+            refs[0]["reason"],
+            format!(
+                "its own bytes name {}, which is not in the store, nor is a parcel one character from it, so it is not rebuilt at another head in that parcel's place: if the parcel was lost, restore it from a backup of the warehouse, or clone it afresh from a remote that holds it, and run \"forklift heal\" again; otherwise set its head yourself",
+                gone
+            ),
+            "{}: {}",
+            row,
+            refused
+        );
+        assert_eq!(
+            refs[0]["candidates"].as_array().unwrap().len(),
+            candidates,
+            "{}: {}",
+            row,
+            refused
+        );
+        assert_eq!(
+            refused["error"]["next_step"], "forklift heal --ref side=<parcel>",
+            "{}: {}",
+            row, refused
+        );
         // Under a reason that names a parcel, the empty list says only that no candidate was found.
         let message = refused["error"]["message"].as_str().unwrap();
-        assert_eq!(message.contains("No candidate head was found for it."), candidates == 0, "{}: {}", row, refused);
-        assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), bytes, "{}: the ref must be left alone", row);
+        assert_eq!(
+            message.contains("No candidate head was found for it."),
+            candidates == 0,
+            "{}: {}",
+            row,
+            refused
+        );
+        assert_eq!(
+            std::fs::read(ref_path(&root, "side")).unwrap(),
+            bytes,
+            "{}: the ref must be left alone",
+            row
+        );
 
         let note = match row {
             "nothing else" => {
@@ -329,7 +413,10 @@ fn a_ref_whose_bytes_name_a_gone_parcel_is_refused_naming_it() {
                     gone, side
                 )
             }
-            _ => format!("The ref of pallet \"side\" names {}, which is not in the store; setting the ref replaces those bytes, which are not kept.", gone),
+            _ => format!(
+                "The ref of pallet \"side\" names {}, which is not in the store; setting the ref replaces those bytes, which are not kept.",
+                gone
+            ),
         };
         let set = area.run_ok(&root, &["heal", "--ref", &format!("side={}", side)]);
         assert!(text(&set.stdout).contains(&note), "{}: {}", row, text(&set.stdout));
@@ -406,7 +493,13 @@ fn heal_over_an_orphan_copy_it_cannot_rebuild_succeeds_with_a_note() {
         copy_path(&root, "gone").to_string_lossy()
     );
     let notes = data["notes"].as_array().unwrap();
-    assert!(notes.iter().any(|note| note.as_str().is_some_and(|note| note.starts_with(&opening) && note.contains(&gone))), "{}", data);
+    assert!(
+        notes.iter().any(|note| note
+            .as_str()
+            .is_some_and(|note| note.starts_with(&opening) && note.contains(&gone))),
+        "{}",
+        data
+    );
     assert!(data["refs_rebuilt"].as_array().is_none_or(|rebuilt| rebuilt.is_empty()), "{}", data);
     assert!(!ref_path(&root, "gone").exists(), "{}", data);
     assert_eq!(copy_head(&root, "gone"), gone, "the copy is left as it is");
@@ -445,19 +538,48 @@ fn a_damaged_refs_copy_is_judged_with_what_its_bytes_name() {
                 let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
                 let refs = &refused["error"]["details"]["refs_refused"];
                 assert_eq!(refs[0]["pallet"], "side", "{}: {}", row, refused);
-                let candidates: Vec<(String, String)> = refs[0]["candidates"].as_array().unwrap().iter()
-                    .map(|candidate| (candidate["head"].as_str().unwrap().to_string(), candidate["source"].as_str().unwrap().to_string()))
+                let candidates: Vec<(String, String)> = refs[0]["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|candidate| {
+                        (
+                            candidate["head"].as_str().unwrap().to_string(),
+                            candidate["source"].as_str().unwrap().to_string(),
+                        )
+                    })
                     .collect();
-                assert_eq!(candidates, vec![
-                    (side.clone(), "what the ref's own bytes still name".to_string()),
-                    (apart.clone(), "the ref's copy".to_string()),
-                ], "{}: {}", row, refused);
-                assert_eq!(refs[0]["reason"], "the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse", "{}: {}", row, refused);
-                assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), side.as_bytes()[..20].to_vec(), "{}: the ref is left alone", row);
+                assert_eq!(
+                    candidates,
+                    vec![
+                        (side.clone(), "what the ref's own bytes still name".to_string()),
+                        (apart.clone(), "the ref's copy".to_string()),
+                    ],
+                    "{}: {}",
+                    row,
+                    refused
+                );
+                assert_eq!(
+                    refs[0]["reason"],
+                    "the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse",
+                    "{}: {}",
+                    row,
+                    refused
+                );
+                assert_eq!(
+                    std::fs::read(ref_path(&root, "side")).unwrap(),
+                    side.as_bytes()[..20].to_vec(),
+                    "{}: the ref is left alone",
+                    row
+                );
             }
             _ => {
                 let data = healed(&area, &root);
-                let source = if row == "copy ahead" { "the ref's copy" } else { "what the ref's own bytes still name" };
+                let source = if row == "copy ahead" {
+                    "the ref's copy"
+                } else {
+                    "what the ref's own bytes still name"
+                };
                 assert_eq!(data["refs_rebuilt"][0]["source"], source, "{}: {}", row, data);
                 assert_eq!(head(&root, "side"), side, "{}: {}", row, data);
             }
@@ -481,21 +603,52 @@ fn a_copy_naming_a_gone_parcel_only_changes_the_reason() {
             "bytes name a head" => {
                 std::fs::write(ref_path(&root, "side"), &side.as_bytes()[..20]).unwrap();
                 let data = healed(&area, &root);
-                assert_eq!(data["refs_rebuilt"][0]["source"], "what the ref's own bytes still name", "{}: {}", row, data);
+                assert_eq!(
+                    data["refs_rebuilt"][0]["source"], "what the ref's own bytes still name",
+                    "{}: {}",
+                    row, data
+                );
                 assert_eq!(head(&root, "side"), side, "{}: {}", row, data);
-                assert_eq!(copy_head(&root, "side"), side, "{}: the rebuild sets the copy: {}", row, data);
+                assert_eq!(
+                    copy_head(&root, "side"),
+                    side,
+                    "{}: the rebuild sets the copy: {}",
+                    row,
+                    data
+                );
             }
             _ => {
                 std::fs::write(ref_path(&root, "side"), vec![0u8; 65]).unwrap();
                 let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
                 let refs = &refused["error"]["details"]["refs_refused"];
-                assert_eq!(refs[0]["candidates"].as_array().unwrap().len(), 0, "{}: {}", row, refused);
-                assert_eq!(refs[0]["reason"], format!(
-                    "its copy names {}, which is not in the store, and nothing else in this warehouse names its head: if the parcel was lost, restore it from a backup of the warehouse, or clone it afresh from a remote that holds it, and run \"forklift heal\" again; otherwise set its head yourself",
-                    gone
-                ), "{}: {}", row, refused);
-                assert_eq!(refused["error"]["next_step"], "forklift heal --ref side=<parcel>", "{}: {}", row, refused);
-                assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), vec![0u8; 65], "{}: the ref is left alone", row);
+                assert_eq!(
+                    refs[0]["candidates"].as_array().unwrap().len(),
+                    0,
+                    "{}: {}",
+                    row,
+                    refused
+                );
+                assert_eq!(
+                    refs[0]["reason"],
+                    format!(
+                        "its copy names {}, which is not in the store, and nothing else in this warehouse names its head: if the parcel was lost, restore it from a backup of the warehouse, or clone it afresh from a remote that holds it, and run \"forklift heal\" again; otherwise set its head yourself",
+                        gone
+                    ),
+                    "{}: {}",
+                    row,
+                    refused
+                );
+                assert_eq!(
+                    refused["error"]["next_step"], "forklift heal --ref side=<parcel>",
+                    "{}: {}",
+                    row, refused
+                );
+                assert_eq!(
+                    std::fs::read(ref_path(&root, "side")).unwrap(),
+                    vec![0u8; 65],
+                    "{}: the ref is left alone",
+                    row
+                );
                 assert_eq!(copy_head(&root, "side"), gone, "{}: the copy is left alone", row);
             }
         }
@@ -517,8 +670,18 @@ fn a_copy_whose_history_is_incomplete_blocks_a_rebuild_below_it() {
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let refs = &refused["error"]["details"]["refs_refused"];
     assert_eq!(refs[0]["pallet"], "side", "{}", refused);
-    assert_eq!(refs[0]["reason"], "the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse", "{}", refused);
-    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), below.as_bytes()[..20].to_vec(), "the ref is not rebuilt below its copy: {}", refused);
+    assert_eq!(
+        refs[0]["reason"],
+        "the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse",
+        "{}",
+        refused
+    );
+    assert_eq!(
+        std::fs::read(ref_path(&root, "side")).unwrap(),
+        below.as_bytes()[..20].to_vec(),
+        "the ref is not rebuilt below its copy: {}",
+        refused
+    );
     assert_eq!(copy_head(&root, "side"), side, "{}", refused);
 }
 
@@ -548,8 +711,16 @@ fn a_copy_that_cannot_be_read_is_unknown() {
     let refs = &refused["error"]["details"]["refs_refused"];
     assert_eq!(refs[0]["pallet"], "side", "{}", refused);
     let reason = refs[0]["reason"].as_str().unwrap();
-    assert!(reason.starts_with("its copy could not be read: ") && reason.contains("pallets-copy"), "{}", refused);
-    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), vec![0u8; 65], "the ref is left alone");
+    assert!(
+        reason.starts_with("its copy could not be read: ") && reason.contains("pallets-copy"),
+        "{}",
+        refused
+    );
+    assert_eq!(
+        std::fs::read(ref_path(&root, "side")).unwrap(),
+        vec![0u8; 65],
+        "the ref is left alone"
+    );
 
     let data = healed(&area, &root);
     assert_eq!(data["refs_rebuilt"][0]["source"], "the ref's copy", "{}", data);
@@ -588,14 +759,35 @@ fn remove_ref_refuses_while_the_copy_cannot_be_read() {
 
         let said = text(&removal.stderr);
         assert!(!removal.status.success(), "{}: {}", tainted, said);
-        assert!(said.contains("The copy of pallet \"side\"'s ref could not be read, so its ref is not removed: "), "{}: {}", tainted, said);
+        assert!(
+            said.contains(
+                "The copy of pallet \"side\"'s ref could not be read, so its ref is not removed: "
+            ),
+            "{}: {}",
+            tainted,
+            said
+        );
         assert!(said.contains(
             "Permission denied (os error 13). Settle why the copy could not be read, as the error says, then run \
             \"forklift heal --remove-ref side\" again. Nothing was changed."
         ), "{}: {}", tainted, said);
-        assert!(!said.contains("A durability taint stands"), "{}: the taint's step does not replace the copy's: {}", tainted, said);
-        assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), reference, "{}: the ref is left as it was", tainted);
-        assert!(!root.join(".forklift").join("removed-refs").exists(), "{}: nothing is kept", tainted);
+        assert!(
+            !said.contains("A durability taint stands"),
+            "{}: the taint's step does not replace the copy's: {}",
+            tainted,
+            said
+        );
+        assert_eq!(
+            std::fs::read(ref_path(&root, "side")).unwrap(),
+            reference,
+            "{}: the ref is left as it was",
+            tainted
+        );
+        assert!(
+            !root.join(".forklift").join("removed-refs").exists(),
+            "{}: nothing is kept",
+            tainted
+        );
     }
 }
 
@@ -647,10 +839,21 @@ fn a_served_ref_is_held_at_its_copy_unless_its_bytes_name_a_held_parcel() {
                     "This warehouse is served, and {} does not descend from {} (the ref's copy), so the ref of pallet \"side\" is not set to it: its clones may rely on that head. Nothing was changed.",
                     below, side
                 )), "{}: {}", row, text(&output.stderr));
-                assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), bytes, "{}: the ref is left alone", row);
+                assert_eq!(
+                    std::fs::read(ref_path(&root, "side")).unwrap(),
+                    bytes,
+                    "{}: the ref is left alone",
+                    row
+                );
             }
             _ => {
-                assert!(output.status.success(), "{}: {}{}", row, text(&output.stdout), text(&output.stderr));
+                assert!(
+                    output.status.success(),
+                    "{}: {}{}",
+                    row,
+                    text(&output.stdout),
+                    text(&output.stderr)
+                );
                 assert_eq!(head(&root, "side"), below, "{}", row);
             }
         }
@@ -686,8 +889,15 @@ fn a_journal_head_whose_parcel_is_gone_is_dropped() {
     let journal = root.join(".forklift").join("journal.json");
     let text = std::fs::read_to_string(&journal).unwrap();
     let gone = "f".repeat(64);
-    std::fs::write(&journal, text.replace(&format!("\"main\":\"{}\"", base), &format!("\"main\":\"{}\"", gone))).unwrap();
-    assert!(std::fs::read_to_string(&journal).unwrap().contains(&gone), "the fixture must plant the head");
+    std::fs::write(
+        &journal,
+        text.replace(&format!("\"main\":\"{}\"", base), &format!("\"main\":\"{}\"", gone)),
+    )
+    .unwrap();
+    assert!(
+        std::fs::read_to_string(&journal).unwrap().contains(&gone),
+        "the fixture must plant the head"
+    );
 
     forklift_core::util::file_utils::remove_file(ref_path(&root, "main")).unwrap();
 
@@ -707,7 +917,8 @@ fn a_journaled_delete_blocks_the_rebuild() {
     std::fs::write(ref_path(&root, "side"), vec![0u8; 65]).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
-    let reason = refused["error"]["details"]["refs_refused"][0]["reason"].as_str().unwrap().to_string();
+    let reason =
+        refused["error"]["details"]["refs_refused"][0]["reason"].as_str().unwrap().to_string();
     assert!(reason.contains("deleted the pallet"), "{}", refused);
 }
 
@@ -725,7 +936,8 @@ fn diverged_evidence_is_refused_and_ref_settles_it() {
     area.stack(&root, "m.txt", "main");
     let base = head(&root, "main");
     let side = head(&root, "side");
-    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json")).unwrap();
+    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json"))
+        .unwrap();
     std::fs::write(ref_path(&root, "main"), &side.as_bytes()[..20]).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
@@ -742,10 +954,17 @@ fn diverged_evidence_is_refused_and_ref_settles_it() {
     let invalid = area.run(&root, &["heal", "--ref", &set_main, "--remove-ref", "Bad Name"]);
     assert!(!invalid.status.success(), "{}", text(&invalid.stdout));
     assert_eq!(std::fs::read(ref_path(&root, "main")).unwrap(), damaged, "main's bytes stand");
-    assert!(text(&invalid.stderr).contains("\"Bad Name\" is not a valid pallet name: ") && text(&invalid.stderr).contains(". Nothing was changed."),
-            "{}", text(&invalid.stderr));
+    assert!(
+        text(&invalid.stderr).contains("\"Bad Name\" is not a valid pallet name: ")
+            && text(&invalid.stderr).contains(". Nothing was changed."),
+        "{}",
+        text(&invalid.stderr)
+    );
     let tags = format!("@tags={}", base);
-    let meta = area.run(&root, &["heal", "--ref", &set_main, "--ref", &tags, "--ref", "@redactions=x", "--ref", "@tags=y"]);
+    let meta = area.run(
+        &root,
+        &["heal", "--ref", &set_main, "--ref", &tags, "--ref", "@redactions=x", "--ref", "@tags=y"],
+    );
     assert!(!meta.status.success(), "{}", text(&meta.stdout));
     assert_eq!(std::fs::read(ref_path(&root, "main")).unwrap(), damaged, "main's bytes stand");
     assert!(text(&meta.stderr).contains(&format!(
@@ -796,7 +1015,20 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     // removable "side" beside it is not removed either. Mutation: drop the up-front refusal →
     // heal removes "side" before it refuses "@tags" → "side's bytes stand", red.
     // Mutation: list "@tags" for each time it is named → the message names it twice, red.
-    let removal = area.run(&root, &["heal", "--remove-ref", "side", "--remove-ref", "@tags", "--remove-ref", "@redactions", "--remove-ref", "@tags"]);
+    let removal = area.run(
+        &root,
+        &[
+            "heal",
+            "--remove-ref",
+            "side",
+            "--remove-ref",
+            "@tags",
+            "--remove-ref",
+            "@redactions",
+            "--remove-ref",
+            "@tags",
+        ],
+    );
     assert!(!removal.status.success(), "{}", text(&removal.stdout));
     assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), zeros, "side's bytes stand");
     assert!(!root.join(".forklift").join("removed-refs").exists(), "nothing is kept");
@@ -864,14 +1096,25 @@ fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves_keeping_its_parc
         .output()
         .unwrap();
     assert!(gc.status.success(), "{}{}", text(&gc.stdout), text(&gc.stderr));
-    assert!(area.run(&root, &["store", "peek", &parcel]).status.success(), "the bay's parcel is still stored");
-    assert_eq!(area.run_ok(&root, &["show", &format!("{}:c.txt", parcel)]).stdout, b"only the bay\n", "what only the parcel reached is kept");
+    assert!(
+        area.run(&root, &["store", "peek", &parcel]).status.success(),
+        "the bay's parcel is still stored"
+    );
+    assert_eq!(
+        area.run_ok(&root, &["show", &format!("{}:c.txt", parcel)]).stdout,
+        b"only the bay\n",
+        "what only the parcel reached is kept"
+    );
     assert_eq!(head(&root, "team-kept"), parcel, "the new pallet holds the bay's parcel");
 
     let notes = healed(&area, &root)["notes"].to_string();
     // What is left is "team"'s copy, a file where a folder of "team/x"'s copy path must go:
     // "team/x"'s note may name it as what stands in the way.
-    assert!(!notes.contains("which bay \\\"team\\\" stands on"), "the bay is off the folder: {}", notes);
+    assert!(
+        !notes.contains("which bay \\\"team\\\" stands on"),
+        "the bay is off the folder: {}",
+        notes
+    );
     assert_eq!(head(&root, "team/x"), main, "the nested pallet's ref is where it was");
 }
 
@@ -900,7 +1143,10 @@ fn a_damaged_tags_ref_does_not_stop_the_rebuild() {
     assert!(tags.is_file(), "the fixture must find the @tags ref");
     std::fs::write(&tags, b"not a hash").unwrap();
     // Without its copy, heal cannot rebuild @tags, so the walk meets it unreadable.
-    forklift_core::util::file_utils::remove_file(&root.join(".forklift").join("meta-copy").join("tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        &root.join(".forklift").join("meta-copy").join("tags"),
+    )
+    .unwrap();
 
     let base = head(&root, "main");
     forklift_core::util::file_utils::remove_file(ref_path(&root, "main")).unwrap();
@@ -952,8 +1198,12 @@ fn consolidating(area: &Area) -> PathBuf {
     area.stack(&root, "a.txt", "main's a");
 
     let consolidate = area.run(&root, &["consolidate", "side"]);
-    assert!(!consolidate.status.success() || text(&consolidate.stdout).contains("onflict"),
-        "the fixture must stop at conflicts: {}{}", text(&consolidate.stdout), text(&consolidate.stderr));
+    assert!(
+        !consolidate.status.success() || text(&consolidate.stdout).contains("onflict"),
+        "the fixture must stop at conflicts: {}{}",
+        text(&consolidate.stdout),
+        text(&consolidate.stderr)
+    );
     std::fs::write(root.join("a.txt"), "resolved\n").unwrap();
     area.run_ok(&root, &["load", "."]);
     root
@@ -1002,12 +1252,20 @@ fn an_interrupted_consolidation_is_rebuilt_at_its_parcel_and_rolled_forward() {
             .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
             .output()
             .unwrap();
-        assert_eq!(stopped.status.code(), Some(CRASH_POINT_EXIT_CODE),
-            "consolidate finished before the ref moved past its position: {}{}", text(&stopped.stdout), text(&stopped.stderr));
+        assert_eq!(
+            stopped.status.code(),
+            Some(CRASH_POINT_EXIT_CODE),
+            "consolidate finished before the ref moved past its position: {}{}",
+            text(&stopped.stdout),
+            text(&stopped.stderr)
+        );
 
         let moved = head(&root, "main");
         let position = std::fs::read_to_string(root.join(".forklift").join("position")).unwrap();
-        if moved == before || position.contains(&moved) || !root.join(".forklift").join("operation").exists() {
+        if moved == before
+            || position.contains(&moved)
+            || !root.join(".forklift").join("operation").exists()
+        {
             continue;
         }
 
@@ -1015,8 +1273,13 @@ fn an_interrupted_consolidation_is_rebuilt_at_its_parcel_and_rolled_forward() {
 
         let data = healed(&area, &root);
         assert_eq!(head(&root, "main"), moved, "{}", data);
-        assert!(std::fs::read_to_string(root.join(".forklift").join("position")).unwrap().contains(&moved),
-            "the operation must roll forward onto the merge: {}", data);
+        assert!(
+            std::fs::read_to_string(root.join(".forklift").join("position"))
+                .unwrap()
+                .contains(&moved),
+            "the operation must roll forward onto the merge: {}",
+            data
+        );
         area.stack(&root, "z.txt", "after");
         return;
     }
@@ -1049,13 +1312,26 @@ fn a_head_that_fails_the_trust_check_is_never_written() {
     let refused = area.run(&root, &["--json", "heal"]);
     let value = ref_damaged(&refused);
     assert!(text(&refused.stdout).contains("trust check"), "{}", value);
-    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), &unsigned.as_bytes()[..20], "the ref is left alone");
+    assert_eq!(
+        std::fs::read(ref_path(&root, "side")).unwrap(),
+        &unsigned.as_bytes()[..20],
+        "the ref is left alone"
+    );
 
     let set = format!("side={}", unsigned);
     let refused = area.run(&root, &["heal", "--ref", &set]);
     assert!(!refused.status.success());
-    assert!(text(&refused.stderr).contains("trust check"), "{}{}", text(&refused.stdout), text(&refused.stderr));
-    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), &unsigned.as_bytes()[..20], "the ref is left alone");
+    assert!(
+        text(&refused.stderr).contains("trust check"),
+        "{}{}",
+        text(&refused.stdout),
+        text(&refused.stderr)
+    );
+    assert_eq!(
+        std::fs::read(ref_path(&root, "side")).unwrap(),
+        &unsigned.as_bytes()[..20],
+        "the ref is left alone"
+    );
 
     area.run_ok(&root, &["heal", "--ref", &format!("side={}", admitted)]);
     assert_eq!(head(&root, "side"), admitted);
@@ -1116,7 +1392,9 @@ fn meta_history_is_refused_however_spelled_and_a_refusal_names_what_the_run_alre
     area.run_ok(&root, &["office", "enroll"]);
     let office = {
         let _scope = forklift_core::globals::StorageRootScope::enter(&root);
-        forklift_core::util::pallet_utils::get_meta_pallet_head("office").unwrap().expect("an enrolled office has a head")
+        forklift_core::util::pallet_utils::get_meta_pallet_head("office")
+            .unwrap()
+            .expect("an enrolled office has a head")
     };
     let main = head(&root, "main");
     std::fs::write(ref_path(&root, "main"), &main.as_bytes()[..20]).unwrap();
@@ -1125,7 +1403,12 @@ fn meta_history_is_refused_however_spelled_and_a_refusal_names_what_the_run_alre
         let meta = area.run(&root, &["heal", "--ref", &format!("main={}", spelled)]);
         assert!(!meta.status.success(), "{}: {}", spelled, text(&meta.stdout));
         assert!(text(&meta.stderr).contains("meta history"), "{}: {}", spelled, text(&meta.stderr));
-        assert_eq!(std::fs::read(ref_path(&root, "main")).unwrap(), main.as_bytes()[..20].to_vec(), "{}", spelled);
+        assert_eq!(
+            std::fs::read(ref_path(&root, "main")).unwrap(),
+            main.as_bytes()[..20].to_vec(),
+            "{}",
+            spelled
+        );
     }
     area.run_ok(&root, &["heal", "--ref", &format!("main={}", main)]);
 
@@ -1135,11 +1418,21 @@ fn meta_history_is_refused_however_spelled_and_a_refusal_names_what_the_run_alre
     assert!(tags.is_file(), "the fixture must find the @tags ref");
     std::fs::write(&tags, b"not a hash").unwrap();
     // Without its copy, nothing names the head of @tags, so heal leaves it damaged.
-    forklift_core::util::file_utils::remove_file(&root.join(".forklift").join("meta-copy").join("tags")).unwrap();
-    let partial = area.run(&root, &["heal", "--ref", &format!("side={}", side), "--ref", &format!("main={}", main)]);
+    forklift_core::util::file_utils::remove_file(
+        &root.join(".forklift").join("meta-copy").join("tags"),
+    )
+    .unwrap();
+    let partial = area.run(
+        &root,
+        &["heal", "--ref", &format!("side={}", side), "--ref", &format!("main={}", main)],
+    );
     assert!(!partial.status.success(), "{}", text(&partial.stdout));
     let stderr = text(&partial.stderr);
-    assert!(stderr.contains("is not damaged") && stderr.contains("Rebuilt the ref of pallet \"side\""), "{}", stderr);
+    assert!(
+        stderr.contains("is not damaged") && stderr.contains("Rebuilt the ref of pallet \"side\""),
+        "{}",
+        stderr
+    );
     assert!(stderr.contains("Note: Whether") && stderr.contains("\"@tags\""), "{}", stderr);
     assert_eq!(head(&root, "side"), side);
 }
@@ -1184,7 +1477,10 @@ fn heal_refuses_as_objects_lost_when_a_reachable_object_is_absent() {
     assert_eq!(lost["hashes"][0]["reason"], "absent", "{}", value);
     assert_eq!(lost["pallets"], serde_json::json!(["main"]), "{}", value);
     assert!(
-        value["error"]["next_step"].as_str().unwrap().starts_with("restore the warehouse from a backup"),
+        value["error"]["next_step"]
+            .as_str()
+            .unwrap()
+            .starts_with("restore the warehouse from a backup"),
         "{}",
         value
     );
@@ -1226,7 +1522,12 @@ fn heal_stores_a_lost_blob_again_from_the_working_file_that_holds_it() {
     lose(&root, &blob_hash("staged\n"));
 
     let data = healed(&area, &root);
-    assert_eq!(data["restored_from_working_tree"], serde_json::json!(["a.txt", "c.txt"]), "{}", data);
+    assert_eq!(
+        data["restored_from_working_tree"],
+        serde_json::json!(["a.txt", "c.txt"]),
+        "{}",
+        data
+    );
     assert!(loose_object(&root, &blob_hash("one\n")).is_file());
     assert!(loose_object(&root, &blob_hash("staged\n")).is_file());
 
@@ -1262,7 +1563,11 @@ fn heal_names_unload_when_only_a_staged_load_reaches_a_lost_blob() {
         assert_eq!(lost["staged_only"], true, "{}", error);
         assert_eq!(lost["staged"], serde_json::json!([path]), "{}", error);
         assert_eq!(lost["pallets"], serde_json::json!([]), "{}", error);
-        assert!(error["details"].get("restored_from_working_tree").is_none(), "nothing else is stored: {}", error);
+        assert!(
+            error["details"].get("restored_from_working_tree").is_none(),
+            "nothing else is stored: {}",
+            error
+        );
         assert!(!error["details"]["notes"].to_string().contains("may hold"), "{}", error);
         assert_eq!(
             error["next_step"],
@@ -1295,8 +1600,16 @@ fn heal_warns_that_a_damaged_staged_object_stays_lost_when_loaded_again() {
 
     let error = lost_refusal(&area, &root);
     assert_eq!(error["details"]["objects_lost"]["corrupt"], 1, "{}", error);
-    assert!(error["next_step"].as_str().unwrap().contains("\"forklift unload a.txt\""), "{}", error);
-    assert!(error["message"].as_str().unwrap().contains("loading the same content again keeps"), "{}", error);
+    assert!(
+        error["next_step"].as_str().unwrap().contains("\"forklift unload a.txt\""),
+        "{}",
+        error
+    );
+    assert!(
+        error["message"].as_str().unwrap().contains("loading the same content again keeps"),
+        "{}",
+        error
+    );
 
     area.run_ok(&root, &["load", "a.txt"]);
     lost_refusal(&area, &root);
@@ -1324,7 +1637,11 @@ fn heal_keeps_the_backup_step_while_history_reaches_a_lost_object() {
     assert_eq!(lost["staged_only"], false, "{}", error);
     assert!(lost.get("staged").is_none(), "{}", error);
     assert_eq!(lost["pallets"], serde_json::json!(["main"]), "{}", error);
-    assert!(error["next_step"].as_str().unwrap().starts_with("restore the warehouse from a backup"), "{}", error);
+    assert!(
+        error["next_step"].as_str().unwrap().starts_with("restore the warehouse from a backup"),
+        "{}",
+        error
+    );
 }
 
 #[test]
@@ -1347,7 +1664,11 @@ fn heal_names_the_bay_whose_staged_load_reaches_a_lost_blob() {
     assert!(lost.get("staged").is_none(), "{}", error);
     assert_eq!(lost["staged_elsewhere"].as_array().map(Vec::len), Some(1), "{}", error);
     assert!(lost["staged_elsewhere"][0].as_str().unwrap().starts_with("bay \"side\""), "{}", error);
-    assert_eq!(error["next_step"], "from each checkout named above, run \"forklift heal\"", "{}", error);
+    assert_eq!(
+        error["next_step"], "from each checkout named above, run \"forklift heal\"",
+        "{}",
+        error
+    );
 
     // Lost here too: the step unloads this checkout's path, then has the bay run heal.
     // Mutation: leave the other checkouts out of the unload step → red.
@@ -1356,7 +1677,12 @@ fn heal_names_the_bay_whose_staged_load_reaches_a_lost_blob() {
     lose(&root, &blob_hash("here\n"));
     std::fs::write(root.join("d.txt"), "changed\n").unwrap();
     let error = lost_refusal(&area, &root);
-    assert_eq!(error["details"]["objects_lost"]["staged"], serde_json::json!(["d.txt"]), "{}", error);
+    assert_eq!(
+        error["details"]["objects_lost"]["staged"],
+        serde_json::json!(["d.txt"]),
+        "{}",
+        error
+    );
     assert_eq!(
         error["next_step"],
         "from the working tree's root, run \"forklift unload d.txt\", then load the file again if you mean to stage it; \
@@ -1445,14 +1771,23 @@ fn a_corrupt_loose_object_refuses_reads_and_heal_names_it_lost() {
     assert_eq!(output.status.code(), Some(58), "{}{}", text(&output.stdout), text(&output.stderr));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let lost = &value["error"]["details"]["objects_lost"];
-    assert_eq!((&lost["absent"], &lost["unreadable"], &lost["corrupt"]), (&serde_json::json!(0), &serde_json::json!(0), &serde_json::json!(1)), "{}", value);
+    assert_eq!(
+        (&lost["absent"], &lost["unreadable"], &lost["corrupt"]),
+        (&serde_json::json!(0), &serde_json::json!(0), &serde_json::json!(1)),
+        "{}",
+        value
+    );
     assert_eq!(lost["hashes"][0]["hash"], hash.as_str(), "{}", value);
     assert_eq!(lost["hashes"][0]["reason"], "corrupt", "{}", value);
     assert_eq!(lost["pallets"], serde_json::json!(["main"]), "{}", value);
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "heal keeps the corrupt file");
 
     let human = area.run(&root, &["heal"]);
-    assert!(text(&human.stderr).contains("0 absent, 0 unreadable, 1 corrupt"), "{}", text(&human.stderr));
+    assert!(
+        text(&human.stderr).contains("0 absent, 0 unreadable, 1 corrupt"),
+        "{}",
+        text(&human.stderr)
+    );
 
     // A damaged file no history needs is not counted lost, only noted as left in place.
     let stray = loose_object(&root, &blob_hash("never stored\n"));
@@ -1462,8 +1797,17 @@ fn a_corrupt_loose_object_refuses_reads_and_heal_names_it_lost() {
     assert_eq!(again.status.code(), Some(58), "{}", text(&again.stdout));
     let value: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
     assert_eq!(value["error"]["details"]["objects_lost"]["corrupt"], 1, "{}", value);
-    assert!(value["error"]["details"]["notes"].as_array().unwrap().iter()
-        .any(|note| note.as_str().unwrap().starts_with("1 damaged loose object file(s) that no history needs are left in place")), "{}", value);
+    assert!(
+        value["error"]["details"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().starts_with(
+                "1 damaged loose object file(s) that no history needs are left in place"
+            )),
+        "{}",
+        value
+    );
 }
 
 #[test]
@@ -1478,8 +1822,11 @@ fn a_damaged_pack_record_refuses_reads_and_heal_names_it_lost() {
     healed(&area, &root);
     area.run_ok(&root, &["store", "compact"]);
 
-    let pack = std::fs::read_dir(root.join(".forklift").join("objects").join("pack")).unwrap().flatten()
-        .map(|entry| entry.path()).find(|path| path.extension().is_some_and(|ext| ext == "pack"))
+    let pack = std::fs::read_dir(root.join(".forklift").join("objects").join("pack"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "pack"))
         .expect("compact writes a pack");
     let mut bytes = std::fs::read(&pack).unwrap();
     let last = bytes.len() - 1;
@@ -1497,9 +1844,18 @@ fn a_damaged_pack_record_refuses_reads_and_heal_names_it_lost() {
     assert_eq!(output.status.code(), Some(58), "{}{}", text(&output.stdout), text(&output.stderr));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let lost = &value["error"]["details"]["objects_lost"];
-    assert_eq!((&lost["absent"], &lost["unreadable"]), (&serde_json::json!(0), &serde_json::json!(0)), "{}", value);
+    assert_eq!(
+        (&lost["absent"], &lost["unreadable"]),
+        (&serde_json::json!(0), &serde_json::json!(0)),
+        "{}",
+        value
+    );
     assert!(lost["corrupt"].as_u64().unwrap() >= 1, "{}", value);
-    assert!(lost["hashes"].as_array().unwrap().iter().all(|entry| entry["reason"] == "corrupt"), "{}", value);
+    assert!(
+        lost["hashes"].as_array().unwrap().iter().all(|entry| entry["reason"] == "corrupt"),
+        "{}",
+        value
+    );
     assert_eq!(std::fs::read(&pack).unwrap(), bytes, "heal keeps the damaged pack");
 }
 
@@ -1516,14 +1872,20 @@ fn a_refusing_heal_still_rebuilds_a_lost_ref() {
     area.run_ok(&root, &["shift", "main"]);
 
     // Lost under `side` alone, so `main`'s history stays complete and its ref can be rebuilt.
-    forklift_core::util::file_utils::remove_file(loose_object(&root, &blob_hash("side only\n"))).unwrap();
+    forklift_core::util::file_utils::remove_file(loose_object(&root, &blob_hash("side only\n")))
+        .unwrap();
     damage(&root, "main", Damage::Delete);
 
     let output = area.run(&root, &["--json", "heal"]);
     assert_eq!(output.status.code(), Some(58), "{}{}", text(&output.stdout), text(&output.stderr));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["details"]["refs_rebuilt"][0]["pallet"], "main", "{}", value);
-    assert_eq!(value["error"]["details"]["objects_lost"]["pallets"], serde_json::json!(["side"]), "{}", value);
+    assert_eq!(
+        value["error"]["details"]["objects_lost"]["pallets"],
+        serde_json::json!(["side"]),
+        "{}",
+        value
+    );
     assert_eq!(head(&root, "main"), before);
 }
 
@@ -1548,7 +1910,11 @@ fn a_reachability_walk_that_cannot_finish_claims_nothing_lost() {
     assert!(!shown.contains("Nothing to heal"), "{}", shown);
     let output = area.run(&root, &["heal"]);
     assert!(!output.status.success(), "{}", text(&output.stdout));
-    assert!(text(&output.stderr).contains("heal could not finish its reachability check"), "{}", text(&output.stderr));
+    assert!(
+        text(&output.stderr).contains("heal could not finish its reachability check"),
+        "{}",
+        text(&output.stderr)
+    );
     assert!(!text(&output.stdout).contains("Nothing to heal"), "{}", text(&output.stdout));
 }
 
@@ -1649,9 +2015,18 @@ fn tagged(area: &Area) -> (PathBuf, String, String) {
 
 /// The meta refs `data` says were rebuilt; an empty list is left out of the report.
 fn rebuilt_meta(data: &serde_json::Value) -> Vec<(String, String, String)> {
-    data["refs_rebuilt"].as_array().into_iter().flatten()
+    data["refs_rebuilt"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|rebuilt| rebuilt["pallet"].as_str().unwrap().starts_with('@'))
-        .map(|rebuilt| (rebuilt["pallet"].as_str().unwrap().to_string(), rebuilt["head"].as_str().unwrap().to_string(), rebuilt["source"].as_str().unwrap().to_string()))
+        .map(|rebuilt| {
+            (
+                rebuilt["pallet"].as_str().unwrap().to_string(),
+                rebuilt["head"].as_str().unwrap().to_string(),
+                rebuilt["source"].as_str().unwrap().to_string(),
+            )
+        })
         .collect()
 }
 
@@ -1676,9 +2051,17 @@ fn a_lost_meta_ref_is_rebuilt_from_its_copy() {
     std::fs::create_dir_all(meta_copy_path(&root, "kv").join("in-the-way")).unwrap();
 
     let data = healed(&area, &root);
-    assert_eq!(rebuilt_meta(&data), vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())], "{}", data);
+    assert_eq!(
+        rebuilt_meta(&data),
+        vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())],
+        "{}",
+        data
+    );
     assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()));
-    assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), format!("{}\n", second).into_bytes());
+    assert_eq!(
+        std::fs::read(meta_copy_path(&root, "tags")).unwrap(),
+        format!("{}\n", second).into_bytes()
+    );
 
     let listed = text(&area.run_ok(&root, &["tag", "list"]).stdout);
     assert!(listed.contains("v1") && listed.contains("v2"), "{}", listed);
@@ -1693,7 +2076,10 @@ fn a_lost_meta_ref_is_rebuilt_from_its_copy() {
 /// The step heal names for meta pallet `pallet` (as `@name`) when it has no head it can rebuild
 /// it at, nothing named included.
 fn backup_step(pallet: &str) -> String {
-    format!("Restore the ref of {} and its copy from a backup, then run \"forklift heal\" again.", pallet)
+    format!(
+        "Restore the ref of {} and its copy from a backup, then run \"forklift heal\" again.",
+        pallet
+    )
 }
 
 /// The step a read of meta pallet `pallet` names where heal has no head it can rebuild it at.
@@ -1707,9 +2093,19 @@ fn tag_list(area: &Area, root: &Path) -> Output {
 }
 
 fn tag_names(output: &Output) -> Vec<String> {
-    assert!(output.status.success(), "tag list failed: {}{}", text(&output.stdout), text(&output.stderr));
+    assert!(
+        output.status.success(),
+        "tag list failed: {}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    value["data"]["tags"].as_array().unwrap().iter().map(|tag| tag["name"].as_str().unwrap().to_string()).collect()
+    value["data"]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tag| tag["name"].as_str().unwrap().to_string())
+        .collect()
 }
 
 // A lost meta ref is refused where it is read, never read as unborn, while its copy stands. The
@@ -1728,7 +2124,13 @@ fn a_lost_meta_ref_is_refused_where_it_is_read_while_its_copy_stands() {
     forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
     let refused = ref_damaged(&tag_list(&area, &root));
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.starts_with("The ref of pallet \"@tags\" (") && message.contains("is lost: its file is missing, and its copy (") && message.ends_with(") still stands. Nothing was changed."), "{}", refused);
+    assert!(
+        message.starts_with("The ref of pallet \"@tags\" (")
+            && message.contains("is lost: its file is missing, and its copy (")
+            && message.ends_with(") still stands. Nothing was changed."),
+        "{}",
+        refused
+    );
     assert_eq!(refused["error"]["next_step"], "forklift heal", "{}", refused);
     healed(&area, &root);
     assert_eq!(tag_names(&tag_list(&area, &root)), vec!["v1".to_string()]);
@@ -1738,7 +2140,14 @@ fn a_lost_meta_ref_is_refused_where_it_is_read_while_its_copy_stands() {
     forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
     std::fs::write(meta_copy_path(&root, "tags"), b"not a hash").unwrap();
     let refused = ref_damaged(&tag_list(&area, &root));
-    assert!(refused["error"]["message"].as_str().unwrap().contains(") stands but does not hold a parcel hash. Nothing was changed."), "{}", refused);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(") stands but does not hold a parcel hash. Nothing was changed."),
+        "{}",
+        refused
+    );
     assert_eq!(refused["error"]["next_step"], read_backup_step("@tags").as_str(), "{}", refused);
     let judged = ref_damaged(&area.run(&root, &["--json", "heal"]));
     assert_eq!(judged["error"]["next_step"], backup_step("@tags").as_str(), "{}", judged);
@@ -1766,7 +2175,14 @@ fn a_damaged_meta_ref_whose_bytes_salvage_names_heal_with_no_copy() {
     std::fs::write(meta_path(&root, "tags"), &head.as_bytes()[..12]).unwrap();
 
     let refused = ref_damaged(&tag_list(&area, &root));
-    assert!(refused["error"]["message"].as_str().unwrap().contains("is damaged: it does not hold a parcel hash."), "{}", refused);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("is damaged: it does not hold a parcel hash."),
+        "{}",
+        refused
+    );
     assert_eq!(refused["error"]["next_step"], "forklift heal", "{}", refused);
 
     healed(&area, &root);
@@ -1777,8 +2193,14 @@ fn a_damaged_meta_ref_whose_bytes_salvage_names_heal_with_no_copy() {
     // names. Mutation: have the read name heal whatever heal would name → red.
     forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
     std::fs::write(meta_path(&root, "tags"), b"not a hash").unwrap();
-    assert_eq!(ref_damaged(&tag_list(&area, &root))["error"]["next_step"], read_backup_step("@tags").as_str());
-    assert_eq!(ref_damaged(&area.run(&root, &["--json", "heal"]))["error"]["next_step"], backup_step("@tags").as_str());
+    assert_eq!(
+        ref_damaged(&tag_list(&area, &root))["error"]["next_step"],
+        read_backup_step("@tags").as_str()
+    );
+    assert_eq!(
+        ref_damaged(&area.run(&root, &["--json", "heal"]))["error"]["next_step"],
+        backup_step("@tags").as_str()
+    );
 }
 
 // A store sweep after a meta ref is lost refuses rather than delete the parcels only that ref
@@ -1816,7 +2238,12 @@ fn a_damaged_meta_ref_takes_its_copy_when_the_copy_descends_from_what_its_bytes_
     std::fs::write(meta_path(&root, "tags"), &first.as_bytes()[..16]).unwrap();
 
     let data = healed(&area, &root);
-    assert_eq!(rebuilt_meta(&data), vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())], "{}", data);
+    assert_eq!(
+        rebuilt_meta(&data),
+        vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())],
+        "{}",
+        data
+    );
     assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()));
 }
 
@@ -1832,7 +2259,16 @@ fn a_copy_that_does_not_descend_from_what_the_ref_names_is_refused_with_both() {
     std::fs::write(meta_copy_path(&root, "tags"), format!("{}\n", first)).unwrap();
     std::fs::write(meta_path(&root, "tags"), &second.as_bytes()[..16]).unwrap();
     let data = healed(&area, &root);
-    assert_eq!(rebuilt_meta(&data), vec![("@tags".to_string(), second.clone(), "what the ref's own bytes still name".to_string())], "{}", data);
+    assert_eq!(
+        rebuilt_meta(&data),
+        vec![(
+            "@tags".to_string(),
+            second.clone(),
+            "what the ref's own bytes still name".to_string()
+        )],
+        "{}",
+        data
+    );
     assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()));
 
     // The ref's bytes now name a parcel of another history (main's head): neither descends.
@@ -1842,9 +2278,19 @@ fn a_copy_that_does_not_descend_from_what_the_ref_names_is_refused_with_both() {
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("The ref of pallet \"@tags\" was not rebuilt: its copy names") && message.contains(&first) && message.contains(&other), "{}", refused);
+    assert!(
+        message.contains("The ref of pallet \"@tags\" was not rebuilt: its copy names")
+            && message.contains(&first)
+            && message.contains(&other),
+        "{}",
+        refused
+    );
     assert_eq!(refused["error"]["next_step"], backup_step("@tags").as_str(), "{}", refused);
-    assert_eq!(std::fs::read(meta_path(&root, "tags")).unwrap(), other.as_bytes()[..16].to_vec(), "the ref is left as it was");
+    assert_eq!(
+        std::fs::read(meta_path(&root, "tags")).unwrap(),
+        other.as_bytes()[..16].to_vec(),
+        "the ref is left as it was"
+    );
 
     // Beside a refused user ref, which nothing about @tags blocks, --ref is the step. Mutation:
     // take a refused meta ref's step ahead of a user ref's → red.
@@ -1854,7 +2300,8 @@ fn a_copy_that_does_not_descend_from_what_the_ref_names_is_refused_with_both() {
     area.run_ok(&root, &["shift", "main"]);
     area.stack(&root, "m.txt", "main");
     let side = head(&root, "side");
-    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json")).unwrap();
+    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json"))
+        .unwrap();
     std::fs::write(ref_path(&root, "main"), &side.as_bytes()[..20]).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
@@ -1873,12 +2320,21 @@ fn a_copy_naming_a_parcel_that_fails_verification_is_refused_not_written() {
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("The ref of pallet \"@tags\" was not rebuilt: parcel") && message.contains("does not pass verification"), "{}", refused);
+    assert!(
+        message.contains("The ref of pallet \"@tags\" was not rebuilt: parcel")
+            && message.contains("does not pass verification"),
+        "{}",
+        refused
+    );
     assert!(!meta_path(&root, "tags").exists(), "nothing was written");
 
     // The copy names a head heal cannot rebuild at, so the step is a backup.
     assert_eq!(refused["error"]["next_step"], backup_step("@tags").as_str(), "{}", refused);
-    assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), format!("{}\n", head(&root, "main")).into_bytes(), "the copy stands");
+    assert_eq!(
+        std::fs::read(meta_copy_path(&root, "tags")).unwrap(),
+        format!("{}\n", head(&root, "main")).into_bytes(),
+        "the copy stands"
+    );
 }
 
 // A damaged ref beside a copy path nothing can be kept from has one way out, said alike by heal and
@@ -1901,12 +2357,22 @@ fn a_damaged_meta_ref_beside_a_blocked_copy_path_has_one_way_out() {
     );
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let next_step = refused["error"]["next_step"].as_str().unwrap();
-    assert!(next_step.ends_with(&way_out[way_out.find("meta-copy").unwrap()..]) && next_step.starts_with("Replace what stands"), "{}", refused);
+    assert!(
+        next_step.ends_with(&way_out[way_out.find("meta-copy").unwrap()..])
+            && next_step.starts_with("Replace what stands"),
+        "{}",
+        refused
+    );
 
     let read = tag_list(&area, &root);
     assert!(!read.status.success());
     let read: serde_json::Value = serde_json::from_slice(&read.stdout).unwrap();
-    assert_eq!(read["error"]["next_step"], next_step.replace("run \"forklift heal\" again", "run the command again"), "{}", read);
+    assert_eq!(
+        read["error"]["next_step"],
+        next_step.replace("run \"forklift heal\" again", "run the command again"),
+        "{}",
+        read
+    );
 
     // The named way out: the copy's file back at its path, heal rebuilds the ref from it.
     forklift_core::util::file_utils::remove_file(&copy).unwrap();
@@ -1933,18 +2399,24 @@ fn a_meta_ref_whose_bytes_name_a_head_the_store_cannot_give_names_its_way_out() 
             // No copy, and the ref's bytes a prefix of a head whose loose file cannot be read:
             // that says nothing of the object, so the step is to settle the read.
             "untold" => {
-                forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
+                forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags"))
+                    .unwrap();
                 std::fs::write(meta_path(&root, "tags"), &tags.as_bytes()[..12]).unwrap();
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(loose_object(&root, &tags), std::fs::Permissions::from_mode(0o000)).unwrap();
+                    std::fs::set_permissions(
+                        loose_object(&root, &tags),
+                        std::fs::Permissions::from_mode(0o000),
+                    )
+                    .unwrap();
                 }
             }
             // No copy, and the ref's bytes a prefix of a head whose loose object is corrupt: a
             // verdict of the store, unlike a read it could not make, so the salvage is unknown.
             _ => {
-                forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
+                forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags"))
+                    .unwrap();
                 std::fs::write(meta_path(&root, "tags"), &tags.as_bytes()[..12]).unwrap();
                 let object = loose_object(&root, &tags);
                 forklift_core::util::file_utils::remove_file(&object).unwrap();
@@ -1959,18 +2431,38 @@ fn a_meta_ref_whose_bytes_name_a_head_the_store_cannot_give_names_its_way_out() 
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(loose_object(&root, &tags), std::fs::Permissions::from_mode(0o644)).unwrap();
+                    std::fs::set_permissions(
+                        loose_object(&root, &tags),
+                        std::fs::Permissions::from_mode(0o644),
+                    )
+                    .unwrap();
                 }
                 let step = forklift_core::util::ref_heal::unread_step("@tags");
                 assert_eq!(refused["error"]["next_step"], step.as_str(), "{}", refused);
                 assert_eq!(kept, tags.as_bytes()[..12].to_vec(), "the ref is left as it was");
                 // The step leads somewhere: with the file readable again, heal rebuilds the ref.
-                assert_eq!(rebuilt_meta(&healed(&area, &root)), vec![("@tags".to_string(), tags.clone(), "what the ref's own bytes still name".to_string())]);
+                assert_eq!(
+                    rebuilt_meta(&healed(&area, &root)),
+                    vec![(
+                        "@tags".to_string(),
+                        tags.clone(),
+                        "what the ref's own bytes still name".to_string()
+                    )]
+                );
             }
             _ => {
                 let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
-                assert_eq!(refused["error"]["next_step"], backup_step("@tags").as_str(), "{}", refused);
-                assert_eq!(std::fs::read(meta_path(&root, "tags")).unwrap(), tags.as_bytes()[..12].to_vec(), "the ref is left as it was");
+                assert_eq!(
+                    refused["error"]["next_step"],
+                    backup_step("@tags").as_str(),
+                    "{}",
+                    refused
+                );
+                assert_eq!(
+                    std::fs::read(meta_path(&root, "tags")).unwrap(),
+                    tags.as_bytes()[..12].to_vec(),
+                    "the ref is left as it was"
+                );
             }
         }
     }
@@ -2002,12 +2494,20 @@ fn a_meta_head_failing_verification_names_a_backup_only_on_what_the_store_holds(
         let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
         std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o644)).unwrap();
         match case {
-            "corrupt" => assert_eq!(refused["error"]["next_step"], backup_step("@tags").as_str(), "{}", refused),
+            "corrupt" => assert_eq!(
+                refused["error"]["next_step"],
+                backup_step("@tags").as_str(),
+                "{}",
+                refused
+            ),
             _ => {
                 let step = forklift_core::util::ref_heal::unread_step("@tags");
                 assert_eq!(refused["error"]["next_step"], step.as_str(), "{}", refused);
                 // The step leads somewhere: with the file readable again, heal rebuilds the ref.
-                assert_eq!(rebuilt_meta(&healed(&area, &root)), vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())]);
+                assert_eq!(
+                    rebuilt_meta(&healed(&area, &root)),
+                    vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())]
+                );
             }
         }
     }
@@ -2015,9 +2515,13 @@ fn a_meta_head_failing_verification_names_a_backup_only_on_what_the_store_holds(
 
 /// The one pack `store compact --all` left in `root`, without its extension.
 fn only_pack(root: &Path) -> PathBuf {
-    let packs: Vec<PathBuf> = std::fs::read_dir(root.join(".forklift").join("objects").join("pack")).unwrap().flatten()
-        .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "pack"))
-        .collect();
+    let packs: Vec<PathBuf> =
+        std::fs::read_dir(root.join(".forklift").join("objects").join("pack"))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "pack"))
+            .collect();
     assert_eq!(packs.len(), 1, "{:?}", packs);
     packs[0].with_extension("")
 }
@@ -2030,7 +2534,11 @@ fn only_pack(root: &Path) -> PathBuf {
 // Mutation: keep the read error's frame in the reason → it names "forklift heal", red.
 #[test]
 fn a_meta_head_in_a_pack_the_store_cannot_read_in_full_is_unread() {
-    let cases: &[&str] = if cfg!(unix) { &["index lost", "data lost", "data unreadable"] } else { &["index lost", "data lost"] };
+    let cases: &[&str] = if cfg!(unix) {
+        &["index lost", "data lost", "data unreadable"]
+    } else {
+        &["index lost", "data lost"]
+    };
     for case in cases.iter().copied() {
         let area = Area::new(&format!("meta-pack-{}", case.replace(' ', "-")));
         let (root, _, second) = tagged(&area);
@@ -2039,16 +2547,27 @@ fn a_meta_head_in_a_pack_the_store_cannot_read_in_full_is_unread() {
         let pack = only_pack(&root);
         let saved = area.base.join("saved");
         match case {
-            "index lost" => forklift_core::util::file_utils::rename(&pack.with_extension("idx"), &saved).unwrap(),
-            "data lost" => forklift_core::util::file_utils::rename(&pack.with_extension("pack"), &saved).unwrap(),
+            "index lost" => {
+                forklift_core::util::file_utils::rename(&pack.with_extension("idx"), &saved)
+                    .unwrap()
+            }
+            "data lost" => {
+                forklift_core::util::file_utils::rename(&pack.with_extension("pack"), &saved)
+                    .unwrap()
+            }
             // An index lost beside a data file heal cannot read: the index cannot be rebuilt, so
             // whether the head is in it stays undecided.
             _ => {
-                forklift_core::util::file_utils::rename(&pack.with_extension("idx"), &saved).unwrap();
+                forklift_core::util::file_utils::rename(&pack.with_extension("idx"), &saved)
+                    .unwrap();
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(pack.with_extension("pack"), std::fs::Permissions::from_mode(0o000)).unwrap();
+                    std::fs::set_permissions(
+                        pack.with_extension("pack"),
+                        std::fs::Permissions::from_mode(0o000),
+                    )
+                    .unwrap();
                 }
             }
         }
@@ -2059,25 +2578,49 @@ fn a_meta_head_in_a_pack_the_store_cannot_read_in_full_is_unread() {
             // first; the ref's refusal stands beside it.
             let output = area.run(&root, &["--json", "heal"]);
             match case {
-                "data lost" => forklift_core::util::file_utils::rename(&saved, &pack.with_extension("pack")).unwrap(),
+                "data lost" => {
+                    forklift_core::util::file_utils::rename(&saved, &pack.with_extension("pack"))
+                        .unwrap()
+                }
                 _ => {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(pack.with_extension("pack"), std::fs::Permissions::from_mode(0o644)).unwrap();
+                        std::fs::set_permissions(
+                            pack.with_extension("pack"),
+                            std::fs::Permissions::from_mode(0o644),
+                        )
+                        .unwrap();
                     }
                 }
             }
-            assert_eq!(output.status.code(), Some(58), "{}: {}{}", case, text(&output.stdout), text(&output.stderr));
+            assert_eq!(
+                output.status.code(),
+                Some(58),
+                "{}: {}{}",
+                case,
+                text(&output.stdout),
+                text(&output.stderr)
+            );
             let refused: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             let refs = refused["error"]["details"]["refs_refused"].as_array().unwrap();
             assert_eq!(refs.len(), 1, "{}: {}", case, refused);
             assert_eq!(refs[0]["pallet"], "@tags", "{}: {}", case, refused);
             let reason = refs[0]["reason"].as_str().unwrap();
-            assert!(reason.contains(&format!("parcel {} does not pass verification: ", second)), "{}: {}", case, refused);
+            assert!(
+                reason.contains(&format!("parcel {} does not pass verification: ", second)),
+                "{}: {}",
+                case,
+                refused
+            );
             assert!(!reason.contains("forklift heal"), "{}: {}", case, refused);
         }
-        assert_eq!(rebuilt_meta(&healed(&area, &root)), vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())], "{}", case);
+        assert_eq!(
+            rebuilt_meta(&healed(&area, &root)),
+            vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())],
+            "{}",
+            case
+        );
         assert_eq!(tag_names(&tag_list(&area, &root)).len(), 2, "{}", case);
     }
 }
@@ -2105,16 +2648,29 @@ fn a_meta_ref_refused_only_because_the_office_was_names_the_office() {
     assert!(message.contains("The ref of pallet \"@tags\" was not rebuilt: it is verified against the office and checked against the redactions, and the ref of pallet \"@office\" is damaged too"), "{}", refused);
 
     assert!(!meta_path(&root, "tags").exists());
-    assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), tags_copy, "the sound copy stands");
+    assert_eq!(
+        std::fs::read(meta_copy_path(&root, "tags")).unwrap(),
+        tags_copy,
+        "the sound copy stands"
+    );
 
     // The office's ref and copy lost together, it is unborn beside the anchor: @tags waits on the
     // office coming back, and its step is the office's way back.
     forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "office")).unwrap();
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let step = refused["error"]["next_step"].as_str().unwrap();
-    assert!(step.contains("With no remote that holds it to take it from, restore its ref") && step.contains("\"forklift office enroll\" again"), "{}", refused);
+    assert!(
+        step.contains("With no remote that holds it to take it from, restore its ref")
+            && step.contains("\"forklift office enroll\" again"),
+        "{}",
+        refused
+    );
     assert!(!step.contains("Lift the office"), "{}", refused);
-    assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), tags_copy, "the sound copy stands");
+    assert_eq!(
+        std::fs::read(meta_copy_path(&root, "tags")).unwrap(),
+        tags_copy,
+        "the sound copy stands"
+    );
 
     // Whether the warehouse is served cannot be read: the office's way back turns on it, so the
     // step is what settles it, never the client's remedy.
@@ -2141,7 +2697,14 @@ fn a_meta_ref_refused_only_because_the_office_was_names_the_office() {
 // the backup, red.
 #[test]
 fn a_damaged_signature_beside_a_meta_parcel_is_a_read_and_only_a_forged_one_a_verdict() {
-    for (pallet, damage) in [("tags", "damaged"), ("office", "damaged"), ("tags", "short"), ("tags", "missing"), ("office", "missing"), ("tags", "forged")] {
+    for (pallet, damage) in [
+        ("tags", "damaged"),
+        ("office", "damaged"),
+        ("tags", "short"),
+        ("tags", "missing"),
+        ("office", "missing"),
+        ("tags", "forged"),
+    ] {
         let case = format!("{} {}", pallet, damage);
         let area = Area::new(&format!("meta-signature-{}-{}", pallet, damage));
         let (root, _, _) = tagged(&area);
@@ -2149,7 +2712,8 @@ fn a_damaged_signature_beside_a_meta_parcel_is_a_read_and_only_a_forged_one_a_ve
         area.run_ok(&root, &["tag", "create", "v3", "main"]);
         let head = meta_head(&root, pallet).unwrap();
         let sidecar = PathBuf::from(format!("{}.sig", loose_object(&root, &head).display()));
-        let signed = std::fs::read(&sidecar).unwrap_or_else(|e| panic!("{}: the head is signed: {}", case, e));
+        let signed = std::fs::read(&sidecar)
+            .unwrap_or_else(|e| panic!("{}: the head is signed: {}", case, e));
         // Version 1, the key id, then a one-byte length and the 64-byte signature.
         assert_eq!(signed[signed.len() - 65], 64, "{}: {:?}", case, signed);
         let key = signed[..signed.len() - 65].to_vec();
@@ -2163,8 +2727,19 @@ fn a_damaged_signature_beside_a_meta_parcel_is_a_read_and_only_a_forged_one_a_ve
 
         let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
         if damage == "forged" {
-            assert_eq!(refused["error"]["next_step"], backup_step(&format!("@{}", pallet)).as_str(), "{}: {}", case, refused);
-            assert_eq!(std::fs::read_to_string(meta_copy_path(&root, pallet)).unwrap().trim_end(), head, "{}: the copy stands", case);
+            assert_eq!(
+                refused["error"]["next_step"],
+                backup_step(&format!("@{}", pallet)).as_str(),
+                "{}: {}",
+                case,
+                refused
+            );
+            assert_eq!(
+                std::fs::read_to_string(meta_copy_path(&root, pallet)).unwrap().trim_end(),
+                head,
+                "{}: the copy stands",
+                case
+            );
             continue;
         }
         let step = forklift_core::util::ref_heal::unread_step(&format!("@{}", pallet));
@@ -2173,9 +2748,19 @@ fn a_damaged_signature_beside_a_meta_parcel_is_a_read_and_only_a_forged_one_a_ve
         // Mutation: leave a lost signature uncoded → the remedy is missing, red.
         if damage == "missing" {
             let message = refused["error"]["message"].as_str().unwrap();
-            assert!(message.contains("clone the warehouse again from a remote you trust"), "{}: {}", case, message);
+            assert!(
+                message.contains("clone the warehouse again from a remote you trust"),
+                "{}: {}",
+                case,
+                message
+            );
         }
-        assert_eq!(std::fs::read_to_string(meta_copy_path(&root, pallet)).unwrap().trim_end(), head, "{}: the copy stands", case);
+        assert_eq!(
+            std::fs::read_to_string(meta_copy_path(&root, pallet)).unwrap().trim_end(),
+            head,
+            "{}: the copy stands",
+            case
+        );
     }
 }
 
@@ -2203,7 +2788,14 @@ fn a_meta_ref_beside_a_lost_anchor_names_its_ways_out_and_is_rebuilt_once_the_tr
 
     let step = "Take one of the ways out the trust file's refusal names, then run \"forklift heal\" again.";
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
-    assert!(refused["error"]["message"].as_str().unwrap().contains("The ref of pallet \"@tags\" was not rebuilt"), "{}", refused);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("The ref of pallet \"@tags\" was not rebuilt"),
+        "{}",
+        refused
+    );
     assert_eq!(refused["error"]["next_step"], step, "{}", refused);
 
     assert!(!meta_path(&root, "tags").exists());
@@ -2211,7 +2803,12 @@ fn a_meta_ref_beside_a_lost_anchor_names_its_ways_out_and_is_rebuilt_once_the_tr
     // The way out, performed: the trust file back from its backup, a later heal rebuilds @tags.
     std::fs::write(&trust, &backup).unwrap();
     let data = healed(&area, &root);
-    assert_eq!(rebuilt_meta(&data), vec![("@tags".to_string(), tags.clone(), "the ref's copy".to_string())], "{}", data);
+    assert_eq!(
+        rebuilt_meta(&data),
+        vec![("@tags".to_string(), tags.clone(), "the ref's copy".to_string())],
+        "{}",
+        data
+    );
     assert_eq!(meta_head(&root, "tags").as_deref(), Some(tags.as_str()));
 }
 
@@ -2242,7 +2839,8 @@ fn sorted(mut rebuilt: Vec<(String, String, String)>) -> Vec<(String, String, St
 // write) → the damaged ref fails the check and nothing is rebuilt, red; a lost one is refused where it is
 // read, so that case is red too.
 #[test]
-fn a_lost_or_damaged_redactions_ref_is_rebuilt_from_its_copy_ahead_of_the_refs_checked_against_it() {
+fn a_lost_or_damaged_redactions_ref_is_rebuilt_from_its_copy_ahead_of_the_refs_checked_against_it()
+{
     for lost in [true, false] {
         let area = Area::new(if lost { "redactions-lost" } else { "redactions-damaged" });
         let (root, _, second) = tagged(&area);
@@ -2251,13 +2849,27 @@ fn a_lost_or_damaged_redactions_ref_is_rebuilt_from_its_copy_ahead_of_the_refs_c
         forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
 
         let data = healed(&area, &root);
-        assert_eq!(sorted(rebuilt_meta(&data)), vec![
-            ("@redactions".to_string(), redactions.clone(), "the ref's copy".to_string()),
-            ("@tags".to_string(), second.clone(), "the ref's copy".to_string()),
-        ], "lost: {}: {}", lost, data);
-        assert_eq!(meta_head(&root, "redactions").as_deref(), Some(redactions.as_str()), "lost: {}", lost);
+        assert_eq!(
+            sorted(rebuilt_meta(&data)),
+            vec![
+                ("@redactions".to_string(), redactions.clone(), "the ref's copy".to_string()),
+                ("@tags".to_string(), second.clone(), "the ref's copy".to_string()),
+            ],
+            "lost: {}: {}",
+            lost,
+            data
+        );
+        assert_eq!(
+            meta_head(&root, "redactions").as_deref(),
+            Some(redactions.as_str()),
+            "lost: {}",
+            lost
+        );
         assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()), "lost: {}", lost);
-        assert_eq!(std::fs::read(meta_copy_path(&root, "redactions")).unwrap(), format!("{}\n", redactions).into_bytes());
+        assert_eq!(
+            std::fs::read(meta_copy_path(&root, "redactions")).unwrap(),
+            format!("{}\n", redactions).into_bytes()
+        );
     }
 }
 
@@ -2268,7 +2880,8 @@ fn a_lost_or_damaged_redactions_ref_is_rebuilt_from_its_copy_ahead_of_the_refs_c
 #[test]
 fn a_lost_or_damaged_office_beside_a_lost_or_damaged_redactions_ref_is_rebuilt_with_it() {
     for lost in [true, false] {
-        let area = Area::new(if lost { "office-redactions-lost" } else { "office-redactions-damaged" });
+        let area =
+            Area::new(if lost { "office-redactions-lost" } else { "office-redactions-damaged" });
         let (root, _, _) = tagged(&area);
         area.run_ok(&root, &["office", "enroll"]);
         let redactions = redacted(&area, &root);
@@ -2277,12 +2890,23 @@ fn a_lost_or_damaged_office_beside_a_lost_or_damaged_redactions_ref_is_rebuilt_w
         break_meta(&root, "redactions", lost);
 
         let data = healed(&area, &root);
-        assert_eq!(sorted(rebuilt_meta(&data)), vec![
-            ("@office".to_string(), office.clone(), "the ref's copy".to_string()),
-            ("@redactions".to_string(), redactions.clone(), "the ref's copy".to_string()),
-        ], "lost: {}: {}", lost, data);
+        assert_eq!(
+            sorted(rebuilt_meta(&data)),
+            vec![
+                ("@office".to_string(), office.clone(), "the ref's copy".to_string()),
+                ("@redactions".to_string(), redactions.clone(), "the ref's copy".to_string()),
+            ],
+            "lost: {}: {}",
+            lost,
+            data
+        );
         assert_eq!(meta_head(&root, "office").as_deref(), Some(office.as_str()), "lost: {}", lost);
-        assert_eq!(meta_head(&root, "redactions").as_deref(), Some(redactions.as_str()), "lost: {}", lost);
+        assert_eq!(
+            meta_head(&root, "redactions").as_deref(),
+            Some(redactions.as_str()),
+            "lost: {}",
+            lost
+        );
 
         // A second heal finds nothing to do.
         assert!(rebuilt_meta(&healed(&area, &root)).is_empty(), "lost: {}", lost);
@@ -2311,7 +2935,10 @@ fn a_lost_office_beside_a_redactions_ref_heal_cannot_verify_waits_on_it() {
     assert!(message.contains("The ref of pallet \"@office\" was not rebuilt: it is checked against the redactions, and the ref of pallet \"@redactions\" is damaged too, with no head heal can verify: set that first"), "{}", refused);
     assert!(message.contains(&format!("The ref of pallet \"@redactions\" was not rebuilt: parcel {} does not pass verification", second)), "{}", refused);
     assert_eq!(refused["error"]["next_step"], backup_step("@redactions").as_str(), "{}", refused);
-    assert!(!meta_path(&root, "office").exists() && !meta_path(&root, "redactions").exists(), "nothing was written");
+    assert!(
+        !meta_path(&root, "office").exists() && !meta_path(&root, "redactions").exists(),
+        "nothing was written"
+    );
 
     // Nothing names a @redactions head at all: no head was chosen, so none was verified.
     forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "redactions")).unwrap();
@@ -2348,17 +2975,26 @@ fn a_meta_ref_beside_a_lost_redactions_ref_is_refused_naming_it() {
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.contains(&format!("The ref of pallet \"@redactions\" was not rebuilt: parcel {} does not pass verification", second)), "{}", refused);
     assert!(message.contains("The ref of pallet \"@tags\" was not rebuilt: it is verified against the office and checked against the redactions, and the ref of pallet \"@redactions\" is damaged too"), "{}", refused);
-    assert!(meta_head(&root, "tags").is_none() && meta_head(&root, "redactions").is_none(), "nothing was written");
+    assert!(
+        meta_head(&root, "tags").is_none() && meta_head(&root, "redactions").is_none(),
+        "nothing was written"
+    );
     assert_eq!(refused["error"]["next_step"], backup_step("@redactions").as_str(), "{}", refused);
 
     // Beside a user ref refused too, @redactions' step still comes first: a user ref's rebuild
     // is checked against the redactions. Mutation: name a meta ref's step only when every
     // refused ref is a meta ref → the step is --ref main, red.
-    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json")).unwrap();
+    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json"))
+        .unwrap();
     std::fs::write(ref_path(&root, "main"), &side.as_bytes()[..20]).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
-    let pallets: Vec<&str> = refused["error"]["details"]["refs_refused"].as_array().unwrap().iter().map(|refused| refused["pallet"].as_str().unwrap()).collect();
+    let pallets: Vec<&str> = refused["error"]["details"]["refs_refused"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|refused| refused["pallet"].as_str().unwrap())
+        .collect();
     assert!(pallets.contains(&"main") && pallets.contains(&"@tags"), "{}", refused);
     assert_eq!(refused["error"]["next_step"], backup_step("@redactions").as_str(), "{}", refused);
 }
@@ -2373,13 +3009,30 @@ fn a_lost_or_stale_copy_beside_an_intact_ref_is_mended() {
     forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
     let output = text(&area.run_ok(&root, &["heal"]).stdout);
     assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), bytes, "{}", output);
-    assert!(output.contains("The copy of pallet \"@tags\"'s ref was lost or damaged; it was set to the ref's head"), "{}", output);
+    assert!(
+        output.contains(
+            "The copy of pallet \"@tags\"'s ref was lost or damaged; it was set to the ref's head"
+        ),
+        "{}",
+        output
+    );
 
     std::fs::write(meta_copy_path(&root, "tags"), format!("{}\n", first)).unwrap();
     let output = text(&area.run_ok(&root, &["heal"]).stdout);
     assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), bytes, "{}", output);
-    assert!(output.contains(&format!("The copy of pallet \"@tags\"'s ref named {}, not the ref's head {}", first, second)), "{}", output);
-    assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()), "the ref is not touched");
+    assert!(
+        output.contains(&format!(
+            "The copy of pallet \"@tags\"'s ref named {}, not the ref's head {}",
+            first, second
+        )),
+        "{}",
+        output
+    );
+    assert_eq!(
+        meta_head(&root, "tags").as_deref(),
+        Some(second.as_str()),
+        "the ref is not touched"
+    );
 
     // The ref's head in other bytes is said so, not as another head. Mutation: drop the
     // same-head note → "named H, not the ref's head H", red.
@@ -2414,7 +3067,12 @@ fn a_meta_ref_naming_a_head_the_store_decided_is_gone_is_rebuilt_from_its_copy()
     std::fs::write(meta_path(&root, "tags"), format!("{}\n", gone_from(&second, 63))).unwrap();
 
     let data = healed(&area, &root);
-    assert_eq!(rebuilt_meta(&data), vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())], "{}", data);
+    assert_eq!(
+        rebuilt_meta(&data),
+        vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())],
+        "{}",
+        data
+    );
     assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()), "{}", data);
     assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), copy, "{}", data);
     assert!(data["notes"].to_string().contains(&format!(
@@ -2451,7 +3109,8 @@ fn a_refusal_after_both_meta_passes_says_each_note_once() {
     assert!(!output.status.success(), "{}", said);
     assert!(said.contains("The operation record"), "the recovery's refusal: {}", said);
     let note = format!(
-        "Note: The ref of pallet \"@tags\" named {}, which was not in the store, when heal set out to rebuild it at {} from the ref's copy.", gone, second
+        "Note: The ref of pallet \"@tags\" named {}, which was not in the store, when heal set out to rebuild it at {} from the ref's copy.",
+        gone, second
     );
     assert_eq!(said.matches(&note).count(), 1, "{}", said);
 }
@@ -2463,14 +3122,19 @@ fn a_refusal_after_both_meta_passes_says_each_note_once() {
 #[test]
 fn a_redactions_ref_naming_a_head_the_store_decided_is_gone_is_rebuilt_from_its_copy() {
     for office_lost in [false, true] {
-        let area = Area::new(if office_lost { "redactions-absent-office-lost" } else { "redactions-absent" });
+        let area = Area::new(if office_lost {
+            "redactions-absent-office-lost"
+        } else {
+            "redactions-absent"
+        });
         let (root, _, second) = tagged(&area);
         if office_lost {
             area.run_ok(&root, &["office", "enroll"]);
         }
         let redactions = redacted(&area, &root);
         let office = meta_head(&root, "office");
-        std::fs::write(meta_path(&root, "redactions"), format!("{}\n", gone_from(&redactions, 63))).unwrap();
+        std::fs::write(meta_path(&root, "redactions"), format!("{}\n", gone_from(&redactions, 63)))
+            .unwrap();
         forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
         if office_lost {
             break_meta(&root, "office", true);
@@ -2482,14 +3146,31 @@ fn a_redactions_ref_naming_a_head_the_store_decided_is_gone_is_rebuilt_from_its_
             ("@tags".to_string(), second.clone(), "the ref's copy".to_string()),
         ];
         if office_lost {
-            expected.insert(0, ("@office".to_string(), office.clone().unwrap(), "the ref's copy".to_string()));
+            expected.insert(
+                0,
+                ("@office".to_string(), office.clone().unwrap(), "the ref's copy".to_string()),
+            );
         }
-        assert_eq!(rebuilt_meta(&data), expected, "in the order rebuilt; office lost: {}: {}", office_lost, data);
+        assert_eq!(
+            rebuilt_meta(&data),
+            expected,
+            "in the order rebuilt; office lost: {}: {}",
+            office_lost,
+            data
+        );
         assert!(data["notes"].to_string().contains(&format!(
             "The ref of pallet \\\"@redactions\\\" named {}, which was not in the store, when heal set out to rebuild it at {} from the ref's copy.", gone_from(&redactions, 63), redactions
         )), "office lost: {}: {}", office_lost, data);
-        assert_eq!(meta_head(&root, "redactions").as_deref(), Some(redactions.as_str()), "office lost: {}", office_lost);
-        assert_eq!(std::fs::read(meta_copy_path(&root, "redactions")).unwrap(), format!("{}\n", redactions).into_bytes());
+        assert_eq!(
+            meta_head(&root, "redactions").as_deref(),
+            Some(redactions.as_str()),
+            "office lost: {}",
+            office_lost
+        );
+        assert_eq!(
+            std::fs::read(meta_copy_path(&root, "redactions")).unwrap(),
+            format!("{}\n", redactions).into_bytes()
+        );
     }
 }
 
@@ -2510,8 +3191,18 @@ fn a_meta_ref_naming_a_lost_head_beside_a_copy_naming_another_keeps_both() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["error"]["code"], "objects_lost", "{}", value);
     let data = &value["error"]["details"];
-    assert_eq!(std::fs::read(meta_path(&root, "tags")).unwrap(), format!("{}\n", gone).into_bytes(), "{}", data);
-    assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), format!("{}\n", other).into_bytes(), "{}", data);
+    assert_eq!(
+        std::fs::read(meta_path(&root, "tags")).unwrap(),
+        format!("{}\n", gone).into_bytes(),
+        "{}",
+        data
+    );
+    assert_eq!(
+        std::fs::read(meta_copy_path(&root, "tags")).unwrap(),
+        format!("{}\n", other).into_bytes(),
+        "{}",
+        data
+    );
     assert!(data["notes"].to_string().contains(&format!(
         "The copy of pallet \\\"@tags\\\"'s ref names {}, and was left as it is: the ref's head {} is not in the store, so the copy was not set to it.", other, gone
     )), "{}", data);
@@ -2533,7 +3224,12 @@ fn an_office_ref_naming_a_head_the_store_decided_is_gone_keeps_both_files() {
 
     let output = area.run(&root, &["--json", "heal"]);
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(std::fs::read(meta_path(&root, "office")).unwrap(), format!("{}\n", gone).into_bytes(), "{}", value);
+    assert_eq!(
+        std::fs::read(meta_path(&root, "office")).unwrap(),
+        format!("{}\n", gone).into_bytes(),
+        "{}",
+        value
+    );
     assert_eq!(std::fs::read(meta_copy_path(&root, "office")).unwrap(), copy, "{}", value);
     assert!(rebuilt_meta(&value["data"]).is_empty(), "{}", value);
     assert!(value.to_string().contains(&format!(
@@ -2561,7 +3257,12 @@ fn a_damaged_meta_ref_whose_bytes_name_a_gone_head_is_rebuilt_from_its_copy_and_
         }
 
         let data = healed(&area, &root);
-        assert_eq!(rebuilt_meta(&data), vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())], "{}", data);
+        assert_eq!(
+            rebuilt_meta(&data),
+            vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())],
+            "{}",
+            data
+        );
         assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), copy, "{}", data);
         assert!(data["notes"].to_string().contains(&format!(
             "The ref of pallet \\\"@tags\\\" named {}, which was not in the store, when heal set out to rebuild it at {} from the ref's copy.", gone, second
@@ -2636,11 +3337,22 @@ fn a_meta_ref_naming_a_gone_parcel_with_no_copy_to_go_back_to_names_the_parcel()
 
         let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
         let message = refused["error"]["message"].as_str().unwrap();
-        let reason = format!("its own bytes name {}, which is not in the store, and {}", gone, close);
-        assert!(message.contains(&format!("The ref of pallet \"@tags\" was not rebuilt: {}", reason)), "{}: {}", copy, refused);
+        let reason =
+            format!("its own bytes name {}, which is not in the store, and {}", gone, close);
+        assert!(
+            message.contains(&format!("The ref of pallet \"@tags\" was not rebuilt: {}", reason)),
+            "{}: {}",
+            copy,
+            refused
+        );
         let next_step = refused["error"]["next_step"].as_str().unwrap();
         match blocks {
-            true => assert!(next_step.starts_with("Replace what stands at the copy's path"), "{}: {}", copy, refused),
+            true => assert!(
+                next_step.starts_with("Replace what stands at the copy's path"),
+                "{}: {}",
+                copy,
+                refused
+            ),
             false => assert_eq!(next_step, lost_step(&gone, "@tags"), "{}: {}", copy, refused),
         }
         assert_eq!(std::fs::read(meta_path(&root, "tags")).unwrap(), bytes, "{}", copy);
@@ -2661,7 +3373,14 @@ fn a_meta_ref_naming_a_gone_parcel_beside_a_copy_whose_head_is_gone_too_waits_on
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains(&format!("The ref of pallet \"@tags\" was not rebuilt: parcel {} does not pass verification", copy_gone)), "{}", refused);
+    assert!(
+        message.contains(&format!(
+            "The ref of pallet \"@tags\" was not rebuilt: parcel {} does not pass verification",
+            copy_gone
+        )),
+        "{}",
+        refused
+    );
     assert_eq!(refused["error"]["next_step"], backup_step("@tags").as_str(), "{}", refused);
 }
 
@@ -2683,7 +3402,12 @@ fn a_first_meta_write_whose_copy_failed_stands_and_heal_mends_the_copy() {
 
     let output = area.run(&root, &["tag", "create", "v1", "main"]);
     std::fs::set_permissions(&copies, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(!output.status.success(), "the copy's error is returned: {}{}", text(&output.stdout), text(&output.stderr));
+    assert!(
+        !output.status.success(),
+        "the copy's error is returned: {}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
     let landed = meta_head(&root, "tags").expect("the ref stands at the new head");
 
     assert!(!planted.exists(), "the copy was not written");
@@ -2715,7 +3439,11 @@ fn plant_taint(root: &Path, hashes: &[&str]) {
     let dir = forklift_core::util::taint_utils::taint_dir_path_under(root);
     std::fs::create_dir_all(&dir).unwrap();
     let paths = hashes.iter().map(|hash| format!("objects/{}/{}", &hash[..2], &hash[2..]));
-    std::fs::write(dir.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(paths)).unwrap();
+    std::fs::write(
+        dir.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes(paths),
+    )
+    .unwrap();
 }
 
 /// Make `link` a link to file `target`. A Windows runner without the privilege to make one
@@ -2751,24 +3479,43 @@ fn link_file(target: &Path, link: &Path) -> bool {
 // beside no ref → "both" red (the run refuses).
 #[test]
 fn a_vanished_meta_file_in_a_taint_resolves_when_the_other_one_holds_the_head() {
-    for case in ["copy", "ref", "pair-gone", "ref-copy-damaged", "copy-ref-damaged", "copy-head-absent", "copy-ref-link", "both"] {
+    for case in [
+        "copy",
+        "ref",
+        "pair-gone",
+        "ref-copy-damaged",
+        "copy-ref-damaged",
+        "copy-head-absent",
+        "copy-ref-link",
+        "both",
+    ] {
         let area = Area::new(&format!("meta-vanished-{}", case));
         let (root, _, second) = tagged(&area);
         let (copy, reference) = (meta_copy_path(&root, "tags"), meta_path(&root, "tags"));
         let absent = format!("{}{}", if second.starts_with('0') { '1' } else { '0' }, &second[1..]);
         let recorded: Vec<&str> = match case {
-            "copy" | "copy-ref-damaged" | "copy-head-absent" | "copy-ref-link" => vec!["meta-copy/tags"],
+            "copy" | "copy-ref-damaged" | "copy-head-absent" | "copy-ref-link" => {
+                vec!["meta-copy/tags"]
+            }
             "ref" | "pair-gone" | "ref-copy-damaged" => vec!["meta/tags"],
             _ => vec!["meta/tags", "meta-copy/tags"],
         };
         let dir = forklift_core::util::taint_utils::taint_dir_path_under(&root);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(recorded.iter().map(|path| path.to_string()))).unwrap();
+        std::fs::write(
+            dir.join("taint-1-0"),
+            forklift_core::util::taint_utils::taint_file_bytes(
+                recorded.iter().map(|path| path.to_string()),
+            ),
+        )
+        .unwrap();
         if !case.starts_with("ref") {
             forklift_core::util::file_utils::remove_file(&copy).unwrap();
         }
         match case {
-            "ref" | "both" | "pair-gone" => forklift_core::util::file_utils::remove_file(&reference).unwrap(),
+            "ref" | "both" | "pair-gone" => {
+                forklift_core::util::file_utils::remove_file(&reference).unwrap()
+            }
             "ref-copy-damaged" => {
                 forklift_core::util::file_utils::remove_file(&reference).unwrap();
                 std::fs::write(&copy, b"not a hash").unwrap();
@@ -2791,36 +3538,87 @@ fn a_vanished_meta_file_in_a_taint_resolves_when_the_other_one_holds_the_head() 
 
         let output = area.run(&root, &["--json", "heal"]);
         let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
-        let taint_left = std::fs::read_dir(&dir).map(|mut entries| entries.next().is_some()).unwrap_or(false);
+        let taint_left =
+            std::fs::read_dir(&dir).map(|mut entries| entries.next().is_some()).unwrap_or(false);
         match case {
             "copy" | "ref" => {
                 assert!(output.status.success(), "{}: {}", case, said);
                 assert!(!taint_left, "{}: the taint clears: {}", case, said);
-                assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()), "{}: {}", case, said);
-                assert_eq!(std::fs::read(&copy).unwrap(), format!("{}\n", second).into_bytes(), "{}: the copy holds the ref's bytes: {}", case, said);
+                assert_eq!(
+                    meta_head(&root, "tags").as_deref(),
+                    Some(second.as_str()),
+                    "{}: {}",
+                    case,
+                    said
+                );
+                assert_eq!(
+                    std::fs::read(&copy).unwrap(),
+                    format!("{}\n", second).into_bytes(),
+                    "{}: the copy holds the ref's bytes: {}",
+                    case,
+                    said
+                );
             }
             "copy-head-absent" => {
                 assert!(!taint_left, "{}: the taint clears: {}", case, said);
-                assert!(!copy.exists(), "{}: the copy is not set to a head the store does not give: {}", case, said);
+                assert!(
+                    !copy.exists(),
+                    "{}: the copy is not set to a head the store does not give: {}",
+                    case,
+                    said
+                );
                 assert!(!output.status.success(), "{}: {}", case, said);
-                assert!(said.contains("\"code\": \"objects_lost\"") && said.contains(&absent), "{}: the lost head is refused as lost: {}", case, said);
-                let note = format!("the ref's head {} is not in the store, so the copy was not set to it", absent);
-                assert!(said.contains(&note), "{}: the meta pass says why the copy was not set ({}): {}", case, note, said);
+                assert!(
+                    said.contains("\"code\": \"objects_lost\"") && said.contains(&absent),
+                    "{}: the lost head is refused as lost: {}",
+                    case,
+                    said
+                );
+                let note = format!(
+                    "the ref's head {} is not in the store, so the copy was not set to it",
+                    absent
+                );
+                assert!(
+                    said.contains(&note),
+                    "{}: the meta pass says why the copy was not set ({}): {}",
+                    case,
+                    note,
+                    said
+                );
             }
             // Whichever of the two files the taint recorded, both gone settle alike, with one note.
             "pair-gone" | "both" => {
                 assert!(output.status.success(), "{}: {}", case, said);
                 assert!(!taint_left, "{}: the taint clears: {}", case, said);
-                assert_eq!(meta_head(&root, "tags"), None, "{}: the pallet reads as never written: {}", case, said);
+                assert_eq!(
+                    meta_head(&root, "tags"),
+                    None,
+                    "{}: the pallet reads as never written: {}",
+                    case,
+                    said
+                );
                 assert!(!copy.exists(), "{}: no copy is written: {}", case, said);
                 let note = "the ref of meta pallet \\\"tags\\\" (\\\"meta/tags\\\") and its copy are both gone, so the pallet reads as never written";
-                assert_eq!(said.matches(note).count(), 1, "{}: heal says once what is gone and how it reads ({}): {}", case, note, said);
+                assert_eq!(
+                    said.matches(note).count(),
+                    1,
+                    "{}: heal says once what is gone and how it reads ({}): {}",
+                    case,
+                    note,
+                    said
+                );
             }
             "ref-copy-damaged" => {
                 assert!(!output.status.success(), "{}: {}", case, said);
                 assert!(taint_left, "{}: the taint stands: {}", case, said);
                 let line = "a lost meta pallet ref whose copy (\\\"meta-copy/tags\\\") does not hold a head either: \\\"meta/tags\\\"";
-                assert!(said.contains(line), "{}: the refusal says why the ref is not resolved ({}): {}", case, line, said);
+                assert!(
+                    said.contains(line),
+                    "{}: the refusal says why the ref is not resolved ({}): {}",
+                    case,
+                    line,
+                    said
+                );
             }
             _ => {
                 assert!(!output.status.success(), "{}: {}", case, said);
@@ -2830,8 +3628,17 @@ fn a_vanished_meta_file_in_a_taint_resolves_when_the_other_one_holds_the_head() 
                     "copy-ref-link" => "is not a file",
                     _ => unreachable!("{}", case),
                 };
-                let line = format!("a lost meta pallet ref copy whose ref (\\\"meta/tags\\\") {}: \\\"meta-copy/tags\\\"", why);
-                assert!(said.contains(&line), "{}: the refusal says why the copy is not resolved ({}): {}", case, line, said);
+                let line = format!(
+                    "a lost meta pallet ref copy whose ref (\\\"meta/tags\\\") {}: \\\"meta-copy/tags\\\"",
+                    why
+                );
+                assert!(
+                    said.contains(&line),
+                    "{}: the refusal says why the copy is not resolved ({}): {}",
+                    case,
+                    line,
+                    said
+                );
             }
         }
     }
@@ -2855,7 +3662,11 @@ fn a_vanished_meta_file_in_a_taint_resolves_when_the_other_one_holds_the_head() 
 fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once_it_is_resolved() {
     // A taint file nobody can read needs a permission bit Windows does not have.
     let unread: &[&str] = if cfg!(unix) { &["unread"] } else { &[] };
-    for case in ["rebuilt", "deferred", "lost-deferred", "torn", "torn-lost", "resolved"].iter().chain(unread).copied() {
+    for case in ["rebuilt", "deferred", "lost-deferred", "torn", "torn-lost", "resolved"]
+        .iter()
+        .chain(unread)
+        .copied()
+    {
         let area = Area::new(&format!("meta-taint-{}", case));
         let (root, _, second) = tagged(&area);
         let mut tainted = vec![second.clone()];
@@ -2870,7 +3681,10 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
             area.stack(&root, "d.txt", "side only");
             area.run_ok(&root, &["shift", "main"]);
             let side = head(&root, "side");
-            side_object = Some((loose_object(&root, &side), std::fs::read(loose_object(&root, &side)).unwrap()));
+            side_object = Some((
+                loose_object(&root, &side),
+                std::fs::read(loose_object(&root, &side)).unwrap(),
+            ));
             forklift_core::util::file_utils::remove_file(&loose_object(&root, &side)).unwrap();
             tainted.push(side);
         }
@@ -2880,7 +3694,8 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
             "lost-deferred" | "torn-lost" => {
                 break_meta(&root, "tags", true);
                 second_object = Some(std::fs::read(loose_object(&root, &second)).unwrap());
-                forklift_core::util::file_utils::remove_file(&loose_object(&root, &second)).unwrap();
+                forklift_core::util::file_utils::remove_file(&loose_object(&root, &second))
+                    .unwrap();
             }
             _ => std::fs::write(meta_path(&root, "tags"), &second.as_bytes()[..32]).unwrap(),
         }
@@ -2899,13 +3714,22 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
             use std::os::unix::fs::PermissionsExt;
             let dir = forklift_core::util::taint_utils::taint_dir_path_under(&root);
             for entry in std::fs::read_dir(&dir).unwrap() {
-                std::fs::set_permissions(entry.unwrap().path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+                std::fs::set_permissions(
+                    entry.unwrap().path(),
+                    std::fs::Permissions::from_mode(0o000),
+                )
+                .unwrap();
             }
         }
 
         if case == "resolved" {
             let data = healed(&area, &root);
-            assert_eq!(rebuilt_meta(&data), vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())], "{}", data);
+            assert_eq!(
+                rebuilt_meta(&data),
+                vec![("@tags".to_string(), second.clone(), "the ref's copy".to_string())],
+                "{}",
+                data
+            );
             assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()));
             let listed = text(&area.run_ok(&root, &["tag", "list"]).stdout);
             assert!(listed.contains("v1") && listed.contains("v2"), "{}", listed);
@@ -2913,14 +3737,23 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
         }
 
         let output = area.run(&root, &["--json", "heal"]);
-        assert_eq!(output.status.code(), Some(21), "{}: {}{}", case, text(&output.stdout), text(&output.stderr));
+        assert_eq!(
+            output.status.code(),
+            Some(21),
+            "{}: {}{}",
+            case,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(value["error"]["code"], "durability_taint", "{}: {}", case, value);
         let message = value["error"]["message"].as_str().unwrap();
-        let rebuilt = format!("Rebuilt the ref of pallet \"@tags\" at {}, from the ref's copy.", second);
+        let rebuilt =
+            format!("Rebuilt the ref of pallet \"@tags\" at {}, from the ref's copy.", second);
         let left = "The ref of pallet \"@tags\" was not rebuilt yet: ";
         let heads = format!("; candidates: {} (the ref's copy).", second);
-        let again = "This run stopped before judging that ref a second time; a later heal judges it again.";
+        let again =
+            "This run stopped before judging that ref a second time; a later heal judges it again.";
         // Its copy's head is gone, and the recovery cannot check whether only the unread ref
         // reaches it; a torn taint's rescan cannot finish past the unread ref at all.
         let stuck = " While this ref cannot be read, the durability taint's recovery cannot check what it reaches, and heal \
@@ -2929,21 +3762,50 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
 
         match case {
             "rebuilt" => {
-                assert!(message.contains(&rebuilt) && !message.contains("was not rebuilt yet"), "{}", message);
+                assert!(
+                    message.contains(&rebuilt) && !message.contains("was not rebuilt yet"),
+                    "{}",
+                    message
+                );
                 assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()));
             }
             _ => {
                 let closing = match case {
-                    "torn" => " The durability taint's record is torn, so every object the ref's bytes name counts as possibly lost, and a later heal leaves it again; ",
-                    "unread" => " The durability taint could not be read, so every object the ref's bytes name counted as possibly lost; a later heal that can read the taint judges it again.",
+                    "torn" => {
+                        " The durability taint's record is torn, so every object the ref's bytes name counts as possibly lost, and a later heal leaves it again; "
+                    }
+                    "unread" => {
+                        " The durability taint could not be read, so every object the ref's bytes name counted as possibly lost; a later heal that can read the taint judges it again."
+                    }
                     "lost-deferred" | "torn-lost" => stuck,
                     _ => again,
                 };
-                assert!(message.contains(left) && message.contains(&heads) && message.contains(closing), "{}: {}", case, message);
+                assert!(
+                    message.contains(left) && message.contains(&heads) && message.contains(closing),
+                    "{}: {}",
+                    case,
+                    message
+                );
                 assert_eq!(message.contains(again), case == "deferred", "{}: {}", case, message);
-                assert_eq!(message.contains(stuck), ["lost-deferred", "torn-lost"].contains(&case), "{}: {}", case, message);
-                assert!(!message.contains("Rebuilt the ref of pallet \"@tags\""), "{}: {}", case, message);
-                assert_eq!(std::fs::read(meta_path(&root, "tags")).ok(), broken, "{}: the deferred ref is left as it was", case);
+                assert_eq!(
+                    message.contains(stuck),
+                    ["lost-deferred", "torn-lost"].contains(&case),
+                    "{}: {}",
+                    case,
+                    message
+                );
+                assert!(
+                    !message.contains("Rebuilt the ref of pallet \"@tags\""),
+                    "{}: {}",
+                    case,
+                    message
+                );
+                assert_eq!(
+                    std::fs::read(meta_path(&root, "tags")).ok(),
+                    broken,
+                    "{}: the deferred ref is left as it was",
+                    case
+                );
             }
         }
 
@@ -2951,24 +3813,55 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
         // ref is judged and rebuilt, but the one whose unread head keeps the taint, or keeps a
         // torn taint's rescan from finishing, stops the next heal the same way, until its copy's
         // head is back too and the taint resolves.
-        if let ("deferred" | "lost-deferred" | "torn-lost", Some((path, bytes))) = (case, &side_object) {
+        if let ("deferred" | "lost-deferred" | "torn-lost", Some((path, bytes))) =
+            (case, &side_object)
+        {
             std::fs::write(path, bytes).unwrap();
             let output = area.run(&root, &["--json", "heal"]);
             match case {
                 "deferred" => {
-                    assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stdout), text(&output.stderr));
+                    assert_eq!(
+                        output.status.code(),
+                        Some(0),
+                        "{}{}",
+                        text(&output.stdout),
+                        text(&output.stderr)
+                    );
                     assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()));
                 }
                 _ => {
-                    assert_eq!(output.status.code(), Some(21), "{}{}", text(&output.stdout), text(&output.stderr));
+                    assert_eq!(
+                        output.status.code(),
+                        Some(21),
+                        "{}{}",
+                        text(&output.stdout),
+                        text(&output.stderr)
+                    );
                     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
                     let message = value["error"]["message"].as_str().unwrap();
-                    assert!(message.contains(&heads) && message.contains(stuck) && !message.contains(again), "{}", message);
-                    assert_eq!(std::fs::read(meta_path(&root, "tags")).ok(), broken, "the deferred ref is left as it was");
+                    assert!(
+                        message.contains(&heads)
+                            && message.contains(stuck)
+                            && !message.contains(again),
+                        "{}",
+                        message
+                    );
+                    assert_eq!(
+                        std::fs::read(meta_path(&root, "tags")).ok(),
+                        broken,
+                        "the deferred ref is left as it was"
+                    );
 
-                    std::fs::write(loose_object(&root, &second), second_object.as_ref().unwrap()).unwrap();
+                    std::fs::write(loose_object(&root, &second), second_object.as_ref().unwrap())
+                        .unwrap();
                     let output = area.run(&root, &["--json", "heal"]);
-                    assert_eq!(output.status.code(), Some(0), "{}{}", text(&output.stdout), text(&output.stderr));
+                    assert_eq!(
+                        output.status.code(),
+                        Some(0),
+                        "{}{}",
+                        text(&output.stdout),
+                        text(&output.stderr)
+                    );
                     assert_eq!(meta_head(&root, "tags").as_deref(), Some(second.as_str()));
                 }
             }
@@ -2993,7 +3886,12 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
 #[test]
 fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
     // "set" is "alone" taking the way out's first step where "alone" waits for the parcel's return.
-    for (case, kept, lost) in [("alone", true, false), ("set", true, false), ("beside", true, true), ("rest", false, true)] {
+    for (case, kept, lost) in [
+        ("alone", true, false),
+        ("set", true, false),
+        ("beside", true, true),
+        ("rest", false, true),
+    ] {
         let area = Area::new(&format!("user-kept-{}", case));
         let root = area.warehouse();
         area.run_ok(&root, &["pallet", "create", "side"]);
@@ -3012,12 +3910,15 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
             head(&root, "other")
         });
         gone.extend(other.clone());
-        let objects: Vec<(std::path::PathBuf, Vec<u8>)> = gone.iter().map(|head| {
-            let object = loose_object(&root, head);
-            let bytes = std::fs::read(&object).unwrap();
-            forklift_core::util::file_utils::remove_file(&object).unwrap();
-            (object, bytes)
-        }).collect();
+        let objects: Vec<(std::path::PathBuf, Vec<u8>)> = gone
+            .iter()
+            .map(|head| {
+                let object = loose_object(&root, head);
+                let bytes = std::fs::read(&object).unwrap();
+                forklift_core::util::file_utils::remove_file(&object).unwrap();
+                (object, bytes)
+            })
+            .collect();
         // A gone head the taint records is one the pass before the recovery cannot judge, so it
         // leaves "other" for the pass after it, where its ref reads as no head and keeps nothing.
         plant_taint(&root, &gone.iter().map(String::as_str).collect::<Vec<_>>());
@@ -3029,16 +3930,29 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
             forklift_core::util::file_utils::remove_file(ref_path(&root, "other")).unwrap();
         }
 
-        let promise = "A damaged pallet ref also stands; heal rebuilds it once the taint is resolved.";
-        let way_out = |pallet: &str| format!("The ref of pallet \"{0}\" is damaged. While it cannot be read, the durability \
+        let promise =
+            "A damaged pallet ref also stands; heal rebuilds it once the taint is resolved.";
+        let way_out = |pallet: &str| {
+            format!(
+                "The ref of pallet \"{0}\" is damaged. While it cannot be read, the durability \
             taint's recovery cannot check what it reaches, and heal judges the ref again only once the taint is resolved. If \
             you know a parcel it should hold that this store still has, set it with \"forklift heal --ref {0}=<parcel>\", and \
             heal goes on to the taint's recovery; otherwise restore the warehouse from a backup, or clone it afresh, then run \
-            \"forklift heal\" again.", pallet);
+            \"forklift heal\" again.",
+                pallet
+            )
+        };
         let side_bytes = std::fs::read(ref_path(&root, "side")).unwrap();
         for _ in 0..2 {
             let output = area.run(&root, &["--json", "heal"]);
-            assert_eq!(output.status.code(), Some(21), "{}: {}{}", case, text(&output.stdout), text(&output.stderr));
+            assert_eq!(
+                output.status.code(),
+                Some(21),
+                "{}: {}{}",
+                case,
+                text(&output.stdout),
+                text(&output.stderr)
+            );
             let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(value["error"]["code"], "durability_taint", "{}: {}", case, value);
             let message = value["error"]["message"].as_str().unwrap();
@@ -3048,8 +3962,21 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
             assert!(!message.contains("(Next step: forklift heal)"), "{}: {}", case, message);
             // The note on the unread ref is said, with its read's refusal and no step after it.
             assert_eq!(message.contains("the ref of pallet \"side\" could not be read this run (The ref of pallet \"side\""), kept, "{}: {}", case, message);
-            assert_eq!(message.contains("does not hold a parcel hash. Nothing was changed.); what only it reaches"), kept, "{}: {}", case, message);
-            assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), side_bytes, "{}: the ref is left as it was", case);
+            assert_eq!(
+                message.contains(
+                    "does not hold a parcel hash. Nothing was changed.); what only it reaches"
+                ),
+                kept,
+                "{}: {}",
+                case,
+                message
+            );
+            assert_eq!(
+                std::fs::read(ref_path(&root, "side")).unwrap(),
+                side_bytes,
+                "{}: the ref is left as it was",
+                case
+            );
         }
 
         // Heal's own writes are not refused by the taint, but setting the ref at the head whose
@@ -3058,10 +3985,31 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
         if kept {
             let dir = forklift_core::util::taint_utils::taint_dir_path_under(&root);
             let write = area.run(&root, &["heal", "--ref", &format!("side={}", side)]);
-            assert_eq!(write.status.code(), Some(1), "{}: {}{}", case, text(&write.stdout), text(&write.stderr));
-            assert!(text(&write.stderr).contains(&format!("No object with hash \"{}\" exists.", side)), "{}: {}", case, text(&write.stderr));
-            assert!(std::fs::read_dir(&dir).unwrap().next().is_some(), "{}: the taint stands", case);
-            assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), side_bytes, "{}: the ref is left as it was", case);
+            assert_eq!(
+                write.status.code(),
+                Some(1),
+                "{}: {}{}",
+                case,
+                text(&write.stdout),
+                text(&write.stderr)
+            );
+            assert!(
+                text(&write.stderr).contains(&format!("No object with hash \"{}\" exists.", side)),
+                "{}: {}",
+                case,
+                text(&write.stderr)
+            );
+            assert!(
+                std::fs::read_dir(&dir).unwrap().next().is_some(),
+                "{}: the taint stands",
+                case
+            );
+            assert_eq!(
+                std::fs::read(ref_path(&root, "side")).unwrap(),
+                side_bytes,
+                "{}: the ref is left as it was",
+                case
+            );
         }
 
         // The step the way out names first, run next: set at a parcel this store still has, the
@@ -3071,9 +4019,20 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
             let dir = forklift_core::util::taint_utils::taint_dir_path_under(&root);
             let main = head(&root, "main");
             let write = area.run(&root, &["heal", "--ref", &format!("side={}", main)]);
-            assert_eq!(write.status.code(), Some(0), "{}: {}{}", case, text(&write.stdout), text(&write.stderr));
+            assert_eq!(
+                write.status.code(),
+                Some(0),
+                "{}: {}{}",
+                case,
+                text(&write.stdout),
+                text(&write.stderr)
+            );
             assert_eq!(head(&root, "side"), main, "{}", case);
-            assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(), "{}: the taint is resolved", case);
+            assert!(
+                !dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(),
+                "{}: the taint is resolved",
+                case
+            );
             continue;
         }
 
@@ -3081,7 +4040,14 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
             std::fs::write(object, bytes).unwrap();
         }
         let output = area.run(&root, &["--json", "heal"]);
-        assert_eq!(output.status.code(), Some(0), "{}: {}{}", case, text(&output.stdout), text(&output.stderr));
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}: {}{}",
+            case,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         assert_eq!(head(&root, "side"), side, "{}", case);
         if let Some(other) = other {
             assert_eq!(head(&root, "other"), other, "{}", case);
@@ -3104,7 +4070,11 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
 #[test]
 fn remove_ref_under_a_standing_taint_names_heal_first() {
     #[derive(Clone, Copy, PartialEq, Debug)]
-    enum Taint { Clean, Recorded, Torn }
+    enum Taint {
+        Clean,
+        Recorded,
+        Torn,
+    }
     for named in [true, false] {
         for taint in [Taint::Clean, Taint::Recorded, Taint::Torn] {
             let case = format!("{}-{:?}", if named { "named" } else { "unnamed" }, taint);
@@ -3131,21 +4101,38 @@ fn remove_ref_under_a_standing_taint_names_heal_first() {
             }
             let standing = || dir.exists() && std::fs::read_dir(&dir).unwrap().next().is_some();
 
-            let named_head = format!("Something still names a head for pallet \"side\": {} (", side);
+            let named_head =
+                format!("Something still names a head for pallet \"side\": {} (", side);
             let set = "so its ref is not removed: set it with \"forklift heal --ref side=<parcel>\". Nothing was changed.";
             let first = "A durability taint stands, so this removal is refused until it is resolved: \
                 run \"forklift heal\" first, which resolves it or says what keeps it standing. Nothing was changed.";
             let removal = area.run(&root, &["heal", "--remove-ref", "side"]);
             let said = text(&removal.stderr);
             let removed = !named && taint == Taint::Clean;
-            assert_eq!(removal.status.success(), removed, "{}: {}{}", case, text(&removal.stdout), said);
+            assert_eq!(
+                removal.status.success(),
+                removed,
+                "{}: {}{}",
+                case,
+                text(&removal.stdout),
+                said
+            );
             assert_eq!(said.contains(&named_head), named, "{}: {}", case, said);
             assert_eq!(said.contains(set), named && taint == Taint::Clean, "{}: {}", case, said);
             assert_eq!(said.contains(first), taint != Taint::Clean, "{}: {}", case, said);
-            assert_eq!(std::fs::read(ref_path(&root, "side")).ok(), (!removed).then(|| zeros.clone()), "{}: the ref is left as it was", case);
+            assert_eq!(
+                std::fs::read(ref_path(&root, "side")).ok(),
+                (!removed).then(|| zeros.clone()),
+                "{}: the ref is left as it was",
+                case
+            );
             assert_eq!(standing(), taint != Taint::Clean, "{}: the taint is left as it was", case);
             if !removed {
-                assert!(!root.join(".forklift").join("removed-refs").exists(), "{}: nothing is kept", case);
+                assert!(
+                    !root.join(".forklift").join("removed-refs").exists(),
+                    "{}: nothing is kept",
+                    case
+                );
             }
 
             // The step it named, run next.
@@ -3158,7 +4145,13 @@ fn remove_ref_under_a_standing_taint_names_heal_first() {
                 // The taint resolves, and the ref is rebuilt at the head the journal names.
                 (true, Taint::Recorded | Taint::Torn) => {
                     let heal = area.run(&root, &["heal"]);
-                    assert!(heal.status.success(), "{}: {}{}", case, text(&heal.stdout), text(&heal.stderr));
+                    assert!(
+                        heal.status.success(),
+                        "{}: {}{}",
+                        case,
+                        text(&heal.stdout),
+                        text(&heal.stderr)
+                    );
                     assert!(!standing(), "{}: the taint is resolved", case);
                     assert_eq!(head(&root, "side"), side, "{}", case);
                 }
@@ -3166,15 +4159,34 @@ fn remove_ref_under_a_standing_taint_names_heal_first() {
                 (false, Taint::Recorded | Taint::Torn) => {
                     let heal = area.run(&root, &["heal"]);
                     let said = text(&heal.stderr);
-                    assert_eq!(heal.status.code(), Some(21), "{}: {}{}", case, text(&heal.stdout), said);
+                    assert_eq!(
+                        heal.status.code(),
+                        Some(21),
+                        "{}: {}{}",
+                        case,
+                        text(&heal.stdout),
+                        said
+                    );
                     assert!(said.contains("The ref of pallet \"side\" is damaged. While it cannot be read, the durability taint's recovery"), "{}: {}", case, said);
                     assert!(standing(), "{}: the taint stands", case);
-                    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), zeros, "{}: the ref is left as it was", case);
+                    assert_eq!(
+                        std::fs::read(ref_path(&root, "side")).unwrap(),
+                        zeros,
+                        "{}: the ref is left as it was",
+                        case
+                    );
                     // The write the old step named completes under the taint, and heal goes on to
                     // its recovery: the ref now reaches what it names, and the vanished object the
                     // taint records is reached by nothing, so the taint resolves.
                     let write = area.run(&root, &["heal", "--ref", &format!("side={}", side)]);
-                    assert_eq!(write.status.code(), Some(0), "{}: {}{}", case, text(&write.stdout), text(&write.stderr));
+                    assert_eq!(
+                        write.status.code(),
+                        Some(0),
+                        "{}: {}{}",
+                        case,
+                        text(&write.stdout),
+                        text(&write.stderr)
+                    );
                     assert_eq!(head(&root, "side"), side, "{}", case);
                     assert!(!standing(), "{}: the taint is resolved", case);
                 }
@@ -3207,14 +4219,16 @@ fn heal_stops_on_a_ref_folder_it_cannot_sync() {
     damage(&root, "main", Damage::Truncate);
     let damaged = std::fs::read(ref_path(&root, "main")).unwrap();
     let folder = ref_path(&root, "feature");
-    let heal = |fsync: &str| forklift_command()
-        .arg("heal")
-        .current_dir(&root)
-        .env("FORKLIFT_GLOBAL_CONFIG", area.home.join("global-config.toml"))
-        .env("FORKLIFT_KEYS_DIR", area.home.join("keys"))
-        .env("FORKLIFT_FSYNC", fsync)
-        .output()
-        .unwrap();
+    let heal = |fsync: &str| {
+        forklift_command()
+            .arg("heal")
+            .current_dir(&root)
+            .env("FORKLIFT_GLOBAL_CONFIG", area.home.join("global-config.toml"))
+            .env("FORKLIFT_KEYS_DIR", area.home.join("keys"))
+            .env("FORKLIFT_FSYNC", fsync)
+            .output()
+            .unwrap()
+    };
 
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
     let unsynced = heal("0");
@@ -3225,7 +4239,11 @@ fn heal_stops_on_a_ref_folder_it_cannot_sync() {
     // that lists the folder.
     let sweep = "Heal syncs the folders of the pallet refs first, and one could not be synced: ";
     assert!(!text(&unsynced.stderr).contains(sweep), "{}", text(&unsynced.stderr));
-    assert!(text(&unsynced.stderr).contains("feature"), "the run met the folder: {}", text(&unsynced.stderr));
+    assert!(
+        text(&unsynced.stderr).contains("feature"),
+        "the run met the folder: {}",
+        text(&unsynced.stderr)
+    );
 
     let stderr = text(&refused.stderr);
     assert!(!refused.status.success(), "{}", stderr);

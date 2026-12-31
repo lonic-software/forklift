@@ -58,8 +58,7 @@ impl RecipeVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<Recipe, String>` - The object parser function.
     pub fn get_parser(&self) -> impl Fn(usize, &[u8]) -> Result<Recipe, String> + '_ {
         let parser_fn = match self {
-            RecipeVersion::V1 =>
-                crate::parser::object::recipe::version::v1::parse,
+            RecipeVersion::V1 => crate::parser::object::recipe::version::v1::parse,
         };
 
         move |offset, content| parser_fn(offset, content)

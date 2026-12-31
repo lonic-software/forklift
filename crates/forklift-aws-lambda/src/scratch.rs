@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use forklift_core::error::{frames_code, RefusalCode};
+use forklift_core::error::{RefusalCode, frames_code};
 use forklift_core::globals::StorageRootScope;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::tree_item::TreeItem;
@@ -134,7 +134,9 @@ impl Scratch {
             .map_err(|e| format!("Error while creating the scratch warehouse: {}", e))?;
 
         let scratch = Scratch { dir, ephemeral };
-        scratch.scoped(|| warehouse_utils::prepare_warehouse(warehouse_utils::PrepareMode::Full).map(|_| ()))?;
+        scratch.scoped(|| {
+            warehouse_utils::prepare_warehouse(warehouse_utils::PrepareMode::Full).map(|_| ())
+        })?;
 
         Ok(scratch)
     }
@@ -249,7 +251,11 @@ pub fn materialize(
 /// check reads at the pallet's current head, whose tree [`materialize`]'s bound leaves out. It
 /// costs the size of the current state, never of the history. An absent parcel is skipped, as
 /// in [`materialize`].
-pub fn materialize_state(store: &dyn ObjectStore, parcel_hash: &str, mirror: &mut Mirror) -> Result<(), String> {
+pub fn materialize_state(
+    store: &dyn ObjectStore,
+    parcel_hash: &str,
+    mirror: &mut Mirror,
+) -> Result<(), String> {
     let Some(Ok(parcel)) = read_mirrored(store, parcel_hash, object_utils::load_parcel)? else {
         return Ok(());
     };
@@ -278,7 +284,8 @@ impl<'a> MirroredObjects<'a> {
 
     /// [`read_mirrored`]; a missing object is an error.
     fn read<T>(&self, hash: &str, read: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
-        read_mirrored(self.store, hash, read)?.ok_or_else(|| format!("Object {} is missing.", hash))?
+        read_mirrored(self.store, hash, read)?
+            .ok_or_else(|| format!("Object {} is missing.", hash))?
     }
 }
 
@@ -296,7 +303,8 @@ impl WalkObjects for MirroredObjects<'_> {
     }
 
     fn prefetch(&self, hashes: &[String]) {
-        let absent: Vec<String> = hashes.iter()
+        let absent: Vec<String> = hashes
+            .iter()
             .filter(|hash| !file_utils::does_object_exist(hash).unwrap_or(false))
             .cloned()
             .collect();
@@ -361,7 +369,10 @@ pub fn is_unreadable(error: &str) -> bool {
 /// [`forget_object`] for a copy that failed to read with `error`, which is logged: the request goes
 /// on, so nothing else would tell the operator.
 pub fn forget_unreadable(hash: &str, error: &str) -> Result<(), String> {
-    eprintln!("forklift-aws-lambda: a scratch copy is dropped and read from the store again: {}", error);
+    eprintln!(
+        "forklift-aws-lambda: a scratch copy is dropped and read from the store again: {}",
+        error
+    );
 
     forget_object(hash)
 }
@@ -372,7 +383,9 @@ pub fn forget_object(hash: &str) -> Result<(), String> {
     match file_utils::remove_file(file_utils::get_path_for_object_file(hash)?) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("Error while removing object {} from the scratch: {}", hash, error)),
+        Err(error) => {
+            Err(format!("Error while removing object {} from the scratch: {}", hash, error))
+        }
     }
 }
 
@@ -417,7 +430,9 @@ fn materialize_tree(
             }
 
             // Read through the read cache, where the audit's own read of the record finds it.
-            if let Some(read) = read_mirrored(store, &file.hash, file_utils::retrieve_object_by_hash_shared)? {
+            if let Some(read) =
+                read_mirrored(store, &file.hash, file_utils::retrieve_object_by_hash_shared)?
+            {
                 read?;
                 mirror.objects.insert(file.hash.clone());
             }
@@ -446,7 +461,9 @@ mod tests {
         let next = 1 << 40;
         let counter = AtomicU64::new(next);
         let litter: Vec<_> = (next..next + 8)
-            .map(|n| std::env::temp_dir().join(format!("forklift-head-{}-{}", std::process::id(), n)))
+            .map(|n| {
+                std::env::temp_dir().join(format!("forklift-head-{}-{}", std::process::id(), n))
+            })
             .collect();
         for folder in &litter {
             std::fs::create_dir(folder).unwrap();
@@ -455,9 +472,14 @@ mod tests {
 
         let scratch = Scratch::new_numbered(&counter);
         let error = scratch.as_ref().err().cloned();
-        let adopted = scratch.as_ref().is_ok_and(|scratch| scratch.root().join("left.txt").exists());
-        let intact = litter.iter().all(|folder| std::fs::read(folder.join("left.txt")).is_ok_and(|c| c == b"litter"));
-        let fresh_name = scratch.as_ref().is_ok_and(|scratch| !litter.iter().any(|folder| folder == scratch.root()));
+        let adopted =
+            scratch.as_ref().is_ok_and(|scratch| scratch.root().join("left.txt").exists());
+        let intact = litter
+            .iter()
+            .all(|folder| std::fs::read(folder.join("left.txt")).is_ok_and(|c| c == b"litter"));
+        let fresh_name = scratch
+            .as_ref()
+            .is_ok_and(|scratch| !litter.iter().any(|folder| folder == scratch.root()));
         drop(scratch);
         for folder in &litter {
             let _ = file_utils::remove_dir_all(folder);

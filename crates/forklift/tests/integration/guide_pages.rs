@@ -30,12 +30,20 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
 
 use crate::common;
-use common::{fence, forklift_command, repository_root, server_binary, tracked_pages, ServerProcess};
+use common::{
+    ServerProcess, fence, forklift_command, repository_root, server_binary, tracked_pages,
+};
 
 /// The pages under `docs/guide/` this test runs, each from an empty folder.
-const RUN_PAGES: &[&str] =
-    &["tutorial.md", "concepts.md", "team.md", "cache.md", "leaving.md", "leaked-secret.md",
-      "switching.md"];
+const RUN_PAGES: &[&str] = &[
+    "tutorial.md",
+    "concepts.md",
+    "team.md",
+    "cache.md",
+    "leaving.md",
+    "leaked-secret.md",
+    "switching.md",
+];
 
 /// The address the pages tell the reader to serve on. The test serves on a port the server picks
 /// itself, so a busy 7171 on a CI machine cannot fail it, and rewrites this address wherever a
@@ -80,8 +88,11 @@ fn machine_marker(line: &str) -> Result<Option<String>, String> {
         .filter(|name| is_name(name) && line == trimmed);
     match name {
         Some(name) => Ok(Some(name.to_string())),
-        None => Err("write a machine marker as `<!-- machine: NAME -->`, alone on its line, with a \
-            lowercase name".to_string()),
+        None => {
+            Err("write a machine marker as `<!-- machine: NAME -->`, alone on its line, with a \
+            lowercase name"
+                .to_string())
+        }
     }
 }
 
@@ -126,7 +137,8 @@ fn parse_steps(page: &str) -> Result<Vec<Step>, String> {
             if names_a_machine(trimmed.trim_start_matches("<!--")) {
                 return Err(format!(
                     "line {}: a machine marker split over lines; write it as \
-                    `<!-- machine: NAME -->` on one line", number
+                    `<!-- machine: NAME -->` on one line",
+                    number
                 ));
             }
             // Open after this line if a comment opens after the last one closes.
@@ -144,7 +156,8 @@ fn parse_steps(page: &str) -> Result<Vec<Step>, String> {
             if trimmed.len() != line.len() || trimmed.starts_with("~~~") {
                 return Err(format!(
                     "line {}: fence code blocks with ``` at the start of the line, so this test \
-                    sees them", number
+                    sees them",
+                    number
                 ));
             }
 
@@ -165,7 +178,8 @@ fn parse_steps(page: &str) -> Result<Vec<Step>, String> {
             } else {
                 return Err(format!(
                     "line {}: a \"{}\" block; every block on the page is a console block, \
-                    which this test runs", number, info
+                    which this test runs",
+                    number, info
                 ));
             }
             continue;
@@ -177,7 +191,8 @@ fn parse_steps(page: &str) -> Result<Vec<Step>, String> {
                 if machine.is_none() && !steps.is_empty() {
                     return Err(format!(
                         "line {}: a machine marker after the first block; name the first \
-                        block's machine too", number
+                        block's machine too",
+                        number
                     ));
                 }
                 machine = Some(name);
@@ -186,10 +201,14 @@ fn parse_steps(page: &str) -> Result<Vec<Step>, String> {
             if trimmed.starts_with("$ ") {
                 return Err(format!("line {}: a command outside a console block", number));
             }
-            if starts_code && !trimmed.is_empty() && (line.starts_with("    ") || line.starts_with('\t')) {
+            if starts_code
+                && !trimmed.is_empty()
+                && (line.starts_with("    ") || line.starts_with('\t'))
+            {
                 return Err(format!(
                     "line {}: an indented code block; show commands in a console block, which \
-                    this test runs", number
+                    this test runs",
+                    number
                 ));
             }
             continue;
@@ -215,7 +234,12 @@ fn parse_steps(page: &str) -> Result<Vec<Step>, String> {
         } else {
             match steps.last_mut() {
                 Some(step) if !step.command.is_empty() => step.expected.push(line.to_string()),
-                _ => return Err(format!("line {}: a console block must open with a command", number)),
+                _ => {
+                    return Err(format!(
+                        "line {}: a console block must open with a command",
+                        number
+                    ));
+                }
             }
         }
     }
@@ -263,7 +287,11 @@ fn parse_steps(page: &str) -> Result<Vec<Step>, String> {
 /// too), command lists and pipes, and redirection other than one trailing `>` or `>>`.
 fn shell_divergence(command: &str) -> Option<String> {
     #[derive(PartialEq)]
-    enum Quote { None, Single, Double }
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
 
     let mut quote = Quote::None;
     let mut redirects = 0;
@@ -286,9 +314,11 @@ fn shell_divergence(command: &str) -> Option<String> {
                 '"' => quote = Quote::Double,
                 '>' if previous == ' ' || previous == '>' => redirects += 1,
                 // zsh expands a word starting with `=` to a command's path.
-                '=' if previous == ' ' => return Some("a word starting with an unquoted '='".to_string()),
-                '*' | '?' | '[' | ']' | '~' | '$' | '`' | '\\' | '!' | '&' | '|' | ';' | '<' | '>'
-                | '(' | ')' | '{' | '}' | '#' => return Some(format!("an unquoted {:?}", c)),
+                '=' if previous == ' ' => {
+                    return Some("a word starting with an unquoted '='".to_string());
+                }
+                '*' | '?' | '[' | ']' | '~' | '$' | '`' | '\\' | '!' | '&' | '|' | ';' | '<'
+                | '>' | '(' | ')' | '{' | '}' | '#' => return Some(format!("an unquoted {:?}", c)),
                 _ => {}
             },
         }
@@ -304,7 +334,13 @@ fn shell_divergence(command: &str) -> Option<String> {
         return Some("no command".to_string());
     }
     let redirect = words.len() >= 2 && matches!(words[words.len() - 2].as_str(), ">" | ">>");
-    let expected = if !redirect { 0 } else if words[words.len() - 2] == ">>" { 2 } else { 1 };
+    let expected = if !redirect {
+        0
+    } else if words[words.len() - 2] == ">>" {
+        2
+    } else {
+        1
+    };
     if redirects != expected {
         return Some("redirection other than one trailing > or >>".to_string());
     }
@@ -393,8 +429,7 @@ fn pieces_match(
             if previous.is_some_and(char::is_alphanumeric) {
                 return false;
             }
-            let ends_word =
-                |after: &str| !after.starts_with(|c: char| c.is_alphanumeric());
+            let ends_word = |after: &str| !after.starts_with(|c: char| c.is_alphanumeric());
             if let Some(value) = bound.get(*name).cloned() {
                 let after = actual.strip_prefix(value.as_str()).filter(|after| ends_word(after));
                 return after.is_some_and(|after| pieces_match(rest, after, last(&value), bound));
@@ -433,9 +468,10 @@ fn output_matches(
 ) -> bool {
     let mut trial = bound.clone();
     let matched = expected.len() == actual.len()
-        && expected.iter().zip(actual).all(|(pattern, line)| {
-            line_matches(pattern, line, &mut trial)
-        });
+        && expected
+            .iter()
+            .zip(actual)
+            .all(|(pattern, line)| line_matches(pattern, line, &mut trial));
     if matched {
         *bound = trial;
     }
@@ -604,7 +640,8 @@ impl Reader {
 
         if let Some(reason) = shell_divergence(&step.command) {
             fail(&format!(
-                "a shell would not run this as this test does ({}); rephrase the step", reason
+                "a shell would not run this as this test does ({}); rephrase the step",
+                reason
             ));
         }
 
@@ -620,15 +657,20 @@ impl Reader {
         };
 
         let unsupported = || -> ! {
-            fail(&"this test cannot run it; use a command it knows (forklift, forklift-server, \
-                git, cd, mkdir, cat, echo > file, forklift > file) or teach it")
+            fail(
+                &"this test cannot run it; use a command it knows (forklift, forklift-server, \
+                git, cd, mkdir, cat, echo > file, forklift > file) or teach it",
+            )
         };
 
         match (words[0].as_str(), redirect) {
             ("echo", Some((path, append))) => {
                 let text = words[1..].join(" ");
                 let mut file = std::fs::OpenOptions::new()
-                    .create(true).write(true).append(append).truncate(!append)
+                    .create(true)
+                    .write(true)
+                    .append(append)
+                    .truncate(!append)
                     .open(self.cwd.join(path))
                     .unwrap_or_else(|e| fail(&e));
                 std::io::Write::write_all(&mut file, format!("{}\n", text).as_bytes())
@@ -638,13 +680,20 @@ impl Reader {
             ("forklift", Some((path, append))) => {
                 // As a shell runs it: stdout into the file, stderr still on the terminal.
                 let file = std::fs::OpenOptions::new()
-                    .create(true).write(true).append(append).truncate(!append)
+                    .create(true)
+                    .write(true)
+                    .append(append)
+                    .truncate(!append)
                     .open(self.cwd.join(path))
                     .unwrap_or_else(|e| fail(&e));
                 let mut command = forklift_command();
                 command.args(&words[1..]);
                 self.environment(&mut command);
-                let output = command.stdout(file).stderr(Stdio::piped()).output().unwrap_or_else(|e| fail(&e));
+                let output = command
+                    .stdout(file)
+                    .stderr(Stdio::piped())
+                    .output()
+                    .unwrap_or_else(|e| fail(&e));
                 (output.status.code(), output.stderr)
             }
             (_, Some(_)) => unsupported(),
@@ -682,12 +731,15 @@ impl Reader {
                 // background on a port it picks itself, and what the step shows is its startup
                 // line. What it prints on stderr is checked when the run ends.
                 let mut command = Command::new(server_binary());
-                command.args(words[1..].iter().map(|word| word.replace(PAGE_ADDRESS, "127.0.0.1:0")));
+                command
+                    .args(words[1..].iter().map(|word| word.replace(PAGE_ADDRESS, "127.0.0.1:0")));
                 self.environment(&mut command);
 
                 let stderr = self.area.join(format!("server-{}.stderr", step.line));
                 let stderr_file = std::fs::File::create(&stderr).unwrap();
-                let mut process = ServerProcess::new(command.stdout(Stdio::piped()).stderr(stderr_file).spawn().unwrap());
+                let mut process = ServerProcess::new(
+                    command.stdout(Stdio::piped()).stderr(stderr_file).spawn().unwrap(),
+                );
 
                 let mut stdout = BufReader::new(process.child().stdout.take().unwrap());
                 let mut line = String::new();
@@ -698,7 +750,13 @@ impl Reader {
                     self.address = Some(address.to_string());
                 }
 
-                self.servers.push(Server { line: step.line, later: Vec::new(), process, _stdout: stdout, stderr });
+                self.servers.push(Server {
+                    line: step.line,
+                    later: Vec::new(),
+                    process,
+                    _stdout: stdout,
+                    stderr,
+                });
                 (Some(0), line.into_bytes())
             }
             ("forklift-server", None) => {
@@ -732,7 +790,10 @@ impl Reader {
                 loop {
                     let printed = read(server);
                     let matches = output_matches(&server.later, &printed, &mut self.bound.clone());
-                    if matches || printed.len() > server.later.len() || std::time::Instant::now() > deadline {
+                    if matches
+                        || printed.len() > server.later.len()
+                        || std::time::Instant::now() > deadline
+                    {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -746,7 +807,8 @@ impl Reader {
             let wrong = if finished {
                 !output_matches(&server.later, &printed, &mut self.bound.clone())
             } else {
-                !printed.is_empty() && !output_matches(&server.later, &printed, &mut self.bound.clone())
+                !printed.is_empty()
+                    && !output_matches(&server.later, &printed, &mut self.bound.clone())
             };
             if exited.is_some() || wrong {
                 mismatch.push_str(&format!(
@@ -790,8 +852,8 @@ fn run_page(name: &str) {
 
     for step in &steps {
         reader.switch_to(step.machine.clone());
-        let command = substitute(&reader.localize(&step.command), &reader.bound)
-            .unwrap_or_else(|why| {
+        let command =
+            substitute(&reader.localize(&step.command), &reader.bound).unwrap_or_else(|why| {
                 panic!("{} line {}: `{}`: {}", label, step.line, step.command, why)
             });
         let step = Step {
@@ -804,7 +866,8 @@ fn run_page(name: &str) {
         let servers = reader.servers.len();
         let (status, output) = reader.run(&step);
         let printed = printed_lines(&output);
-        let mut expected: Vec<String> = step.expected.iter().map(|line| reader.localize(line)).collect();
+        let mut expected: Vec<String> =
+            step.expected.iter().map(|line| reader.localize(line)).collect();
         if reader.servers.len() > servers {
             // Below a server's startup line is what it prints later, checked when the run ends.
             let later = expected.split_off(expected.len().min(1));
@@ -814,7 +877,12 @@ fn run_page(name: &str) {
         assert!(
             status == Some(0) && output_matches(&expected, &printed, &mut reader.bound),
             "{} line {}: `{}` exited {:?} and printed\n{}\n\nThe page shows\n{}{}",
-            label, step.line, step.command, status, printed.join("\n"), expected.join("\n"),
+            label,
+            step.line,
+            step.command,
+            status,
+            printed.join("\n"),
+            expected.join("\n"),
             reader.server_mismatch(false)
         );
     }
@@ -893,7 +961,12 @@ fn git_reads_none_of_the_developers_configuration() {
     assert_eq!(list(&reader), (Some(0), Vec::<String>::new()));
 
     // The positive: what the page sets is seen.
-    let step = |command: &str| Step { line: 1, machine: None, command: command.to_string(), expected: Vec::new() };
+    let step = |command: &str| Step {
+        line: 1,
+        machine: None,
+        command: command.to_string(),
+        expected: Vec::new(),
+    };
     assert_eq!(reader.run(&step("git config --global user.name Ada")).0, Some(0));
     assert_eq!(list(&reader), (Some(0), vec!["user.name=Ada".to_string()]));
 
@@ -910,7 +983,13 @@ fn every_page_with_console_blocks_is_run() {
     for path in tracked_pages() {
         let page = std::fs::read_to_string(&path).unwrap();
         let has_console = page.lines().any(|line| {
-            fence(line.trim_start_matches(|c: char| c == '>' || c.is_whitespace())).is_some_and(|(_, _, info)| info.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("console")))
+            fence(line.trim_start_matches(|c: char| c == '>' || c.is_whitespace())).is_some_and(
+                |(_, _, info)| {
+                    info.split_whitespace()
+                        .next()
+                        .is_some_and(|word| word.eq_ignore_ascii_case("console"))
+                },
+            )
         });
         if !has_console {
             continue;
@@ -925,7 +1004,11 @@ fn every_page_with_console_blocks_is_run() {
     }
 
     for name in RUN_PAGES {
-        assert!(guide_path(name).is_file(), "RUN_PAGES names docs/guide/{}, which does not exist", name);
+        assert!(
+            guide_path(name).is_file(),
+            "RUN_PAGES names docs/guide/{}, which does not exist",
+            name
+        );
     }
 }
 
@@ -1102,7 +1185,8 @@ fn every_command_on_the_page_is_one_the_test_runs() {
     assert!(refused("```console\n$   \n```\n"));
     assert!(parse_steps("- item\n    continued\n").is_ok());
 
-    let steps = parse_steps("text\n```console\n$ a\nout\n$ b\n```\n\n```console\n$ c\n```\n").unwrap();
+    let steps =
+        parse_steps("text\n```console\n$ a\nout\n$ b\n```\n\n```console\n$ c\n```\n").unwrap();
     let commands: Vec<&str> = steps.iter().map(|step| step.command.as_str()).collect();
     assert_eq!(commands, ["a", "b", "c"]);
     assert_eq!(steps[0].expected, ["out"]);

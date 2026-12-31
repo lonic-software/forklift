@@ -1,22 +1,24 @@
+use crate::commands::pallet::{RemoteRelation, relation_to_remote};
+use crate::output::{self, CommandOutput};
+use forklift_core::enums::dir_entry_type::DirEntryType;
+use forklift_core::enums::parcel_action_type::ParcelActionType;
+use forklift_core::error::sanitize;
+use forklift_core::model::parcel::Parcel;
+use forklift_core::util::applied_redactions::AppliedSet;
+use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef};
+use forklift_core::util::remote_utils::RemoteClient;
+use forklift_core::util::tag_utils::{self, AttributedTag};
+use forklift_core::util::unavailable::{self, UnavailableSet};
+use forklift_core::util::withholding::{self, WithheldSet};
+use forklift_core::util::{applied_redactions, pallet_utils, park_utils};
+use forklift_core::util::{
+    file_utils, haul_utils, kv_utils, manifest_utils, object_utils, office_utils,
+};
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use serde::Serialize;
-use forklift_core::enums::dir_entry_type::DirEntryType;
-use forklift_core::enums::parcel_action_type::ParcelActionType;
-use forklift_core::model::parcel::Parcel;
-use forklift_core::error::sanitize;
-use forklift_core::util::tag_utils::{self, AttributedTag};
-use forklift_core::util::{file_utils, haul_utils, kv_utils, manifest_utils, object_utils, office_utils};
-use forklift_core::util::{applied_redactions, pallet_utils, park_utils};
-use forklift_core::util::applied_redactions::AppliedSet;
-use forklift_core::util::unavailable::{self, UnavailableSet};
-use forklift_core::util::withholding::{self, WithheldSet};
-use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef};
-use forklift_core::util::remote_utils::RemoteClient;
-use crate::commands::pallet::{relation_to_remote, RemoteRelation};
-use crate::output::{self, CommandOutput};
 
 /// The export layout version: the `export/<N>` every exported commit's parcel line and every
 /// exported tag's last line (signer or unsigned) names. It covers every rule that fixes an exported
@@ -67,19 +69,24 @@ pub async fn handle_command(path: &str) -> Result<(), String> {
     let target = Path::new(path);
 
     if target.join(".git").exists() {
-        return Err(format!("\"{}\" is already a git repository; export needs a fresh path.", path));
+        return Err(format!(
+            "\"{}\" is already a git repository; export needs a fresh path.",
+            path
+        ));
     }
     if target.is_dir() && target.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
-        return Err(format!("\"{}\" exists and is not empty; export needs an empty (or new) path.", path));
+        return Err(format!(
+            "\"{}\" exists and is not empty; export needs an empty (or new) path.",
+            path
+        ));
     }
 
     // Only user pallets map to git branches (the office and manifest are forklift-only).
     let pallets: Vec<(String, String)> = pallet_utils::list_pallets()?
         .into_iter()
-        .filter_map(|name| pallet_utils::get_pallet_head(&name)
-            .ok()
-            .flatten()
-            .map(|head| (name, head)))
+        .filter_map(|name| {
+            pallet_utils::get_pallet_head(&name).ok().flatten().map(|head| (name, head))
+        })
         .collect();
 
     if pallets.is_empty() {
@@ -88,7 +95,8 @@ pub async fn handle_command(path: &str) -> Result<(), String> {
 
     // Every parcel reachable from the branch heads, parents before children so a commit's parents
     // are already written when git-commit-tree needs them.
-    let order = topological_order(&pallets.iter().map(|(_, head)| head.clone()).collect::<Vec<_>>())?;
+    let order =
+        topological_order(&pallets.iter().map(|(_, head)| head.clone()).collect::<Vec<_>>())?;
 
     // Everything that can fail or wait on the network runs before the repository exists, so a
     // failure leaves no half-written export that a retry at the same path would refuse.
@@ -101,7 +109,8 @@ pub async fn handle_command(path: &str) -> Result<(), String> {
     };
     let local_meta = pallet_utils::list_meta_pallets()?;
     let signed = local_meta.iter().any(|name| name == office_utils::OFFICE_PALLET_NAME);
-    let mut not_exported: Vec<String> = local_meta.into_iter()
+    let mut not_exported: Vec<String> = local_meta
+        .into_iter()
         .chain(remote.iter().flat_map(|remote| remote.meta.iter().cloned()))
         .filter(|name| name != tag_utils::TAGS_PALLET_NAME)
         .map(|name| PalletRef::meta(&name).to_wire())
@@ -129,7 +138,10 @@ pub async fn handle_command(path: &str) -> Result<(), String> {
     // the user's own configuration: from here on the repository is theirs.
     let mut branches: Vec<String> = Vec::new();
     for (name, head) in &pallets {
-        let commit = exporter.exported.get(head).map(|exported| exported.commit.clone())
+        let commit = exporter
+            .exported
+            .get(head)
+            .map(|exported| exported.commit.clone())
             .ok_or(format!("pallet \"{}\" head was not exported", name))?;
         repo.run_as_user(&["update-ref", &format!("refs/heads/{}", name), &commit])?;
         branches.push(name.clone());
@@ -138,7 +150,9 @@ pub async fn handle_command(path: &str) -> Result<(), String> {
     let tags = export_tags(&repo, &exporter)?;
 
     // Check out the current pallet's branch (or the first), materializing a working tree.
-    let current = pallet_utils::read_position().ok().map(|position| position.pallet)
+    let current = pallet_utils::read_position()
+        .ok()
+        .map(|position| position.pallet)
         .filter(|name| branches.iter().any(|branch| branch == name))
         .or_else(|| branches.first().cloned());
 
@@ -154,11 +168,13 @@ pub async fn handle_command(path: &str) -> Result<(), String> {
         // The path was new or empty, so everything in it is the run's.
         let removed = match created {
             true => file_utils::remove_dir_all(target),
-            false => std::fs::read_dir(target).and_then(|entries| entries.into_iter().try_for_each(|entry| {
-                let entry = entry?;
-                // A link is removed, never followed.
-                file_utils::remove_entry_unfollowed(entry.path(), entry.file_type()?)
-            })),
+            false => std::fs::read_dir(target).and_then(|entries| {
+                entries.into_iter().try_for_each(|entry| {
+                    let entry = entry?;
+                    // A link is removed, never followed.
+                    file_utils::remove_entry_unfollowed(entry.path(), entry.file_type()?)
+                })
+            }),
         };
         return Err(match removed {
             Ok(()) => format!("{} What the export wrote to \"{}\" was removed.", refused, path),
@@ -236,16 +252,22 @@ async fn check_remote(pallets: &[(String, String)], exported: &HashSet<String>) 
                 }
                 // Local tags that cannot be compared count as lacking the remote's: a warning
                 // too many, never one too few.
-                let local = pallet_utils::get_pallet_head_in(PalletNamespace::Meta, &reference.name);
-                !matches!(local.and_then(|local| relation_to_remote(head, local.as_deref())),
-                    Ok(RemoteRelation::Same | RemoteRelation::LocalAhead))
+                let local =
+                    pallet_utils::get_pallet_head_in(PalletNamespace::Meta, &reference.name);
+                !matches!(
+                    local.and_then(|local| relation_to_remote(head, local.as_deref())),
+                    Ok(RemoteRelation::Same | RemoteRelation::LocalAhead)
+                )
             }
             // The branch of that name must stand at or ahead of the remote's head; the head being
             // reachable through another pallet leaves this one behind or apart from it.
             Ok(_) => {
-                let local = pallets.iter().find(|(name, _)| name == wire).map(|(_, head)| head.as_str());
-                !matches!(relation_to_remote(head, local),
-                    Ok(RemoteRelation::Same | RemoteRelation::LocalAhead))
+                let local =
+                    pallets.iter().find(|(name, _)| name == wire).map(|(_, head)| head.as_str());
+                !matches!(
+                    relation_to_remote(head, local),
+                    Ok(RemoteRelation::Same | RemoteRelation::LocalAhead)
+                )
             }
             // A meta pallet this build cannot name is still never exported.
             Err(_) if wire.starts_with(pallet_utils::META_QUALIFIER) => {
@@ -290,12 +312,13 @@ pub(crate) struct WritableTag<'a> {
 /// # Returns
 /// * `Ok((Vec<WritableTag>, Vec<SkippedTag>))` - The tags to write, and the tags left out.
 /// * `Err(String)`                             - If git could not be run.
-pub(crate) fn plan_tags<'a>(repo: &GitRepo,
-                            tags: &'a [AttributedTag],
-                            office: Result<&'a office_utils::OfficeState, &str>,
-                            held: &[String],
-                            mut commit_of: impl FnMut(&AttributedTag) -> Result<String, String>)
-    -> Result<(Vec<WritableTag<'a>>, Vec<SkippedTag>), String> {
+pub(crate) fn plan_tags<'a>(
+    repo: &GitRepo,
+    tags: &'a [AttributedTag],
+    office: Result<&'a office_utils::OfficeState, &str>,
+    held: &[String],
+    mut commit_of: impl FnMut(&AttributedTag) -> Result<String, String>,
+) -> Result<(Vec<WritableTag<'a>>, Vec<SkippedTag>), String> {
     let mut writable: Vec<WritableTag> = Vec::new();
     let mut skipped: Vec<SkippedTag> = Vec::new();
 
@@ -329,7 +352,10 @@ pub(crate) fn plan_tags<'a>(repo: &GitRepo,
             (Some(signer), Ok(office)) => match office.find_key(signer) {
                 Some(key) => (key.operator.as_str(), Some(key.key_id.as_str())),
                 None => {
-                    skipped.push(skip(format!("its signer key {} is not in this warehouse's office", signer)));
+                    skipped.push(skip(format!(
+                        "its signer key {} is not in this warehouse's office",
+                        signer
+                    )));
                     continue;
                 }
             },
@@ -349,16 +375,25 @@ pub(crate) fn plan_tags<'a>(repo: &GitRepo,
     // `v1`. Two such names are both left out, on every filesystem, so the result does not depend
     // on the one it is written to. A held tag of the very same name is that tag, not a collision.
     let mut folded: HashMap<String, HashSet<&str>> = HashMap::new();
-    for name in writable.iter().map(|tag| tag.attributed.tag.name.as_str()).chain(held.iter().map(String::as_str)) {
+    for name in writable
+        .iter()
+        .map(|tag| tag.attributed.tag.name.as_str())
+        .chain(held.iter().map(String::as_str))
+    {
         folded.entry(name.to_ascii_lowercase()).or_default().insert(name);
     }
 
-    let (kept, collided): (Vec<WritableTag>, Vec<WritableTag>) = writable.into_iter()
+    let (kept, collided): (Vec<WritableTag>, Vec<WritableTag>) = writable
+        .into_iter()
         .partition(|tag| folded[&tag.attributed.tag.name.to_ascii_lowercase()].len() == 1);
-    skipped.extend(collided.into_iter().map(|tag| SkippedTag {
-        name: tag.attributed.tag.name.clone(),
-        reason: "another tag's name differs from it only in case, which git cannot keep apart on \
-            every filesystem".to_string(),
+    skipped.extend(collided.into_iter().map(|tag| {
+        SkippedTag {
+            name: tag.attributed.tag.name.clone(),
+            reason:
+                "another tag's name differs from it only in case, which git cannot keep apart on \
+            every filesystem"
+                    .to_string(),
+        }
     }));
 
     Ok((kept, skipped))
@@ -385,8 +420,13 @@ fn export_tags(repo: &GitRepo, exporter: &Exporter) -> Result<TagExport, String>
             return Ok(export);
         }
     };
-    export.skipped = read.unreadable.iter()
-        .map(|tag| SkippedTag { name: tag.name.clone(), reason: format!("it cannot be read: {}", tag.reason) })
+    export.skipped = read
+        .unreadable
+        .iter()
+        .map(|tag| SkippedTag {
+            name: tag.name.clone(),
+            reason: format!("it cannot be read: {}", tag.reason),
+        })
         .collect();
     if read.tags.is_empty() {
         return Ok(export);
@@ -395,10 +435,13 @@ fn export_tags(repo: &GitRepo, exporter: &Exporter) -> Result<TagExport, String>
     // The tags that could be written: on an exported parcel, unsigned or by a key the office holds,
     // under a name git accepts.
     let office = office_utils::read_office_state();
-    let (writable, skipped) = plan_tags(repo, &read.tags, office.as_ref().map_err(String::as_str), &[], |attributed| {
-        exporter.commit_of(&attributed.tag.subject).map(str::to_string)
-            .ok_or(format!("its parcel {} is on no exported branch", attributed.tag.subject))
-    })?;
+    let (writable, skipped) =
+        plan_tags(repo, &read.tags, office.as_ref().map_err(String::as_str), &[], |attributed| {
+            exporter
+                .commit_of(&attributed.tag.subject)
+                .map(str::to_string)
+                .ok_or(format!("its parcel {} is on no exported branch", attributed.tag.subject))
+        })?;
     export.skipped.extend(skipped);
 
     for WritableTag { attributed, commit, tagger, signer, refname } in writable {
@@ -417,8 +460,13 @@ fn export_tags(repo: &GitRepo, exporter: &Exporter) -> Result<TagExport, String>
         };
         match repo.run_as_user(&["update-ref", &refname, &object]) {
             Ok(_) => export.exported.push(name.clone()),
-            Err(_) if repo.run(&["rev-parse", "--verify", "-q", &refname], None)
-                .is_ok_and(|landed| landed.trim() == object) => export.exported.push(name.clone()),
+            Err(_)
+                if repo
+                    .run(&["rev-parse", "--verify", "-q", &refname], None)
+                    .is_ok_and(|landed| landed.trim() == object) =>
+            {
+                export.exported.push(name.clone())
+            }
             Err(refused) => export.skipped.push(skip(refused)),
         }
     }
@@ -429,8 +477,14 @@ fn export_tags(repo: &GitRepo, exporter: &Exporter) -> Result<TagExport, String>
 /// The variables that tell git which repository to act on. A git call into a repository Forklift
 /// names by path never inherits them, even under the user's own configuration.
 const REPOSITORY_VARIABLES: &[&str] = &[
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
 ];
 
 /// A git repository Forklift created and writes objects into, with a configuration Forklift alone
@@ -483,7 +537,12 @@ impl GitRepo {
     /// # Returns
     /// * `Ok(String)`  - Git's stdout.
     /// * `Err(String)` - If git could not be run or failed; the message quotes git.
-    fn run_isolated(&self, args: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Result<String, String> {
+    fn run_isolated(
+        &self,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: Option<&[u8]>,
+    ) -> Result<String, String> {
         let mut command = self.isolated_command();
         for (key, value) in env {
             command.env(key, value);
@@ -524,7 +583,12 @@ impl GitRepo {
     /// # Returns
     /// * `Ok(Output)`  - Git's status, stdout and stderr.
     /// * `Err(String)` - If git could not be run.
-    pub(crate) fn network(&self, args: &[&str], from: &Path, unattended: bool) -> Result<std::process::Output, String> {
+    pub(crate) fn network(
+        &self,
+        args: &[&str],
+        from: &Path,
+        unattended: bool,
+    ) -> Result<std::process::Output, String> {
         // No `-C`, which would read a relative URL from the repository: GIT_DIR finds it instead.
         let mut command = self.stripped_command(|key| REPOSITORY_VARIABLES.contains(&key));
         command.current_dir(from).env("GIT_DIR", self.git_dir());
@@ -545,8 +609,11 @@ impl GitRepo {
         // map /dev/null. A git before 2.32 ignores GIT_CONFIG_GLOBAL and reads the global config
         // from the home folder, so that points at a folder that does not exist.
         let no_home = self.git_dir().join("forklift-no-home");
-        command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("HOME", &no_home).env("XDG_CONFIG_HOME", &no_home);
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("HOME", &no_home)
+            .env("XDG_CONFIG_HOME", &no_home);
 
         command
     }
@@ -667,7 +734,12 @@ enum LeftOut {
 const WITHHELD_TREES_LOG: &str = "forklift-withheld-trees";
 
 impl<'a> Exporter<'a> {
-    pub(crate) fn new(repo: &'a GitRepo, applied: AppliedSet, withheld_here: WithheldSet, unavailable: UnavailableSet) -> Exporter<'a> {
+    pub(crate) fn new(
+        repo: &'a GitRepo,
+        applied: AppliedSet,
+        withheld_here: WithheldSet,
+        unavailable: UnavailableSet,
+    ) -> Exporter<'a> {
         Exporter {
             repo,
             exported: HashMap::new(),
@@ -693,7 +765,8 @@ impl<'a> Exporter<'a> {
     /// The files left out of the commits written since the last call for a redaction, sorted by
     /// path.
     pub(crate) fn take_redacted(&mut self) -> Vec<RedactedFile> {
-        std::mem::take(&mut self.redacted).into_iter()
+        std::mem::take(&mut self.redacted)
+            .into_iter()
             .map(|((path, hash), parcels)| RedactedFile { path, hash, parcels })
             .collect()
     }
@@ -701,16 +774,28 @@ impl<'a> Exporter<'a> {
     /// The files left out of the commits written since the last call because this warehouse lacks
     /// content the host of a remote withholds, sorted by path, each with the host's statement.
     pub(crate) fn take_withheld(&mut self) -> Vec<WithheldFile> {
-        std::mem::take(&mut self.withheld).into_iter()
-            .map(|((path, hash), (statement, parcels))| WithheldFile { path, hash, statement, parcels })
+        std::mem::take(&mut self.withheld)
+            .into_iter()
+            .map(|((path, hash), (statement, parcels))| WithheldFile {
+                path,
+                hash,
+                statement,
+                parcels,
+            })
             .collect()
     }
 
     /// The files left out of the commits written since the last call because this warehouse's host
     /// withholds their content, sorted by path, each with the host's statement.
     pub(crate) fn take_withheld_here(&mut self) -> Vec<WithheldFile> {
-        std::mem::take(&mut self.withheld_here_files).into_iter()
-            .map(|((path, hash), (statement, parcels))| WithheldFile { path, hash, statement, parcels })
+        std::mem::take(&mut self.withheld_here_files)
+            .into_iter()
+            .map(|((path, hash), (statement, parcels))| WithheldFile {
+                path,
+                hash,
+                statement,
+                parcels,
+            })
             .collect()
     }
 
@@ -729,7 +814,8 @@ impl<'a> Exporter<'a> {
     /// The bundle builder re-checks the same set before it publishes.
     pub(crate) fn check_removed(&self) -> Result<(), String> {
         let removed = withholding::removed()?;
-        let gained: Vec<&String> = removed.hashes()
+        let gained: Vec<&String> = removed
+            .hashes()
             .filter(|hash| !self.applied.contains(hash) && !self.withheld_here.contains(hash))
             .collect();
         if gained.is_empty() {
@@ -744,7 +830,8 @@ impl<'a> Exporter<'a> {
         Err(format!(
             "This warehouse redacted or withheld content while this ran ({}{}), which the commits \
             written may hold. Run it again to leave that content out.",
-            named.join(", "), more
+            named.join(", "),
+            more
         ))
     }
 
@@ -766,7 +853,8 @@ impl<'a> Exporter<'a> {
         let kept = logged.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
         let whole = &logged[..kept.saturating_sub(1)];
         if kept < logged.len() {
-            let fail = |error: std::io::Error| format!("Could not write {}: {}", path.display(), error);
+            let fail =
+                |error: std::io::Error| format!("Could not write {}: {}", path.display(), error);
             let log = std::fs::OpenOptions::new().write(true).open(&path).map_err(fail)?;
             log.set_len(kept as u64).map_err(fail)?;
             if file_utils::fsync_enabled() {
@@ -776,11 +864,16 @@ impl<'a> Exporter<'a> {
         let mut trees = HashSet::new();
         for line in whole.split(|byte| *byte == b'\n').filter(|_| kept > 0) {
             // A git object id: SHA-1 or SHA-256, as git prints it.
-            let hash = std::str::from_utf8(line).ok()
-                .filter(|hash| matches!(hash.len(), 40 | 64) && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+            let hash = std::str::from_utf8(line).ok().filter(|hash| {
+                matches!(hash.len(), 40 | 64)
+                    && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            });
             let Some(hash) = hash else {
-                return Err(format!("{} holds a line this build cannot read: \"{}\"",
-                    path.display(), sanitize(&String::from_utf8_lossy(line))));
+                return Err(format!(
+                    "{} holds a line this build cannot read: \"{}\"",
+                    path.display(),
+                    sanitize(&String::from_utf8_lossy(line))
+                ));
             };
             trees.insert(hash.to_string());
         }
@@ -808,7 +901,8 @@ impl<'a> Exporter<'a> {
         if self.withheld_log_failed {
             return Err(format!(
                 "Writing {} failed earlier in this run, so no further commit is written; run \"forklift git mirror\" again once it can be written",
-                self.repo.git_dir().join(WITHHELD_TREES_LOG).display()));
+                self.repo.git_dir().join(WITHHELD_TREES_LOG).display()
+            ));
         }
         let flushed = self.append_withheld_log();
         self.withheld_log_failed = flushed.is_err();
@@ -823,9 +917,15 @@ impl<'a> Exporter<'a> {
         let fail = |error: std::io::Error| format!("Could not write {}: {}", path.display(), error);
         let created = !path.exists();
         // A write handle, not an append-only one, which Windows refuses to flush.
-        let mut log = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).map_err(fail)?;
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(fail)?;
         let end = std::io::Seek::seek(&mut log, std::io::SeekFrom::End(0)).map_err(fail)?;
-        let lines: String = self.withheld_unlogged.iter().map(|tree| format!("{}\n", tree)).collect();
+        let lines: String =
+            self.withheld_unlogged.iter().map(|tree| format!("{}\n", tree)).collect();
         let written = std::io::Write::write_all(&mut log, lines.as_bytes())
             .and_then(|()| if file_utils::fsync_enabled() { log.sync_all() } else { Ok(()) });
         if let Err(error) = written {
@@ -854,8 +954,9 @@ impl<'a> Exporter<'a> {
         }
 
         let tree = object_utils::load_tree(forklift_hash)?;
-        let mut clean = !tree.get_files()
-            .any(|(_, item)| self.applied.contains(&item.hash) || self.withheld_here.contains(&item.hash));
+        let mut clean = !tree.get_files().any(|(_, item)| {
+            self.applied.contains(&item.hash) || self.withheld_here.contains(&item.hash)
+        });
         for (_, item) in tree.get_subtrees() {
             if !clean {
                 break;
@@ -870,11 +971,14 @@ impl<'a> Exporter<'a> {
     /// Record that `parcel` is already in the repository as `commit`, whose git tree is
     /// `git_tree`: a commit this build wrote in this layout, which a child is built on (D2).
     pub(crate) fn seed(&mut self, parcel: &str, commit: &str, git_tree: &str, forklift_tree: &str) {
-        self.exported.insert(parcel.to_string(), ExportedCommit {
-            commit: commit.to_string(),
-            git_tree: git_tree.to_string(),
-            forklift_tree: forklift_tree.to_string(),
-        });
+        self.exported.insert(
+            parcel.to_string(),
+            ExportedCommit {
+                commit: commit.to_string(),
+                git_tree: git_tree.to_string(),
+                forklift_tree: forklift_tree.to_string(),
+            },
+        );
     }
 
     /// The commit `parcel` was written or seeded as in this run, if it was.
@@ -886,12 +990,18 @@ impl<'a> Exporter<'a> {
     /// `tagger` (the operator the office binds its signer key to, or the one an unsigned tag
     /// declares) under `signer` (that key's id; `None` for an unsigned tag), returning the tag
     /// object's hash. Written under the isolated configuration, like every object.
-    pub(crate) fn write_tag(&self,
-                            commit: &str,
-                            tagger: &str,
-                            signer: Option<&str>,
-                            attributed: &AttributedTag) -> Result<String, String> {
-        Ok(self.repo.run(&["mktag"], Some(tag_object(commit, tagger, signer, attributed).as_bytes()))?.trim().to_string())
+    pub(crate) fn write_tag(
+        &self,
+        commit: &str,
+        tagger: &str,
+        signer: Option<&str>,
+        attributed: &AttributedTag,
+    ) -> Result<String, String> {
+        Ok(self
+            .repo
+            .run(&["mktag"], Some(tag_object(commit, tagger, signer, attributed).as_bytes()))?
+            .trim()
+            .to_string())
     }
 
     /// Write one parcel as a git commit (its parents must already be written).
@@ -906,13 +1016,21 @@ impl<'a> Exporter<'a> {
         // occurrence kept: the i-th distinct parent's commit is then the commit's i-th parent.
         let mut parents: Vec<&ExportedCommit> = Vec::new();
         for parent in distinct(&parcel.parents) {
-            parents.push(self.exported.get(parent)
-                .ok_or("a parent commit was not exported before its child".to_string())?);
+            parents.push(
+                self.exported
+                    .get(parent)
+                    .ok_or("a parent commit was not exported before its child".to_string())?,
+            );
         }
-        let parent_commits: Vec<String> = parents.iter().map(|parent| parent.commit.clone()).collect();
-        let base = parents.first().map(|parent| (parent.forklift_tree.clone(), parent.git_tree.clone()));
+        let parent_commits: Vec<String> =
+            parents.iter().map(|parent| parent.commit.clone()).collect();
+        let base =
+            parents.first().map(|parent| (parent.forklift_tree.clone(), parent.git_tree.clone()));
 
-        let tree = self.convert_tree(&parcel.tree_hash, base.as_ref().map(|(forklift, git)| (forklift.as_str(), git.as_str())))?;
+        let tree = self.convert_tree(
+            &parcel.tree_hash,
+            base.as_ref().map(|(forklift, git)| (forklift.as_str(), git.as_str())),
+        )?;
         self.flush_withheld_log()?;
         let mut args = vec!["commit-tree".to_string(), tree.clone()];
         for commit in parent_commits {
@@ -926,16 +1044,22 @@ impl<'a> Exporter<'a> {
         let (author_date, committer_date) = (git_date(author_time), git_date(committer_time));
 
         // The message goes on stdin: git rewrites an argument (core.precomposeunicode), never stdin.
-        let commit = self.repo.run_isolated(
-            &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            &[
-                ("GIT_AUTHOR_NAME", &author.0), ("GIT_AUTHOR_EMAIL", &author.1),
-                ("GIT_AUTHOR_DATE", &author_date),
-                ("GIT_COMMITTER_NAME", &committer.0), ("GIT_COMMITTER_EMAIL", &committer.1),
-                ("GIT_COMMITTER_DATE", &committer_date),
-            ],
-            Some(commit_message(&parcel, forklift_hash).as_bytes()),
-        )?.trim().to_string();
+        let commit = self
+            .repo
+            .run_isolated(
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+                &[
+                    ("GIT_AUTHOR_NAME", &author.0),
+                    ("GIT_AUTHOR_EMAIL", &author.1),
+                    ("GIT_AUTHOR_DATE", &author_date),
+                    ("GIT_COMMITTER_NAME", &committer.0),
+                    ("GIT_COMMITTER_EMAIL", &committer.1),
+                    ("GIT_COMMITTER_DATE", &committer_date),
+                ],
+                Some(commit_message(&parcel, forklift_hash).as_bytes()),
+            )?
+            .trim()
+            .to_string();
 
         // Reported once the commit that left them out is written.
         if let Some(omitted) = self.omitted_in.get(&parcel.tree_hash) {
@@ -943,18 +1067,32 @@ impl<'a> Exporter<'a> {
                 let key = (path.clone(), hash.clone());
                 match why {
                     LeftOut::Redacted => self.redacted.entry(key).or_default(),
-                    LeftOut::Withheld(statement) => &mut self.withheld.entry(key)
-                        .or_insert_with(|| (statement.clone(), Vec::new())).1,
-                    LeftOut::WithheldHere(statement) => &mut self.withheld_here_files.entry(key)
-                        .or_insert_with(|| (statement.clone(), Vec::new())).1,
-                }.push(forklift_hash.to_string());
+                    LeftOut::Withheld(statement) => {
+                        &mut self
+                            .withheld
+                            .entry(key)
+                            .or_insert_with(|| (statement.clone(), Vec::new()))
+                            .1
+                    }
+                    LeftOut::WithheldHere(statement) => {
+                        &mut self
+                            .withheld_here_files
+                            .entry(key)
+                            .or_insert_with(|| (statement.clone(), Vec::new()))
+                            .1
+                    }
+                }
+                .push(forklift_hash.to_string());
             }
         }
-        self.exported.insert(forklift_hash.to_string(), ExportedCommit {
-            commit: commit.clone(),
-            git_tree: tree,
-            forklift_tree: parcel.tree_hash,
-        });
+        self.exported.insert(
+            forklift_hash.to_string(),
+            ExportedCommit {
+                commit: commit.clone(),
+                git_tree: tree,
+                forklift_tree: parcel.tree_hash,
+            },
+        );
 
         Ok(commit)
     }
@@ -967,7 +1105,11 @@ impl<'a> Exporter<'a> {
     /// withholds, or one whose content the store lacks and the unavailable record lists, is left
     /// out, never reused, and a base tree equal to this one is reused only when nothing under it is
     /// redacted or withheld here and the withheld-trees log does not name it.
-    fn convert_tree(&mut self, forklift_hash: &str, base: Option<(&str, &str)>) -> Result<String, String> {
+    fn convert_tree(
+        &mut self,
+        forklift_hash: &str,
+        base: Option<(&str, &str)>,
+    ) -> Result<String, String> {
         if let Some(hash) = self.trees.get(forklift_hash) {
             return Ok(hash.clone());
         }
@@ -981,7 +1123,9 @@ impl<'a> Exporter<'a> {
 
         let tree = object_utils::load_tree(forklift_hash)?;
         let base = match base {
-            Some((base_forklift, base_git)) => Some((object_utils::load_tree(base_forklift)?, base_git)),
+            Some((base_forklift, base_git)) => {
+                Some((object_utils::load_tree(base_forklift)?, base_git))
+            }
             None => None,
         };
         // The base's git entries, listed only once an entry needs one.
@@ -999,13 +1143,23 @@ impl<'a> Exporter<'a> {
                 continue;
             }
             if let Some(statement) = self.withheld_here.statement(&item.hash) {
-                omitted.push((name.to_string(), item.hash.clone(), LeftOut::WithheldHere(statement.to_string())));
+                omitted.push((
+                    name.to_string(),
+                    item.hash.clone(),
+                    LeftOut::WithheldHere(statement.to_string()),
+                ));
                 continue;
             }
             if self.unavailable.lacks(&item.hash)? {
-                let statement = self.unavailable.statement(&item.hash)
-                    .ok_or(format!("The unavailable record lacks {} but holds no statement for it", item.hash))?;
-                omitted.push((name.to_string(), item.hash.clone(), LeftOut::Withheld(statement.to_string())));
+                let statement = self.unavailable.statement(&item.hash).ok_or(format!(
+                    "The unavailable record lacks {} but holds no statement for it",
+                    item.hash
+                ))?;
+                omitted.push((
+                    name.to_string(),
+                    item.hash.clone(),
+                    LeftOut::Withheld(statement.to_string()),
+                ));
                 continue;
             }
 
@@ -1017,7 +1171,9 @@ impl<'a> Exporter<'a> {
 
             let mut blob = self.blobs.get(&item.hash).cloned();
             if let Some((base_tree, base_git)) = &base {
-                if blob.is_none() && base_tree.get_file(name).is_some_and(|base_item| base_item.hash == item.hash) {
+                if blob.is_none()
+                    && base_tree.get_file(name).is_some_and(|base_item| base_item.hash == item.hash)
+                {
                     blob = self.base_entry(&mut base_entries, base_git, name, "blob")?;
                 }
             }
@@ -1037,14 +1193,22 @@ impl<'a> Exporter<'a> {
             // outright when the two are equal.
             let mut base_subtree = None;
             if let Some((base_tree, base_git)) = &base {
-                if let Some(base_item) = base_tree.get_subtree(name).filter(|_| !self.trees.contains_key(&item.hash)) {
-                    base_subtree = self.base_entry(&mut base_entries, base_git, name, "tree")?
+                if let Some(base_item) =
+                    base_tree.get_subtree(name).filter(|_| !self.trees.contains_key(&item.hash))
+                {
+                    base_subtree = self
+                        .base_entry(&mut base_entries, base_git, name, "tree")?
                         .map(|git_hash| (base_item.hash.clone(), git_hash));
                 }
             }
-            let subtree = self.convert_tree(&item.hash, base_subtree.as_ref().map(|(forklift, git)| (forklift.as_str(), git.as_str())))?;
+            let subtree = self.convert_tree(
+                &item.hash,
+                base_subtree.as_ref().map(|(forklift, git)| (forklift.as_str(), git.as_str())),
+            )?;
             if let Some(under) = self.omitted_in.get(&item.hash) {
-                omitted.extend(under.iter().map(|(path, hash, why)| (format!("{}/{}", name, path), hash.clone(), why.clone())));
+                omitted.extend(under.iter().map(|(path, hash, why)| {
+                    (format!("{}/{}", name, path), hash.clone(), why.clone())
+                }));
             }
             // A folder that held only files left out is left out with them.
             if !self.emptied.contains(&item.hash) {
@@ -1056,7 +1220,9 @@ impl<'a> Exporter<'a> {
         }
         // A tree that left out content this warehouse's host withholds is logged too: the record
         // naming it may be edited away, and the tree must not then be reused as complete.
-        let withheld = omitted.iter().any(|(_, _, why)| matches!(why, LeftOut::Withheld(_) | LeftOut::WithheldHere(_)));
+        let withheld = omitted
+            .iter()
+            .any(|(_, _, why)| matches!(why, LeftOut::Withheld(_) | LeftOut::WithheldHere(_)));
 
         if !omitted.is_empty() {
             self.omitted_in.insert(forklift_hash.to_string(), omitted);
@@ -1065,7 +1231,8 @@ impl<'a> Exporter<'a> {
         // NUL-terminated (`-z`): a name may hold a newline or tab, and without `-z` mktree also
         // C-unquotes a name that begins with `"`, writing a different name than the tree holds.
         // A name never holds NUL (the tree parser refuses one), so NUL frames every entry.
-        let git_hash = self.repo.run(&["mktree", "-z"], Some(entries.as_bytes()))?.trim().to_string();
+        let git_hash =
+            self.repo.run(&["mktree", "-z"], Some(entries.as_bytes()))?.trim().to_string();
         // Logged before any commit names it (see export_parcel), so no later run reuses it.
         if withheld {
             self.log_withheld_tree(&git_hash);
@@ -1078,13 +1245,20 @@ impl<'a> Exporter<'a> {
 
     /// The git hash of the entry `name` of git kind `kind` in the git tree `base_git`, listing that
     /// tree into `entries` on first use.
-    fn base_entry(&self, entries: &mut Option<HashMap<String, (String, String)>>, base_git: &str, name: &str, kind: &str)
-        -> Result<Option<String>, String> {
+    fn base_entry(
+        &self,
+        entries: &mut Option<HashMap<String, (String, String)>>,
+        base_git: &str,
+        name: &str,
+        kind: &str,
+    ) -> Result<Option<String>, String> {
         if entries.is_none() {
             *entries = Some(self.list_tree(base_git)?);
         }
 
-        Ok(entries.as_ref().and_then(|entries| entries.get(name))
+        Ok(entries
+            .as_ref()
+            .and_then(|entries| entries.get(name))
             .filter(|(entry_kind, _)| entry_kind == kind)
             .map(|(_, git_hash)| git_hash.clone()))
     }
@@ -1104,7 +1278,10 @@ impl<'a> Exporter<'a> {
                     _ => None,
                 }
             });
-            let (name, kind, hash) = parsed.ok_or(format!("git ls-tree printed an entry this build cannot read: \"{}\"", entry))?;
+            let (name, kind, hash) = parsed.ok_or(format!(
+                "git ls-tree printed an entry this build cannot read: \"{}\"",
+                entry
+            ))?;
             entries.insert(name.to_string(), (kind.to_string(), hash.to_string()));
         }
 
@@ -1114,7 +1291,8 @@ impl<'a> Exporter<'a> {
     /// Write one forklift blob as a git blob. Hashing from stdin applies no filter.
     fn convert_blob(&mut self, forklift_hash: &str) -> Result<String, String> {
         let content = object_utils::load_blob(forklift_hash)?.content;
-        let git_hash = self.repo.run(&["hash-object", "-w", "--stdin"], Some(&content))?.trim().to_string();
+        let git_hash =
+            self.repo.run(&["hash-object", "-w", "--stdin"], Some(&content))?.trim().to_string();
         self.blobs_written += 1;
 
         Ok(git_hash)
@@ -1140,7 +1318,9 @@ impl<'a> Exporter<'a> {
         }
 
         let temp_str = temp_path.to_string_lossy().into_owned();
-        let git_hash = self.repo.run(&["hash-object", "-w", "--no-filters", "--", &temp_str], None)
+        let git_hash = self
+            .repo
+            .run(&["hash-object", "-w", "--no-filters", "--", &temp_str], None)
             .map(|h| h.trim().to_string());
         let _ = file_utils::remove_file(&temp_path);
         let git_hash = git_hash?;
@@ -1158,8 +1338,10 @@ static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// The file is created new, never opened by name: a shared, world-writable temp folder is no place
 /// to follow or truncate a planted symlink. A name already taken, by such a plant or by a killed
 /// earlier process with this one's id, is stepped past.
-fn create_export_temp(recipe_hash: &str, counter: &std::sync::atomic::AtomicU64)
-    -> Result<(std::path::PathBuf, std::fs::File), String> {
+fn create_export_temp(
+    recipe_hash: &str,
+    counter: &std::sync::atomic::AtomicU64,
+) -> Result<(std::path::PathBuf, std::fs::File), String> {
     let candidates = file_utils::pid_numbered(counter, |pid, n| {
         std::env::temp_dir().join(format!("forklift-export-{}-{}-{}.tmp", pid, n, recipe_hash))
     });
@@ -1172,7 +1354,9 @@ fn create_export_temp(recipe_hash: &str, counter: &std::sync::atomic::AtomicU64)
 /// stacking action, falling back to the first action of any kind (every parcel has one), as the
 /// [`git_identity`] of its operator.
 fn action_identity(parcel: &Parcel, want_author: bool) -> ((String, String), i64) {
-    let action = parcel.actions.iter()
+    let action = parcel
+        .actions
+        .iter()
         .find(|action| matches!(action.action, ParcelActionType::Author) == want_author)
         .or_else(|| parcel.actions.first());
 
@@ -1216,7 +1400,8 @@ pub(crate) fn parcel_line(parcel_hash: &str) -> String {
 /// The commit message for `parcel`: its description without trailing newlines, a blank line, and
 /// the parcel line; only the parcel line when the description is empty.
 fn commit_message(parcel: &Parcel, parcel_hash: &str) -> String {
-    match parcel.description.as_deref().map(|d| d.trim_end_matches('\n')).filter(|d| !d.is_empty()) {
+    match parcel.description.as_deref().map(|d| d.trim_end_matches('\n')).filter(|d| !d.is_empty())
+    {
         Some(description) => format!("{}\n\n{}\n", description, parcel_line(parcel_hash)),
         None => format!("{}\n", parcel_line(parcel_hash)),
     }
@@ -1237,7 +1422,12 @@ fn tag_line(signer: Option<&str>) -> String {
 /// `tagger`'s identity, as a commit's author is; the date is the tag's own; the message is the
 /// tag's, without trailing newlines, a blank line, and the tag line (only the tag line when the
 /// message is empty).
-fn tag_object(commit: &str, tagger: &str, signer: Option<&str>, attributed: &AttributedTag) -> String {
+fn tag_object(
+    commit: &str,
+    tagger: &str,
+    signer: Option<&str>,
+    attributed: &AttributedTag,
+) -> String {
     let tag = &attributed.tag;
     let (name, email) = git_identity(tagger);
 
@@ -1248,7 +1438,12 @@ fn tag_object(commit: &str, tagger: &str, signer: Option<&str>, attributed: &Att
 
     format!(
         "object {}\ntype commit\ntag {}\ntagger {} <{}> {} +0000\n\n{}",
-        commit, tag.name, name, email, tag.tagged_at.max(0), message
+        commit,
+        tag.name,
+        name,
+        email,
+        tag.tagged_at.max(0),
+        message
     )
 }
 
@@ -1305,7 +1500,11 @@ fn run_git(command: Command, args: &[&str], input: Option<&[u8]>) -> Result<Stri
 
 /// Run `command` with `args` and `input` as [`run_git`] does, returning its output whatever its
 /// exit status.
-fn git_output(mut command: Command, args: &[&str], input: Option<&[u8]>) -> Result<std::process::Output, String> {
+fn git_output(
+    mut command: Command,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<std::process::Output, String> {
     let mut child = command
         .args(args)
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -1315,12 +1514,15 @@ fn git_output(mut command: Command, args: &[&str], input: Option<&[u8]>) -> Resu
         .map_err(|e| format!("Could not run git (is it installed and on your PATH?): {}", e))?;
 
     if let Some(input) = input {
-        child.stdin.take().expect("stdin is piped").write_all(input)
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(input)
             .map_err(|e| format!("Error while writing to git: {}", e))?;
     }
 
-    child.wait_with_output()
-        .map_err(|e| format!("Error while running git: {}", e))
+    child.wait_with_output().map_err(|e| format!("Error while running git: {}", e))
 }
 
 /// The result of a git export.
@@ -1437,11 +1639,16 @@ pub(crate) fn render_redacted(redacted: &[RedactedFile]) {
 
 /// One line per file an export left out because its redaction is applied here, unindented.
 pub(crate) fn redacted_lines(redacted: &[RedactedFile]) -> Vec<String> {
-    redacted.iter()
-        .map(|file| format!(
-            "Left out \"{}\" ({}) of {} commit(s): its redaction is applied here.",
-            sanitize(&file.path), file.hash, file.parcels.len()
-        ))
+    redacted
+        .iter()
+        .map(|file| {
+            format!(
+                "Left out \"{}\" ({}) of {} commit(s): its redaction is applied here.",
+                sanitize(&file.path),
+                file.hash,
+                file.parcels.len()
+            )
+        })
         .collect()
 }
 
@@ -1474,16 +1681,26 @@ pub(crate) fn render_withheld(withheld: &[WithheldFile]) {
 /// One line per file an export left out because this warehouse lacks its withheld content,
 /// unindented. The statement is the host's text.
 pub(crate) fn withheld_lines(withheld: &[WithheldFile]) -> Vec<String> {
-    left_out_lines(withheld, "this warehouse does not hold its content, which the host of a remote withholds")
+    left_out_lines(
+        withheld,
+        "this warehouse does not hold its content, which the host of a remote withholds",
+    )
 }
 
 /// One line per file of `withheld`, left out for `why`, unindented.
 fn left_out_lines(withheld: &[WithheldFile], why: &str) -> Vec<String> {
-    withheld.iter()
-        .map(|file| format!(
-            "Left out \"{}\" ({}) of {} commit(s): {}. The host's statement: {}",
-            sanitize(&file.path), file.hash, file.parcels.len(), why, sanitize(&file.statement)
-        ))
+    withheld
+        .iter()
+        .map(|file| {
+            format!(
+                "Left out \"{}\" ({}) of {} commit(s): {}. The host's statement: {}",
+                sanitize(&file.path),
+                file.hash,
+                file.parcels.len(),
+                why,
+                sanitize(&file.statement)
+            )
+        })
         .collect()
 }
 
@@ -1516,7 +1733,11 @@ impl CommandOutput for ExportReport {
     fn render_human(&self) {
         println!(
             "Exported {} commit(s) into a git repository at \"{}\" ({} branch(es), {} tree(s), {} blob(s)).",
-            self.commits, self.path, self.branches.len(), self.trees, self.blobs
+            self.commits,
+            self.path,
+            self.branches.len(),
+            self.trees,
+            self.blobs
         );
 
         if !self.tags.is_empty() {
@@ -1525,7 +1746,11 @@ impl CommandOutput for ExportReport {
 
         // An unreadable tag's reason quotes the cell, which is another operator's text.
         for skipped in &self.skipped_tags {
-            println!("  warning: tag \"{}\" was not exported: {}.", skipped.name, sanitize(&skipped.reason));
+            println!(
+                "  warning: tag \"{}\" was not exported: {}.",
+                skipped.name,
+                sanitize(&skipped.reason)
+            );
         }
         if let Some(why) = &self.unreadable_tags {
             println!("  warning: no tag was exported: {}.", sanitize(why));
@@ -1542,10 +1767,12 @@ impl CommandOutput for ExportReport {
         // A remote's pallet names are its own text.
         for left in &self.remote_left_behind {
             match PalletRef::parse(&left.name) {
-                Ok(reference) if reference == PalletRef::meta(tag_utils::TAGS_PALLET_NAME) => println!(
-                    "  warning: the remote's tags include some this export does not; a \"forklift lower\" \
+                Ok(reference) if reference == PalletRef::meta(tag_utils::TAGS_PALLET_NAME) => {
+                    println!(
+                        "  warning: the remote's tags include some this export does not; a \"forklift lower\" \
                     of any pallet brings them here."
-                ),
+                    )
+                }
                 Ok(_) => println!(
                     "  warning: the export has no branch for the remote's pallet \"{0}\" as it stands \
                     there; \"forklift lower {0}\" brings it here.",
@@ -1578,7 +1805,8 @@ impl CommandOutput for ExportReport {
         }
 
         // Only a warehouse with an office signs anything; a remote's office signed nothing here.
-        let mut dropped: Vec<String> = self.not_exported.iter().map(|name| describe_not_exported(name)).collect();
+        let mut dropped: Vec<String> =
+            self.not_exported.iter().map(|name| describe_not_exported(name)).collect();
         if self.signed {
             dropped.push("the signatures on parcels and tags".to_string());
         }
@@ -1599,18 +1827,16 @@ pub(crate) struct SkippedTag {
     pub(crate) reason: String,
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<ExportReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<ExportReport>()]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Warehouse;
     use chrono::{DateTime, Utc};
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::model::blob::Blob;
@@ -1619,7 +1845,6 @@ mod tests {
     use forklift_core::model::parcel_action::ParcelAction;
     use forklift_core::model::recipe::{Recipe, RecipeChunk};
     use forklift_core::model::tree_item::TreeItem;
-    use crate::test_support::Warehouse;
 
     /// A file of a fixture tree: its name, type and content (a chunked type is stored as a recipe
     /// over `chunks`).
@@ -1656,9 +1881,15 @@ mod tests {
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         for entry in entries {
             let child = match entry {
-                Entry::File(name, kind, content) => TreeItem::new(name.to_string(), store_blob(content), *kind),
-                Entry::Chunked(name, kind, chunks) => TreeItem::new(name.to_string(), store_recipe(chunks), *kind),
-                Entry::Dir(name, entries) => TreeItem::new(name.to_string(), store_tree(entries), DirEntryType::Tree),
+                Entry::File(name, kind, content) => {
+                    TreeItem::new(name.to_string(), store_blob(content), *kind)
+                }
+                Entry::Chunked(name, kind, chunks) => {
+                    TreeItem::new(name.to_string(), store_recipe(chunks), *kind)
+                }
+                Entry::Dir(name, entries) => {
+                    TreeItem::new(name.to_string(), store_tree(entries), DirEntryType::Tree)
+                }
             };
             root.add_child(child);
         }
@@ -1676,7 +1907,12 @@ mod tests {
         }
     }
 
-    fn store_parcel(tree: &str, parents: &[&str], actions: Vec<ParcelAction>, description: Option<&str>) -> String {
+    fn store_parcel(
+        tree: &str,
+        parents: &[&str],
+        actions: Vec<ParcelAction>,
+        description: Option<&str>,
+    ) -> String {
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
             tree_hash: tree.to_string(),
             parents: parents.iter().map(|parent| parent.to_string()).collect(),
@@ -1704,7 +1940,12 @@ mod tests {
 
     fn git_bytes(repo: &GitRepo, args: &[&str]) -> Vec<u8> {
         let output = repo.command(|key| key.starts_with("GIT_")).args(args).output().unwrap();
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
         output.stdout
     }
 
@@ -1728,51 +1969,112 @@ mod tests {
             Entry::File("run.sh", DirEntryType::Executable, b"#!/bin/sh\necho hi\n"),
             Entry::File("link", DirEntryType::SymbolicLink, b"README"),
             Entry::File("empty", DirEntryType::Normal, b""),
-            Entry::Chunked("big.bin", DirEntryType::NormalChunked, &[b"chunk one\r\n", b"chunk two\r\n"]),
-            Entry::Dir("a", vec![Entry::Dir("b", vec![Entry::File("c.txt", DirEntryType::Normal, b"deep\n")])]),
+            Entry::Chunked(
+                "big.bin",
+                DirEntryType::NormalChunked,
+                &[b"chunk one\r\n", b"chunk two\r\n"],
+            ),
+            Entry::Dir(
+                "a",
+                vec![Entry::Dir("b", vec![Entry::File("c.txt", DirEntryType::Normal, b"deep\n")])],
+            ),
         ]);
         let second = store_tree(&[
             Entry::File("README", DirEntryType::Normal, b"hello\n"),
             Entry::File("run.sh", DirEntryType::Normal, b"#!/bin/sh\necho hi\n"),
             Entry::File("link", DirEntryType::SymbolicLink, b"README"),
             Entry::File("empty", DirEntryType::Normal, b""),
-            Entry::Chunked("big.bin", DirEntryType::ExecutableChunked, &[b"chunk one\r\n", b"chunk two\r\n"]),
-            Entry::Dir("a", vec![Entry::Dir("b", vec![Entry::File("c.txt", DirEntryType::Normal, b"deeper\n")])]),
+            Entry::Chunked(
+                "big.bin",
+                DirEntryType::ExecutableChunked,
+                &[b"chunk one\r\n", b"chunk two\r\n"],
+            ),
+            Entry::Dir(
+                "a",
+                vec![Entry::Dir(
+                    "b",
+                    vec![Entry::File("c.txt", DirEntryType::Normal, b"deeper\n")],
+                )],
+            ),
         ]);
         let third = store_tree(&[Entry::File("README", DirEntryType::Normal, b"merged\n")]);
 
-        let root = store_parcel(&first, &[], vec![
-            action(ParcelActionType::Author, "alice@example.com", 1_000_000_000),
-            action(ParcelActionType::Stack, "bob@example.com", 1_000_000_100),
-        ], Some("first\n\nwith a body\n"));
-        let crud = store_parcel(&second, &[&root], vec![
-            action(ParcelActionType::Author, " <;> ", 86_400),
-        ], None);
-        let merge = store_parcel(&third, &[&crud, &root, &crud], vec![
-            action(ParcelActionType::Stack, "carol@example.com", 1_700_000_000),
-        ], Some("merge"));
+        let root = store_parcel(
+            &first,
+            &[],
+            vec![
+                action(ParcelActionType::Author, "alice@example.com", 1_000_000_000),
+                action(ParcelActionType::Stack, "bob@example.com", 1_000_000_100),
+            ],
+            Some("first\n\nwith a body\n"),
+        );
+        let crud = store_parcel(
+            &second,
+            &[&root],
+            vec![action(ParcelActionType::Author, " <;> ", 86_400)],
+            None,
+        );
+        let merge = store_parcel(
+            &third,
+            &[&crud, &root, &crud],
+            vec![action(ParcelActionType::Stack, "carol@example.com", 1_700_000_000)],
+            Some("merge"),
+        );
 
         let repo = create_repo(&warehouse);
-        let mut exporter = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut exporter = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         let tip = export(&mut exporter, &merge);
 
-        let commit = |hash: &str| String::from_utf8(git_bytes(&repo, &["cat-file", "commit", hash])).unwrap();
+        let commit = |hash: &str| {
+            String::from_utf8(git_bytes(&repo, &["cat-file", "commit", hash])).unwrap()
+        };
         let merge_commit = commit(&tip);
-        let parents: Vec<&str> = merge_commit.lines().filter_map(|line| line.strip_prefix("parent ")).collect();
-        assert_eq!(parents, [exporter.exported[&crud].commit.as_str(), exporter.exported[&root].commit.as_str()],
-            "repeats removed, first occurrence kept: {}", merge_commit);
-        assert!(merge_commit.ends_with(&format!("merge\n\nForklift-Parcel: {} export/1\n", merge)), "{}", merge_commit);
+        let parents: Vec<&str> =
+            merge_commit.lines().filter_map(|line| line.strip_prefix("parent ")).collect();
+        assert_eq!(
+            parents,
+            [exporter.exported[&crud].commit.as_str(), exporter.exported[&root].commit.as_str()],
+            "repeats removed, first occurrence kept: {}",
+            merge_commit
+        );
+        assert!(
+            merge_commit.ends_with(&format!("merge\n\nForklift-Parcel: {} export/1\n", merge)),
+            "{}",
+            merge_commit
+        );
 
         let crud_commit = commit(&exporter.exported[&crud].commit);
         assert!(crud_commit.contains("\nauthor forklift <> 86400 +0000\n"), "{}", crud_commit);
-        assert!(crud_commit.ends_with(&format!("\n\nForklift-Parcel: {} export/1\n", crud)), "{}", crud_commit);
+        assert!(
+            crud_commit.ends_with(&format!("\n\nForklift-Parcel: {} export/1\n", crud)),
+            "{}",
+            crud_commit
+        );
 
         let root_commit = commit(&exporter.exported[&root].commit);
-        assert!(root_commit.contains("\nauthor alice@example.com <alice@example.com> 1000000000 +0000\n"), "{}", root_commit);
-        assert!(root_commit.contains("\ncommitter bob@example.com <bob@example.com> 1000000100 +0000\n"), "{}", root_commit);
+        assert!(
+            root_commit
+                .contains("\nauthor alice@example.com <alice@example.com> 1000000000 +0000\n"),
+            "{}",
+            root_commit
+        );
+        assert!(
+            root_commit
+                .contains("\ncommitter bob@example.com <bob@example.com> 1000000100 +0000\n"),
+            "{}",
+            root_commit
+        );
 
         git_bytes(&repo, &["fsck", "--strict"]);
-        assert_eq!(tip, "66677f9fc675b41891d4f168fb280606e0aac682", "the export layout's pinned tip moved");
+        assert_eq!(
+            tip, "66677f9fc675b41891d4f168fb280606e0aac682",
+            "the export layout's pinned tip moved"
+        );
     }
 
     /// Test 15 (reuse): a parcel changing one file deep in a tree, exported on a commit an
@@ -1785,33 +2087,77 @@ mod tests {
         let names: Vec<String> = (0..4).map(|n| format!("file-{}", n)).collect();
         let tree = |changed: &[u8], right_name: &str| {
             let files = |dir: &str| -> Vec<(String, Vec<u8>)> {
-                names.iter().map(|name| (name.clone(), format!("{}/{}\n", dir, name).into_bytes())).collect()
+                names
+                    .iter()
+                    .map(|name| (name.clone(), format!("{}/{}\n", dir, name).into_bytes()))
+                    .collect()
             };
             let (left, right) = (files("left"), files("right"));
-            let mut left_entries: Vec<Entry> = left.iter().map(|(name, content)| Entry::File(name, DirEntryType::Normal, content)).collect();
+            let mut left_entries: Vec<Entry> = left
+                .iter()
+                .map(|(name, content)| Entry::File(name, DirEntryType::Normal, content))
+                .collect();
             left_entries.push(Entry::File("changed", DirEntryType::Normal, changed));
-            let right_entries: Vec<Entry> = right.iter().map(|(name, content)| Entry::File(name, DirEntryType::Normal, content)).collect();
-            store_tree(&[Entry::Dir("left", vec![Entry::Dir("inner", left_entries)]), Entry::Dir(right_name, right_entries)])
+            let right_entries: Vec<Entry> = right
+                .iter()
+                .map(|(name, content)| Entry::File(name, DirEntryType::Normal, content))
+                .collect();
+            store_tree(&[
+                Entry::Dir("left", vec![Entry::Dir("inner", left_entries)]),
+                Entry::Dir(right_name, right_entries),
+            ])
         };
 
-        let first = store_parcel(&tree(b"one\n", "right"), &[], vec![action(ParcelActionType::Stack, "op", 1_000)], Some("one"));
-        let second = store_parcel(&tree(b"two\n", "right"), &[&first], vec![action(ParcelActionType::Stack, "op", 2_000)], Some("two"));
-        let moved = store_parcel(&tree(b"two\n", "moved"), &[&second], vec![action(ParcelActionType::Stack, "op", 3_000)], Some("moved"));
+        let first = store_parcel(
+            &tree(b"one\n", "right"),
+            &[],
+            vec![action(ParcelActionType::Stack, "op", 1_000)],
+            Some("one"),
+        );
+        let second = store_parcel(
+            &tree(b"two\n", "right"),
+            &[&first],
+            vec![action(ParcelActionType::Stack, "op", 2_000)],
+            Some("two"),
+        );
+        let moved = store_parcel(
+            &tree(b"two\n", "moved"),
+            &[&second],
+            vec![action(ParcelActionType::Stack, "op", 3_000)],
+            Some("moved"),
+        );
 
         let repo = create_repo(&warehouse);
-        let mut earlier = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut earlier = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         export(&mut earlier, &first);
         assert_eq!((earlier.trees_written, earlier.blobs_written), (4, 9));
 
         // A later run knows only the commit it builds on, as the mirror does.
-        let mut later = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut later = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         later.exported.insert(first.clone(), earlier.exported[&first].clone());
         export(&mut later, &second);
-        assert_eq!((later.trees_written, later.blobs_written), (3, 1),
-            "the changed blob and the root, left and left/inner trees");
+        assert_eq!(
+            (later.trees_written, later.blobs_written),
+            (3, 1),
+            "the changed blob and the root, left and left/inner trees"
+        );
 
         export(&mut later, &moved);
-        assert_eq!((later.trees_written, later.blobs_written), (4, 1), "a rename writes only the root again");
+        assert_eq!(
+            (later.trees_written, later.blobs_written),
+            (4, 1),
+            "a rename writes only the root again"
+        );
     }
 
     /// Test 1's filter half: a chunked file is hashed byte for byte even in a repository whose own
@@ -1821,7 +2167,12 @@ mod tests {
         let warehouse = Warehouse::storage_only("export-no-filters");
         let content: &[&[u8]] = &[b"one\r\n", b"two\r\n"];
         let tree = store_tree(&[Entry::Chunked("crlf.txt", DirEntryType::NormalChunked, content)]);
-        let parcel = store_parcel(&tree, &[], vec![action(ParcelActionType::Stack, "op", 1_000)], Some("crlf"));
+        let parcel = store_parcel(
+            &tree,
+            &[],
+            vec![action(ParcelActionType::Stack, "op", 1_000)],
+            Some("crlf"),
+        );
 
         let repo = create_repo(&warehouse);
         let git_dir = warehouse.root.join("exported").join(".git");
@@ -1829,10 +2180,18 @@ mod tests {
         std::fs::write(git_dir.join("info").join("attributes"), "* text\n").unwrap();
         git_bytes(&repo, &["config", "core.autocrlf", "true"]);
 
-        let mut exporter = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut exporter = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         let commit = export(&mut exporter, &parcel);
 
-        assert_eq!(git_bytes(&repo, &["cat-file", "blob", &format!("{}:crlf.txt", commit)]), content.concat());
+        assert_eq!(
+            git_bytes(&repo, &["cat-file", "blob", &format!("{}:crlf.txt", commit)]),
+            content.concat()
+        );
     }
 
     /// Test 1's message half: an NFD description reaches the commit byte for byte. On macOS, where
@@ -1842,15 +2201,29 @@ mod tests {
         let warehouse = Warehouse::storage_only("export-nfd");
         let description = "Cafe\u{301}";
         let tree = store_tree(&[Entry::File("README", DirEntryType::Normal, b"x\n")]);
-        let parcel = store_parcel(&tree, &[], vec![action(ParcelActionType::Stack, "op", 1_000)], Some(description));
+        let parcel = store_parcel(
+            &tree,
+            &[],
+            vec![action(ParcelActionType::Stack, "op", 1_000)],
+            Some(description),
+        );
 
         let repo = create_repo(&warehouse);
-        let mut exporter = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut exporter = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         let commit = export(&mut exporter, &parcel);
 
         let raw = git_bytes(&repo, &["cat-file", "commit", &commit]);
         let message = String::from_utf8(raw).unwrap();
-        assert!(message.contains(&format!("\n\n{}\n\nForklift-Parcel: ", description)), "{:?}", message);
+        assert!(
+            message.contains(&format!("\n\n{}\n\nForklift-Parcel: ", description)),
+            "{:?}",
+            message
+        );
     }
 
     #[test]
@@ -1875,7 +2248,14 @@ mod tests {
         // A counter of the test's own: other tests exporting would move the next name past the litter.
         let counter = std::sync::atomic::AtomicU64::new(0);
         let litter: Vec<_> = (0..8)
-            .map(|n| std::env::temp_dir().join(format!("forklift-export-{}-{}-{}.tmp", std::process::id(), n, recipe)))
+            .map(|n| {
+                std::env::temp_dir().join(format!(
+                    "forklift-export-{}-{}-{}.tmp",
+                    std::process::id(),
+                    n,
+                    recipe
+                ))
+            })
             .collect();
         for file in &litter {
             std::fs::write(file, b"litter").unwrap();
@@ -1901,7 +2281,12 @@ mod tests {
         use forklift_core::util::tag_utils::Tag;
 
         let tag = |message: &str, tagged_at: i64| AttributedTag {
-            tag: Tag { name: "v1.0".to_string(), subject: "p".to_string(), message: message.to_string(), tagged_at },
+            tag: Tag {
+                name: "v1.0".to_string(),
+                subject: "p".to_string(),
+                message: message.to_string(),
+                tagged_at,
+            },
             tagger: "ignored".to_string(),
             signer: Some("k1".to_string()),
         };
@@ -1917,7 +2302,10 @@ mod tests {
         );
         assert_eq!(
             tag_object(&commit, "<>", Some("k1"), &tag("", -5)),
-            format!("object {}\ntype commit\ntag v1.0\ntagger forklift <> 0 +0000\n\nForklift-Tag-Signer: k1 export/1\n", commit)
+            format!(
+                "object {}\ntype commit\ntag v1.0\ntagger forklift <> 0 +0000\n\nForklift-Tag-Signer: k1 export/1\n",
+                commit
+            )
         );
         assert_eq!(
             tag_object(&commit, "ada@example", None, &tag("the release", 1_700_000_000)),
@@ -1939,23 +2327,43 @@ mod tests {
         let (first, second) = ("a".repeat(40), "b".repeat(64));
         std::fs::write(&log, format!("{}\n{}", first, &second[..10])).unwrap();
 
-        let mut exporter = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut exporter = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         exporter.keep_withheld_log().unwrap();
         assert_eq!(exporter.withheld_trees, Some(HashSet::from([first.clone()])));
         exporter.log_withheld_tree(&second);
         exporter.flush_withheld_log().unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("{}\n{}\n", first, second));
 
-        let mut again = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut again = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         again.keep_withheld_log().unwrap();
         assert_eq!(again.withheld_trees, Some(HashSet::from([first.clone(), second.clone()])));
 
         std::fs::write(&log, format!("{}\nnot a tree\n", first)).unwrap();
-        let mut refused = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut refused = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         assert!(refused.keep_withheld_log().unwrap_err().contains("not a tree"));
 
         std::fs::write(&log, [first.as_bytes(), b"\n\xff\n"].concat()).unwrap();
-        let mut garbled = Exporter::new(&repo, AppliedSet::default(), WithheldSet::default(), UnavailableSet::default());
+        let mut garbled = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            WithheldSet::default(),
+            UnavailableSet::default(),
+        );
         assert!(garbled.keep_withheld_log().unwrap_err().contains("cannot read"));
     }
 
@@ -1968,12 +2376,19 @@ mod tests {
             Entry::File("film", DirEntryType::Normal, b"the film\n"),
             Entry::File("README", DirEntryType::Normal, b"kept\n"),
         ]);
-        let parcel = store_parcel(&tree, &[], vec![action(ParcelActionType::Stack, "ada@example.com", 1_000_000_000)], None);
+        let parcel = store_parcel(
+            &tree,
+            &[],
+            vec![action(ParcelActionType::Stack, "ada@example.com", 1_000_000_000)],
+            None,
+        );
         let film = store_blob(b"the film\n");
-        let withheld = WithheldSet::of([(film, "a takedown".to_string(), withholding::ChunkDigest::Unknown)]);
+        let withheld =
+            WithheldSet::of([(film, "a takedown".to_string(), withholding::ChunkDigest::Unknown)]);
 
         let repo = create_repo(&warehouse);
-        let mut exporter = Exporter::new(&repo, AppliedSet::default(), withheld, UnavailableSet::default());
+        let mut exporter =
+            Exporter::new(&repo, AppliedSet::default(), withheld, UnavailableSet::default());
         exporter.keep_withheld_log().unwrap();
         export(&mut exporter, &parcel);
         let written = exporter.trees.get(&tree).unwrap().clone();
@@ -1986,22 +2401,39 @@ mod tests {
     fn a_takedown_recorded_during_a_run_is_refused() {
         let warehouse = Warehouse::storage_only("export-withheld-during");
         let repo = create_repo(&warehouse);
-        let exporter = Exporter::new(&repo, AppliedSet::default(), withholding::read_withheld().unwrap(), UnavailableSet::default());
+        let exporter = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            withholding::read_withheld().unwrap(),
+            UnavailableSet::default(),
+        );
         exporter.check_removed().unwrap();
 
         let film = store_blob(b"the film\n");
         withholding::withhold(&film, "a takedown").unwrap();
         assert!(exporter.check_removed().unwrap_err().contains("Run it again"));
 
-        let after = Exporter::new(&repo, AppliedSet::default(), withholding::read_withheld().unwrap(), UnavailableSet::default());
+        let after = Exporter::new(
+            &repo,
+            AppliedSet::default(),
+            withholding::read_withheld().unwrap(),
+            UnavailableSet::default(),
+        );
         after.check_removed().unwrap();
 
         // A redaction applied during the run is refused the same way.
         let secret = store_blob(b"a secret\n");
-        let applied = forklift_core::util::record_utils::to_bytes("redactions-applied", 2, [secret.as_str()]);
-        std::fs::write(forklift_core::globals::forklift_root().join("redactions-applied"), applied).unwrap();
+        let applied =
+            forklift_core::util::record_utils::to_bytes("redactions-applied", 2, [secret.as_str()]);
+        std::fs::write(forklift_core::globals::forklift_root().join("redactions-applied"), applied)
+            .unwrap();
         assert!(after.check_removed().unwrap_err().contains(&secret));
-        let both = Exporter::new(&repo, applied_redactions::read_applied().unwrap(), withholding::read_withheld().unwrap(), UnavailableSet::default());
+        let both = Exporter::new(
+            &repo,
+            applied_redactions::read_applied().unwrap(),
+            withholding::read_withheld().unwrap(),
+            UnavailableSet::default(),
+        );
         both.check_removed().unwrap();
     }
 }

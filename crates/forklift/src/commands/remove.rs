@@ -1,7 +1,7 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::util::inventory_utils;
 use forklift_core::util::path_utils::WarehousePath;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the remove command.
 /// This command stages a file or directory for removal: the corresponding inventory entries
@@ -40,11 +40,8 @@ impl CommandOutput for Removed {
     fn render_human(&self) {}
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Removed>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Removed>()]
 }

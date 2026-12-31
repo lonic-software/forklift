@@ -1,7 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-use std::sync::Arc;
-use serde::Serialize;
+use crate::color;
+use crate::output::{self, CommandOutput};
 use forklift_core::enums::diff_type::DiffType;
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::model::diff::Diff;
@@ -14,8 +12,10 @@ use forklift_core::util::{
     chunk_utils, diff, fanout_utils, file_utils, merge_utils, object_utils, pallet_utils,
     stocktake_utils,
 };
-use crate::color;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::Arc;
 
 /// One side of a file diff: text bytes to line-diff, or an opaque binary (a chunked large file,
 /// or a worktree file too big to read whole). A binary side is never assembled or read into
@@ -132,7 +132,8 @@ async fn diff_worktree(filter: Option<&WarehousePath>, verbose: bool) -> Result<
     if output::is_json() {
         let changes = stocktake_utils::collect_unstaged_changes().await?;
 
-        let files = changes.iter()
+        let files = changes
+            .iter()
             .filter(|change| change.kind.is_tracked_change() && is_within(&change.path, filter))
             .map(DiffFileSummary::from_change)
             .collect();
@@ -147,16 +148,17 @@ async fn diff_worktree(filter: Option<&WarehousePath>, verbose: bool) -> Result<
     // old side of a move into the filter. A removal that pairs out of the filter, or a chunked file
     // (whose stored side is never read), costs at most one unused pack read.
     let preload_filter = filter.cloned();
-    let (changes, shards) = stocktake_utils::collect_unstaged_changes_with_shards(move |change| {
-        match change.kind {
+    let (changes, shards) =
+        stocktake_utils::collect_unstaged_changes_with_shards(move |change| match change.kind {
             ChangeKind::Untracked | ChangeKind::Unavailable => false,
             ChangeKind::Removed => true,
             _ => is_within(&change.path, preload_filter.as_ref()),
-        }
-    }).await?;
+        })
+        .await?;
 
     // Untracked files and files not checked out are not diffed (stocktake reports them).
-    let selected: Vec<&Change> = changes.iter()
+    let selected: Vec<&Change> = changes
+        .iter()
         .filter(|change| change.kind.is_tracked_change() && is_within(&change.path, filter))
         .collect();
 
@@ -180,7 +182,14 @@ async fn diff_worktree(filter: Option<&WarehousePath>, verbose: bool) -> Result<
         };
         let mode = mode_change(Some(old_kind), new_kind);
 
-        Ok(format_file_diff(change.kind, &change_label(change), &old_content, &new_content, mode, verbose))
+        Ok(format_file_diff(
+            change.kind,
+            &change_label(change),
+            &old_content,
+            &new_content,
+            mode,
+            verbose,
+        ))
     });
 
     print_blocks(blocks)
@@ -212,7 +221,8 @@ async fn diff_staged(filter: Option<&WarehousePath>, verbose: bool) -> Result<()
     if output::is_json() {
         let changes = stocktake_utils::collect_staged_changes(head_tree_hash.as_deref()).await?;
 
-        let files = changes.iter()
+        let files = changes
+            .iter()
             .filter(|change| is_within(&change.path, filter))
             .map(DiffFileSummary::from_change)
             .collect();
@@ -225,9 +235,8 @@ async fn diff_staged(filter: Option<&WarehousePath>, verbose: bool) -> Result<()
     let (changes, shards) =
         stocktake_utils::collect_staged_changes_with_shards(head_tree_hash.as_deref()).await?;
 
-    let selected: Vec<&Change> = changes.iter()
-        .filter(|change| is_within(&change.path, filter))
-        .collect();
+    let selected: Vec<&Change> =
+        changes.iter().filter(|change| is_within(&change.path, filter)).collect();
 
     if selected.is_empty() {
         println!("The inventory matches the pallet head; nothing is staged.");
@@ -237,8 +246,10 @@ async fn diff_staged(filter: Option<&WarehousePath>, verbose: bool) -> Result<()
     let head_tree_hash = head_tree_hash.as_deref();
     let blocks = format_blocks(&selected, |change| {
         if change.kind == ChangeKind::Conflict {
-            return Ok(format!("{}\n  (unresolved — resolve the file and \"forklift load\" it)\n",
-                              color::paint(color::BOLD, format_args!("conflict: {}", change.path))));
+            return Ok(format!(
+                "{}\n  (unresolved — resolve the file and \"forklift load\" it)\n",
+                color::paint(color::BOLD, format_args!("conflict: {}", change.path))
+            ));
         }
 
         let (old_content, old_kind) = match (change.kind, &change.moved_from) {
@@ -253,7 +264,14 @@ async fn diff_staged(filter: Option<&WarehousePath>, verbose: bool) -> Result<()
         };
         let mode = mode_change(old_kind, new_kind);
 
-        Ok(format_file_diff(change.kind, &change_label(change), &old_content, &new_content, mode, verbose))
+        Ok(format_file_diff(
+            change.kind,
+            &change_label(change),
+            &old_content,
+            &new_content,
+            mode,
+            verbose,
+        ))
     });
 
     print_blocks(blocks)
@@ -261,9 +279,11 @@ async fn diff_staged(filter: Option<&WarehousePath>, verbose: bool) -> Result<()
 
 /// Every file that differs from tree `from` (none: the empty tree) to tree `to` within `scope`,
 /// sorted by path, moves detected: its kind, path and, for a move, where it moved from.
-pub(crate) fn tree_file_changes(from: Option<&str>,
-                                to: &str,
-                                scope: &PathScope) -> Result<Vec<(ChangeKind, String, Option<String>)>, String> {
+pub(crate) fn tree_file_changes(
+    from: Option<&str>,
+    to: &str,
+    scope: &PathScope,
+) -> Result<Vec<(ChangeKind, String, Option<String>)>, String> {
     let from_tree = from.map(object_utils::load_tree_shared).transpose()?;
     let to_tree = object_utils::load_tree_shared(to)?;
 
@@ -292,10 +312,12 @@ pub(crate) fn tree_file_changes(from: Option<&str>,
 /// * `Ok(())`      - If the diff completed.
 /// * `Err(String)` - If a revision does not resolve (unknown pallet, unborn head, or
 ///                   unresolvable hash), or an object could not be read.
-fn diff_pallets(from_revision: &str,
-                to_revision: &str,
-                filter: Option<&WarehousePath>,
-                verbose: bool) -> Result<(), String> {
+fn diff_pallets(
+    from_revision: &str,
+    to_revision: &str,
+    filter: Option<&WarehousePath>,
+    verbose: bool,
+) -> Result<(), String> {
     let from_tree_hash = pallet_head_tree(from_revision)?;
     let to_tree_hash = pallet_head_tree(to_revision)?;
 
@@ -303,7 +325,10 @@ fn diff_pallets(from_revision: &str,
         if output::is_json() {
             output::emit(&DiffReport { mode: "pallets", files: Vec::new() });
         } else {
-            println!("Revisions \"{}\" and \"{}\" have identical trees.", from_revision, to_revision);
+            println!(
+                "Revisions \"{}\" and \"{}\" have identical trees.",
+                from_revision, to_revision
+            );
         }
 
         return Ok(());
@@ -320,14 +345,21 @@ fn diff_pallets(from_revision: &str,
     let scope = scope_utils::current_scope()?;
 
     let mut changes: Vec<TreeChange> = Vec::new();
-    collect_tree_changes(Some(from_tree.as_ref()), Some(to_tree.as_ref()), "", &mut changes, &scope)?;
+    collect_tree_changes(
+        Some(from_tree.as_ref()),
+        Some(to_tree.as_ref()),
+        "",
+        &mut changes,
+        &scope,
+    )?;
 
     detect_tree_moves(&mut changes);
 
     changes.sort_by(|a, b| a.path.cmp(&b.path));
 
     if output::is_json() {
-        let files = changes.iter()
+        let files = changes
+            .iter()
             .filter(|change| is_within(&change.path, filter))
             .map(|change| DiffFileSummary {
                 kind: change.kind,
@@ -341,9 +373,8 @@ fn diff_pallets(from_revision: &str,
         return Ok(());
     }
 
-    let selected: Vec<&TreeChange> = changes.iter()
-        .filter(|change| is_within(&change.path, filter))
-        .collect();
+    let selected: Vec<&TreeChange> =
+        changes.iter().filter(|change| is_within(&change.path, filter)).collect();
 
     if selected.is_empty() {
         println!("The tracked files of \"{}\" and \"{}\" match.", from_revision, to_revision);
@@ -373,9 +404,10 @@ fn diff_pallets(from_revision: &str,
 /// # Returns
 /// * `Vec<Result<String, String>>` - One formatted block, or the error reading that file's content,
 ///   per change, in order. The serial path stops at the first error, so the list may be shorter.
-fn format_blocks<T: Sync>(changes: &[&T],
-                          block: impl Fn(&T) -> Result<String, String> + Sync)
-                          -> Vec<Result<String, String>> {
+fn format_blocks<T: Sync>(
+    changes: &[&T],
+    block: impl Fn(&T) -> Result<String, String> + Sync,
+) -> Vec<Result<String, String>> {
     // Below this many files the threads cost more than the diffs they would share.
     const PARALLEL_THRESHOLD: usize = 8;
 
@@ -443,8 +475,14 @@ fn diff_block(change: &TreeChange, verbose: bool) -> Result<String, String> {
         None => change.path.clone(),
     };
 
-    Ok(format_file_diff(change.kind, &label, &old_side, &new_side,
-                       mode_change(change.old_type, change.new_type), verbose))
+    Ok(format_file_diff(
+        change.kind,
+        &label,
+        &old_side,
+        &new_side,
+        mode_change(change.old_type, change.new_type),
+        verbose,
+    ))
 }
 
 /// The reserved token for "the empty tree" as either side of a two-revision `diff`: a root
@@ -567,23 +605,23 @@ fn detect_tree_moves(changes: &mut Vec<TreeChange>) {
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.
 /// * `Err(String)` - If a subtree object could not be loaded.
-fn collect_tree_changes(from: Option<&TreeItem>,
-                        to: Option<&TreeItem>,
-                        key: &str,
-                        changes: &mut Vec<TreeChange>,
-                        scope: &PathScope) -> Result<(), String> {
+fn collect_tree_changes(
+    from: Option<&TreeItem>,
+    to: Option<&TreeItem>,
+    key: &str,
+    changes: &mut Vec<TreeChange>,
+    scope: &PathScope,
+) -> Result<(), String> {
     // Hoisted once per directory level (not per entry): a full (unscoped) scope always
     // classifies everything in scope, so the classify (and its `join_key` allocation) is
     // pure overhead on the hot, common full-bay path — short-circuit it away entirely there,
     // the same way `stack_parcel` gates the whole overlay on `is_full()`.
     let scope_is_full = scope.is_full();
 
-    let from_files: BTreeMap<&String, &TreeItem> = from
-        .map(|tree| tree.get_files().collect())
-        .unwrap_or_default();
-    let to_files: BTreeMap<&String, &TreeItem> = to
-        .map(|tree| tree.get_files().collect())
-        .unwrap_or_default();
+    let from_files: BTreeMap<&String, &TreeItem> =
+        from.map(|tree| tree.get_files().collect()).unwrap_or_default();
+    let to_files: BTreeMap<&String, &TreeItem> =
+        to.map(|tree| tree.get_files().collect()).unwrap_or_default();
 
     for (name, to_item) in &to_files {
         // Out-of-scope files are sealed by hash in a scoped bay; never report them.
@@ -603,8 +641,8 @@ fn collect_tree_changes(from: Option<&TreeItem>,
                 new_type: Some(to_item.item_type),
             }),
             Some(from_item)
-                if from_item.hash != to_item.hash
-                    || from_item.item_type != to_item.item_type => {
+                if from_item.hash != to_item.hash || from_item.item_type != to_item.item_type =>
+            {
                 changes.push(TreeChange {
                     kind: ChangeKind::Modified,
                     path: join_key(key, name),
@@ -639,12 +677,10 @@ fn collect_tree_changes(from: Option<&TreeItem>,
         }
     }
 
-    let from_subtrees: BTreeMap<&String, &TreeItem> = from
-        .map(|tree| tree.get_subtrees().collect())
-        .unwrap_or_default();
-    let to_subtrees: BTreeMap<&String, &TreeItem> = to
-        .map(|tree| tree.get_subtrees().collect())
-        .unwrap_or_default();
+    let from_subtrees: BTreeMap<&String, &TreeItem> =
+        from.map(|tree| tree.get_subtrees().collect()).unwrap_or_default();
+    let to_subtrees: BTreeMap<&String, &TreeItem> =
+        to.map(|tree| tree.get_subtrees().collect()).unwrap_or_default();
 
     for (name, to_subtree) in &to_subtrees {
         // An out-of-scope subtree is sealed by hash — never load or descend into it.
@@ -686,7 +722,13 @@ fn collect_tree_changes(from: Option<&TreeItem>,
         if !to_subtrees.contains_key(*name) {
             let from_loaded = object_utils::load_tree_shared(&from_subtree.hash)?;
 
-            collect_tree_changes(Some(from_loaded.as_ref()), None, &join_key(key, name), changes, scope)?;
+            collect_tree_changes(
+                Some(from_loaded.as_ref()),
+                None,
+                &join_key(key, name),
+                changes,
+                scope,
+            )?;
         }
     }
 
@@ -721,7 +763,10 @@ fn is_within(path: &str, filter: Option<&WarehousePath>) -> bool {
 /// # Returns
 /// * `Ok((DiffSide, DirEntryType))` - The blob content and the entry's kind.
 /// * `Err(String)` - If the file has no inventory entry or the blob could not be read.
-fn inventory_content(path: &str, shards: &HashMap<String, Arc<Inventory>>) -> Result<(DiffSide, DirEntryType), String> {
+fn inventory_content(
+    path: &str,
+    shards: &HashMap<String, Arc<Inventory>>,
+) -> Result<(DiffSide, DirEntryType), String> {
     let (parent_key, name) = split_parent(path);
 
     let inventory = match shards.get(parent_key) {
@@ -751,10 +796,17 @@ fn inventory_content(path: &str, shards: &HashMap<String, Arc<Inventory>>) -> Re
 /// # Returns
 /// * `Ok((DiffSide, DirEntryType))` - The file content and its kind.
 /// * `Err(String)` - If the file could not be read.
-fn worktree_content(path: &str, entry_kind: DirEntryType) -> Result<(DiffSide, DirEntryType), String> {
+fn worktree_content(
+    path: &str,
+    entry_kind: DirEntryType,
+) -> Result<(DiffSide, DirEntryType), String> {
     let fs_path = Path::new(path);
     let metadata = file_utils::get_symlink_metadata_for_path(fs_path)?;
-    let item_type = file_utils::effective_kind(&metadata, file_utils::get_type_of_dir_entry(&metadata)?, entry_kind)?;
+    let item_type = file_utils::effective_kind(
+        &metadata,
+        file_utils::get_type_of_dir_entry(&metadata)?,
+        entry_kind,
+    )?;
     let name = split_parent(path).1;
 
     // A worktree file at or above the chunk threshold would be tracked chunked (and is too big to
@@ -762,11 +814,15 @@ fn worktree_content(path: &str, entry_kind: DirEntryType) -> Result<(DiffSide, D
     // and directories are never large — only a regular file can trip this.
     if item_type.is_file()
         && item_type != DirEntryType::SymbolicLink
-        && metadata.len() >= chunk_utils::CHUNK_THRESHOLD_BYTES as u64 {
+        && metadata.len() >= chunk_utils::CHUNK_THRESHOLD_BYTES as u64
+    {
         return Ok((DiffSide::Binary, item_type));
     }
 
-    Ok((DiffSide::Text(object_utils::get_blob_for_file(name, fs_path, &item_type)?.content), item_type))
+    Ok((
+        DiffSide::Text(object_utils::get_blob_for_file(name, fs_path, &item_type)?.content),
+        item_type,
+    ))
 }
 
 /// Get the pallet-head content of a file: its blob in the head parcel's tree.
@@ -778,7 +834,10 @@ fn worktree_content(path: &str, entry_kind: DirEntryType) -> Result<(DiffSide, D
 /// # Returns
 /// * `Ok((DiffSide, DirEntryType))` - The blob content and the head entry's kind.
 /// * `Err(String)` - If the file is not in the head tree or the blob could not be read.
-fn head_content(head_tree_hash: Option<&str>, path: &str) -> Result<(DiffSide, DirEntryType), String> {
+fn head_content(
+    head_tree_hash: Option<&str>,
+    path: &str,
+) -> Result<(DiffSide, DirEntryType), String> {
     let file = match head_tree_hash {
         Some(tree_hash) => object_utils::resolve_tree_file(tree_hash, path)?,
         None => None,
@@ -787,7 +846,9 @@ fn head_content(head_tree_hash: Option<&str>, path: &str) -> Result<(DiffSide, D
     match file {
         // A chunked head entry's hash is a recipe — report binary without loading it.
         Some((_, item_type)) if item_type.is_chunked() => Ok((DiffSide::Binary, item_type)),
-        Some((hash, item_type)) => Ok((DiffSide::Text(object_utils::load_blob(&hash)?.content), item_type)),
+        Some((hash, item_type)) => {
+            Ok((DiffSide::Text(object_utils::load_blob(&hash)?.content), item_type))
+        }
         None => Err(format!("\"{}\" is not in the pallet head.", path)),
     }
 }
@@ -804,12 +865,14 @@ fn head_content(head_tree_hash: Option<&str>, path: &str) -> Result<(DiffSide, D
 /// * `new`     - The new content.
 /// * `mode`    - The old and new kinds, when the file's kind changed (see [`mode_change`]).
 /// * `verbose` - Whether to include unchanged lines too.
-fn format_file_diff(kind: ChangeKind,
-                    path: &str,
-                    old: &DiffSide,
-                    new: &DiffSide,
-                    mode: Option<(DirEntryType, DirEntryType)>,
-                    verbose: bool) -> String {
+fn format_file_diff(
+    kind: ChangeKind,
+    path: &str,
+    old: &DiffSide,
+    new: &DiffSide,
+    mode: Option<(DirEntryType, DirEntryType)>,
+    verbose: bool,
+) -> String {
     use std::fmt::Write;
 
     let mut out = String::new();
@@ -818,8 +881,12 @@ fn format_file_diff(kind: ChangeKind,
 
     // A chmod alone changes no line, so without this its block would be a bare header.
     if let Some((old_kind, new_kind)) = mode {
-        let _ = writeln!(out, "  (mode: {} -> {})",
-                         old_kind.to_string().to_lowercase(), new_kind.to_string().to_lowercase());
+        let _ = writeln!(
+            out,
+            "  (mode: {} -> {})",
+            old_kind.to_string().to_lowercase(),
+            new_kind.to_string().to_lowercase()
+        );
     }
 
     // A chunked file (or non-text bytes on either side) is reported as binary, never line-diffed.
@@ -843,13 +910,15 @@ fn format_file_diff(kind: ChangeKind,
 fn format_diff_lines(out: &mut String, diffs: &[Diff]) {
     use std::fmt::Write;
 
-    let old_width = diffs.iter()
+    let old_width = diffs
+        .iter()
         .filter_map(|d| d.line_number_old)
         .max()
         .map(|n| n.to_string().len())
         .unwrap_or(0);
 
-    let new_width = diffs.iter()
+    let new_width = diffs
+        .iter()
         .filter_map(|d| d.line_number_new)
         .max()
         .map(|n| n.to_string().len())
@@ -867,14 +936,26 @@ fn format_diff_lines(out: &mut String, diffs: &[Diff]) {
         let new_number = diff.line_number_new.map(|n| n.to_string()).unwrap_or_default();
 
         let line = String::from_utf8_lossy(&diff.line);
-        let _ = writeln!(out, "  {}", color::paint(style, format_args!("{:>old_width$} {:>new_width$} {} {}",
-                                                                      old_number, new_number, sign, line)));
+        let _ = writeln!(
+            out,
+            "  {}",
+            color::paint(
+                style,
+                format_args!(
+                    "{:>old_width$} {:>new_width$} {} {}",
+                    old_number, new_number, sign, line
+                )
+            )
+        );
     }
 }
 
 /// The old and new on-disk kinds of a file present on both sides whose kind differs (a chmod, or
 /// a file replaced by a symlink); `None` otherwise. Chunking is storage, not a kind.
-fn mode_change(old: Option<DirEntryType>, new: Option<DirEntryType>) -> Option<(DirEntryType, DirEntryType)> {
+fn mode_change(
+    old: Option<DirEntryType>,
+    new: Option<DirEntryType>,
+) -> Option<(DirEntryType, DirEntryType)> {
     let (old, new) = (old?.on_disk_kind(), new?.on_disk_kind());
 
     (old != new).then_some((old, new))
@@ -892,11 +973,7 @@ fn split_parent(path: &str) -> (&str, &str) {
 
 /// Join a directory key and an entry name into the entry's warehouse path.
 fn join_key(key: &str, name: &str) -> String {
-    if key.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", key, name)
-    }
+    if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
 }
 
 /// The `--json` diff: the changed-file set. The line-by-line hunks stay a human
@@ -937,11 +1014,8 @@ impl CommandOutput for DiffReport {
     fn render_human(&self) {}
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<DiffReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<DiffReport>()]
 }

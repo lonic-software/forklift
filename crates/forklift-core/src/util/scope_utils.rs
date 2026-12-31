@@ -24,13 +24,13 @@
 //! module classifies *user-pallet content paths* only; meta-pallet fetch/audit/materialize
 //! code keeps calling the existing, unscoped functions unchanged.
 
-use std::path::{Path, PathBuf};
-use crate::globals::{self, bay_root};
 use crate::error::{CoreError, RefusalCode};
+use crate::globals::{self, bay_root};
 use crate::util::config_utils::FOLDER_NAME_CONFIG_ROOT as FOLDER_NAME_CONFIG;
 use crate::util::record_utils::{self, RecordError};
 use crate::util::taint_utils::{self, DurablePath};
 use crate::util::warehouse_utils::{self, WarehouseMode};
+use std::path::{Path, PathBuf};
 
 /// The bay-local file that records a bay's checkout scope (under `<bay_root>/`).
 pub(crate) const FILE_NAME_BAY_SCOPE: &str = "scope";
@@ -68,7 +68,8 @@ pub const CODE_SCOPE_PRUNE_BLOCKED: &str = RefusalCode::ScopePruneBlocked.as_str
 /// Large-file chunk transport (§9.4b): a chunked file cannot ride a bundle, and lifting one to a
 /// remote that does not advertise chunking support would let its `gc` collect the chunks. Its own
 /// refusal code, re-exported from the typed [`RefusalCode`].
-pub const CODE_CHUNKED_TRANSPORT_UNSUPPORTED: &str = RefusalCode::ChunkedTransportUnsupported.as_str();
+pub const CODE_CHUNKED_TRANSPORT_UNSUPPORTED: &str =
+    RefusalCode::ChunkedTransportUnsupported.as_str();
 
 /// A **grandfathered** object above the whole-object ceiling (authored before the ceiling
 /// existed) is readable and checkout-able locally forever —
@@ -77,7 +78,8 @@ pub const CODE_CHUNKED_TRANSPORT_UNSUPPORTED: &str = RefusalCode::ChunkedTranspo
 /// tree; re-chunking it would mint a different hash and so a different, unsigned tree). Refusing
 /// client-side, before anything is written into a bundle or sent over a lift, is the honest
 /// failure at the source. Re-exported from the typed [`RefusalCode`].
-pub const CODE_OVERSIZED_TRANSPORT_UNSUPPORTED: &str = RefusalCode::OversizedTransportUnsupported.as_str();
+pub const CODE_OVERSIZED_TRANSPORT_UNSUPPORTED: &str =
+    RefusalCode::OversizedTransportUnsupported.as_str();
 
 /// A lift whose commit needs more than one paginated batch (§9.4b Stage 3, W3) — more than
 /// `MAX_MISSING_BATCH` distinct staged objects — requires a remote that understands the additive
@@ -89,12 +91,13 @@ pub const CODE_OVERSIZED_TRANSPORT_UNSUPPORTED: &str = RefusalCode::OversizedTra
 /// keyed on the staged object count alone, checked right after negotiation and before a single
 /// byte is uploaded (a naive commit-time check would waste the whole upload first). Re-exported
 /// from the typed [`RefusalCode`].
-pub const CODE_COMMIT_PAGINATION_UNSUPPORTED: &str = RefusalCode::CommitPaginationUnsupported.as_str();
+pub const CODE_COMMIT_PAGINATION_UNSUPPORTED: &str =
+    RefusalCode::CommitPaginationUnsupported.as_str();
 
 /// The bridge-shim framing that lets a still-`Result<_, String>` segment carry a refusal across
 /// the migration frontier — re-exported from [`crate::error`], which owns the encoding now. See
 /// the [`crate::error`] module docs.
-pub use crate::error::{REFUSAL_PREFIX, REFUSAL_FIELD_SEPARATOR};
+pub use crate::error::{REFUSAL_FIELD_SEPARATOR, REFUSAL_PREFIX};
 
 /// Where a user-pallet content path sits relative to the checkout scope (design
 /// §3.1). Every scope-aware walk branches on the three cases, never on a single predicate.
@@ -250,8 +253,11 @@ impl PathScope {
     /// `scope_path_type_changed`. Inside a broader prefix, a flip at an ancestor of a nested prefix
     /// is ordinary content; one at the nested prefix itself still refuses.
     pub fn requires_directory(&self, path: &str) -> bool {
-        self.prefixes.iter().any(|prefix| prefix == path
-            || (is_strictly_under(prefix, path) && !self.prefixes.iter().any(|broader| is_strictly_under(path, broader))))
+        self.prefixes.iter().any(|prefix| {
+            prefix == path
+                || (is_strictly_under(prefix, path)
+                    && !self.prefixes.iter().any(|broader| is_strictly_under(path, broader)))
+        })
     }
 
     /// Whether this scope is a subset (⊆) of `other` — every path this scope materializes is
@@ -331,7 +337,6 @@ impl PathScope {
     }
 }
 
-
 /// A scope file as `heal` reads it: on its own, never against the warehouse's mode or another
 /// scope, so that each one can be judged whatever the others hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,10 +363,18 @@ pub(crate) fn read_scope_raw(path: &Path) -> Result<RawScope, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RawScope::Missing),
-        Err(e) => return Err(format!("Error while reading the scope file \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading the scope file \"{}\": {}",
+                path.to_string_lossy(),
+                e
+            ));
+        }
     };
 
-    if let Err(error @ RecordError::OtherVersion(_)) = record_utils::from_bytes(&bytes, SCOPE_RECORD, SCOPE_VERSION) {
+    if let Err(error @ RecordError::OtherVersion(_)) =
+        record_utils::from_bytes(&bytes, SCOPE_RECORD, SCOPE_VERSION)
+    {
         if error.is_newer(SCOPE_RECORD, SCOPE_VERSION) {
             return Ok(RawScope::Newer(error.describe()));
         }
@@ -406,7 +419,8 @@ fn implicit_members_of(prefixes: &[String]) -> Vec<String> {
         }
     }
 
-    members.into_iter()
+    members
+        .into_iter()
         .filter(|member| !prefixes.iter().any(|prefix| is_at_or_under(member, prefix)))
         .collect()
 }
@@ -447,11 +461,13 @@ pub fn fetch_scope_path() -> PathBuf {
 /// * `remedy` - The way out when the file is in the older, unversioned format.
 fn read_scope_file_if_present(path: &Path, remedy: &str) -> Result<Option<PathScope>, String> {
     match std::fs::read(path) {
-        Ok(bytes) => PathScope::from_bytes(&bytes, remedy).map(Some).map_err(|reason| {
-            format!("The scope file \"{}\" {}", path.to_string_lossy(), reason)
-        }),
+        Ok(bytes) => PathScope::from_bytes(&bytes, remedy)
+            .map(Some)
+            .map_err(|reason| format!("The scope file \"{}\" {}", path.to_string_lossy(), reason)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Error while reading the scope file \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            Err(format!("Error while reading the scope file \"{}\": {}", path.to_string_lossy(), e))
+        }
     }
 }
 
@@ -461,7 +477,9 @@ pub(crate) fn scope_file_is_present(path: &Path) -> Result<bool, String> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("Error while reading the scope file \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            Err(format!("Error while reading the scope file \"{}\": {}", path.to_string_lossy(), e))
+        }
     }
 }
 
@@ -469,7 +487,10 @@ pub(crate) fn scope_file_is_present(path: &Path) -> Result<bool, String> {
 /// whole write before the scope file is touched, and an interrupted one leaves the copy naming the
 /// scope this write intended, never a wider one than the file it would replace. Both paths are
 /// built before the first write. The checkout's folder must already exist.
-pub(crate) fn write_checkout_scope(checkout: &taint_utils::Checkout, scope: &PathScope) -> Result<(), String> {
+pub(crate) fn write_checkout_scope(
+    checkout: &taint_utils::Checkout,
+    scope: &PathScope,
+) -> Result<(), String> {
     let (path, copy) = (DurablePath::scope(checkout), DurablePath::scope_copy(checkout));
     let bytes = scope.to_bytes();
 
@@ -480,8 +501,14 @@ pub(crate) fn write_checkout_scope(checkout: &taint_utils::Checkout, scope: &Pat
 }
 
 /// Write only the copy beside a checkout's scope file, from a scope file `heal` found usable.
-pub(crate) fn write_scope_copy(checkout: &taint_utils::Checkout, scope: &PathScope) -> Result<(), String> {
-    crate::util::file_utils::write_file_atomically(&DurablePath::scope_copy(checkout), &scope.to_bytes())
+pub(crate) fn write_scope_copy(
+    checkout: &taint_utils::Checkout,
+    scope: &PathScope,
+) -> Result<(), String> {
+    crate::util::file_utils::write_file_atomically(
+        &DurablePath::scope_copy(checkout),
+        &scope.to_bytes(),
+    )
 }
 
 fn copy_write_error(copy: &Path, error: String) -> String {
@@ -542,11 +569,15 @@ fn read_fetch_state() -> Result<(WarehouseMode, PathScope), String> {
         ).into());
     }
 
-    let missing = |found: &str| format!(
-        "The warehouse is recorded as sparse but its fetch scope (\"{}\") {}, so Forklift cannot tell \
+    let missing = |found: &str| {
+        format!(
+            "The warehouse is recorded as sparse but its fetch scope (\"{}\") {}, so Forklift cannot tell \
          what it has fetched. {}",
-        path.to_string_lossy(), found, REMEDY_HEAL_FETCH_SCOPE
-    );
+            path.to_string_lossy(),
+            found,
+            REMEDY_HEAL_FETCH_SCOPE
+        )
+    };
     match read_scope_file_if_present(&path, REMEDY_HEAL_FETCH_SCOPE)? {
         Some(scope) if !scope.is_full() => Ok((mode, scope)),
         Some(_) => Err(missing("names no path")),
@@ -582,7 +613,11 @@ fn read_bay_scope_at(path: &Path, name: Option<&str>) -> Result<PathScope, Strin
     let damaged = |found: &str| checkout_scope_damaged("bay's", path, found, &checkout);
 
     let scope = match read_scope_raw(path)? {
-        RawScope::Missing => return Err(damaged("is missing, so Forklift cannot tell which paths the bay checks out.")),
+        RawScope::Missing => {
+            return Err(damaged(
+                "is missing, so Forklift cannot tell which paths the bay checks out.",
+            ));
+        }
         RawScope::Damaged(reason) => return Err(damaged(&reason)),
         RawScope::Newer(reason) => return Err(newer_scope(path, &reason)),
         RawScope::Read(scope) => scope,
@@ -594,7 +629,7 @@ fn read_bay_scope_at(path: &Path, name: Option<&str>) -> Result<PathScope, Strin
         if scope.is_full() {
             return Err(damaged(
                 "names no path, which only a bay of a warehouse that is not sparse may do, so Forklift \
-                 cannot tell which paths the bay checks out."
+                 cannot tell which paths the bay checks out.",
             ));
         }
         if !scope.subset_of(&fetch) {
@@ -627,7 +662,8 @@ pub fn read_main_tree_scope() -> Result<PathScope, String> {
             "The warehouse is recorded as {} but its main tree holds a scope (\"{}\"), which only a \
              sparse warehouse's main tree has, so Forklift cannot tell which paths it checks out. Delete \
              that file: the main tree checks out every path without it.",
-            mode_kind(mode), path.to_string_lossy()
+            mode_kind(mode),
+            path.to_string_lossy()
         ));
     }
 
@@ -639,15 +675,17 @@ pub fn read_main_tree_scope() -> Result<PathScope, String> {
     match read_scope_raw(&path)? {
         RawScope::Missing => Err(damaged(
             "is missing, though the warehouse is recorded as sparse, so Forklift cannot tell which paths \
-             the main tree checks out."
+             the main tree checks out.",
         )),
         RawScope::Damaged(reason) => Err(damaged(&reason)),
         RawScope::Newer(reason) => Err(newer_scope(&path, &reason)),
         RawScope::Read(scope) if scope.is_full() => Err(damaged(
             "names no path, though the warehouse is recorded as sparse, so Forklift cannot tell which \
-             paths the main tree checks out."
+             paths the main tree checks out.",
         )),
-        RawScope::Read(scope) if !scope.subset_of(&fetch) => Err(outside_fetch_scope("main tree's", &path)),
+        RawScope::Read(scope) if !scope.subset_of(&fetch) => {
+            Err(outside_fetch_scope("main tree's", &path))
+        }
         RawScope::Read(scope) => Ok(scope),
     }
 }
@@ -681,7 +719,10 @@ fn checkout_scope_damaged(whose: &str, path: &Path, found: &str, checkout: &Chec
 
     let message = format!(
         "The {} scope file (\"{}\") {} {}",
-        whose, path.to_string_lossy(), found.trim_end(), remedy
+        whose,
+        path.to_string_lossy(),
+        found.trim_end(),
+        remedy
     );
     refusal(RefusalCode::CheckoutScopeDamaged, message, next_step).into()
 }
@@ -712,14 +753,17 @@ pub(crate) fn heal_there(bay: Option<&str>) -> String {
         ),
         Some(name) => match crate::util::bay_utils::read_bay_path(name) {
             Ok(Some(folder)) => format!(
-                "Run \"forklift heal\" in that bay, \"{}\", which restores it from its copy.", folder.to_string_lossy()
+                "Run \"forklift heal\" in that bay, \"{}\", which restores it from its copy.",
+                folder.to_string_lossy()
             ),
             Ok(None) => format!(
                 "The bay \"{}\" recorded no folder, so its \"forklift bay add\" stopped before checking anything \
                  out. Remove it with \"forklift bay remove {}\" and add a new one under another name.",
                 name, name
             ),
-            Err(e) => format!("Run \"forklift heal\" in that bay, whose folder could not be read: {}", e),
+            Err(e) => {
+                format!("Run \"forklift heal\" in that bay, whose folder could not be read: {}", e)
+            }
         },
     }
 }
@@ -727,7 +771,11 @@ pub(crate) fn heal_there(bay: Option<&str>) -> String {
 /// The refusal for a checkout scope a newer version of Forklift wrote. It is not damage, so it
 /// is left as it is, and no heal restores it.
 fn newer_scope(path: &Path, reason: &str) -> String {
-    format!("The scope file \"{}\" {} Use the Forklift that wrote it.", path.to_string_lossy(), reason.trim_end())
+    format!(
+        "The scope file \"{}\" {} Use the Forklift that wrote it.",
+        path.to_string_lossy(),
+        reason.trim_end()
+    )
 }
 
 /// The refusal for a checkout scope that is not within the fetch scope, which no write leaves: one
@@ -736,13 +784,15 @@ fn outside_fetch_scope(whose: &str, path: &Path) -> String {
     format!(
         "The {} scope (\"{}\") is not within the warehouse's fetch scope, so one of the two is damaged. \
          Run \"forklift heal\", which names the way out for each.",
-        whose, path.to_string_lossy()
+        whose,
+        path.to_string_lossy()
     )
 }
 
 /// The way out for a sparse warehouse's fetch scope Forklift cannot use: `heal` rebuilds it from
 /// the checkouts' scopes.
-const REMEDY_HEAL_FETCH_SCOPE: &str = "Run \"forklift heal\", which rebuilds it from the scopes of the warehouse's checkouts.";
+const REMEDY_HEAL_FETCH_SCOPE: &str =
+    "Run \"forklift heal\", which rebuilds it from the scopes of the warehouse's checkouts.";
 
 /// Set the active checkout's scope, refusing one the readers would refuse: a
 /// scope that is not ⊆ the warehouse fetch scope (a checkout can never materialize what the
@@ -762,20 +812,23 @@ pub fn set_bay_scope(scope: &PathScope) -> Result<(), String> {
 
 /// [`set_bay_scope`] for `checkout`, which bay creation names as its new bay before that bay's
 /// context is entered. Every bay records its scope, a full one included ([`read_bay_scope`]).
-pub fn set_bay_scope_for(checkout: &taint_utils::Checkout, scope: &PathScope) -> Result<(), String> {
+pub fn set_bay_scope_for(
+    checkout: &taint_utils::Checkout,
+    scope: &PathScope,
+) -> Result<(), String> {
     let fetch = read_fetch_scope()?;
 
     if !fetch.is_full() && scope.is_full() {
         return Err(
-            "A checkout of a sparse warehouse must be scoped; it cannot check out every path.".to_string()
+            "A checkout of a sparse warehouse must be scoped; it cannot check out every path."
+                .to_string(),
         );
     }
 
     if !scope.subset_of(&fetch) {
-        return Err(
-            "The requested checkout scope is not within the warehouse's fetch scope; \
-            a bay cannot materialize a path the warehouse has not fetched.".to_string()
-        );
+        return Err("The requested checkout scope is not within the warehouse's fetch scope; \
+            a bay cannot materialize a path the warehouse has not fetched."
+            .to_string());
     }
 
     if let Some(parent) = DurablePath::scope(checkout).as_path().parent() {
@@ -822,11 +875,14 @@ pub(crate) fn record_sparse_scopes(forklift: &Path, scope: &PathScope) -> Result
     // [`write_checkout_scope`] orders them. The fetch scope keeps no copy: heal rebuilds it from the
     // checkouts' scopes.
     let fetch = forklift.join(FOLDER_NAME_CONFIG).join(FILE_NAME_FETCH_SCOPE);
-    crate::util::file_utils::replace_file_atomically(&fetch, &bytes).map_err(|e| scope_write_error(&fetch, e))?;
+    crate::util::file_utils::replace_file_atomically(&fetch, &bytes)
+        .map_err(|e| scope_write_error(&fetch, e))?;
 
     let (path, copy) = (forklift.join(FILE_NAME_BAY_SCOPE), forklift.join(FILE_NAME_SCOPE_COPY));
-    crate::util::file_utils::replace_file_atomically(&copy, &bytes).map_err(|e| copy_write_error(&copy, e))?;
-    crate::util::file_utils::replace_file_atomically(&path, &bytes).map_err(|e| scope_write_error(&path, e))
+    crate::util::file_utils::replace_file_atomically(&copy, &bytes)
+        .map_err(|e| copy_write_error(&copy, e))?;
+    crate::util::file_utils::replace_file_atomically(&path, &bytes)
+        .map_err(|e| scope_write_error(&path, e))
 }
 
 /// Whether the store may lack content its history names: the warehouse's mode is not full (it is
@@ -853,7 +909,11 @@ pub fn is_cache_mode() -> Result<bool, String> {
 /// * `message`   - The human explanation.
 /// * `next_step` - The machine-actionable recovery step.
 #[track_caller]
-pub fn refusal(code: RefusalCode, message: impl Into<String>, next_step: impl Into<String>) -> CoreError {
+pub fn refusal(
+    code: RefusalCode,
+    message: impl Into<String>,
+    next_step: impl Into<String>,
+) -> CoreError {
     CoreError::refusal(code, message, next_step)
 }
 
@@ -867,7 +927,8 @@ pub use crate::error::deframe as decode_refusal;
 /// job is to carry the hash forward assuming the path is still a directory; a type flip
 /// breaks that assumption in a way a sparse workspace cannot safely reason about.
 pub fn type_changed_refusal(path: &str) -> CoreError {
-    let next_step = "Re-scope the bay (or widen it to include the path), or resolve in a full workspace.";
+    let next_step =
+        "Re-scope the bay (or widen it to include the path), or resolve in a full workspace.";
 
     refusal(
         RefusalCode::ScopePathTypeChanged,
@@ -882,7 +943,8 @@ pub fn type_changed_refusal(path: &str) -> CoreError {
 
 /// A ready-made `out_of_scope` refusal for a path argument outside the bay's scope.
 pub fn out_of_scope_refusal(path: &str) -> CoreError {
-    let next_step = "Widen the bay's scope to include the path, or run the command in a full workspace.";
+    let next_step =
+        "Widen the bay's scope to include the path, or run the command in a full workspace.";
 
     refusal(
         RefusalCode::OutOfScope,
@@ -960,7 +1022,11 @@ pub fn narrow_unclean_refusal(path: &str, blocked_by: &str) -> CoreError {
 /// * `blockers`  - The checkout(s) still materializing it (for the message).
 /// * `main_tree_blocks` - Whether the main tree is among them: it cannot be removed and keeps at
 ///   least one in-scope path, so a path that is all of its scope has no way out yet.
-pub fn scope_prune_blocked_refusal(path: &str, blockers: &str, main_tree_blocks: bool) -> CoreError {
+pub fn scope_prune_blocked_refusal(
+    path: &str,
+    blockers: &str,
+    main_tree_blocks: bool,
+) -> CoreError {
     let mut next_step = format!(
         "In {}, drop the in-scope paths that overlap \"{}\" with \"forklift scope narrow\" \
         (checkout-local, it frees nothing), or remove a bay whose whole scope overlaps, then prune.",
@@ -997,7 +1063,8 @@ pub fn scope_prune_blocked_refusal(path: &str, blockers: &str, main_tree_blocks:
 /// * `path` - The warehouse path of the chunked file that blocked the bundle.
 pub fn chunked_transport_refusal(path: &str) -> CoreError {
     let next_step = "Move this warehouse's history to the peer over the wire (lower/clone/lift \
-        to a chunk-aware remote), which carries chunked files per object; a bundle cannot.".to_string();
+        to a chunk-aware remote), which carries chunked files per object; a bundle cannot."
+        .to_string();
 
     refusal(
         RefusalCode::ChunkedTransportUnsupported,
@@ -1023,7 +1090,8 @@ pub fn chunked_transport_refusal(path: &str) -> CoreError {
 /// * `path` - The warehouse path of the chunked file that blocked the lift.
 pub fn chunked_remote_refusal(path: &str) -> CoreError {
     let next_step = "Upgrade the remote to a version that supports chunked large files, or keep \
-        this file under the chunking threshold.".to_string();
+        this file under the chunking threshold."
+        .to_string();
 
     refusal(
         RefusalCode::ChunkedTransportUnsupported,
@@ -1053,7 +1121,8 @@ pub fn commit_pagination_unsupported_refusal(staged_count: usize) -> CoreError {
         format!(
             "This lift needs to stage {} objects, above the {}-object cap a single commit batch \
             supports, and this remote does not advertise support for paginated commits.",
-            staged_count, crate::model::remote::MAX_MISSING_BATCH
+            staged_count,
+            crate::model::remote::MAX_MISSING_BATCH
         ),
         next_step,
     )
@@ -1079,7 +1148,9 @@ pub fn oversized_transport_refusal(what: &str, len: u64) -> CoreError {
             whole-object size limit. It stays readable and checkout-able locally, but no migration \
             exists that would preserve its signed identity, so it cannot be sent to a remote or \
             into a bundle.",
-            what, len, crate::util::object_utils::MAX_OBJECT_BYTES
+            what,
+            len,
+            crate::util::object_utils::MAX_OBJECT_BYTES
         ),
         "",
     )
@@ -1116,28 +1187,73 @@ mod tests {
     #[test]
     fn a_header_version_is_read_as_older_newer_or_damaged() {
         for header in [
-            "/forklift-scope x7".to_string(), format!("/forklift-scope  {}", SCOPE_VERSION), format!("/forklift-scope junk {}", SCOPE_VERSION),
-            "/forklift-scope junk 2".to_string(), format!("/forklift-scope junk {}", SCOPE_VERSION + 1), format!("/forklift-scope 0{}", SCOPE_VERSION + 1),
+            "/forklift-scope x7".to_string(),
+            format!("/forklift-scope  {}", SCOPE_VERSION),
+            format!("/forklift-scope junk {}", SCOPE_VERSION),
+            "/forklift-scope junk 2".to_string(),
+            format!("/forklift-scope junk {}", SCOPE_VERSION + 1),
+            format!("/forklift-scope 0{}", SCOPE_VERSION + 1),
         ] {
-            let damaged = PathScope::from_bytes(&record_utils::with_digest(format!("{}\ndocs\n", header).into_bytes()), "REMEDY").unwrap_err();
-            assert!(damaged.contains("damaged") && damaged.contains("REMEDY") && !damaged.contains("older version"), "{:?}: {}", header, damaged);
+            let damaged = PathScope::from_bytes(
+                &record_utils::with_digest(format!("{}\ndocs\n", header).into_bytes()),
+                "REMEDY",
+            )
+            .unwrap_err();
+            assert!(
+                damaged.contains("damaged")
+                    && damaged.contains("REMEDY")
+                    && !damaged.contains("older version"),
+                "{:?}: {}",
+                header,
+                damaged
+            );
         }
 
         let older = PathScope::from_bytes(b"/forklift-scope 2\ndocs\n", "REMEDY").unwrap_err();
         assert!(older.contains("An older version") && older.contains("REMEDY"), "{}", older);
 
-        let newer = PathScope::from_bytes(&record_utils::with_digest(format!("/forklift-scope {}\ndocs\n", SCOPE_VERSION + 1).into_bytes()), "REMEDY")
-            .unwrap_err();
-        assert!(newer.contains("Use the Forklift that wrote it") && !newer.contains("REMEDY"), "{}", newer);
+        let newer = PathScope::from_bytes(
+            &record_utils::with_digest(
+                format!("/forklift-scope {}\ndocs\n", SCOPE_VERSION + 1).into_bytes(),
+            ),
+            "REMEDY",
+        )
+        .unwrap_err();
+        assert!(
+            newer.contains("Use the Forklift that wrote it") && !newer.contains("REMEDY"),
+            "{}",
+            newer
+        );
 
         // heal leaves a newer file alone, so a garbled header that ends in a higher number is not one.
-        let dir = std::env::temp_dir().join(format!("forklift-scope-header-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-scope-header-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("scope");
-        std::fs::write(&path, record_utils::with_digest(format!("/forklift-scope junk {}\ndocs\n", SCOPE_VERSION + 1).into_bytes())).unwrap();
-        assert!(matches!(read_scope_raw(&path).unwrap(), RawScope::Damaged(_)), "{:?}", read_scope_raw(&path));
-        std::fs::write(&path, record_utils::with_digest(format!("/forklift-scope {}\ndocs\n", SCOPE_VERSION + 1).into_bytes())).unwrap();
-        assert!(matches!(read_scope_raw(&path).unwrap(), RawScope::Newer(_)), "{:?}", read_scope_raw(&path));
+        std::fs::write(
+            &path,
+            record_utils::with_digest(
+                format!("/forklift-scope junk {}\ndocs\n", SCOPE_VERSION + 1).into_bytes(),
+            ),
+        )
+        .unwrap();
+        assert!(
+            matches!(read_scope_raw(&path).unwrap(), RawScope::Damaged(_)),
+            "{:?}",
+            read_scope_raw(&path)
+        );
+        std::fs::write(
+            &path,
+            record_utils::with_digest(
+                format!("/forklift-scope {}\ndocs\n", SCOPE_VERSION + 1).into_bytes(),
+            ),
+        )
+        .unwrap();
+        assert!(
+            matches!(read_scope_raw(&path).unwrap(), RawScope::Newer(_)),
+            "{:?}",
+            read_scope_raw(&path)
+        );
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
 
@@ -1185,7 +1301,10 @@ mod tests {
         assert!(PathScope::full().implicit_members().is_empty());
         assert!(!scope.spine_file_is_sealed(".forkliftignore").unwrap());
         assert!(scope.spine_file_is_sealed("README.md").unwrap());
-        assert!(scope.spine_file_is_sealed("src").is_err(), "a file where a spine directory is expected");
+        assert!(
+            scope.spine_file_is_sealed("src").is_err(),
+            "a file where a spine directory is expected"
+        );
         assert_eq!(scope.prefixes(), &["src/api".to_string()]);
         assert_eq!(scope.classify("README.md"), ScopeClass::OutOfScope);
         assert_eq!(scope.classify(".forkliftignorex"), ScopeClass::OutOfScope);
@@ -1196,7 +1315,12 @@ mod tests {
         // member's name is the exception (below, in `the_spine_gitignore_files_are_in_scope_and_no_others`).
         for member in scope.implicit_members() {
             let parent = member.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
-            assert_eq!(scope.classify(parent), ScopeClass::Spine, "{} must sit at a spine level", member);
+            assert_eq!(
+                scope.classify(parent),
+                ScopeClass::Spine,
+                "{} must sit at a spine level",
+                member
+            );
             assert_eq!(scope.classify(member), ScopeClass::InScope, "{}", member);
             assert!(!scope.requires_directory(member), "{}", member);
             assert!(!scope.spine_file_is_sealed(member).unwrap(), "{}", member);
@@ -1220,17 +1344,32 @@ mod tests {
             scope.implicit_members(),
             &[".forkliftignore", ".gitignore", "src/.gitignore", "src/api/.gitignore"],
         );
-        for path in [".gitignore", "src/.gitignore", "src/api/.gitignore", "src/api/v1/.gitignore", "docs/.gitignore"] {
+        for path in [
+            ".gitignore",
+            "src/.gitignore",
+            "src/api/.gitignore",
+            "src/api/v1/.gitignore",
+            "docs/.gitignore",
+        ] {
             assert_eq!(scope.classify(path), ScopeClass::InScope, "{}", path);
         }
-        for path in ["src/web/.gitignore", "src/.gitignorex", "src/api/v2/.gitignore", "tests/.gitignore", "src/x/.gitignore"] {
+        for path in [
+            "src/web/.gitignore",
+            "src/.gitignorex",
+            "src/api/v2/.gitignore",
+            "tests/.gitignore",
+            "src/x/.gitignore",
+        ] {
             assert_eq!(scope.classify(path), ScopeClass::OutOfScope, "{}", path);
         }
 
         // A folder of that name is in scope whole, even with a prefix through it, which still
         // requires it to be a directory: the member does not depend on the other prefixes.
         let through = PathScope::from_prefixes(["a/.gitignore/b"]);
-        assert_eq!(through.implicit_members(), &[".forkliftignore", ".gitignore", "a/.gitignore", "a/.gitignore/.gitignore"]);
+        assert_eq!(
+            through.implicit_members(),
+            &[".forkliftignore", ".gitignore", "a/.gitignore", "a/.gitignore/.gitignore"]
+        );
         assert_eq!(through.classify("a/.gitignore"), ScopeClass::InScope);
         assert!(through.requires_directory("a/.gitignore"));
         assert_eq!(through.classify("a/.gitignore/c"), ScopeClass::InScope);
@@ -1239,7 +1378,11 @@ mod tests {
         // become a file; the nested prefix itself still may not.
         let nested = PathScope::from_prefixes(["a", "a/b/c"]);
         assert!(!nested.requires_directory("a/b"));
-        assert!(nested.requires_directory("a/b/c") && nested.requires_directory("a") && nested.requires_directory(""));
+        assert!(
+            nested.requires_directory("a/b/c")
+                && nested.requires_directory("a")
+                && nested.requires_directory("")
+        );
 
         // The full scope holds everything and lists nothing.
         assert!(PathScope::full().implicit_members().is_empty());
@@ -1264,7 +1407,14 @@ mod tests {
             assert!(bay.subset_of(&fetch));
             for member in bay.implicit_members() {
                 for path in [member.clone(), format!("{}/z", member)] {
-                    assert_eq!(fetch.classify(&path), ScopeClass::InScope, "{} of {:?} in {:?}", path, bay, fetch);
+                    assert_eq!(
+                        fetch.classify(&path),
+                        ScopeClass::InScope,
+                        "{} of {:?} in {:?}",
+                        path,
+                        bay,
+                        fetch
+                    );
                 }
             }
         }
@@ -1301,7 +1451,10 @@ mod tests {
         assert_eq!(PathScope::from_bytes(&bytes, "").unwrap(), scope);
 
         // The full scope round-trips as the record with no prefix.
-        assert_eq!(PathScope::full().to_bytes(), record_utils::to_bytes(SCOPE_RECORD, SCOPE_VERSION, [""; 0]));
+        assert_eq!(
+            PathScope::full().to_bytes(),
+            record_utils::to_bytes(SCOPE_RECORD, SCOPE_VERSION, [""; 0])
+        );
         assert!(PathScope::from_bytes(&PathScope::full().to_bytes(), "").unwrap().is_full());
         // A file of blank lines has no header and is refused.
         assert!(PathScope::from_bytes(b"\n  \n", "").is_err());
@@ -1319,16 +1472,31 @@ mod tests {
         assert!(legacy.ends_with("Do the remedy."), "{}", legacy);
 
         // So is a format this build does not know.
-        let unknown = PathScope::from_bytes(&record_utils::with_digest(b"/forklift-scope 6\nsrc\n".to_vec()), "").unwrap_err();
+        let unknown = PathScope::from_bytes(
+            &record_utils::with_digest(b"/forklift-scope 6\nsrc\n".to_vec()),
+            "",
+        )
+        .unwrap_err();
         assert!(unknown.contains("/forklift-scope 6"), "{}", unknown);
 
         // Format 4 carried no digest, so it is refused as older, with the way out.
-        let undigested = PathScope::from_bytes(b"/forklift-scope 4\nsrc\n", "Do the remedy.").unwrap_err();
-        assert!(undigested.contains("before scope files carried a digest") && undigested.ends_with("Do the remedy."), "{}", undigested);
+        let undigested =
+            PathScope::from_bytes(b"/forklift-scope 4\nsrc\n", "Do the remedy.").unwrap_err();
+        assert!(
+            undigested.contains("before scope files carried a digest")
+                && undigested.ends_with("Do the remedy."),
+            "{}",
+            undigested
+        );
 
         // Format 3 left the spine `.gitignore` files out, so it is refused with the way out.
-        let spineless = PathScope::from_bytes(b"/forklift-scope 3\nsrc\n", "Do the remedy.").unwrap_err();
-        assert!(spineless.contains("/forklift-scope 3") && spineless.ends_with("Do the remedy."), "{}", spineless);
+        let spineless =
+            PathScope::from_bytes(b"/forklift-scope 3\nsrc\n", "Do the remedy.").unwrap_err();
+        assert!(
+            spineless.contains("/forklift-scope 3") && spineless.ends_with("Do the remedy."),
+            "{}",
+            spineless
+        );
         assert!(!spineless.contains("Use the Forklift that wrote it"), "{}", spineless);
 
         // Format 2 wrote prefixes raw, so a prefix holding a line break read back as two.
@@ -1337,18 +1505,28 @@ mod tests {
         assert!(!raw.contains("Use the Forklift that wrote it"), "{}", raw);
 
         // Line endings rewritten to CRLF still read as the older format they are.
-        let crlf = PathScope::from_bytes(b"/forklift-scope 2\r\nsrc\r\n", "Do the remedy.").unwrap_err();
+        let crlf =
+            PathScope::from_bytes(b"/forklift-scope 2\r\nsrc\r\n", "Do the remedy.").unwrap_err();
         assert!(crlf.contains("Do the remedy."), "{}", crlf);
 
         // An empty file, which a cut could leave, is refused rather than read as the full scope.
         let empty = PathScope::from_bytes(b"", "Do the remedy.").unwrap_err();
-        assert!(empty.contains("no format header") && empty.ends_with("Do the remedy."), "{}", empty);
+        assert!(
+            empty.contains("no format header") && empty.ends_with("Do the remedy."),
+            "{}",
+            empty
+        );
 
         // So is a cut that leaves the header alone, and a prefix that widens the scope to full.
         let cut = PathScope::from_prefixes(["src"]).to_bytes();
-        let bare = PathScope::from_bytes(&cut[..b"/forklift-scope 5\n".len()], "Do the remedy.").unwrap_err();
+        let bare = PathScope::from_bytes(&cut[..b"/forklift-scope 5\n".len()], "Do the remedy.")
+            .unwrap_err();
         assert!(bare.contains("damaged") && bare.ends_with("Do the remedy."), "{}", bare);
-        let rooted = PathScope::from_bytes(&record_utils::with_digest(b"/forklift-scope 5\nsrc\n/\n".to_vec()), "").unwrap_err();
+        let rooted = PathScope::from_bytes(
+            &record_utils::with_digest(b"/forklift-scope 5\nsrc\n/\n".to_vec()),
+            "",
+        )
+        .unwrap_err();
         assert!(rooted.contains("no narrower than the warehouse root"), "{}", rooted);
     }
 
@@ -1389,7 +1567,10 @@ mod tests {
         assert_eq!(next_step, "do this next");
 
         // A plain error is not a refusal.
-        assert_eq!(CoreError::from("something ordinary went wrong"), CoreError::Other("something ordinary went wrong".to_string()));
+        assert_eq!(
+            CoreError::from("something ordinary went wrong"),
+            CoreError::Other("something ordinary went wrong".to_string())
+        );
     }
 
     #[test]
@@ -1417,28 +1598,42 @@ mod tests {
     #[test]
     fn an_oversized_transport_refusal_carries_the_stable_code_and_names_the_ceiling() {
         let refusal = oversized_transport_refusal(
-            "\"big.bin\" (object aaaa)", crate::util::object_utils::MAX_OBJECT_BYTES as u64 + 1
+            "\"big.bin\" (object aaaa)",
+            crate::util::object_utils::MAX_OBJECT_BYTES as u64 + 1,
         );
         let (code, message, next_step) = parts(&refusal);
 
         assert_eq!(code, RefusalCode::OversizedTransportUnsupported);
         assert!(message.contains("big.bin"), "what is named: {}", message);
         assert!(message.contains("ceiling"), "the message explains why: {}", message);
-        assert!(message.contains("signed identity"), "the message states no migration exists: {}", message);
-        assert!(next_step.is_empty(), "nothing moves the object, so there is no step: {}", next_step);
+        assert!(
+            message.contains("signed identity"),
+            "the message states no migration exists: {}",
+            message
+        );
+        assert!(
+            next_step.is_empty(),
+            "nothing moves the object, so there is no step: {}",
+            next_step
+        );
     }
 
     #[test]
     fn refuse_if_over_object_ceiling_is_a_no_op_at_or_under_the_ceiling() {
-        assert!(refuse_if_over_object_ceiling("object x", crate::util::object_utils::MAX_OBJECT_BYTES).is_ok());
+        assert!(
+            refuse_if_over_object_ceiling("object x", crate::util::object_utils::MAX_OBJECT_BYTES)
+                .is_ok()
+        );
         assert!(refuse_if_over_object_ceiling("object x", 0).is_ok());
     }
 
     #[test]
     fn refuse_if_over_object_ceiling_refuses_one_byte_over() {
         let error = refuse_if_over_object_ceiling(
-            "object x", crate::util::object_utils::MAX_OBJECT_BYTES + 1
-        ).expect_err("one byte over the ceiling must refuse");
+            "object x",
+            crate::util::object_utils::MAX_OBJECT_BYTES + 1,
+        )
+        .expect_err("one byte over the ceiling must refuse");
 
         let (code, _, _) = parts(&error);
         assert_eq!(code, RefusalCode::OversizedTransportUnsupported);
@@ -1455,9 +1650,21 @@ mod tests {
         let (code, message, next_step) = parts(&refusal);
 
         assert_eq!(code, RefusalCode::OutOfScope);
-        assert!(!message.contains('\u{1f}'), "message still carries the control char: {:?}", message);
-        assert!(!next_step.contains('\u{1f}'), "next_step still carries the control char: {:?}", next_step);
-        assert!(message.contains("src/ api"), "control char should be replaced, not vanish: {:?}", message);
+        assert!(
+            !message.contains('\u{1f}'),
+            "message still carries the control char: {:?}",
+            message
+        );
+        assert!(
+            !next_step.contains('\u{1f}'),
+            "next_step still carries the control char: {:?}",
+            next_step
+        );
+        assert!(
+            message.contains("src/ api"),
+            "control char should be replaced, not vanish: {:?}",
+            message
+        );
     }
 
     #[test]
@@ -1468,7 +1675,11 @@ mod tests {
         assert_eq!(code, RefusalCode::ScopePruneBlocked);
         assert!(message.contains("docs"), "the path is named: {}", message);
         assert!(message.contains("bay \"reviewer\""), "the blocker is named: {}", message);
-        assert!(next_step.contains("scope narrow"), "the recovery says how to unblock: {}", next_step);
+        assert!(
+            next_step.contains("scope narrow"),
+            "the recovery says how to unblock: {}",
+            next_step
+        );
     }
 
     #[test]
@@ -1483,9 +1694,13 @@ mod tests {
     use crate::util::warehouse_utils::mark_for_test;
 
     fn scratch(name: &str) -> (PathBuf, globals::StorageRootScope) {
-        let root = std::env::temp_dir().join(format!("forklift-scope-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-scope-{}-{}", name, std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT).join(FOLDER_NAME_CONFIG)).unwrap();
+        std::fs::create_dir_all(
+            root.join(globals::FOLDER_NAME_FORKLIFT_ROOT).join(FOLDER_NAME_CONFIG),
+        )
+        .unwrap();
         let scope = globals::StorageRootScope::enter(&root);
         (root, scope)
     }
@@ -1535,20 +1750,36 @@ mod tests {
         // "delete it" too.
         for (mode, file, found, remedy) in [
             (WarehouseMode::Sparse, None, "is missing", REMEDY_HEAL_FETCH_SCOPE),
-            (WarehouseMode::Sparse, Some(PathScope::full().to_bytes()), "names no path", REMEDY_HEAL_FETCH_SCOPE),
+            (
+                WarehouseMode::Sparse,
+                Some(PathScope::full().to_bytes()),
+                "names no path",
+                REMEDY_HEAL_FETCH_SCOPE,
+            ),
             (WarehouseMode::Sparse, Some(Vec::new()), "no format header", REMEDY_HEAL_FETCH_SCOPE),
             (WarehouseMode::Full, Some(sparse.clone()), "holds a fetch scope", "Delete that file"),
             (WarehouseMode::Full, Some(Vec::new()), "holds a fetch scope", "Delete that file"),
-            (WarehouseMode::Full, Some(b"not a scope file".to_vec()), "holds a fetch scope", "Delete that file"),
+            (
+                WarehouseMode::Full,
+                Some(b"not a scope file".to_vec()),
+                "holds a fetch scope",
+                "Delete that file",
+            ),
             (WarehouseMode::Cache, Some(sparse.clone()), "holds a fetch scope", "Delete that file"),
         ] {
             mark_for_test(mode);
             match &file {
                 Some(bytes) => std::fs::write(&path, bytes).unwrap(),
-                None => { let _ = crate::util::file_utils::remove_file(&path); }
+                None => {
+                    let _ = crate::util::file_utils::remove_file(&path);
+                }
             }
 
-            for error in [read_fetch_scope().unwrap_err(), content_may_be_absent().unwrap_err(), is_cache_mode().unwrap_err()] {
+            for error in [
+                read_fetch_scope().unwrap_err(),
+                content_may_be_absent().unwrap_err(),
+                is_cache_mode().unwrap_err(),
+            ] {
                 assert!(error.contains(found), "{:?} {:?}: {}", mode, file, error);
                 assert!(error.contains(remedy), "{:?} {:?}: {}", mode, file, error);
             }
@@ -1567,7 +1798,11 @@ mod tests {
 
         for mode in [WarehouseMode::Full, WarehouseMode::Cache] {
             mark_for_test(mode);
-            assert!(set_fetch_scope(&docs).unwrap_err().contains("Only a sparse warehouse"), "{:?}", mode);
+            assert!(
+                set_fetch_scope(&docs).unwrap_err().contains("Only a sparse warehouse"),
+                "{:?}",
+                mode
+            );
             assert!(!fetch_scope_path().exists(), "{:?}", mode);
         }
 
@@ -1595,8 +1830,15 @@ mod tests {
             let scope = PathScope::from_prefixes([prefix]);
             write_checkout_scope(&checkout, &scope).unwrap();
             for file in ["scope", "scope-copy"] {
-                let bytes = std::fs::read(folder.join(file)).unwrap_or_else(|e| panic!("{:?} has no {}: {}", checkout, file, e));
-                assert_eq!(PathScope::from_bytes(&bytes, "").ok(), Some(scope.clone()), "{:?} {}", checkout, file);
+                let bytes = std::fs::read(folder.join(file))
+                    .unwrap_or_else(|e| panic!("{:?} has no {}: {}", checkout, file, e));
+                assert_eq!(
+                    PathScope::from_bytes(&bytes, "").ok(),
+                    Some(scope.clone()),
+                    "{:?} {}",
+                    checkout,
+                    file
+                );
             }
         }
 
@@ -1619,7 +1861,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("config")).unwrap();
         let scope = PathScope::from_prefixes(["docs"]);
         let reads = |file: &str| {
-            let bytes = std::fs::read(dir.join(file)).unwrap_or_else(|e| panic!("no {}: {}", file, e));
+            let bytes =
+                std::fs::read(dir.join(file)).unwrap_or_else(|e| panic!("no {}: {}", file, e));
             PathScope::from_bytes(&bytes, "").ok()
         };
 

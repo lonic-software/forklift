@@ -1,9 +1,9 @@
+use crate::cli::AliasAction;
+use crate::output::{self, CommandOutput};
+use serde::Serialize;
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
-use serde::Serialize;
-use crate::cli::AliasAction;
-use crate::output::{self, CommandOutput};
 
 /// The alias name every installer creates by default:
 /// home-row-friendly, and short enough that `fl` collisions are rare.
@@ -29,8 +29,12 @@ const ENV_ALIAS_DIR: &str = "FORKLIFT_ALIAS_DIR";
 /// * `Err(String)` - If there was an error while handling the command.
 pub fn handle_command(action: Option<AliasAction>) -> Result<(), String> {
     match action {
-        Some(AliasAction::Install { name }) => install(&name.unwrap_or_else(|| DEFAULT_NAME.to_string())),
-        Some(AliasAction::Uninstall { name }) => uninstall(&name.unwrap_or_else(|| DEFAULT_NAME.to_string())),
+        Some(AliasAction::Install { name }) => {
+            install(&name.unwrap_or_else(|| DEFAULT_NAME.to_string()))
+        }
+        Some(AliasAction::Uninstall { name }) => {
+            uninstall(&name.unwrap_or_else(|| DEFAULT_NAME.to_string()))
+        }
         Some(AliasAction::Status) | None => status(),
     }
 }
@@ -56,18 +60,24 @@ fn install(name: &str) -> Result<(), String> {
 
             return Ok(());
         }
-        Existing::PointsElsewhere(other) => return Err(format!(
-            "\"{}\" already exists and points at \"{}\" (not this binary, \"{}\"). Refusing to \
+        Existing::PointsElsewhere(other) => {
+            return Err(format!(
+                "\"{}\" already exists and points at \"{}\" (not this binary, \"{}\"). Refusing to \
             overwrite it — remove it yourself first if that's what you want.",
-            display(&alias_path), display(&other), display(&target)
-        )),
+                display(&alias_path),
+                display(&other),
+                display(&target)
+            ));
+        }
         Existing::Unreadable(e) => return Err(unreadable(&alias_path, &e)),
-        Existing::Foreign => return Err(format!(
-            "\"{}\" already exists and is not an alias forklift manages (not a symlink to a \
+        Existing::Foreign => {
+            return Err(format!(
+                "\"{}\" already exists and is not an alias forklift manages (not a symlink to a \
             forklift binary). Refusing to overwrite it — remove it yourself first if that's what \
             you want (a shim an older release wrote is one this release no longer recognizes).",
-            display(&alias_path)
-        )),
+                display(&alias_path)
+            ));
+        }
         Existing::None => {}
     }
 
@@ -204,7 +214,8 @@ fn unreadable(alias_path: &Path, error: &io::Error) -> String {
     format!(
         "Could not read \"{}\" to tell whether it is an alias forklift manages: {}. Leaving it \
          as it is.",
-        display(alias_path), error
+        display(alias_path),
+        error
     )
 }
 
@@ -241,7 +252,8 @@ fn io_hint(verb: &str, path: &Path, error: io::Error) -> String {
         format!(
             "Could not {} \"{}\": permission denied. Try again with elevated privileges (e.g. \
             sudo), or use an install directory you own.",
-            verb, display(path)
+            verb,
+            display(path)
         )
     } else {
         format!("Could not {} \"{}\": {}", verb, display(path), error)
@@ -271,9 +283,7 @@ fn inspect(alias_path: &Path, target: &Path) -> Existing {
         Ok(resolved) if resolved == target => Existing::PointsHere,
         Ok(resolved) => Existing::PointsElsewhere(resolved),
         // A dangling symlink (or an unreadable target): can't be pointing at this binary.
-        Err(_) => Existing::PointsElsewhere(
-            std::fs::read_link(alias_path).unwrap_or_default()
-        ),
+        Err(_) => Existing::PointsElsewhere(std::fs::read_link(alias_path).unwrap_or_default()),
     }
 }
 
@@ -290,7 +300,8 @@ fn remove_alias(alias_path: &Path) -> io::Result<()> {
 // ── Windows: symlinks need elevated privilege, so drop a `.cmd` shim instead ──────────────
 
 #[cfg(windows)]
-const SHIM_MARKER: &str = "rem forklift-alias: managed by \"forklift self alias\" \u{2014} do not edit by hand";
+const SHIM_MARKER: &str =
+    "rem forklift-alias: managed by \"forklift self alias\" \u{2014} do not edit by hand";
 
 #[cfg(windows)]
 fn platform_alias_path(dir: &Path, name: &str) -> PathBuf {
@@ -312,7 +323,8 @@ fn shim_content(target: &Path) -> String {
 /// Pull the quoted target path back out of a shim this command wrote.
 #[cfg(windows)]
 fn shim_target(content: &str) -> Option<PathBuf> {
-    content.lines()
+    content
+        .lines()
         .find(|line| !line.trim_start().starts_with("rem") && line.contains('"'))
         .and_then(|line| line.split('"').nth(1))
         .map(PathBuf::from)
@@ -324,7 +336,9 @@ fn inspect(alias_path: &Path, target: &Path) -> Existing {
         Ok(content) => content,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Existing::None,
         // A directory or non-UTF-8 content was read well enough to know it is no shim.
-        Err(e) if e.kind() == io::ErrorKind::InvalidData || alias_path.is_dir() => return Existing::Foreign,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData || alias_path.is_dir() => {
+            return Existing::Foreign;
+        }
         Err(e) => return Existing::Unreadable(e),
     };
 
@@ -474,7 +488,6 @@ impl CommandOutput for StatusReport {
         }
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]

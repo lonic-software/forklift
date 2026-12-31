@@ -9,8 +9,8 @@ use std::process::ExitCode;
 
 use forklift_core::error::CoreError;
 
-use crate::aws::{build_clients, AwsConfig, DynamoOps};
 use crate::AsyncBridge;
+use crate::aws::{AwsConfig, DynamoOps, build_clients};
 
 /// The table an operator binary works on, and the endpoint it reaches it at.
 #[derive(Debug, Clone)]
@@ -40,10 +40,16 @@ impl TableOptions {
     /// * `Ok(true)`    - `arg` was one of them.
     /// * `Ok(false)`   - `arg` is not a table option.
     /// * `Err(String)` - It was one, with no value after it.
-    pub fn take(&mut self, arg: &str, args: &mut impl Iterator<Item = String>) -> Result<bool, String> {
+    pub fn take(
+        &mut self,
+        arg: &str,
+        args: &mut impl Iterator<Item = String>,
+    ) -> Result<bool, String> {
         match arg {
             "--table" => self.table = Some(args.next().ok_or("--table needs a value")?),
-            "--endpoint-url" => self.endpoint_url = Some(args.next().ok_or("--endpoint-url needs a value")?),
+            "--endpoint-url" => {
+                self.endpoint_url = Some(args.next().ok_or("--endpoint-url needs a value")?)
+            }
             _ => return Ok(false),
         }
 

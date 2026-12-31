@@ -1,18 +1,20 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::future::Future;
-use std::sync::Arc;
 use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::inventory_item_state::InventoryItemState;
-use crate::model::task::tree_builder::tree_builder_context::TreeBuilderContext;
-use crate::model::task::TaskExecutor;
+use crate::error::{CoreError, RefusalCode};
 use crate::model::inventory::RollupStamp;
+use crate::model::task::TaskExecutor;
+use crate::model::task::tree_builder::tree_builder_context::TreeBuilderContext;
 use crate::model::tree_item::TreeItem;
 use crate::traits::task_context::TaskContext;
 use crate::types::task::Task;
 use crate::util::scope_utils::{self, PathScope, ScopeClass};
-use crate::error::{CoreError, RefusalCode};
-use crate::util::{alias_utils, audit_utils, fanout_utils, file_utils, inventory_utils, object_utils, unavailable};
+use crate::util::{
+    alias_utils, audit_utils, fanout_utils, file_utils, inventory_utils, object_utils, unavailable,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
+use std::sync::Arc;
 
 /// Build (and store) tree objects from an already-parsed [`inventory_utils::PreparedInventory`]
 /// snapshot, bottom-up: one tree object per inventoried directory, staged into `batch` instead of
@@ -83,7 +85,10 @@ pub async fn build_tree_from_inventory_deferred(
     // named it): `prepare_stack_inventory` read only the root shard, and nothing is hashed or
     // (re)stored.
     if let Some(whole_tree_hash) = &skip_plan.whole_tree_hash {
-        return Ok((Some(TreeItem::new(String::new(), whole_tree_hash.clone(), DirEntryType::Tree)), BTreeMap::new()));
+        return Ok((
+            Some(TreeItem::new(String::new(), whole_tree_hash.clone(), DirEntryType::Tree)),
+            BTreeMap::new(),
+        ));
     }
 
     refuse_alias_pairs(prepared)?;
@@ -96,22 +101,27 @@ pub async fn build_tree_from_inventory_deferred(
 
     // Dependency counters: a directory becomes buildable once all of its (unpruned) children are
     // built. Directories without children (the leaves) are buildable immediately.
-    let pending_children: HashMap<String, usize> = keys.iter()
+    let pending_children: HashMap<String, usize> = keys
+        .iter()
         .map(|key| (key.clone(), children.get(key).map(|c| c.len()).unwrap_or(0)))
         .collect();
 
-    let mut leaves: Vec<String> = keys.iter()
+    let mut leaves: Vec<String> = keys
+        .iter()
         .filter(|key| children.get(*key).map(|c| c.is_empty()).unwrap_or(true))
         .cloned()
         .collect();
 
     let context = Arc::new(TreeBuilderContext::new(
-        pending_children, Arc::clone(prepared), Arc::clone(batch), track_tree_hashes,
+        pending_children,
+        Arc::clone(prepared),
+        Arc::clone(batch),
+        track_tree_hashes,
     ));
     let executor = TaskExecutor::new(Arc::clone(&context));
 
-    let first_leaf = leaves.pop()
-        .ok_or("The tree build found no leaf directory to start from.".to_string())?;
+    let first_leaf =
+        leaves.pop().ok_or("The tree build found no leaf directory to start from.".to_string())?;
 
     for leaf in leaves {
         context.send_task(Box::pin(build_tree_for_inventory_key(
@@ -127,14 +137,22 @@ pub async fn build_tree_from_inventory_deferred(
         Arc::clone(&children),
     ));
 
-    executor.execute(root_task).await.map_err(|e|
+    executor.execute(root_task).await.map_err(|e| {
         e.unwrap_or("An unknown error occurred while building the trees.".to_string())
-    )?;
+    })?;
 
-    let root = context.built.lock().await.remove("")
+    let root = context
+        .built
+        .lock()
+        .await
+        .remove("")
         .ok_or("The tree build finished without producing a root tree.".to_string())?;
 
-    let tree_hashes: BTreeMap<String, String> = context.tree_hashes.lock().await.iter()
+    let tree_hashes: BTreeMap<String, String> = context
+        .tree_hashes
+        .lock()
+        .await
+        .iter()
         .map(|(key, hash)| (key.clone(), hash.clone()))
         .collect();
 
@@ -154,17 +172,34 @@ pub async fn build_tree_from_inventory_deferred(
 ///                   read or probe failure.
 fn refuse_alias_pairs(prepared: &inventory_utils::PreparedInventory) -> Result<(), String> {
     let skip = &prepared.skip;
-    let live = || prepared.shards.iter()
-        .filter(|(key, _)| !skip.pruned.contains(*key))
-        .map(|(key, inventory)| (key, inventory.get_items()
-            .filter(|(_, item)| item.state != InventoryItemState::Deleted)
-            .map(|(name, _)| name)))
-        .filter_map(|(key, mut names)| names.next().map(|first| (key, std::iter::once(first).chain(names))));
-    let skipped: Vec<String> = skip.injections.iter()
+    let live = || {
+        prepared
+            .shards
+            .iter()
+            .filter(|(key, _)| !skip.pruned.contains(*key))
+            .map(|(key, inventory)| {
+                (
+                    key,
+                    inventory
+                        .get_items()
+                        .filter(|(_, item)| item.state != InventoryItemState::Deleted)
+                        .map(|(name, _)| name),
+                )
+            })
+            .filter_map(|(key, mut names)| {
+                names.next().map(|first| (key, std::iter::once(first).chain(names)))
+            })
+    };
+    let skipped: Vec<String> = skip
+        .injections
+        .iter()
         .flat_map(|(parent, children)| children.iter().map(|(name, _)| join_key(parent, name)))
         .collect();
 
-    if !has_fold_equal_siblings(live().map(|(key, names)| (key.as_str(), names.map(String::as_str))), &skipped) {
+    if !has_fold_equal_siblings(
+        live().map(|(key, names)| (key.as_str(), names.map(String::as_str))),
+        &skipped,
+    ) {
         return Ok(());
     }
 
@@ -182,7 +217,9 @@ fn refuse_alias_pairs(prepared: &inventory_utils::PreparedInventory) -> Result<(
     Err(format!(
         "The inventory holds both \"{}\" and \"{}\", which this file system treats as one entry, so \
         a parcel holding both could not be written back here. {} Then run this command again.",
-        first, second, check.remedy(&first, &second, &nodes)?.instructions()
+        first,
+        second,
+        check.remedy(&first, &second, &nodes)?.instructions()
     ))
 }
 
@@ -190,8 +227,13 @@ fn refuse_alias_pairs(prepared: &inventory_utils::PreparedInventory) -> Result<(
 /// files of `live` (each directory key with its file names) and the directories they and
 /// `skipped` imply. Only such a pair can be one entry, so with none the full check is skipped and
 /// the whole tree's paths are never collected in one place.
-fn has_fold_equal_siblings<'a, N>(live: impl Iterator<Item = (&'a str, N)>, skipped: &[String]) -> bool
-where N: Iterator<Item = &'a str> {
+fn has_fold_equal_siblings<'a, N>(
+    live: impl Iterator<Item = (&'a str, N)>,
+    skipped: &[String],
+) -> bool
+where
+    N: Iterator<Item = &'a str>,
+{
     // Every directory the nodes imply, each once, by parent.
     let mut directories: HashMap<String, HashSet<String>> = HashMap::new();
     let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -229,7 +271,8 @@ where N: Iterator<Item = &'a str> {
     files.iter().any(|(key, names)| {
         let subdirectories = directories.get(*key).into_iter().flatten().map(String::as_str);
         collides(names.iter().copied().chain(subdirectories))
-    }) || directories.iter()
+    }) || directories
+        .iter()
         .filter(|(key, _)| !file_keys.contains(key.as_str()))
         .any(|(_, names)| collides(names.iter().map(String::as_str)))
 }
@@ -249,14 +292,14 @@ where N: Iterator<Item = &'a str> {
 /// # Returns
 /// * `Ok(())`      - If the directory's tree was built and stored.
 /// * `Err(String)` - If a shard could not be read or an object could not be stored.
-fn build_tree_for_inventory_key(context: Arc<TreeBuilderContext>,
-                                key: String,
-                                children: Arc<BTreeMap<String, Vec<String>>>)
-                                -> impl Future<Output = Result<(), String>> + Send {
+fn build_tree_for_inventory_key(
+    context: Arc<TreeBuilderContext>,
+    key: String,
+    children: Arc<BTreeMap<String, Vec<String>>>,
+) -> impl Future<Output = Result<(), String>> + Send {
     async move {
-        let name = key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
-            .map(|(_, name)| name)
-            .unwrap_or(&key);
+        let name =
+            key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR).map(|(_, name)| name).unwrap_or(&key);
 
         let mut tree = TreeItem::new(name.to_string(), String::new(), DirEntryType::Tree);
 
@@ -274,7 +317,8 @@ fn build_tree_for_inventory_key(context: Arc<TreeBuilderContext>,
             let mut built = context.built.lock().await;
 
             for child_key in child_keys {
-                let child_tree = built.remove(child_key)
+                let child_tree = built
+                    .remove(child_key)
                     .ok_or(format!("Subtree \"{}\" was not built before its parent.", child_key))?;
 
                 if !is_tree_empty(&child_tree) {
@@ -290,7 +334,11 @@ fn build_tree_for_inventory_key(context: Arc<TreeBuilderContext>,
         // so no emptiness check applies here).
         if let Some(injected) = context.prepared.skip.injections.get(&key) {
             for (child_name, head_hash) in injected {
-                tree.add_child(TreeItem::new(child_name.clone(), head_hash.clone(), DirEntryType::Tree));
+                tree.add_child(TreeItem::new(
+                    child_name.clone(),
+                    head_hash.clone(),
+                    DirEntryType::Tree,
+                ));
             }
         }
 
@@ -312,14 +360,16 @@ fn build_tree_for_inventory_key(context: Arc<TreeBuilderContext>,
 
         // The parent becomes buildable once its last child is built.
         if !key.is_empty() {
-            let parent = key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
+            let parent = key
+                .rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
                 .map(|(parent, _)| parent)
                 .unwrap_or("")
                 .to_string();
 
             let is_parent_ready = {
                 let mut pending = context.pending_children.lock().await;
-                let counter = pending.get_mut(&parent)
+                let counter = pending
+                    .get_mut(&parent)
                     .ok_or(format!("No pending-children counter for directory \"{}\".", parent))?;
 
                 *counter -= 1;
@@ -380,23 +430,36 @@ const PARALLEL_PROBE_THRESHOLD: usize = 256;
 /// * `Ok(())`         - Every changed entry's content is present.
 /// * `Err(CoreError)` - A `staged_content_missing` refusal naming each path that lost content; or
 ///                      a head tree or recipe could not be read, or the store not consulted.
-pub fn require_staged_content_present(root: &TreeItem, head_tree_hash: Option<&str>) -> Result<(), CoreError> {
+pub fn require_staged_content_present(
+    root: &TreeItem,
+    head_tree_hash: Option<&str>,
+) -> Result<(), CoreError> {
     let mut changed = Vec::new();
     collect_changed_files(root, head_tree_hash, "", &mut changed)?;
 
     // Two flat passes, so the fan-out follows the probe count rather than the file count: one
     // large file's chunks are as many probes as that many small files.
-    let probes = probe_all(&changed, |(path, hash, chunked)| probe_staged_object(path, hash, *chunked))?;
+    let probes =
+        probe_all(&changed, |(path, hash, chunked)| probe_staged_object(path, hash, *chunked))?;
 
-    let mut wanted: Vec<&str> = probes.iter()
-        .filter_map(|probe| match probe { StagedObject::Chunked(chunks) => Some(chunks), _ => None })
+    let mut wanted: Vec<&str> = probes
+        .iter()
+        .filter_map(|probe| match probe {
+            StagedObject::Chunked(chunks) => Some(chunks),
+            _ => None,
+        })
         .flatten()
         .map(String::as_str)
         .collect();
     wanted.sort_unstable();
     wanted.dedup();
     let present = probe_all(&wanted, |chunk| file_utils::does_object_exist(chunk))?;
-    let absent: HashSet<&str> = wanted.iter().zip(present).filter(|(_, present)| !present).map(|(chunk, _)| *chunk).collect();
+    let absent: HashSet<&str> = wanted
+        .iter()
+        .zip(present)
+        .filter(|(_, present)| !present)
+        .map(|(chunk, _)| *chunk)
+        .collect();
 
     // Content recorded unavailable is staged by an entry not checked out, never loaded here: it is
     // absent by the record's account, not lost. The record is read only when something is absent.
@@ -411,9 +474,17 @@ pub fn require_staged_content_present(root: &TreeItem, head_tree_hash: Option<&s
         match probe {
             StagedObject::Present => {}
             StagedObject::Absent if unavailable.contains(hash) => {}
-            StagedObject::Absent => lost.push((path, format!("its content {} is missing from the store", hash))),
+            StagedObject::Absent => {
+                lost.push((path, format!("its content {} is missing from the store", hash)))
+            }
             StagedObject::Chunked(chunks) => {
-                let absent_of = |chunks: &[String]| Ok(chunks.iter().filter(|chunk| absent.contains(chunk.as_str())).cloned().collect());
+                let absent_of = |chunks: &[String]| {
+                    Ok(chunks
+                        .iter()
+                        .filter(|chunk| absent.contains(chunk.as_str()))
+                        .cloned()
+                        .collect())
+                };
                 if let Err(why) = audit_utils::report_missing_chunks(hash, chunks, &absent_of) {
                     lost.push((path, format!("its content is incomplete: {}", why)));
                 }
@@ -443,11 +514,14 @@ pub fn require_staged_content_present(root: &TreeItem, head_tree_hash: Option<&s
             },
         )
     } else {
-        let named: Vec<String> = lost.iter().take(MAX_NAMED_LOST_PATHS)
+        let named: Vec<String> = lost
+            .iter()
+            .take(MAX_NAMED_LOST_PATHS)
             .map(|(path, reason)| format!("\"{}\" ({})", path, reason))
             .collect();
         let overflow = lost.len() - named.len();
-        let and_more = if overflow > 0 { format!(", and {} more", overflow) } else { String::new() };
+        let and_more =
+            if overflow > 0 { format!(", and {} more", overflow) } else { String::new() };
 
         (
             format!(
@@ -466,15 +540,19 @@ pub fn require_staged_content_present(root: &TreeItem, head_tree_hash: Option<&s
 /// The walk behind [`require_staged_content_present`]: append `(path, hash, chunked)` for every
 /// file under `tree` whose hash differs from the head's entry at its path. A head tree that cannot
 /// be read is an error, never an empty explanation.
-fn collect_changed_files(tree: &TreeItem,
-                         head_tree_hash: Option<&str>,
-                         prefix: &str,
-                         changed: &mut Vec<(String, String, bool)>) -> Result<(), String> {
+fn collect_changed_files(
+    tree: &TreeItem,
+    head_tree_hash: Option<&str>,
+    prefix: &str,
+    changed: &mut Vec<(String, String, bool)>,
+) -> Result<(), String> {
     if head_tree_hash == Some(tree.hash.as_str()) {
         return Ok(());
     }
 
-    let path_of = |name: &str| if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) };
+    let path_of = |name: &str| {
+        if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
+    };
     let head_tree = match head_tree_hash {
         // The read's own code survives, so a damaged store still names its remedy.
         Some(hash) => Some(object_utils::load_tree(hash).map_err(|e| crate::error::append_to_message(
@@ -487,8 +565,15 @@ fn collect_changed_files(tree: &TreeItem,
         ))?),
         None => None,
     };
-    let head_file = |name: &str| head_tree.as_ref().and_then(|head| head.get_file(name)).map(|file| file.hash.as_str());
-    let head_subtree = |name: &str| head_tree.as_ref().and_then(|head| head.get_subtree(name)).map(|subtree| subtree.hash.as_str());
+    let head_file = |name: &str| {
+        head_tree.as_ref().and_then(|head| head.get_file(name)).map(|file| file.hash.as_str())
+    };
+    let head_subtree = |name: &str| {
+        head_tree
+            .as_ref()
+            .and_then(|head| head.get_subtree(name))
+            .map(|subtree| subtree.hash.as_str())
+    };
 
     for (name, file) in tree.get_files() {
         if head_file(name) != Some(file.hash.as_str()) {
@@ -513,7 +598,10 @@ enum StagedObject {
 
 /// Map `probe` over `items`, inline below [`PARALLEL_PROBE_THRESHOLD`] (stopping at the first
 /// error) and fanned out at or above it; any error fails the whole call.
-fn probe_all<T: Sync, R: Send>(items: &[T], probe: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
+fn probe_all<T: Sync, R: Send>(
+    items: &[T],
+    probe: impl Fn(&T) -> Result<R, String> + Sync,
+) -> Result<Vec<R>, String> {
     if items.len() < PARALLEL_PROBE_THRESHOLD {
         items.iter().map(probe).collect()
     } else {
@@ -582,7 +670,9 @@ pub(crate) fn remedy_word_when(word: &str, windows: bool) -> Option<String> {
         windows && c == ':' && i == 1 && word.as_bytes()[0].is_ascii_alphabetic()
     };
     if !word.is_empty()
-        && word.char_indices().all(|(i, c)| c.is_ascii_alphanumeric() || plain.contains(c) || drive_colon(i, c))
+        && word
+            .char_indices()
+            .all(|(i, c)| c.is_ascii_alphanumeric() || plain.contains(c) || drive_colon(i, c))
     {
         Some(word.to_string())
     } else if windows {
@@ -628,12 +718,13 @@ pub(crate) fn remedy_word_when(word: &str, windows: bool) -> Option<String> {
 ///                    into `batch`).
 /// * `Err(String)`  - On a spine-path type flip (`scope_path_type_changed`), or a failed load
 ///                    or store.
-pub fn build_scoped_root_tree(head_root_hash: Option<&str>,
-                              partial_root: &TreeItem,
-                              scope: &PathScope,
-                              overrides: &BTreeMap<String, Option<(String, DirEntryType)>>,
-                              batch: &Arc<file_utils::WriteBatch>)
-                              -> Result<TreeItem, String> {
+pub fn build_scoped_root_tree(
+    head_root_hash: Option<&str>,
+    partial_root: &TreeItem,
+    scope: &PathScope,
+    overrides: &BTreeMap<String, Option<(String, DirEntryType)>>,
+    batch: &Arc<file_utils::WriteBatch>,
+) -> Result<TreeItem, String> {
     let head_root = match head_root_hash {
         Some(hash) => Some(object_utils::load_tree(hash)?),
         None => None,
@@ -660,35 +751,36 @@ pub fn build_scoped_root_tree(head_root_hash: Option<&str>,
 /// load), while the `built` tree is the fully in-memory partial root — so out-of-scope siblings
 /// are copied by hash off `head` with no load, and in-scope subtrees are taken straight off
 /// `built`.
-fn splice_spine_level(head: Option<&TreeItem>,
-                      built: Option<&TreeItem>,
-                      key: &str,
-                      scope: &PathScope,
-                      overrides: &BTreeMap<String, Option<(String, DirEntryType)>>,
-                      batch: &Arc<file_utils::WriteBatch>)
-                      -> Result<Option<TreeItem>, String> {
-    let mut tree = TreeItem::new(last_component(key).to_string(), String::new(), DirEntryType::Tree);
+fn splice_spine_level(
+    head: Option<&TreeItem>,
+    built: Option<&TreeItem>,
+    key: &str,
+    scope: &PathScope,
+    overrides: &BTreeMap<String, Option<(String, DirEntryType)>>,
+    batch: &Arc<file_utils::WriteBatch>,
+) -> Result<Option<TreeItem>, String> {
+    let mut tree =
+        TreeItem::new(last_component(key).to_string(), String::new(), DirEntryType::Tree);
 
-    let head_files: BTreeMap<&String, &TreeItem> = head
-        .map(|tree| tree.get_files().collect())
-        .unwrap_or_default();
-    let head_subtrees: BTreeMap<&String, &TreeItem> = head
-        .map(|tree| tree.get_subtrees().collect())
-        .unwrap_or_default();
-    let built_files: BTreeMap<&String, &TreeItem> = built
-        .map(|tree| tree.get_files().collect())
-        .unwrap_or_default();
-    let built_subtrees: BTreeMap<&String, &TreeItem> = built
-        .map(|tree| tree.get_subtrees().collect())
-        .unwrap_or_default();
+    let head_files: BTreeMap<&String, &TreeItem> =
+        head.map(|tree| tree.get_files().collect()).unwrap_or_default();
+    let head_subtrees: BTreeMap<&String, &TreeItem> =
+        head.map(|tree| tree.get_subtrees().collect()).unwrap_or_default();
+    let built_files: BTreeMap<&String, &TreeItem> =
+        built.map(|tree| tree.get_files().collect()).unwrap_or_default();
+    let built_subtrees: BTreeMap<&String, &TreeItem> =
+        built.map(|tree| tree.get_subtrees().collect()).unwrap_or_default();
 
     // Every entry name the head already holds at this level (file or subtree) — the newly-added
     // merge-skeleton pass below only emits names the head lacks, so it never double-emits one an
     // inline branch already handled.
     let head_names: BTreeSet<&str> = head
-        .map(|tree| tree.get_files().map(|(name, _)| name.as_str())
-            .chain(tree.get_subtrees().map(|(name, _)| name.as_str()))
-            .collect())
+        .map(|tree| {
+            tree.get_files()
+                .map(|(name, _)| name.as_str())
+                .chain(tree.get_subtrees().map(|(name, _)| name.as_str()))
+                .collect()
+        })
         .unwrap_or_default();
 
     // A spine level's own files are out of scope, and copied verbatim — or resolved by the merge
@@ -731,8 +823,9 @@ fn splice_spine_level(head: Option<&TreeItem>,
         let child_key = join_key(key, name);
 
         match scope.classify(&child_key) {
-            ScopeClass::OutOfScope =>
-                splice_out_of_scope_entry(&mut tree, name, item, overrides.get(&child_key)),
+            ScopeClass::OutOfScope => {
+                splice_out_of_scope_entry(&mut tree, name, item, overrides.get(&child_key))
+            }
             ScopeClass::InScope => {
                 if let Some(built_subtree) = built_subtrees.get(name) {
                     if !is_tree_empty(built_subtree) {
@@ -744,9 +837,14 @@ fn splice_spine_level(head: Option<&TreeItem>,
                 let head_subtree = object_utils::load_tree(&item.hash)?;
                 let built_subtree = built_subtrees.get(name).copied();
 
-                if let Some(spliced) =
-                    splice_spine_level(Some(&head_subtree), built_subtree, &child_key, scope, overrides, batch)?
-                {
+                if let Some(spliced) = splice_spine_level(
+                    Some(&head_subtree),
+                    built_subtree,
+                    &child_key,
+                    scope,
+                    overrides,
+                    batch,
+                )? {
                     tree.add_child(spliced);
                 }
             }
@@ -771,9 +869,14 @@ fn splice_spine_level(head: Option<&TreeItem>,
                 }
             }
             ScopeClass::Spine => {
-                if let Some(spliced) =
-                    splice_spine_level(None, Some(built_subtree), &child_key, scope, overrides, batch)?
-                {
+                if let Some(spliced) = splice_spine_level(
+                    None,
+                    Some(built_subtree),
+                    &child_key,
+                    scope,
+                    overrides,
+                    batch,
+                )? {
                     tree.add_child(spliced);
                 }
             }
@@ -828,10 +931,12 @@ fn splice_spine_level(head: Option<&TreeItem>,
 /// * `Ok(String)`  - The hash of the spliced root tree.
 /// * `Err(String)` - If a tree could not be loaded or staged, or a path's ancestor is a file in one
 ///                   tree and a directory in the other.
-pub fn splice_paths(base: &str,
-                    source: &str,
-                    paths: &[String],
-                    batch: &Arc<file_utils::WriteBatch>) -> Result<String, String> {
+pub fn splice_paths(
+    base: &str,
+    source: &str,
+    paths: &[String],
+    batch: &Arc<file_utils::WriteBatch>,
+) -> Result<String, String> {
     let base = object_utils::load_tree(base)?;
     let source = object_utils::load_tree(source)?;
 
@@ -846,21 +951,27 @@ pub fn splice_paths(base: &str,
 }
 
 /// One level of [`splice_paths`] at `key`: `None` when it ends up empty.
-fn splice_paths_level(base: Option<&TreeItem>,
-                      source: Option<&TreeItem>,
-                      key: &str,
-                      paths: &[String],
-                      batch: &Arc<file_utils::WriteBatch>) -> Result<Option<TreeItem>, String> {
+fn splice_paths_level(
+    base: Option<&TreeItem>,
+    source: Option<&TreeItem>,
+    key: &str,
+    paths: &[String],
+    batch: &Arc<file_utils::WriteBatch>,
+) -> Result<Option<TreeItem>, String> {
     let entries = |tree: Option<&TreeItem>| -> BTreeMap<String, TreeItem> {
-        tree.map(|tree| tree.get_files().chain(tree.get_subtrees())
-            .map(|(name, item)| (name.clone(), shallow_entry(item)))
-            .collect())
-            .unwrap_or_default()
+        tree.map(|tree| {
+            tree.get_files()
+                .chain(tree.get_subtrees())
+                .map(|(name, item)| (name.clone(), shallow_entry(item)))
+                .collect()
+        })
+        .unwrap_or_default()
     };
     let (base_entries, source_entries) = (entries(base), entries(source));
     let names: BTreeSet<&String> = base_entries.keys().chain(source_entries.keys()).collect();
 
-    let mut tree = TreeItem::new(last_component(key).to_string(), String::new(), DirEntryType::Tree);
+    let mut tree =
+        TreeItem::new(last_component(key).to_string(), String::new(), DirEntryType::Tree);
 
     for name in names {
         let child_key = join_key(key, name);
@@ -873,7 +984,9 @@ fn splice_paths_level(base: Option<&TreeItem>,
             continue;
         }
 
-        let is_folder = |entry: Option<&TreeItem>| entry.is_some_and(|entry| entry.item_type == DirEntryType::Tree);
+        let is_folder = |entry: Option<&TreeItem>| {
+            entry.is_some_and(|entry| entry.item_type == DirEntryType::Tree)
+        };
         let on_the_way = paths.iter().any(|path| scope_utils::is_strictly_under(path, &child_key));
 
         // Off the way to every path, or where neither tree has a folder for a path to be in.
@@ -884,7 +997,9 @@ fn splice_paths_level(base: Option<&TreeItem>,
             continue;
         }
 
-        if in_base.is_some_and(|entry| !is_folder(Some(entry))) || in_source.is_some_and(|entry| !is_folder(Some(entry))) {
+        if in_base.is_some_and(|entry| !is_folder(Some(entry)))
+            || in_source.is_some_and(|entry| !is_folder(Some(entry)))
+        {
             return Err(format!(
                 "\"{}\" is a file on one side of the change and a folder on the other, so the paths under \
                 it cannot be taken alone.",
@@ -892,10 +1007,18 @@ fn splice_paths_level(base: Option<&TreeItem>,
             ));
         }
 
-        let subtree = |entry: Option<&TreeItem>| entry.map(|entry| object_utils::load_tree(&entry.hash)).transpose();
+        let subtree = |entry: Option<&TreeItem>| {
+            entry.map(|entry| object_utils::load_tree(&entry.hash)).transpose()
+        };
         let (base_subtree, source_subtree) = (subtree(in_base)?, subtree(in_source)?);
 
-        if let Some(spliced) = splice_paths_level(base_subtree.as_ref(), source_subtree.as_ref(), &child_key, paths, batch)? {
+        if let Some(spliced) = splice_paths_level(
+            base_subtree.as_ref(),
+            source_subtree.as_ref(),
+            &child_key,
+            paths,
+            batch,
+        )? {
             tree.add_child(spliced);
         }
     }
@@ -912,13 +1035,16 @@ fn splice_paths_level(base: Option<&TreeItem>,
 /// Emit one out-of-scope sibling into the spliced spine level: the merge skeleton's resolution
 /// wins when present (`Some((hash, type))` sets it to theirs' entry, `None` deletes it — omit),
 /// otherwise the head's entry is copied verbatim by hash. Never loads or descends the object.
-fn splice_out_of_scope_entry(tree: &mut TreeItem,
-                             name: &str,
-                             head_entry: &TreeItem,
-                             resolution: Option<&Option<(String, DirEntryType)>>) {
+fn splice_out_of_scope_entry(
+    tree: &mut TreeItem,
+    name: &str,
+    head_entry: &TreeItem,
+    resolution: Option<&Option<(String, DirEntryType)>>,
+) {
     match resolution {
-        Some(Some((hash, item_type))) =>
-            tree.add_child(TreeItem::new(name.to_string(), hash.clone(), *item_type)),
+        Some(Some((hash, item_type))) => {
+            tree.add_child(TreeItem::new(name.to_string(), hash.clone(), *item_type))
+        }
         Some(None) => {} // theirs deleted this out-of-scope entry — omit it
         None => tree.add_child(shallow_entry(head_entry)),
     }
@@ -964,8 +1090,14 @@ fn is_tree_empty(tree: &TreeItem) -> bool {
 /// * `key`       - The warehouse path key of the directory whose shard was just rebuilt.
 /// * `tree`      - The (loaded) tree the shard was rebuilt from.
 /// * `tree_hash` - The hash of `tree`.
-pub fn rollup_stamp(scope: &PathScope, key: &str, tree: &TreeItem, tree_hash: &str) -> Option<RollupStamp> {
-    let stampable = (scope.is_full() || scope.classify(key) == ScopeClass::InScope) && !is_tree_empty(tree);
+pub fn rollup_stamp(
+    scope: &PathScope,
+    key: &str,
+    tree: &TreeItem,
+    tree_hash: &str,
+) -> Option<RollupStamp> {
+    let stampable =
+        (scope.is_full() || scope.classify(key) == ScopeClass::InScope) && !is_tree_empty(tree);
 
     stampable.then(|| RollupStamp::trusted(tree_hash.to_string()))
 }
@@ -984,11 +1116,7 @@ fn store_tree(tree: &mut TreeItem, batch: &Arc<file_utils::WriteBatch>) -> Resul
 
 /// Join a directory key and an entry name into the entry's warehouse path.
 fn join_key(key: &str, name: &str) -> String {
-    if key.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", key, name)
-    }
+    if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
 }
 
 /// The final component (the directory's own name) of a warehouse path key.
@@ -1046,7 +1174,10 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-tree-utils-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-tree-utils-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
@@ -1063,7 +1194,8 @@ mod tests {
     }
 
     fn store_blob(content: &str) -> String {
-        let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+        let mut object =
+            LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
         object.store().unwrap();
         object.hash
     }
@@ -1099,7 +1231,10 @@ mod tests {
             for (is_windows, expected) in [(false, posix), (true, windows)] {
                 let got = remedy_path_when(path, is_windows);
                 if got.as_deref() != expected {
-                    failures.push(format!("{:?} (windows: {}): expected {:?}, got {:?}", path, is_windows, expected, got));
+                    failures.push(format!(
+                        "{:?} (windows: {}): expected {:?}, got {:?}",
+                        path, is_windows, expected, got
+                    ));
                 }
             }
         }
@@ -1119,7 +1254,11 @@ mod tests {
         match require_staged_content_present(&root, Some(&lost_head)) {
             Err(CoreError::Refusal { code, message, next_step, .. }) => {
                 assert_eq!(code, crate::error::RefusalCode::ObjectUnreadable, "{}", message);
-                assert!(message.contains("The head's tree") && message.contains("No parcel was made."), "{}", message);
+                assert!(
+                    message.contains("The head's tree") && message.contains("No parcel was made."),
+                    "{}",
+                    message
+                );
                 assert_eq!(next_step, "forklift heal");
             }
             other => panic!("expected an object_unreadable refusal, got {:?}", other),

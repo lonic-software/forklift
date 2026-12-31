@@ -30,11 +30,11 @@ impl ParsedObject {
     /// The type of the object.
     pub fn get_type(&self) -> ObjectType {
         match self {
-            ParsedObject::Blob(_)   => ObjectType::Blob,
+            ParsedObject::Blob(_) => ObjectType::Blob,
             ParsedObject::Parcel(_) => ObjectType::Parcel,
-            ParsedObject::Tree(_)   => ObjectType::Tree,
+            ParsedObject::Tree(_) => ObjectType::Tree,
             ParsedObject::Recipe(_) => ObjectType::Recipe,
-            ParsedObject::Chunk(_)  => ObjectType::Chunk,
+            ParsedObject::Chunk(_) => ObjectType::Chunk,
         }
     }
 }

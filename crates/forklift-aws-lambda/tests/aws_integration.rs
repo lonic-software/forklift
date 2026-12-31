@@ -22,8 +22,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use aws_sdk_dynamodb::types::{
@@ -34,23 +34,25 @@ use aws_smithy_http_client::tls;
 use http::{Request, Response};
 
 use forklift_aws_lambda::aws::dynamo::list_warehouses;
-use forklift_aws_lambda::format::{self, UpgradeOptions, AWS_FORMAT};
-use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::aws::s3::parse_staging_key;
-use forklift_aws_lambda::aws::{build_clients, build_stores, AwsConfig, DynamoOps, S3Ops};
+use forklift_aws_lambda::aws::{AwsConfig, DynamoOps, S3Ops, build_clients, build_stores};
+use forklift_aws_lambda::format::{self, AWS_FORMAT, UpgradeOptions};
+use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::store::{
-    ExpectedHead, ItemKey, ItemWrite, ItemsRead, RedactionWrite, RefHead,
-    CasOutcome, ObjectAccess, ObjectStore, OffloadedResponse, OfficePrecondition, RedactionsPrecondition, PromoteOutcome, PutOutcome,
-    PutTarget, RefStore, SealLift, SignatureOutcome, TrustOutcome, TrustWriteOutcome,
+    CasOutcome, ExpectedHead, ItemKey, ItemWrite, ItemsRead, ObjectAccess, ObjectStore,
+    OfficePrecondition, OffloadedResponse, PromoteOutcome, PutOutcome, PutTarget, RedactionWrite,
+    RedactionsPrecondition, RefHead, RefStore, SealLift, SignatureOutcome, TrustOutcome,
+    TrustWriteOutcome,
 };
 use forklift_aws_lambda::{
-    handle, AsyncBridge, AuthConfig, DynamoRefStore, FormatFence, FormatStore, Head, HeadResult, Routing, S3ObjectStore,
+    AsyncBridge, AuthConfig, DynamoRefStore, FormatFence, FormatStore, Head, HeadResult, Routing,
+    S3ObjectStore, handle,
 };
 
 use forklift_core::enums::object_type::ObjectType;
 use forklift_core::globals::StorageRootScope;
-use forklift_core::util::authority_utils::Principal;
 use forklift_core::model::remote::{CommitLiftRequest, RefUpdateRequest, TrustAnchorDto};
+use forklift_core::util::authority_utils::Principal;
 use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
 use forklift_core::util::pallet_utils::{self, PalletNamespace};
 use forklift_core::util::{file_utils, object_utils, sign_utils};
@@ -253,7 +255,11 @@ async fn s3_object_store_upholds_the_object_contract() {
         let staged_hash = object_utils::hash_object_bytes(b"staged object");
         match objects.put_target(Some("lift-1"), &staged_hash).expect("target") {
             PutTarget::Staged(url) => {
-                assert!(url.contains(&format!("staging/{}/lift-1/{}", warehouse, staged_hash)), "{}", url);
+                assert!(
+                    url.contains(&format!("staging/{}/lift-1/{}", warehouse, staged_hash)),
+                    "{}",
+                    url
+                );
                 assert!(!url.contains("/objects/"), "an upload must never target the hash key");
             }
             _ => panic!("expected a staged target"),
@@ -308,7 +314,14 @@ async fn two_warehouses_on_one_bucket_never_see_each_others_objects() {
 
     // Staged under `a`'s session, as `a`'s presigned PUT would.
     let key = format!("staging/{}/lift-1/{}", config.warehouse_id, staged_hash);
-    raw_s3.put_object().bucket(&config.bucket).key(key).body(staged.into()).send().await.expect("stage");
+    raw_s3
+        .put_object()
+        .bucket(&config.bucket)
+        .key(key)
+        .body(staged.into())
+        .send()
+        .await
+        .expect("stage");
 
     tokio::task::spawn_blocking(move || {
         assert_eq!(a.put_verified(&hash, &bytes).expect("put"), PutOutcome::Created);
@@ -318,10 +331,20 @@ async fn two_warehouses_on_one_bucket_never_see_each_others_objects() {
         assert!(!b.exists(&hash).expect("b exists"));
         assert!(b.get(&hash).expect("b get").is_none());
         assert!(b.access(&hash).expect("b access").is_none());
-        assert_eq!(b.objects_missing(std::slice::from_ref(&hash)).expect("b missing"), vec![hash.clone()]);
+        assert_eq!(
+            b.objects_missing(std::slice::from_ref(&hash)).expect("b missing"),
+            vec![hash.clone()]
+        );
         assert!(b.get_signature(&hash).expect("b signature").is_none());
-        assert!(b.objects_staged("lift-1", std::slice::from_ref(&staged_hash)).expect("b staged").is_empty());
-        assert_eq!(b.verify_and_promote("lift-1", &staged_hash).expect("b promote"), PromoteOutcome::Missing);
+        assert!(
+            b.objects_staged("lift-1", std::slice::from_ref(&staged_hash))
+                .expect("b staged")
+                .is_empty()
+        );
+        assert_eq!(
+            b.verify_and_promote("lift-1", &staged_hash).expect("b promote"),
+            PromoteOutcome::Missing
+        );
         assert!(!b.exists(&staged_hash).expect("b never promoted it"));
 
         // `b` writing the same bytes makes its own copy, and is not told `a` had them.
@@ -330,10 +353,18 @@ async fn two_warehouses_on_one_bucket_never_see_each_others_objects() {
         // `a` sees all of its own.
         assert!(a.exists(&hash).expect("a exists"));
         assert!(a.objects_missing(std::slice::from_ref(&hash)).expect("a missing").is_empty());
-        assert_eq!(a.get_signature(&hash).expect("a signature").as_deref(), Some(&b"a sidecar"[..]));
-        assert_eq!(a.objects_staged("lift-1", std::slice::from_ref(&staged_hash)).expect("a staged"),
-            vec![staged_hash.clone()]);
-        assert_eq!(a.verify_and_promote("lift-1", &staged_hash).expect("a promote"), PromoteOutcome::Promoted);
+        assert_eq!(
+            a.get_signature(&hash).expect("a signature").as_deref(),
+            Some(&b"a sidecar"[..])
+        );
+        assert_eq!(
+            a.objects_staged("lift-1", std::slice::from_ref(&staged_hash)).expect("a staged"),
+            vec![staged_hash.clone()]
+        );
+        assert_eq!(
+            a.verify_and_promote("lift-1", &staged_hash).expect("a promote"),
+            PromoteOutcome::Promoted
+        );
         assert!(a.exists(&staged_hash).expect("a promoted it"));
     })
     .await
@@ -347,7 +378,12 @@ async fn every_version(s3: &aws_sdk_s3::Client, bucket: &str) -> Vec<String> {
         .versions()
         .iter()
         .filter_map(|version| version.key().map(str::to_string))
-        .chain(listed.delete_markers().iter().filter_map(|marker| marker.key().map(|key| format!("{} (marker)", key))))
+        .chain(
+            listed
+                .delete_markers()
+                .iter()
+                .filter_map(|marker| marker.key().map(|key| format!("{} (marker)", key))),
+        )
         .collect();
     keys.sort();
 
@@ -395,7 +431,13 @@ async fn s3_deletion_leaves_no_version_of_a_redacted_copy() {
             let s3 = s3.clone();
             let bucket = config.bucket.clone();
             async move {
-                s3.put_object().bucket(bucket).key(key).body(b"bytes".to_vec().into()).send().await.expect("put");
+                s3.put_object()
+                    .bucket(bucket)
+                    .key(key)
+                    .body(b"bytes".to_vec().into())
+                    .send()
+                    .await
+                    .expect("put");
             }
         };
         for key in [
@@ -415,13 +457,27 @@ async fn s3_deletion_leaves_no_version_of_a_redacted_copy() {
         // One session's copy goes, every version of it; the other sessions' copies stay.
         let objects = std::sync::Arc::new(objects);
         let (one, deleting) = (objects.clone(), leak.clone());
-        tokio::task::spawn_blocking(move || one.delete_staged_copy("lift-1", &deleting).expect("delete one session's copy"))
-            .await
-            .expect("the delete task");
+        tokio::task::spawn_blocking(move || {
+            one.delete_staged_copy("lift-1", &deleting).expect("delete one session's copy")
+        })
+        .await
+        .expect("the delete task");
         let listed = every_version(&s3, &config.bucket).await;
-        assert!(!listed.contains(&format!("staging/{}/lift-1/{}", wh, leak)), "versioned: {}", versioned);
-        assert!(listed.contains(&format!("staging/{}/lift-2/{}", wh, leak)), "versioned: {}", versioned);
-        assert!(listed.contains(&format!("staging/{}/lift-1/{}", wh, kept)), "versioned: {}", versioned);
+        assert!(
+            !listed.contains(&format!("staging/{}/lift-1/{}", wh, leak)),
+            "versioned: {}",
+            versioned
+        );
+        assert!(
+            listed.contains(&format!("staging/{}/lift-2/{}", wh, leak)),
+            "versioned: {}",
+            versioned
+        );
+        assert!(
+            listed.contains(&format!("staging/{}/lift-1/{}", wh, kept)),
+            "versioned: {}",
+            versioned
+        );
 
         let deleting = leak.clone();
         tokio::task::spawn_blocking(move || {
@@ -479,7 +535,13 @@ async fn s3_late_sweep_deletes_old_responses_and_the_redactions_work_objects() {
         let s3 = s3.clone();
         let bucket = config.bucket.clone();
         async move {
-            s3.put_object().bucket(bucket).key(key).body(b"bytes".to_vec().into()).send().await.expect("put");
+            s3.put_object()
+                .bucket(bucket)
+                .key(key)
+                .body(b"bytes".to_vec().into())
+                .send()
+                .await
+                .expect("put");
         }
     };
     for key in [
@@ -504,7 +566,11 @@ async fn s3_late_sweep_deletes_old_responses_and_the_redactions_work_objects() {
     })
     .await
     .expect("the delete task");
-    assert_eq!(every_version(&s3, &config.bucket).await, all, "a response younger than the cutoff is kept");
+    assert_eq!(
+        every_version(&s3, &config.bucket).await,
+        all,
+        "a response younger than the cutoff is kept"
+    );
 
     let (late, prefix) = (objects.clone(), format!("{}/", leak));
     tokio::task::spawn_blocking(move || {
@@ -589,11 +655,14 @@ async fn s3_verify_and_promote_gates_the_canonical_namespace() {
         assert_eq!(objects.kind(&good_hash).expect("the recorded kind"), Some(ObjectType::Blob));
 
         // The direct writer records it too.
-        let tree = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_tree(
-            &forklift_core::model::tree_item::TreeItem::new(
-                String::new(), String::new(), forklift_core::enums::dir_entry_type::DirEntryType::Tree,
-            ),
-        );
+        let tree =
+            forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_tree(
+                &forklift_core::model::tree_item::TreeItem::new(
+                    String::new(),
+                    String::new(),
+                    forklift_core::enums::dir_entry_type::DirEntryType::Tree,
+                ),
+            );
         objects.put_verified(&tree.hash, &tree.content).expect("put a tree");
         assert_eq!(objects.kind(&tree.hash).expect("the recorded kind"), Some(ObjectType::Tree));
         assert_eq!(objects.kind(&fresh_absent()).expect("an absent key"), None);
@@ -608,10 +677,7 @@ async fn s3_verify_and_promote_gates_the_canonical_namespace() {
         let parcel = "a".repeat(64);
         let sig_a = b"sidecar-a".to_vec();
         let sig_b = b"sidecar-b".to_vec();
-        assert_eq!(
-            objects.put_signature(&parcel, &sig_a).expect("sig"),
-            SignatureOutcome::Created
-        );
+        assert_eq!(objects.put_signature(&parcel, &sig_a).expect("sig"), SignatureOutcome::Created);
         assert_eq!(
             objects.put_signature(&parcel, &sig_a).expect("sig again"),
             SignatureOutcome::AlreadyPresent
@@ -620,7 +686,10 @@ async fn s3_verify_and_promote_gates_the_canonical_namespace() {
             objects.put_signature(&parcel, &sig_b).expect("sig conflict"),
             SignatureOutcome::Conflict
         );
-        assert_eq!(objects.get_signature(&parcel).expect("get sig").as_deref(), Some(sig_a.as_slice()));
+        assert_eq!(
+            objects.get_signature(&parcel).expect("get sig").as_deref(),
+            Some(sig_a.as_slice())
+        );
 
         // A response body offloads to a presigned GET outside the object namespace.
         match objects.offload_response(b"a bundle".to_vec()).expect("offload") {
@@ -716,7 +785,8 @@ async fn s3_verify_and_promote_streams_large_staged_objects() {
     // analogue of `s3_verify_and_promote_gates_the_canonical_namespace`'s corrupt case.
     let mut wrong_content = good.clone();
     wrong_content[0] ^= 0xFF;
-    let declared_hash = object_utils::hash_object_bytes(b"a declared hash the bytes will not match");
+    let declared_hash =
+        object_utils::hash_object_bytes(b"a declared hash the bytes will not match");
 
     let stage = |key: String, body: Vec<u8>| {
         let s3 = s3.clone();
@@ -866,9 +936,10 @@ async fn s3_the_verifier_store_leaves_a_large_tree_for_the_lift_commit() {
     let (s3, _dynamodb) = raw_clients(&config).await;
     let (objects, _refs) = build_stores(&config, bridge.clone()).await.expect("stores");
     let (verifier_s3, _) = build_clients(&config).await.expect("clients");
-    let verifier = S3ObjectStore::new(verifier_s3, config.bucket.clone(), config.warehouse_id.clone(), bridge)
-        .expect("a store")
-        .leaving_large_structured_staged();
+    let verifier =
+        S3ObjectStore::new(verifier_s3, config.bucket.clone(), config.warehouse_id.clone(), bridge)
+            .expect("a store")
+            .leaving_large_structured_staged();
 
     let body_len = forklift_aws_lambda::aws::STREAMING_THRESHOLD_BYTES;
     let mut tree = forklift_core::util::byte_utils::number_to_vlq_bytes(1);
@@ -889,7 +960,10 @@ async fn s3_the_verifier_store_leaves_a_large_tree_for_the_lift_commit() {
         .expect("stage the tree");
 
     tokio::task::spawn_blocking(move || {
-        assert_eq!(verifier.verify_and_promote("lift-tree", &hash).expect("verifier"), PromoteOutcome::LeftStaged);
+        assert_eq!(
+            verifier.verify_and_promote("lift-tree", &hash).expect("verifier"),
+            PromoteOutcome::LeftStaged
+        );
         assert!(!verifier.exists(&hash).expect("exists"), "promoted unparsed");
 
         match objects.verify_and_promote("lift-tree", &hash).expect("lift commit") {
@@ -936,15 +1010,39 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         // `OfficePrecondition`'s docs), while the anchor `ConditionCheck` is always built and
         // resolves to its "absent" mode.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("cas against a genuinely missing item"),
+            refs.compare_and_set_head(
+                PalletNamespace::User,
+                "main",
+                ExpectedHead::At(&one),
+                &two,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("cas against a genuinely missing item"),
             CasOutcome::Conflict { current: RefHead::Absent }
         );
 
         // Create, expecting no entry.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("create"),
+            refs.compare_and_set_head(
+                PalletNamespace::User,
+                "main",
+                ExpectedHead::Unborn,
+                &one,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("create"),
             CasOutcome::Committed
         );
         assert_eq!(
@@ -954,22 +1052,58 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
 
         // A replay expecting no entry now conflicts, reporting the current head.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("replay"),
+            refs.compare_and_set_head(
+                PalletNamespace::User,
+                "main",
+                ExpectedHead::Unborn,
+                &two,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("replay"),
             CasOutcome::Conflict { current: RefHead::Live(one.clone()) }
         );
 
         // A fast-forward from the right expected commits.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("ff"),
+            refs.compare_and_set_head(
+                PalletNamespace::User,
+                "main",
+                ExpectedHead::At(&one),
+                &two,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("ff"),
             CasOutcome::Committed
         );
 
         // A stale expected conflicts, again reporting the actual head.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("stale"),
+            refs.compare_and_set_head(
+                PalletNamespace::User,
+                "main",
+                ExpectedHead::At(&one),
+                &one,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("stale"),
             CasOutcome::Conflict { current: RefHead::Live(two.clone()) }
         );
 
@@ -978,8 +1112,20 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         // `ConditionCheck` is built regardless of what `office_head` names (the FORK-95 design
         // memo: "no two actions may target the same item").
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::Meta, "office", ExpectedHead::Unborn, &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("office"),
+            refs.compare_and_set_head(
+                PalletNamespace::Meta,
+                "office",
+                ExpectedHead::Unborn,
+                &one,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("office"),
             CasOutcome::Committed
         );
         let mut listed: Vec<(String, String)> = refs
@@ -990,10 +1136,10 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
             .map(|(pallet_ref, head)| (pallet_ref.to_wire(), head))
             .collect();
         listed.sort();
-        assert_eq!(listed, vec![
-            ("@office".to_string(), one.clone()),
-            ("main".to_string(), two.clone()),
-        ]);
+        assert_eq!(
+            listed,
+            vec![("@office".to_string(), one.clone()), ("main".to_string(), two.clone()),]
+        );
 
         // The one-way trust door: established, idempotent, then refused for a different anchor.
         let anchor = TrustAnchorDto {
@@ -1008,16 +1154,43 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         assert!(refs.get_trust().expect("no trust yet").is_none());
 
         // An anchor write whose seal is not the one stored is refused on it, and writes nothing.
-        let stale = SealLift { sealed: r#"{"version":1,"state":"sealed","token":"never stored","sealed_until":1}"#, lifted: "{}" };
-        assert_eq!(refs.put_trust_if_absent(&anchor, stale, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token()).expect("refused"), TrustOutcome::SealMoved);
+        let stale = SealLift {
+            sealed: r#"{"version":1,"state":"sealed","token":"never stored","sealed_until":1}"#,
+            lifted: "{}",
+        };
+        assert_eq!(
+            refs.put_trust_if_absent(
+                &anchor,
+                stale,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("refused"),
+            TrustOutcome::SealMoved
+        );
         assert!(refs.get_trust().expect("still no trust").is_none());
 
         let seal = seals::plant_seal(&refs, &request_token());
-        assert_eq!(refs.put_trust_if_absent(&anchor, seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant"), TrustOutcome::Established);
+        assert_eq!(
+            refs.put_trust_if_absent(
+                &anchor,
+                seal.lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &forklift_aws_lambda::reissue::request_token()
+            )
+            .expect("plant"),
+            TrustOutcome::Established
+        );
         // A re-issue under a fresh token, after the first attempt landed: the anchor's condition
         // and the seal's both fail, and the anchor's position, first, decides.
         assert_eq!(
-            refs.put_trust_if_absent(&anchor, seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("idempotent"),
+            refs.put_trust_if_absent(
+                &anchor,
+                seal.lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &forklift_aws_lambda::reissue::request_token()
+            )
+            .expect("idempotent"),
             TrustOutcome::AlreadyIdentical
         );
 
@@ -1030,7 +1203,13 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         }
         .to_anchor();
         assert_eq!(
-            refs.put_trust_if_absent(&different, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("conflict"),
+            refs.put_trust_if_absent(
+                &different,
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &forklift_aws_lambda::reissue::request_token()
+            )
+            .expect("conflict"),
             TrustOutcome::Conflict
         );
 
@@ -1047,12 +1226,18 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
 
         // replace_trust is the sanctioned overwrite — and, since FORK-95 slice 4, a conditional
         // one: it names the incumbent bytes it replaces and the office head it lands against.
-        let office_head = refs
-            .get_head(PalletNamespace::Meta, OFFICE_PALLET_NAME)
-            .expect("read the office head");
+        let office_head =
+            refs.get_head(PalletNamespace::Meta, OFFICE_PALLET_NAME).expect("read the office head");
         assert_eq!(
-            refs.replace_trust(&different, &read_bytes, office_head.live(), seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("replace"),
+            refs.replace_trust(
+                &different,
+                &read_bytes,
+                office_head.live(),
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("replace"),
             TrustWriteOutcome::Replaced
         );
         assert_eq!(refs.get_trust().expect("re-read").expect("present").0.genesis, two);
@@ -1127,7 +1312,13 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
         }
         .to_anchor();
         assert_eq!(
-            refs.put_trust_if_absent(&anchor_v1, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant trust"),
+            refs.put_trust_if_absent(
+                &anchor_v1,
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &forklift_aws_lambda::reissue::request_token()
+            )
+            .expect("plant trust"),
             TrustOutcome::Established
         );
         let (_decoded, bytes_a1) = refs.get_trust().expect("read trust").expect("present");
@@ -1217,12 +1408,18 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
             adopts: Some(office_o1.clone()),
         }
         .to_anchor();
-        let office_now = refs
-            .get_head(PalletNamespace::Meta, OFFICE_PALLET_NAME)
-            .expect("read the office head");
+        let office_now =
+            refs.get_head(PalletNamespace::Meta, OFFICE_PALLET_NAME).expect("read the office head");
         assert_eq!(
-            refs.replace_trust(&anchor_v2, &bytes_a1, office_now.live(), seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("replace trust"),
+            refs.replace_trust(
+                &anchor_v2,
+                &bytes_a1,
+                office_now.live(),
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("replace trust"),
             TrustWriteOutcome::Replaced
         );
         let (_decoded, bytes_a2) = refs.get_trust().expect("read trust").expect("present");
@@ -1378,7 +1575,13 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
         .to_anchor();
 
         assert_eq!(
-            refs.put_trust_if_absent(&anchor_v1, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant anchor"),
+            refs.put_trust_if_absent(
+                &anchor_v1,
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &forklift_aws_lambda::reissue::request_token()
+            )
+            .expect("plant anchor"),
             TrustOutcome::Established
         );
         let (_decoded, bytes_a1) = refs.get_trust().expect("read trust").expect("present");
@@ -1425,9 +1628,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
                 &request_token(),
             )
             .expect("stale anchor precondition"),
-            TrustWriteOutcome::AnchorMoved {
-                current: Some(bytes_a1.clone())
-            },
+            TrustWriteOutcome::AnchorMoved { current: Some(bytes_a1.clone()) },
             "the refusal must carry the incumbent's actual stored bytes, read off ALL_OLD"
         );
         let (_still, bytes_now) = refs.get_trust().expect("re-read").expect("present");
@@ -1445,9 +1646,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
                 &request_token(),
             )
             .expect("stale office precondition"),
-            TrustWriteOutcome::OfficeMoved {
-                current: Some(office_o1.clone())
-            },
+            TrustWriteOutcome::OfficeMoved { current: Some(office_o1.clone()) },
             "the refusal must carry the office pallet's actual current head"
         );
         let (_still, bytes_now) = refs.get_trust().expect("re-read").expect("present");
@@ -1455,10 +1654,20 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
 
         // 3. Anchor and office current, the seal not the one stored: only the seal's condition,
         // pushed last, fails, and it must be read as the seal's.
-        let stale = SealLift { sealed: r#"{"version":1,"state":"sealed","token":"never stored","sealed_until":1}"#, lifted: "{}" };
+        let stale = SealLift {
+            sealed: r#"{"version":1,"state":"sealed","token":"never stored","sealed_until":1}"#,
+            lifted: "{}",
+        };
         assert_eq!(
-            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), stale, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("stale seal precondition"),
+            refs.replace_trust(
+                &re_genesis(&genesis_g2, &office_o1),
+                &bytes_a1,
+                Some(&office_o1),
+                stale,
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("stale seal precondition"),
             TrustWriteOutcome::SealMoved
         );
         let (_still, bytes_now) = refs.get_trust().expect("re-read").expect("present");
@@ -1468,8 +1677,15 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
         // are also satisfied by a store that refuses everything.
         let seal = seals::plant_seal(&refs, &request_token());
         assert_eq!(
-            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("every precondition current"),
+            refs.replace_trust(
+                &re_genesis(&genesis_g2, &office_o1),
+                &bytes_a1,
+                Some(&office_o1),
+                seal.lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("every precondition current"),
             TrustWriteOutcome::Replaced
         );
         let (decoded_v2, bytes_a2) = refs.get_trust().expect("re-read").expect("present");
@@ -1483,8 +1699,15 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
         // comparison is on the bytes DynamoDB actually stored and returned through `ALL_OLD`, which
         // no fake can establish.
         assert_eq!(
-            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("re-issue of an already-planted anchor"),
+            refs.replace_trust(
+                &re_genesis(&genesis_g2, &office_o1),
+                &bytes_a1,
+                Some(&office_o1),
+                seal.lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("re-issue of an already-planted anchor"),
             TrustWriteOutcome::AlreadyIdentical
         );
 
@@ -1508,8 +1731,15 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
             CasOutcome::Committed
         );
         assert_eq!(
-            refs.replace_trust(&re_genesis(&genesis_g3, &office_o1), &bytes_a2, Some(&office_o1), seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("an unrelated pallet's move must not refuse the anchor write"),
+            refs.replace_trust(
+                &re_genesis(&genesis_g3, &office_o1),
+                &bytes_a2,
+                Some(&office_o1),
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("an unrelated pallet's move must not refuse the anchor write"),
             TrustWriteOutcome::Replaced
         );
     })
@@ -1556,14 +1786,19 @@ async fn dynamo_ref_store_writes_the_frozen_aws_items() {
 
     let bridge = AsyncBridge::current().expect("a multi-thread runtime");
     let (_objects, refs) = build_stores(&config, bridge).await.expect("stores");
-    tokio::task::spawn_blocking(move || aws_items::populate(&refs)).await.expect("the fixture warehouse");
+    tokio::task::spawn_blocking(move || aws_items::populate(&refs))
+        .await
+        .expect("the fixture warehouse");
 
     let (_raw_s3, raw_dynamo) = raw_clients(&config).await;
     let queried = raw_dynamo
         .query()
         .table_name(&config.table)
         .key_condition_expression("wh = :wh")
-        .expression_attribute_values(":wh", aws_sdk_dynamodb::types::AttributeValue::S(config.warehouse_id.clone()))
+        .expression_attribute_values(
+            ":wh",
+            aws_sdk_dynamodb::types::AttributeValue::S(config.warehouse_id.clone()),
+        )
         .consistent_read(true)
         .send()
         .await
@@ -1572,19 +1807,26 @@ async fn dynamo_ref_store_writes_the_frozen_aws_items() {
 
     let mut stored = Vec::new();
     for item in queried.items() {
-        let entity = item.get("entity").and_then(|value| value.as_s().ok()).expect("a sort key").clone();
+        let entity =
+            item.get("entity").and_then(|value| value.as_s().ok()).expect("a sort key").clone();
         for (attribute, value) in item {
             if attribute == "wh" || attribute == "entity" {
                 continue;
             }
-            let value = value.as_s().unwrap_or_else(|_| panic!("{} {} is not a string: {:?}", entity, attribute, value));
+            let value = value.as_s().unwrap_or_else(|_| {
+                panic!("{} {} is not a string: {:?}", entity, attribute, value)
+            });
             stored.push((entity.clone(), attribute.clone(), value.clone()));
         }
     }
     stored.sort();
 
-    assert_eq!(stored, aws_items::frozen_items(),
-        "DynamoDB stores other items than AWS format {}'s fixture froze on the memory store", AWS_FORMAT);
+    assert_eq!(
+        stored,
+        aws_items::frozen_items(),
+        "DynamoDB stores other items than AWS format {}'s fixture froze on the memory store",
+        AWS_FORMAT
+    );
 }
 
 /// The chunk deletion's items over real DynamoDB: a write of several items is one transaction,
@@ -1668,7 +1910,9 @@ async fn dynamo_ref_store_refuses_a_withheld_item_with_no_readable_state() {
     let (_s3, dynamo) = build_clients(&config).await.expect("clients");
     let hash = "2".repeat(64);
 
-    for (shape, state) in [("no state", None), ("a number state", Some(AttributeValue::N("1".to_string())))] {
+    for (shape, state) in
+        [("no state", None), ("a number state", Some(AttributeValue::N("1".to_string())))]
+    {
         let warehouse = unique("withheld-damaged");
         let mut put = raw_dynamo
             .put_item()
@@ -1680,11 +1924,22 @@ async fn dynamo_ref_store_refuses_a_withheld_item_with_no_readable_state() {
         }
         put.send().await.expect("plant a damaged withheld item");
 
-        let refs = DynamoRefStore::new(dynamo.clone(), config.table.clone(), warehouse.clone(), "main".to_string(), bridge.clone());
+        let refs = DynamoRefStore::new(
+            dynamo.clone(),
+            config.table.clone(),
+            warehouse.clone(),
+            "main".to_string(),
+            bridge.clone(),
+        );
         let hash = hash.clone();
 
         tokio::task::spawn_blocking(move || {
-            let damaged = |refused: &str| forklift_core::error::frames_code(refused, forklift_core::error::RefusalCode::WithheldDamaged);
+            let damaged = |refused: &str| {
+                forklift_core::error::frames_code(
+                    refused,
+                    forklift_core::error::RefusalCode::WithheldDamaged,
+                )
+            };
 
             let listed = forklift_aws_lambda::withheld::list(&refs).expect_err(shape);
             assert!(damaged(&listed), "list, {}: {}", shape, listed);
@@ -1692,7 +1947,9 @@ async fn dynamo_ref_store_refuses_a_withheld_item_with_no_readable_state() {
             let read = refs.get_item(ItemKey::Withheld(&hash)).expect_err(shape);
             assert!(damaged(&read), "get, {}: {}", shape, read);
 
-            let together = refs.get_items_together([ItemKey::Withheld(&hash), ItemKey::WithheldWitness(&hash)]).expect_err(shape);
+            let together = refs
+                .get_items_together([ItemKey::Withheld(&hash), ItemKey::WithheldWitness(&hash)])
+                .expect_err(shape);
             assert!(damaged(&together), "transactional read, {}: {}", shape, together);
         })
         .await
@@ -1722,18 +1979,32 @@ async fn dynamo_ref_store_refuses_a_damaged_pallet_item_on_every_read() {
 
     let shapes: Vec<(&str, Vec<(&str, AttributeValue)>)> = vec![
         ("neither", vec![]),
-        ("both", vec![("head", AttributeValue::S(hash.clone())), ("deleted_head", AttributeValue::S(hash.clone()))]),
+        (
+            "both",
+            vec![
+                ("head", AttributeValue::S(hash.clone())),
+                ("deleted_head", AttributeValue::S(hash.clone())),
+            ],
+        ),
         ("a number tombstone", vec![("deleted_head", AttributeValue::N("1".to_string()))]),
         ("a short head", vec![("head", AttributeValue::S("abc".to_string()))]),
     ];
 
     for (shape, attributes) in shapes {
         let warehouse = unique("damaged");
-        let refs = DynamoRefStore::new(dynamo.clone(), config.table.clone(), warehouse.clone(), "main".to_string(), bridge.clone());
+        let refs = DynamoRefStore::new(
+            dynamo.clone(),
+            config.table.clone(),
+            warehouse.clone(),
+            "main".to_string(),
+            bridge.clone(),
+        );
         // Taken while the warehouse is new, so the writes below are fenced as its first.
-        let fence = tokio::task::spawn_blocking(move || format::gate(&refs).expect("a new warehouse is served"))
-            .await
-            .expect("the gate");
+        let fence = tokio::task::spawn_blocking(move || {
+            format::gate(&refs).expect("a new warehouse is served")
+        })
+        .await
+        .expect("the gate");
         let planted = attributes.clone();
         let mut put = raw_dynamo
             .put_item()
@@ -1745,39 +2016,108 @@ async fn dynamo_ref_store_refuses_a_damaged_pallet_item_on_every_read() {
         }
         put.send().await.expect("plant a damaged pallet item");
 
-        let refs = DynamoRefStore::new(dynamo.clone(), config.table.clone(), warehouse.clone(), "main".to_string(), bridge.clone());
+        let refs = DynamoRefStore::new(
+            dynamo.clone(),
+            config.table.clone(),
+            warehouse.clone(),
+            "main".to_string(),
+            bridge.clone(),
+        );
         let shape = shape.to_string();
         let hash = hash.clone();
 
         tokio::task::spawn_blocking(move || {
             let read = refs.get_head(PalletNamespace::User, "gone").expect_err(&shape);
-            assert!(forklift_core::error::frames_code(&read, forklift_core::error::RefusalCode::TombstonesDamaged), "{}: {}", shape, read);
+            assert!(
+                forklift_core::error::frames_code(
+                    &read,
+                    forklift_core::error::RefusalCode::TombstonesDamaged
+                ),
+                "{}: {}",
+                shape,
+                read
+            );
 
             let listed = refs.list_refs().map(|_| ()).expect_err(&shape);
-            assert!(forklift_core::error::frames_code(&listed, forklift_core::error::RefusalCode::TombstonesDamaged), "{}: {}", shape, listed);
+            assert!(
+                forklift_core::error::frames_code(
+                    &listed,
+                    forklift_core::error::RefusalCode::TombstonesDamaged
+                ),
+                "{}: {}",
+                shape,
+                listed
+            );
 
             // An item that carries a head the caller read before the damage must not move: a
             // move and a delete conditioned on that head are refused as the damage.
             if shape == "both" {
-                let moved = refs.compare_and_set_head(
-                    PalletNamespace::User, "gone", ExpectedHead::At(&hash), &"2".repeat(64),
-                    OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence, &request_token(),
-                ).expect_err("a move over both");
-                assert!(forklift_core::error::frames_code(&moved, forklift_core::error::RefusalCode::TombstonesDamaged), "move: {}", moved);
+                let moved = refs
+                    .compare_and_set_head(
+                        PalletNamespace::User,
+                        "gone",
+                        ExpectedHead::At(&hash),
+                        &"2".repeat(64),
+                        OfficePrecondition::NotConsumed,
+                        RedactionsPrecondition::NotConsumed,
+                        None,
+                        None,
+                        None,
+                        &fence,
+                        &request_token(),
+                    )
+                    .expect_err("a move over both");
+                assert!(
+                    forklift_core::error::frames_code(
+                        &moved,
+                        forklift_core::error::RefusalCode::TombstonesDamaged
+                    ),
+                    "move: {}",
+                    moved
+                );
 
-                let deleted = refs.delete_head(PalletNamespace::User, "gone", &hash, OfficePrecondition::NotConsumed, None, &fence, &request_token())
+                let deleted = refs
+                    .delete_head(
+                        PalletNamespace::User,
+                        "gone",
+                        &hash,
+                        OfficePrecondition::NotConsumed,
+                        None,
+                        &fence,
+                        &request_token(),
+                    )
                     .expect_err("a delete over both");
-                assert!(forklift_core::error::frames_code(&deleted, forklift_core::error::RefusalCode::TombstonesDamaged), "delete: {}", deleted);
+                assert!(
+                    forklift_core::error::frames_code(
+                        &deleted,
+                        forklift_core::error::RefusalCode::TombstonesDamaged
+                    ),
+                    "delete: {}",
+                    deleted
+                );
             }
         })
         .await
         .expect("the reads");
 
-        let item = raw_dynamo.get_item().table_name(&config.table)
-            .key("wh", AttributeValue::S(warehouse.clone())).key("entity", AttributeValue::S("pallet#gone".to_string()))
-            .consistent_read(true).send().await.expect("read the item back").item.expect("the item stays");
+        let item = raw_dynamo
+            .get_item()
+            .table_name(&config.table)
+            .key("wh", AttributeValue::S(warehouse.clone()))
+            .key("entity", AttributeValue::S("pallet#gone".to_string()))
+            .consistent_read(true)
+            .send()
+            .await
+            .expect("read the item back")
+            .item
+            .expect("the item stays");
         for (name, value) in planted {
-            assert_eq!(item.get(name), Some(&value), "the damaged item is left as it was: {}", name);
+            assert_eq!(
+                item.get(name),
+                Some(&value),
+                "the damaged item is left as it was: {}",
+                name
+            );
         }
     }
 }
@@ -1812,8 +2152,13 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
     let bridge = AsyncBridge::current().expect("a multi-thread runtime");
     let (_s3, dynamo) = build_clients(&config).await.expect("clients");
     let (_objects, refs) = build_stores(&config, bridge.clone()).await.expect("stores");
-    let unstamped_refs =
-        DynamoRefStore::new(dynamo.clone(), config.table.clone(), unstamped.clone(), "main".to_string(), bridge.clone());
+    let unstamped_refs = DynamoRefStore::new(
+        dynamo.clone(),
+        config.table.clone(),
+        unstamped.clone(),
+        "main".to_string(),
+        bridge.clone(),
+    );
     let warehouse = config.warehouse_id.clone();
     let table = config.table.clone();
 
@@ -1822,10 +2167,27 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
         let two = "2".repeat(64);
         let current = AWS_FORMAT.to_string();
         // A live lease on a step this build's chain does not do: refused with a 409.
-        let mark = format!("{}>{} operator 0 {}", AWS_FORMAT, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
+        let mark = format!(
+            "{}>{} operator 0 {}",
+            AWS_FORMAT,
+            AWS_FORMAT + 1,
+            format::epoch_now() + format::MARK_LEASE
+        );
         let lift = |fence: &FormatFence, expected: ExpectedHead, to: &str| {
-            refs.compare_and_set_head(PalletNamespace::User, "main", expected, to, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, fence, &request_token())
-                .expect("cas")
+            refs.compare_and_set_head(
+                PalletNamespace::User,
+                "main",
+                expected,
+                to,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                fence,
+                &request_token(),
+            )
+            .expect("cas")
         };
 
         // A new warehouse: nothing stored, so its first write stamps the format with it.
@@ -1838,19 +2200,27 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
         // A second stamp finds the item there: the `Put` on absence cancels the transaction, and
         // the pallet is left as it was.
         assert_eq!(lift(&stamp, ExpectedHead::At(&one), &two), CasOutcome::FormatMoved);
-        assert_eq!(refs.get_head(PalletNamespace::User, "main").expect("get"), RefHead::Live(one.clone()));
+        assert_eq!(
+            refs.get_head(PalletNamespace::User, "main").expect("get"),
+            RefHead::Live(one.clone())
+        );
 
         let at = format::gate(&refs).expect("a stamped warehouse is served");
         assert_eq!(at, FormatFence::At(current.clone()));
 
         // The operator's compare-and-set takes the item only from the state it names.
-        assert!(!refs.swap_format(&mark, &current).expect("swap from a state the item does not hold"));
+        assert!(
+            !refs.swap_format(&mark, &current).expect("swap from a state the item does not hold")
+        );
         assert!(refs.swap_format(&current, &mark).expect("mark"));
         assert_eq!(refs.read_format().expect("read"), Some(mark.clone()));
 
         // A write prepared before the mark is refused, on every write path, and the gate refuses.
         assert_eq!(lift(&at, ExpectedHead::At(&one), &two), CasOutcome::FormatMoved);
-        assert_eq!(refs.get_head(PalletNamespace::User, "main").expect("get"), RefHead::Live(one.clone()));
+        assert_eq!(
+            refs.get_head(PalletNamespace::User, "main").expect("get"),
+            RefHead::Live(one.clone())
+        );
         let anchor = TrustAnchorDto {
             genesis: one.clone(),
             enabled_at: 1_780_000_000,
@@ -1859,26 +2229,48 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
             adopts: None,
         }
         .to_anchor();
-        assert_eq!(refs.put_trust_if_absent(&anchor, SealLift { sealed: "{}", lifted: "{}" }, &at, &request_token()).expect("plant"), TrustOutcome::FormatMoved);
+        assert_eq!(
+            refs.put_trust_if_absent(
+                &anchor,
+                SealLift { sealed: "{}", lifted: "{}" },
+                &at,
+                &request_token()
+            )
+            .expect("plant"),
+            TrustOutcome::FormatMoved
+        );
         assert!(refs.get_trust().expect("trust").is_none());
         let refusal = format::gate(&refs).expect_err("a marked warehouse is refused");
         assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
         assert!(refusal.message.contains("being upgraded"), "{}", refusal.message);
 
         // A write fenced on the exact mark, as an upgrade step's is, lands.
-        assert_eq!(lift(&FormatFence::At(mark.clone()), ExpectedHead::At(&one), &two), CasOutcome::Committed);
+        assert_eq!(
+            lift(&FormatFence::At(mark.clone()), ExpectedHead::At(&one), &two),
+            CasOutcome::Committed
+        );
 
         // This build's chain does not reach the format the mark names, so even a takeover leaves
         // the mark on record.
-        let options = UpgradeOptions { owner: request_token(), takeover: true, wait: Duration::ZERO, now: Box::new(format::epoch_now) };
-        let refusal = format::upgrade(&refs, &format::CHAIN, &warehouse, &options).expect_err("no chain to that format");
+        let options = UpgradeOptions {
+            owner: request_token(),
+            takeover: true,
+            wait: Duration::ZERO,
+            now: Box::new(format::epoch_now),
+        };
+        let refusal = format::upgrade(&refs, &format::CHAIN, &warehouse, &options)
+            .expect_err("no chain to that format");
         assert!(refusal.contains("does not do"), "{}", refusal);
         assert_eq!(refs.read_format().expect("read"), Some(mark.clone()));
 
         // Once the mark is gone, the upgrade finds the warehouse in the format it reads.
         assert!(refs.swap_format(&mark, &current).expect("unmark"));
-        let report = format::upgrade(&refs, &format::CHAIN, &warehouse, &options).expect("nothing to do");
-        assert_eq!((report.from, report.to, report.took_over, report.steps_run), (AWS_FORMAT, AWS_FORMAT, None, 0));
+        let report =
+            format::upgrade(&refs, &format::CHAIN, &warehouse, &options).expect("nothing to do");
+        assert_eq!(
+            (report.from, report.to, report.took_over, report.steps_run),
+            (AWS_FORMAT, AWS_FORMAT, None, 0)
+        );
         assert_eq!(format::gate(&refs).expect("served again"), FormatFence::At(current.clone()));
 
         // A warehouse written with no format beside it is refused, never stamped over.
@@ -1937,7 +2329,13 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
         .to_anchor();
 
         assert_eq!(
-            refs.put_trust_if_absent(&anchor_v1, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant anchor"),
+            refs.put_trust_if_absent(
+                &anchor_v1,
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &forklift_aws_lambda::reissue::request_token()
+            )
+            .expect("plant anchor"),
             TrustOutcome::Established
         );
         let (_decoded, bytes_a1) = refs.get_trust().expect("read trust").expect("present");
@@ -1960,8 +2358,15 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
         // 1. Unborn office, conditioned on unborn: `attribute_not_exists` holds against an item
         // that is not there, and the re-genesis commits.
         assert_eq!(
-            refs.replace_trust(&adopting_nothing, &bytes_a1, None, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("re-genesis against an unborn office"),
+            refs.replace_trust(
+                &adopting_nothing,
+                &bytes_a1,
+                None,
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("re-genesis against an unborn office"),
             TrustWriteOutcome::Replaced
         );
         let (_decoded, bytes_a2) = refs.get_trust().expect("re-read").expect("present");
@@ -1997,8 +2402,15 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
         .to_anchor();
 
         assert_eq!(
-            refs.replace_trust(&still_adopting_nothing, &bytes_a2, None, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("the office is no longer unborn"),
+            refs.replace_trust(
+                &still_adopting_nothing,
+                &bytes_a2,
+                None,
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
+                &request_token()
+            )
+            .expect("the office is no longer unborn"),
             TrustWriteOutcome::OfficeMoved { current: Some(office_o1.clone()) }
         );
 
@@ -2069,7 +2481,8 @@ async fn a_head_untrusted_lift_commits_over_s3_and_dynamodb() {
         assert!(head.missing(&all).expect("missing").is_empty());
 
         // The lift commits, and a stale replay conflicts.
-        let request = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
+        let request =
+            RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
         head.ref_update(&Principal::Static, "main", &request).expect("lift main");
 
         // The holds walk reads its rounds through S3's concurrent `get_many`, whose results keep
@@ -2083,8 +2496,17 @@ async fn a_head_untrusted_lift_commits_over_s3_and_dynamodb() {
         let main_size = read[1].as_ref().expect("read").as_ref().expect("stored").len() as u64;
         let asked = [stranger.clone(), main_head.clone(), main_head.clone()];
         let whole = head.objects.get_within(&asked, 2 * main_size);
-        assert!(whole.len() == 3 && matches!(whole[0], Ok(None)) && whole[1] == read[1] && whole[2] == read[1]);
-        assert_eq!(head.objects.get_within(&asked, 2 * main_size - 1).len(), 2, "the third does not fit");
+        assert!(
+            whole.len() == 3
+                && matches!(whole[0], Ok(None))
+                && whole[1] == read[1]
+                && whole[2] == read[1]
+        );
+        assert_eq!(
+            head.objects.get_within(&asked, 2 * main_size - 1).len(),
+            2,
+            "the third does not fit"
+        );
         assert_eq!(head.objects.get_within(&asked[1..], 0).len(), 1, "the first is always read");
         let holds = head.holds("main", &[main_head.clone(), stranger.clone()]).expect("holds");
         assert_eq!(holds[&main_head], forklift_core::model::remote::HoldAnswer::Held);
@@ -2136,20 +2558,39 @@ async fn a_trust_seal_holds_ref_updates_off_over_s3_and_dynamodb() {
 
         let fence = || format::gate(&head.refs).expect("format gate");
         let write = |state: &str, expected: Option<&str>| {
-            head.refs.put_items(&[ItemWrite { key: ItemKey::TrustSeal, state, expected }], &fence()).expect("write")
+            head.refs
+                .put_items(&[ItemWrite { key: ItemKey::TrustSeal, state, expected }], &fence())
+                .expect("write")
         };
         let seal = || head.refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
         let sealed = |token: &str, until: u64| {
-            format!(r#"{{"version":1,"state":"sealed","token":"{}","sealed_until":{}}}"#, token, until)
+            format!(
+                r#"{{"version":1,"state":"sealed","token":"{}","sealed_until":{}}}"#,
+                token, until
+            )
         };
         let update = |name: &str| {
-            let request = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
+            let request =
+                RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
             head.ref_update(&Principal::Static, name, &request)
         };
-        let commit = |name: &str, trust_seal: Option<&str>| head.refs.compare_and_set_head(
-            PalletNamespace::User, name, ExpectedHead::Unborn, &main_head, OfficePrecondition::NotConsumed,
-            RedactionsPrecondition::NotConsumed, None, None, trust_seal, &fence(), &request_token(),
-        ).expect("commit");
+        let commit = |name: &str, trust_seal: Option<&str>| {
+            head.refs
+                .compare_and_set_head(
+                    PalletNamespace::User,
+                    name,
+                    ExpectedHead::Unborn,
+                    &main_head,
+                    OfficePrecondition::NotConsumed,
+                    RedactionsPrecondition::NotConsumed,
+                    None,
+                    None,
+                    trust_seal,
+                    &fence(),
+                    &request_token(),
+                )
+                .expect("commit")
+        };
 
         // A seal of a version this build does not read refuses the update loudly.
         let unknown = r#"{"version":2,"state":"lifted","token":"t"}"#;
@@ -2158,23 +2599,47 @@ async fn a_trust_seal_holds_ref_updates_off_over_s3_and_dynamodb() {
         assert_eq!(err.status, forklift_aws_lambda::Status::Internal, "{}", err.message);
 
         // A live seal holds the update off, and moves nothing.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after the epoch").as_secs();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after the epoch")
+            .as_secs();
         // Five seconds inside the furthest a live seal's lease may end: room before it expires
         // mid-test, and a clock stepped back a little does not make it far ahead.
-        let live = sealed("installer", now + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS - 5);
+        let live = sealed(
+            "installer",
+            now + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS
+                + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS
+                - 5,
+        );
         assert_eq!(write(&live, Some(unknown)), RedactionWrite::Written);
         let err = update("main").expect_err("the seal holds it off");
-        assert_eq!((err.status, err.retry_after_seconds), (forklift_aws_lambda::Status::ServiceUnavailable, Some(30)));
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (forklift_aws_lambda::Status::ServiceUnavailable, Some(30))
+        );
         assert_eq!(head.handshake().expect("handshake").pallets.get("main"), None);
 
         // The commit's seal condition: refused on a seal it did not read, held on the one it did.
-        assert_eq!(commit("absent", None), CasOutcome::TrustSealMoved, "read as none, the seal is there now");
+        assert_eq!(
+            commit("absent", None),
+            CasOutcome::TrustSealMoved,
+            "read as none, the seal is there now"
+        );
         assert_eq!(commit("other", Some(unknown)), CasOutcome::TrustSealMoved);
         assert_eq!(commit("feature", Some(&live)), CasOutcome::Committed);
 
         // A delete conditions on no seal, so a live one holds none off.
         assert_eq!(
-            head.refs.delete_head(PalletNamespace::User, "feature", &main_head, OfficePrecondition::NotConsumed, None, &fence(), &request_token())
+            head.refs
+                .delete_head(
+                    PalletNamespace::User,
+                    "feature",
+                    &main_head,
+                    OfficePrecondition::NotConsumed,
+                    None,
+                    &fence(),
+                    &request_token()
+                )
                 .expect("delete"),
             CasOutcome::Committed
         );
@@ -2225,8 +2690,12 @@ async fn edge(
             // default.
             &AuthConfig::Open,
             move |warehouse_id| {
-                let objects =
-                    S3ObjectStore::new(s3, config.bucket.clone(), warehouse_id.to_string(), bridge.clone())?;
+                let objects = S3ObjectStore::new(
+                    s3,
+                    config.bucket.clone(),
+                    warehouse_id.to_string(),
+                    bridge.clone(),
+                )?;
                 let refs = DynamoRefStore::new(
                     dynamodb,
                     config.table.clone(),
@@ -2281,7 +2750,8 @@ async fn the_http_edge_drives_a_staged_lift_over_s3_and_dynamodb_following_307s(
 
     // Handshake: a fresh warehouse.
     let response =
-        edge(s3.clone(), dynamodb.clone(), bridge.clone(), config.clone(), get("/v1/warehouse")).await;
+        edge(s3.clone(), dynamodb.clone(), bridge.clone(), config.clone(), get("/v1/warehouse"))
+            .await;
     assert_eq!(response.status().as_u16(), 200);
 
     // 1. `PUT` the staged object: the head answers `307` to a presigned *staging* URL.
@@ -2317,7 +2787,8 @@ async fn the_http_edge_drives_a_staged_lift_over_s3_and_dynamodb_following_307s(
     assert_eq!(response.status().as_u16(), 404, "a staged object is not fetchable before commit");
 
     // 3. `commit_lift`: the head verifies and promotes the staged object to its canonical key.
-    let commit = CommitLiftRequest { control_plane: vec![staged_hash.clone()], blobs: vec![], more: false };
+    let commit =
+        CommitLiftRequest { control_plane: vec![staged_hash.clone()], blobs: vec![], more: false };
     let response = edge(
         s3.clone(),
         dynamodb.clone(),
@@ -2330,9 +2801,13 @@ async fn the_http_edge_drives_a_staged_lift_over_s3_and_dynamodb_following_307s(
 
     // Seed the rest of the closure straight into the canonical namespace.
     {
-        let objects =
-            S3ObjectStore::new(s3.clone(), config.bucket.clone(), config.warehouse_id.clone(), bridge.clone())
-                .unwrap();
+        let objects = S3ObjectStore::new(
+            s3.clone(),
+            config.bucket.clone(),
+            config.warehouse_id.clone(),
+            bridge.clone(),
+        )
+        .unwrap();
         let harvest_objects = harvest.objects.clone();
         let harvest_signatures = harvest.signatures.clone();
         let staged = staged_hash.clone();
@@ -2366,7 +2841,8 @@ async fn the_http_edge_drives_a_staged_lift_over_s3_and_dynamodb_following_307s(
 
     // The handshake reflects the committed head.
     let response =
-        edge(s3.clone(), dynamodb.clone(), bridge.clone(), config.clone(), get("/v1/warehouse")).await;
+        edge(s3.clone(), dynamodb.clone(), bridge.clone(), config.clone(), get("/v1/warehouse"))
+            .await;
     let info: serde_json::Value = serde_json::from_slice(response.body()).expect("handshake json");
     assert_eq!(info["pallets"]["main"], serde_json::Value::String(main_head.clone()));
 
@@ -2645,8 +3121,12 @@ async fn shim_handler(
             &routing,
             &AuthConfig::Open,
             move |warehouse_id| {
-                let objects =
-                    S3ObjectStore::new(s3, config.bucket.clone(), warehouse_id.to_string(), bridge.clone())?;
+                let objects = S3ObjectStore::new(
+                    s3,
+                    config.bucket.clone(),
+                    warehouse_id.to_string(),
+                    bridge.clone(),
+                )?;
                 let refs = DynamoRefStore::new(
                     dynamodb,
                     config.table.clone(),
@@ -2674,7 +3154,12 @@ async fn shim_handler(
 /// Takes both a raw `list_objects_v2` client (`raw_s3` — this listing deliberately bypasses the
 /// store, so it cannot go through the crate's `S3Ops`; see `raw_clients`'s docs) and the
 /// sanctioned `s3_ops` capability the store construction below actually needs.
-async fn run_staging_verifier(raw_s3: aws_sdk_s3::Client, s3_ops: S3Ops, config: AwsConfig, bridge: AsyncBridge) {
+async fn run_staging_verifier(
+    raw_s3: aws_sdk_s3::Client,
+    s3_ops: S3Ops,
+    config: AwsConfig,
+    bridge: AsyncBridge,
+) {
     loop {
         if let Ok(listed) =
             raw_s3.list_objects_v2().bucket(&config.bucket).prefix("staging/").send().await
@@ -2844,7 +3329,11 @@ fn build_chunked_warehouse(
 /// blocking calls instead of being rebuilt or shared. Used only by the chunk-transport tests
 /// below, which (unlike the tests above) need real `reqwest` calls interleaved between blocking
 /// store calls.
-async fn chunk_stage_target(objects: S3ObjectStore, session: &str, hash: &str) -> (S3ObjectStore, String) {
+async fn chunk_stage_target(
+    objects: S3ObjectStore,
+    session: &str,
+    hash: &str,
+) -> (S3ObjectStore, String) {
     let (session, hash) = (session.to_string(), hash.to_string());
 
     tokio::task::spawn_blocking(move || {
@@ -2990,8 +3479,12 @@ async fn a_chunked_files_chunks_stage_and_promote_over_real_s3() {
     // object (the wire has no separate "chunks" field; see `remote_utils.rs`'s classification).
     let recipe_bytes = harvest.objects[&identity.recipe_hash].clone();
     let (objects, staging_url) = chunk_stage_target(objects, session, &identity.recipe_hash).await;
-    let put =
-        reqwest::Client::new().put(&staging_url).body(recipe_bytes.clone()).send().await.expect("PUT");
+    let put = reqwest::Client::new()
+        .put(&staging_url)
+        .body(recipe_bytes.clone())
+        .send()
+        .await
+        .expect("PUT");
     assert!(put.status().is_success(), "the presigned staging PUT failed: {}", put.status());
 
     let (objects, outcome) = chunk_promote(objects, session, &identity.recipe_hash).await;
@@ -3020,7 +3513,8 @@ async fn a_chunked_files_chunks_stage_and_promote_over_real_s3() {
         assert!(!existed_before, "a chunk is not fetchable while merely staged");
 
         let (o, staging_url) = chunk_stage_target(o, session, chunk_hash).await;
-        let put = reqwest::Client::new().put(&staging_url).body(bytes.clone()).send().await.expect("PUT");
+        let put =
+            reqwest::Client::new().put(&staging_url).body(bytes.clone()).send().await.expect("PUT");
         assert!(put.status().is_success(), "the presigned staging PUT failed: {}", put.status());
 
         let (o, outcome) = chunk_promote(o, session, chunk_hash).await;
@@ -3167,14 +3661,18 @@ async fn ref_update_refuses_a_missing_chunk_and_commits_once_complete_over_s3_an
             "the recipe itself is present on the head"
         );
 
-        let request = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
-        let err = head.ref_update(&Principal::Static, "main", &request).expect_err("a missing chunk fails the closure");
+        let request =
+            RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
+        let err = head
+            .ref_update(&Principal::Static, "main", &request)
+            .expect_err("a missing chunk fails the closure");
         assert_eq!(err.status, forklift_aws_lambda::Status::Unprocessable);
 
         // The control: upload the withheld chunk, and the identical update now commits.
         let victim_bytes = harvest.objects[&victim].clone();
         head.objects.put_verified(&victim, &victim_bytes).expect("upload the last chunk");
-        head.ref_update(&Principal::Static, "main", &request).expect("complete once every chunk is present");
+        head.ref_update(&Principal::Static, "main", &request)
+            .expect("complete once every chunk is present");
 
         assert_eq!(head.handshake().expect("handshake").pallets.get("main"), Some(&main_head));
 
@@ -3268,10 +3766,19 @@ async fn the_cli_sends_a_withheld_recipe_through_the_staged_digest_intake() {
     let (recipe, digest) = {
         let _scope = StorageRootScope::enter(&area.path("wh"));
         let main = harvest(&area.path("wh")).head_of("main").expect("main head");
-        let tree = object_utils::load_tree(&object_utils::load_parcel(&main).expect("parcel").tree_hash).expect("tree");
-        let recipe = tree.get_files().find(|(name, _)| name.as_str() == "big.bin").expect("the file").1.hash.clone();
+        let tree =
+            object_utils::load_tree(&object_utils::load_parcel(&main).expect("parcel").tree_hash)
+                .expect("tree");
+        let recipe = tree
+            .get_files()
+            .find(|(name, _)| name.as_str() == "big.bin")
+            .expect("the file")
+            .1
+            .hash
+            .clone();
         let bytes = file_utils::retrieve_object_by_hash(&recipe).expect("the recipe");
-        let digest = forklift_core::util::withholding::recipe_digest(&recipe, &bytes).expect("a recipe");
+        let digest =
+            forklift_core::util::withholding::recipe_digest(&recipe, &bytes).expect("a recipe");
         (recipe, digest)
     };
 
@@ -3279,9 +3786,12 @@ async fn the_cli_sends_a_withheld_recipe_through_the_staged_digest_intake() {
     let (objects, refs) = (Arc::new(objects), Arc::new(refs));
     {
         let (refs, recipe) = (Arc::clone(&refs), recipe.clone());
-        tokio::task::spawn_blocking(move || forklift_aws_lambda::withheld::add(&*refs, &recipe, "court order 2026-71").expect("withhold"))
-            .await
-            .expect("the withhold");
+        tokio::task::spawn_blocking(move || {
+            forklift_aws_lambda::withheld::add(&*refs, &recipe, "court order 2026-71")
+                .expect("withhold")
+        })
+        .await
+        .expect("the withhold");
     }
 
     // A failed intake leaves the ref update refused, which `Area::forklift` turns into a panic.
@@ -3289,19 +3799,33 @@ async fn the_cli_sends_a_withheld_recipe_through_the_staged_digest_intake() {
 
     let item = {
         let (refs, recipe) = (Arc::clone(&refs), recipe.clone());
-        tokio::task::spawn_blocking(move || forklift_aws_lambda::withheld::list(&*refs).expect("list")
-            .into_iter().find(|listed| listed.hash == recipe).expect("the item").item)
-            .await
-            .expect("the item read")
+        tokio::task::spawn_blocking(move || {
+            forklift_aws_lambda::withheld::list(&*refs)
+                .expect("list")
+                .into_iter()
+                .find(|listed| listed.hash == recipe)
+                .expect("the item")
+                .item
+        })
+        .await
+        .expect("the item read")
     };
     assert_eq!(item.chunks.as_deref(), Some(digest.as_str()), "the digest is recorded: {:?}", item);
 
-    let intake = raw_s3.list_objects_v2().bucket(&config.bucket).prefix("intake/").send().await.expect("list intake");
+    let intake = raw_s3
+        .list_objects_v2()
+        .bucket(&config.bucket)
+        .prefix("intake/")
+        .send()
+        .await
+        .expect("list intake");
     assert!(intake.contents().is_empty(), "no intake copy is kept: {:?}", intake.contents());
 
     let held = {
         let recipe = recipe.clone();
-        tokio::task::spawn_blocking(move || objects.exists(&recipe).expect("exists")).await.expect("the probe")
+        tokio::task::spawn_blocking(move || objects.exists(&recipe).expect("exists"))
+            .await
+            .expect("the probe")
     };
     assert!(!held, "the recipe is not promoted");
 }
@@ -3323,17 +3847,35 @@ async fn dynamo_ref_store_lists_every_withheld_item_of_its_warehouse() {
     let bridge = AsyncBridge::current().expect("a multi-thread runtime");
     let (_s3, dynamo) = build_clients(&config).await.expect("clients");
     let (_objects, refs) = build_stores(&config, bridge.clone()).await.expect("stores");
-    let other = DynamoRefStore::new(dynamo, config.table.clone(), unique("warehouse"), "main".to_string(), bridge);
+    let other = DynamoRefStore::new(
+        dynamo,
+        config.table.clone(),
+        unique("warehouse"),
+        "main".to_string(),
+        bridge,
+    );
 
     tokio::task::spawn_blocking(move || {
         let first = "a".repeat(64);
-        let refused = forklift_aws_lambda::withheld::add(&refs, &first, "order").expect_err("an unborn warehouse");
+        let refused = forklift_aws_lambda::withheld::add(&refs, &first, "order")
+            .expect_err("an unborn warehouse");
         assert!(refused.contains("holds nothing yet"), "{}", refused);
 
         let fence = format::gate(&refs).expect("a new warehouse is served");
-        refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &"1".repeat(64),
-            OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence, &request_token())
-            .expect("the first write stamps the format");
+        refs.compare_and_set_head(
+            PalletNamespace::User,
+            "main",
+            ExpectedHead::Unborn,
+            &"1".repeat(64),
+            OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed,
+            None,
+            None,
+            None,
+            &fence,
+            &request_token(),
+        )
+        .expect("the first write stamps the format");
 
         // Each statement near its cap, so the items span more than one 1 MB page.
         let statement = "s".repeat(forklift_core::util::withholding::STATEMENT_MAX_CHARS);
@@ -3351,26 +3893,45 @@ async fn dynamo_ref_store_lists_every_withheld_item_of_its_warehouse() {
         // The transactional read answers in the order asked, absent or present, and an item with no
         // witness, confirmed by it, is damage; adding it again makes the witness anew.
         let pair = [ItemKey::Withheld(&first), ItemKey::WithheldWitness(&first)];
-        let read = |refs: &DynamoRefStore, pair| match refs.get_items_together(pair).expect("the transactional read") {
+        let read = |refs: &DynamoRefStore, pair| match refs
+            .get_items_together(pair)
+            .expect("the transactional read")
+        {
             ItemsRead::Read(states) => states,
             ItemsRead::Contended => panic!("nothing contends with this read"),
         };
         assert_eq!(read(&refs, pair), [None, None]);
 
-        let alone = forklift_aws_lambda::withheld::encode(&forklift_aws_lambda::withheld::WithheldItem::new("order", 7));
+        let alone = forklift_aws_lambda::withheld::encode(
+            &forklift_aws_lambda::withheld::WithheldItem::new("order", 7),
+        );
         let write = ItemWrite { key: pair[0], state: &alone, expected: None };
         let fence = format::gate(&refs).expect("served");
-        assert_eq!(refs.put_items(&[write], &fence).expect("the item alone"), RedactionWrite::Written);
+        assert_eq!(
+            refs.put_items(&[write], &fence).expect("the item alone"),
+            RedactionWrite::Written
+        );
         assert_eq!(read(&refs, pair), [Some(alone.clone()), None]);
         assert_eq!(read(&refs, [pair[1], pair[0]]), [None, Some(alone)]);
 
-        let refused = forklift_aws_lambda::withheld::list(&refs).expect_err("an item with no witness");
-        assert!(forklift_core::error::frames_code(&refused, forklift_core::error::RefusalCode::WithheldDamaged), "{}", refused);
+        let refused =
+            forklift_aws_lambda::withheld::list(&refs).expect_err("an item with no witness");
+        assert!(
+            forklift_core::error::frames_code(
+                &refused,
+                forklift_core::error::RefusalCode::WithheldDamaged
+            ),
+            "{}",
+            refused
+        );
         assert!(refused.contains(&first), "{}", refused);
 
         let mended = forklift_aws_lambda::withheld::add(&refs, &first, "order").expect("add again");
         assert!(mended.lost.witness && !mended.lost.item, "{:?}", mended);
-        assert_eq!(forklift_aws_lambda::withheld::list(&refs).expect("list again").len(), hashes.len() + 1);
+        assert_eq!(
+            forklift_aws_lambda::withheld::list(&refs).expect("list again").len(),
+            hashes.len() + 1
+        );
     })
     .await
     .expect("the withheld items");

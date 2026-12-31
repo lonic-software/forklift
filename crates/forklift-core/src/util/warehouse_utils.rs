@@ -1,10 +1,13 @@
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use crate::error::{CoreError, RefusalCode};
-use crate::globals::{self, forklift_root, FOLDER_NAME_FORKLIFT_ROOT};
-use crate::util::{alias_utils, bay_utils, config_utils, file_utils, franchise_utils, lock_utils, origin_utils, pallet_utils, park_utils, record_utils, scope_utils, upgrade_utils};
+use crate::globals::{self, FOLDER_NAME_FORKLIFT_ROOT, forklift_root};
 use crate::util::record_utils::RecordError;
 use crate::util::scope_utils::PathScope;
+use crate::util::{
+    alias_utils, bay_utils, config_utils, file_utils, franchise_utils, lock_utils, origin_utils,
+    pallet_utils, park_utils, record_utils, scope_utils, upgrade_utils,
+};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The directory the user invoked forklift from, relative to the warehouse root.
 /// Set once by [`enter_warehouse`]; empty when the user is at the root itself.
@@ -128,7 +131,11 @@ pub fn enter_warehouse() -> Result<(), String> {
             let redirect = bay_utils::read_bay_redirect(&forklift)?;
             let shared = open_bay_warehouse(&root, &redirect).map_err(String::from)?;
             shared.lease.hold_until_exit();
-            globals::set_bay_context(shared.root.join(FOLDER_NAME_FORKLIFT_ROOT), forklift, redirect.name);
+            globals::set_bay_context(
+                shared.root.join(FOLDER_NAME_FORKLIFT_ROOT),
+                forklift,
+                redirect.name,
+            );
         }
         _ => {
             open_warehouse_root(&root, Head::Client).map_err(String::from)?.lease.hold_until_exit();
@@ -138,8 +145,13 @@ pub fn enter_warehouse() -> Result<(), String> {
     let relative = cwd.strip_prefix(&root).unwrap_or(Path::new(""));
     let _ = CWD_RELATIVE_TO_ROOT.set(respell_as_listed(&root, relative)?);
 
-    std::env::set_current_dir(&root)
-        .map_err(|e| format!("Error while switching to the working tree root \"{}\": {}", root.to_string_lossy(), e))
+    std::env::set_current_dir(&root).map_err(|e| {
+        format!(
+            "Error while switching to the working tree root \"{}\": {}",
+            root.to_string_lossy(),
+            e
+        )
+    })
 }
 
 /// The head a refusal's next step is written for. The command that prepares a warehouse differs
@@ -158,7 +170,9 @@ impl Head {
     fn prepare_command(self, root: &Path) -> String {
         match self {
             Head::Client => format!("\"forklift prepare\" in \"{}\"", root.to_string_lossy()),
-            Head::Server => format!("\"forklift-server prepare\" with --root \"{}\"", root.to_string_lossy()),
+            Head::Server => {
+                format!("\"forklift-server prepare\" with --root \"{}\"", root.to_string_lossy())
+            }
         }
     }
 
@@ -166,7 +180,9 @@ impl Head {
     fn upgrade_command(self, root: &Path) -> String {
         match self {
             Head::Client => format!("\"forklift upgrade\" in \"{}\"", root.to_string_lossy()),
-            Head::Server => format!("\"forklift-server upgrade\" with --root \"{}\"", root.to_string_lossy()),
+            Head::Server => {
+                format!("\"forklift-server upgrade\" with --root \"{}\"", root.to_string_lossy())
+            }
         }
     }
 
@@ -177,14 +193,16 @@ impl Head {
             Head::Client => format!(
                 "Move \"{}\" aside, run {}, then import the history again (\"forklift git import \
                 <git-repository>\") or clone it again; or, if it was a bay's, restore its redirect.",
-                forklift.to_string_lossy(), self.prepare_command(root)
+                forklift.to_string_lossy(),
+                self.prepare_command(root)
             ),
             // A bay is never served, so its redirect is no way out here; and the old folder is refused
             // by every head, so the new warehouse holds only what clients lift into it.
             Head::Server => format!(
                 "Move \"{}\" aside and run {}; the new warehouse starts empty, and clients lift their \
                 pallets into it again (\"forklift lift\").",
-                forklift.to_string_lossy(), self.prepare_command(root)
+                forklift.to_string_lossy(),
+                self.prepare_command(root)
             ),
         }
     }
@@ -195,12 +213,15 @@ impl Head {
         match self {
             Head::Client => format!(
                 "Remove the empty \"{}\" to use the warehouse at \"{}\", or run {}.",
-                forklift.to_string_lossy(), outer.to_string_lossy(), self.prepare_command(root)
+                forklift.to_string_lossy(),
+                outer.to_string_lossy(),
+                self.prepare_command(root)
             ),
             // The server opens only the root it is given, never one above it.
             Head::Server => format!(
                 "Pass --root \"{}\" to use the warehouse there, or run {}.",
-                outer.to_string_lossy(), self.prepare_command(root)
+                outer.to_string_lossy(),
+                self.prepare_command(root)
             ),
         }
     }
@@ -226,14 +247,20 @@ pub struct OpenedWarehouse {
 ///
 /// A warehouse it opens has its marker pair made whole again: a copy missing, damaged or behind is
 /// rewritten from the marker the pair resolves to (see [`read_marker_pair`]).
-pub fn hold_warehouse_format(root: &Path, head: Head) -> Result<lock_utils::FormatLease, CoreError> {
+pub fn hold_warehouse_format(
+    root: &Path,
+    head: Head,
+) -> Result<lock_utils::FormatLease, CoreError> {
     let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
     let lease = lock_utils::FormatLease::shared(&forklift)?;
 
     let pair = read_marker_pair(&forklift)?;
-    let (marker, bytes) = pair.chosen.ok_or_else(|| format!(
-        "The warehouse marker in \"{}\" was removed while the warehouse was being opened.", forklift.to_string_lossy()
-    ))?;
+    let (marker, bytes) = pair.chosen.ok_or_else(|| {
+        format!(
+            "The warehouse marker in \"{}\" was removed while the warehouse was being opened.",
+            forklift.to_string_lossy()
+        )
+    })?;
 
     judge_format(&marker, &shown_root(root), head, &upgrade_utils::CHAIN)?;
     heal_marker_pair(&forklift, &bytes, &pair.stale);
@@ -249,18 +276,27 @@ pub fn hold_warehouse_format(root: &Path, head: Head) -> Result<lock_utils::Form
 /// * `Ok(())`         - It may.
 /// * `Err(CoreError)` - A `warehouse_upgrade_incomplete`, `warehouse_format_older` or
 ///                      `warehouse_format_newer` refusal.
-fn judge_format(marker: &WarehouseMarker, root: &Path, head: Head, chain: &upgrade_utils::UpgradeChain) -> Result<(), CoreError> {
+fn judge_format(
+    marker: &WarehouseMarker,
+    root: &Path,
+    head: Head,
+    chain: &upgrade_utils::UpgradeChain,
+) -> Result<(), CoreError> {
     let shown = root.to_string_lossy();
 
     // An upgrade this build would have to finish from a format its chain does not reach is made
     // again here, not sent to an upgrade that refuses it.
-    if marker.upgrade.is_some_and(|upgrade| upgrade.target <= chain.reads) && marker.format < chain.floor() {
+    if marker.upgrade.is_some_and(|upgrade| upgrade.target <= chain.reads)
+        && marker.format < chain.floor()
+    {
         return Err(CoreError::refusal(
             RefusalCode::WarehouseFormatOlder,
             format!(
                 "The warehouse at \"{}\" is in format {}, older than any format this version of Forklift \
                 upgrades (format {} and later), and an upgrade of it did not finish.",
-                shown, marker.format, chain.floor()
+                shown,
+                marker.format,
+                chain.floor()
             ),
             head.recreate_step(&root.join(FOLDER_NAME_FORKLIFT_ROOT), root),
         ));
@@ -273,7 +309,11 @@ fn judge_format(marker: &WarehouseMarker, root: &Path, head: Head, chain: &upgra
                 "An upgrade of the warehouse at \"{}\" from format {} to format {} did not finish.",
                 shown, marker.format, upgrade.target
             ),
-            format!("Run {} with a build that reads format {}; it resumes the upgrade.", head.upgrade_command(root), upgrade.target),
+            format!(
+                "Run {} with a build that reads format {}; it resumes the upgrade.",
+                head.upgrade_command(root),
+                upgrade.target
+            ),
         ));
     }
 
@@ -284,7 +324,9 @@ fn judge_format(marker: &WarehouseMarker, root: &Path, head: Head, chain: &upgra
             format!(
                 "The warehouse at \"{}\" is in format {}, older than any format this version of Forklift \
                 upgrades (format {} and later).",
-                shown, marker.format, chain.floor()
+                shown,
+                marker.format,
+                chain.floor()
             ),
             head.recreate_step(&root.join(FOLDER_NAME_FORKLIFT_ROOT), root),
         )),
@@ -347,7 +389,10 @@ pub fn open_warehouse_root(root: &Path, head: Head) -> Result<OpenedWarehouse, C
             };
             Err(CoreError::refusal(
                 RefusalCode::NotAWarehouse,
-                format!("\"{}\" is a bay's working directory, not a warehouse.", shown.to_string_lossy()),
+                format!(
+                    "\"{}\" is a bay's working directory, not a warehouse.",
+                    shown.to_string_lossy()
+                ),
                 next_step,
             ))
         }
@@ -355,7 +400,11 @@ pub fn open_warehouse_root(root: &Path, head: Head) -> Result<OpenedWarehouse, C
             let shown = shown_root(root);
             Err(CoreError::refusal(
                 RefusalCode::NotAWarehouse,
-                format!("\"{}\" holds no \"{}\" folder, so it is not a warehouse.", shown.to_string_lossy(), FOLDER_NAME_FORKLIFT_ROOT),
+                format!(
+                    "\"{}\" holds no \"{}\" folder, so it is not a warehouse.",
+                    shown.to_string_lossy(),
+                    FOLDER_NAME_FORKLIFT_ROOT
+                ),
                 format!("Run {} to create a warehouse there.", head.prepare_command(&shown)),
             ))
         }
@@ -370,7 +419,10 @@ pub fn open_warehouse_root(root: &Path, head: Head) -> Result<OpenedWarehouse, C
 /// # Returns
 /// * `Ok(OpenedWarehouse)` - The warehouse the redirect names.
 /// * `Err(CoreError)`      - As [`open_warehouse_root`], naming the warehouse the redirect names.
-fn open_bay_warehouse(bay_root: &Path, redirect: &bay_utils::BayRedirect) -> Result<OpenedWarehouse, CoreError> {
+fn open_bay_warehouse(
+    bay_root: &Path,
+    redirect: &bay_utils::BayRedirect,
+) -> Result<OpenedWarehouse, CoreError> {
     let target = &redirect.warehouse_root;
     let target_forklift = target.join(FOLDER_NAME_FORKLIFT_ROOT);
     let bay = shown_root(bay_root);
@@ -380,18 +432,23 @@ fn open_bay_warehouse(bay_root: &Path, redirect: &bay_utils::BayRedirect) -> Res
             // The bay was registered in the warehouse the redirect's bay belongs to.
             let warehouse = bay_utils::read_bay_redirect(&target_forklift)
                 .map(|other| format!("\"{}\"", other.warehouse_root.to_string_lossy()))
-                .unwrap_or_else(|_| format!("the warehouse the bay \"{}\" belongs to", target.to_string_lossy()));
+                .unwrap_or_else(|_| {
+                    format!("the warehouse the bay \"{}\" belongs to", target.to_string_lossy())
+                });
 
             Err(CoreError::refusal(
                 RefusalCode::NotAWarehouse,
                 format!(
                     "The bay \"{}\" redirects to \"{}\", which is another bay, not a warehouse.",
-                    bay.to_string_lossy(), target.to_string_lossy()
+                    bay.to_string_lossy(),
+                    target.to_string_lossy()
                 ),
                 format!(
                     "Run \"forklift bay remove {}\" in {}, delete \"{}\", then run \"forklift bay add\" there \
                     under a new name into an empty folder.",
-                    redirect.name, warehouse, bay.join(FOLDER_NAME_FORKLIFT_ROOT).to_string_lossy()
+                    redirect.name,
+                    warehouse,
+                    bay.join(FOLDER_NAME_FORKLIFT_ROOT).to_string_lossy()
                 ),
             ))
         }
@@ -399,11 +456,14 @@ fn open_bay_warehouse(bay_root: &Path, redirect: &bay_utils::BayRedirect) -> Res
             RefusalCode::NotAWarehouse,
             format!(
                 "The bay \"{}\" belongs to the warehouse \"{}\", which holds no \"{}\" folder.",
-                bay.to_string_lossy(), target.to_string_lossy(), FOLDER_NAME_FORKLIFT_ROOT
+                bay.to_string_lossy(),
+                target.to_string_lossy(),
+                FOLDER_NAME_FORKLIFT_ROOT
             ),
             format!(
                 "Restore the warehouse at \"{}\", or delete \"{}\".",
-                target.to_string_lossy(), bay.join(FOLDER_NAME_FORKLIFT_ROOT).to_string_lossy()
+                target.to_string_lossy(),
+                bay.join(FOLDER_NAME_FORKLIFT_ROOT).to_string_lossy()
             ),
         )),
         bay_utils::ForkliftKind::Unprepared => {
@@ -413,14 +473,18 @@ fn open_bay_warehouse(bay_root: &Path, redirect: &bay_utils::BayRedirect) -> Res
                 RefusalCode::NotAWarehouse,
                 format!(
                     "The bay \"{}\" belongs to \"{}\", whose \"{}\" holds neither a warehouse marker nor its copy.",
-                    bay.to_string_lossy(), target.to_string_lossy(), FOLDER_NAME_FORKLIFT_ROOT
+                    bay.to_string_lossy(),
+                    target.to_string_lossy(),
+                    FOLDER_NAME_FORKLIFT_ROOT
                 ),
                 format!(
                     "Re-create the warehouse at \"{}\" (move its \"{}\" aside, run \"forklift prepare\" there, \
                     then import the history again with \"forklift git import <git-repository>\" or clone it again), then move \
                     \"{}\" aside and add the bay again with \"forklift bay add\" in \"{}\".",
-                    target.to_string_lossy(), FOLDER_NAME_FORKLIFT_ROOT,
-                    bay.to_string_lossy(), target.to_string_lossy()
+                    target.to_string_lossy(),
+                    FOLDER_NAME_FORKLIFT_ROOT,
+                    bay.to_string_lossy(),
+                    target.to_string_lossy()
                 ),
             ))
         }
@@ -452,15 +516,19 @@ pub fn check_preparable(root: &Path, head: Head) -> Result<(), CoreError> {
         bay_utils::ForkliftKind::Warehouse => hold_warehouse_format(root, head).map(|_| ()),
         bay_utils::ForkliftKind::Unprepared if is_empty_folder(&forklift)? => Ok(()),
         bay_utils::ForkliftKind::Unprepared => Err(unprepared_refusal(root, head)?),
-        bay_utils::ForkliftKind::OldFormatBay if head == Head::Server => Err(forklift_file_refusal(root, head)),
-        bay_utils::ForkliftKind::Bay | bay_utils::ForkliftKind::OldFormatBay => Err(CoreError::refusal(
-            RefusalCode::NotAWarehouse,
-            format!(
-                "\"{}\" belongs to a bay, so a warehouse cannot be prepared there.",
-                forklift.to_string_lossy()
-            ),
-            "Remove the bay from its warehouse first (\"forklift bay remove <name>\" in the warehouse).",
-        )),
+        bay_utils::ForkliftKind::OldFormatBay if head == Head::Server => {
+            Err(forklift_file_refusal(root, head))
+        }
+        bay_utils::ForkliftKind::Bay | bay_utils::ForkliftKind::OldFormatBay => {
+            Err(CoreError::refusal(
+                RefusalCode::NotAWarehouse,
+                format!(
+                    "\"{}\" belongs to a bay, so a warehouse cannot be prepared there.",
+                    forklift.to_string_lossy()
+                ),
+                "Remove the bay from its warehouse first (\"forklift bay remove <name>\" in the warehouse).",
+            ))
+        }
     }
 }
 
@@ -501,8 +569,13 @@ fn unprepared_refusal(root: &Path, head: Head) -> Result<CoreError, CoreError> {
     let message = format!("\"{}\" is empty, so it is not a warehouse.", forklift.to_string_lossy());
     // The working tree the user would be in without the empty folder, found as discovery finds one,
     // and named only when it is a warehouse: a bay or another unmarked folder is no place to send them.
-    let outer = shown.ancestors().skip(1).find(|dir| dir.join(FOLDER_NAME_FORKLIFT_ROOT).exists())
-        .filter(|dir| bay_utils::classify_forklift(&dir.join(FOLDER_NAME_FORKLIFT_ROOT)) == Ok(bay_utils::ForkliftKind::Warehouse));
+    let outer =
+        shown.ancestors().skip(1).find(|dir| dir.join(FOLDER_NAME_FORKLIFT_ROOT).exists()).filter(
+            |dir| {
+                bay_utils::classify_forklift(&dir.join(FOLDER_NAME_FORKLIFT_ROOT))
+                    == Ok(bay_utils::ForkliftKind::Warehouse)
+            },
+        );
 
     let next_step = match outer {
         Some(outer) => head.outer_step(&forklift, outer, &shown),
@@ -519,9 +592,9 @@ pub(crate) fn shown_root(root: &Path) -> PathBuf {
 
 /// Whether the folder `path` (followed, as classification follows it) holds nothing.
 fn is_empty_folder(path: &Path) -> Result<bool, CoreError> {
-    std::fs::read_dir(path)
-        .map(|mut entries| entries.next().is_none())
-        .map_err(|e| CoreError::from(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e)))
+    std::fs::read_dir(path).map(|mut entries| entries.next().is_none()).map_err(|e| {
+        CoreError::from(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e))
+    })
 }
 
 /// Respell each component of `relative`, a directory below `root`, as its parent lists it.
@@ -551,8 +624,9 @@ fn respell_as_listed(root: &Path, relative: &Path) -> Result<PathBuf, String> {
         let name = component.as_os_str();
         let parent = root.join(&respelled);
 
-        let Ok(listing) = std::fs::read_dir(&parent)
-            .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.file_name())).collect::<Result<Vec<_>, _>>()) else {
+        let Ok(listing) = std::fs::read_dir(&parent).and_then(|entries| {
+            entries.map(|entry| entry.map(|entry| entry.file_name())).collect::<Result<Vec<_>, _>>()
+        }) else {
             respelled.push(name);
             continue;
         };
@@ -563,14 +637,17 @@ fn respell_as_listed(root: &Path, relative: &Path) -> Result<PathBuf, String> {
         }
 
         // A name that is not valid UTF-8 is no warehouse key, so only UTF-8 entries can be it.
-        let names: Vec<String> = listing.into_iter().filter_map(|listed| listed.into_string().ok()).collect();
-        let listed = name.to_str().and_then(|name| alias_utils::listed_alias(&parent, name, &names));
+        let names: Vec<String> =
+            listing.into_iter().filter_map(|listed| listed.into_string().ok()).collect();
+        let listed =
+            name.to_str().and_then(|name| alias_utils::listed_alias(&parent, name, &names));
 
         let Some(listed) = listed else {
             return Err(format!(
                 "The current directory's component \"{}\" is not listed in \"{}\" under that name, and \
                 no entry listed there could be identified as it, so Forklift cannot tell which directory it is.",
-                name.to_string_lossy(), parent.to_string_lossy()
+                name.to_string_lossy(),
+                parent.to_string_lossy()
             ));
         };
 
@@ -631,7 +708,8 @@ impl WarehouseMode {
     }
 
     pub(crate) fn from_word(word: &str) -> Option<WarehouseMode> {
-        [WarehouseMode::Full, WarehouseMode::Sparse, WarehouseMode::Cache].into_iter()
+        [WarehouseMode::Full, WarehouseMode::Sparse, WarehouseMode::Cache]
+            .into_iter()
             .find(|mode| mode.word() == word)
     }
 }
@@ -642,8 +720,13 @@ impl WarehouseMode {
 pub enum PrepareMode<'a> {
     Full,
     /// `scope` is the fetch scope, which is also the main tree's first scope. Never full.
-    Sparse { scope: &'a PathScope, origin: &'a str },
-    Cache { origin: &'a str },
+    Sparse {
+        scope: &'a PathScope,
+        origin: &'a str,
+    },
+    Cache {
+        origin: &'a str,
+    },
 }
 
 impl PrepareMode<'_> {
@@ -685,7 +768,8 @@ pub(crate) struct MarkerUpgrade {
 
 /// A marker's number as its writer spells it: plain decimal digits, no sign and no leading zero.
 fn parse_marker_number(text: &str) -> Option<u32> {
-    let canonical = text.bytes().all(|byte| byte.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
+    let canonical =
+        text.bytes().all(|byte| byte.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
 
     canonical.then(|| text.parse().ok()).flatten()
 }
@@ -695,17 +779,32 @@ fn parse_marker_entries(entries: &[String]) -> Result<WarehouseMarker, String> {
     let (format, mode, upgrade) = match entries {
         [format, mode] => (format, mode, None),
         [format, mode, upgrade] => (format, mode, Some(upgrade)),
-        _ => return Err(format!("holds {} entries where it should hold its format, its mode and at most one upgrade.", entries.len())),
+        _ => {
+            return Err(format!(
+                "holds {} entries where it should hold its format, its mode and at most one upgrade.",
+                entries.len()
+            ));
+        }
     };
 
-    let format = format.strip_prefix("format ").and_then(parse_marker_number)
-        .ok_or_else(|| format!("names no format where it should (\"{}\").", format.escape_debug()))?;
+    let format = format.strip_prefix("format ").and_then(parse_marker_number).ok_or_else(|| {
+        format!("names no format where it should (\"{}\").", format.escape_debug())
+    })?;
 
-    let upgrade = upgrade.map(|entry| {
-        entry.strip_prefix("upgrading ").and_then(|rest| rest.split_once(' '))
-            .and_then(|(target, step)| Some(MarkerUpgrade { target: parse_marker_number(target)?, step: parse_marker_number(step)? }))
-            .ok_or_else(|| format!("holds a malformed upgrade (\"{}\").", entry.escape_debug()))
-    }).transpose()?;
+    let upgrade = upgrade
+        .map(|entry| {
+            entry
+                .strip_prefix("upgrading ")
+                .and_then(|rest| rest.split_once(' '))
+                .and_then(|(target, step)| {
+                    Some(MarkerUpgrade {
+                        target: parse_marker_number(target)?,
+                        step: parse_marker_number(step)?,
+                    })
+                })
+                .ok_or_else(|| format!("holds a malformed upgrade (\"{}\").", entry.escape_debug()))
+        })
+        .transpose()?;
 
     Ok(WarehouseMarker { format, mode: mode.clone(), upgrade })
 }
@@ -765,22 +864,33 @@ fn read_marker_pair(forklift: &Path) -> Result<MarkerPair, String> {
     let [primary, copy] = names.map(|name| read_marker_file(forklift, name));
 
     let (marker, bytes, other, other_name) = match (primary, copy) {
-        (MarkerFile::Valid(marker, bytes), copy) => (marker, bytes, copy, FILE_NAME_WAREHOUSE_MARKER_COPY),
-        (primary, MarkerFile::Valid(marker, bytes)) => (marker, bytes, primary, FILE_NAME_WAREHOUSE_MARKER),
+        (MarkerFile::Valid(marker, bytes), copy) => {
+            (marker, bytes, copy, FILE_NAME_WAREHOUSE_MARKER_COPY)
+        }
+        (primary, MarkerFile::Valid(marker, bytes)) => {
+            (marker, bytes, primary, FILE_NAME_WAREHOUSE_MARKER)
+        }
         // With no valid twin, a file that could not be read is reported as its read error, never as
         // damage: it may hold a whole marker that a later read gets. Both refusals are given, so
         // every fault is named at once.
-        (primary, copy) => return match (matches!(primary, MarkerFile::Unreadable(_)) || matches!(copy, MarkerFile::Unreadable(_)), primary.refusal(), copy.refusal()) {
-            (_, None, None) => Ok(MarkerPair { chosen: None, stale: Vec::new() }),
-            (true, Some(refusal), Some(copy_refusal)) => Err(format!(
-                "{} Its copy cannot be used either: {}", refusal, copy_refusal
-            )),
-            (false, Some(refusal), Some(copy_refusal)) => Err(format!(
-                "{} Its copy cannot be used either, so nothing records what the warehouse holds: {}",
-                refusal, copy_refusal
-            )),
-            (_, Some(refusal), None) | (_, None, Some(refusal)) => Err(refusal),
-        },
+        (primary, copy) => {
+            return match (
+                matches!(primary, MarkerFile::Unreadable(_))
+                    || matches!(copy, MarkerFile::Unreadable(_)),
+                primary.refusal(),
+                copy.refusal(),
+            ) {
+                (_, None, None) => Ok(MarkerPair { chosen: None, stale: Vec::new() }),
+                (true, Some(refusal), Some(copy_refusal)) => {
+                    Err(format!("{} Its copy cannot be used either: {}", refusal, copy_refusal))
+                }
+                (false, Some(refusal), Some(copy_refusal)) => Err(format!(
+                    "{} Its copy cannot be used either, so nothing records what the warehouse holds: {}",
+                    refusal, copy_refusal
+                )),
+                (_, Some(refusal), None) | (_, None, Some(refusal)) => Err(refusal),
+            };
+        }
     };
 
     // A file the file system will not let this build read stays as it is: rewriting it would only
@@ -804,10 +914,21 @@ fn read_marker_file(forklift: &Path, name: &str) -> MarkerFile {
 
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return MarkerFile::Absent,
-        Err(e) => return MarkerFile::Unreadable(
-            format!("Error while reading the warehouse marker \"{}\": {}.", path.to_string_lossy(), e)
-        ),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return MarkerFile::Absent;
+        }
+        Err(e) => {
+            return MarkerFile::Unreadable(format!(
+                "Error while reading the warehouse marker \"{}\": {}.",
+                path.to_string_lossy(),
+                e
+            ));
+        }
     };
 
     match decode_marker(&bytes, &path, forklift) {
@@ -819,28 +940,45 @@ fn read_marker_file(forklift: &Path, name: &str) -> MarkerFile {
 /// The marker `bytes` (read from `path` in `forklift`) record, through the framing frozen at
 /// record version 4, or the refusal saying why they are no marker this build can use.
 fn decode_marker(bytes: &[u8], path: &Path, forklift: &Path) -> Result<WarehouseMarker, String> {
-    let unknown = |reason: &str| format!(
-        "The warehouse marker \"{}\" {} Forklift cannot tell whether \"{}\" is a warehouse, so it does \
-        not use it.", path.to_string_lossy(), reason, forklift.to_string_lossy()
-    );
-    let older = |what: &str| format!(
-        "The warehouse marker \"{}\" was written by an older version of Forklift, before the marker {}, \
+    let unknown = |reason: &str| {
+        format!(
+            "The warehouse marker \"{}\" {} Forklift cannot tell whether \"{}\" is a warehouse, so it does \
+        not use it.",
+            path.to_string_lossy(),
+            reason,
+            forklift.to_string_lossy()
+        )
+    };
+    let older = |what: &str| {
+        format!(
+            "The warehouse marker \"{}\" was written by an older version of Forklift, before the marker {}, \
         so Forklift does not use \"{}\". No upgrade reaches back that far. Make the warehouse again with \
         this version: clone it again, or prepare a new one and lower its history into it.",
-        path.to_string_lossy(), what, forklift.to_string_lossy()
-    );
+            path.to_string_lossy(),
+            what,
+            forklift.to_string_lossy()
+        )
+    };
 
     // A marker from before the digest has none, so it is judged by its header: an older marker's
     // refusal names what it was.
-    let entries = match record_utils::from_bytes(bytes, WAREHOUSE_MARKER_RECORD, WAREHOUSE_MARKER_VERSION) {
-        Ok(entries) => entries,
-        Err(RecordError::OtherVersion(header)) if header == record_utils::header(WAREHOUSE_MARKER_RECORD, 3) =>
-            return Err(older("carried a digest")),
-        Err(RecordError::OtherVersion(header))
-            if (1..3).any(|version| header == record_utils::header(WAREHOUSE_MARKER_RECORD, version)) =>
-            return Err(older("recorded the warehouse's format")),
-        Err(e) => return Err(unknown(&e.describe())),
-    };
+    let entries =
+        match record_utils::from_bytes(bytes, WAREHOUSE_MARKER_RECORD, WAREHOUSE_MARKER_VERSION) {
+            Ok(entries) => entries,
+            Err(RecordError::OtherVersion(header))
+                if header == record_utils::header(WAREHOUSE_MARKER_RECORD, 3) =>
+            {
+                return Err(older("carried a digest"));
+            }
+            Err(RecordError::OtherVersion(header))
+                if (1..3).any(|version| {
+                    header == record_utils::header(WAREHOUSE_MARKER_RECORD, version)
+                }) =>
+            {
+                return Err(older("recorded the warehouse's format"));
+            }
+            Err(e) => return Err(unknown(&e.describe())),
+        };
 
     parse_marker_entries(&entries).map_err(|reason| unknown(&reason))
 }
@@ -876,7 +1014,9 @@ fn mode_of(marker: &WarehouseMarker, forklift: &Path) -> Result<WarehouseMode, S
 /// * `Err(String)` - The marker cannot be read, or is not in the frozen framing.
 pub fn has_warehouse_marker(forklift: &Path) -> Result<bool, String> {
     match read_marker(forklift)? {
-        Some(marker) if marker.format == WAREHOUSE_FORMAT => mode_of(&marker, forklift).map(|_| true),
+        Some(marker) if marker.format == WAREHOUSE_FORMAT => {
+            mode_of(&marker, forklift).map(|_| true)
+        }
         Some(_) => Ok(true),
         None => Ok(false),
     }
@@ -897,7 +1037,9 @@ pub fn read_warehouse_marker(forklift: &Path) -> Result<Option<WarehouseMode>, S
     if marker.format != WAREHOUSE_FORMAT {
         return Err(format!(
             "The warehouse marker in \"{}\" records format {}, and this version of Forklift reads format {}.",
-            forklift.to_string_lossy(), marker.format, WAREHOUSE_FORMAT
+            forklift.to_string_lossy(),
+            marker.format,
+            WAREHOUSE_FORMAT
         ));
     }
 
@@ -909,15 +1051,20 @@ pub fn read_warehouse_marker(forklift: &Path) -> Result<Option<WarehouseMode>, S
 pub fn warehouse_mode() -> Result<WarehouseMode, String> {
     let forklift = forklift_root();
 
-    read_warehouse_marker(&forklift)?.ok_or_else(|| format!(
-        "\"{}\" holds no warehouse marker, so Forklift cannot tell what the warehouse holds.",
-        forklift.to_string_lossy()
-    ))
+    read_warehouse_marker(&forklift)?.ok_or_else(|| {
+        format!(
+            "\"{}\" holds no warehouse marker, so Forklift cannot tell what the warehouse holds.",
+            forklift.to_string_lossy()
+        )
+    })
 }
 
 /// Write the warehouse marker recording `mode` in `forklift`, atomically and synced with its folder.
 fn write_warehouse_marker(forklift: &Path, mode: WarehouseMode) -> Result<(), String> {
-    write_marker(forklift, &WarehouseMarker { format: WAREHOUSE_FORMAT, mode: mode.word().to_string(), upgrade: None })
+    write_marker(
+        forklift,
+        &WarehouseMarker { format: WAREHOUSE_FORMAT, mode: mode.word().to_string(), upgrade: None },
+    )
 }
 
 /// Write `marker` as the warehouse marker in `forklift`, in the framing frozen at record version 4:
@@ -938,17 +1085,29 @@ pub(crate) fn write_marker(forklift: &Path, marker: &WarehouseMarker) -> Result<
 /// of every byte before the digest's line.
 pub(crate) fn encode_marker(marker: &WarehouseMarker) -> Vec<u8> {
     let format = format!("format {}", marker.format);
-    let upgrade = marker.upgrade.map(|upgrade| format!("upgrading {} {}", upgrade.target, upgrade.step));
+    let upgrade =
+        marker.upgrade.map(|upgrade| format!("upgrading {} {}", upgrade.target, upgrade.step));
     let entries = [Some(format.as_str()), Some(marker.mode.as_str()), upgrade.as_deref()];
 
-    record_utils::to_bytes(WAREHOUSE_MARKER_RECORD, WAREHOUSE_MARKER_VERSION, entries.into_iter().flatten())
+    record_utils::to_bytes(
+        WAREHOUSE_MARKER_RECORD,
+        WAREHOUSE_MARKER_VERSION,
+        entries.into_iter().flatten(),
+    )
 }
 
 /// Marker bytes holding `entries` (each line ending in `\n`, as they follow the header), framed
 /// and digested as [`write_marker`] frames them, whatever the entries say: for a test that lays down
 /// a `.forklift`, or a marker of another format, by hand. Hand-typed bytes could not carry the digest.
 pub fn framed_marker_bytes(entries: &str) -> Vec<u8> {
-    record_utils::with_digest(format!("{}\n{}", record_utils::header(WAREHOUSE_MARKER_RECORD, WAREHOUSE_MARKER_VERSION), entries).into_bytes())
+    record_utils::with_digest(
+        format!(
+            "{}\n{}",
+            record_utils::header(WAREHOUSE_MARKER_RECORD, WAREHOUSE_MARKER_VERSION),
+            entries
+        )
+        .into_bytes(),
+    )
 }
 
 /// The origin [`mark_for_test`] records for a partial mode.
@@ -1022,7 +1181,9 @@ pub fn prepare_warehouse(mode: PrepareMode) -> Result<Vec<String>, String> {
 
     match std::fs::symlink_metadata(&forklift) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!("Error while checking \"{}\": {}", forklift.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while checking \"{}\": {}", forklift.to_string_lossy(), e));
+        }
         Ok(_) => return fill_in_place(&forklift, mode),
     }
 
@@ -1035,7 +1196,8 @@ pub fn prepare_warehouse(mode: PrepareMode) -> Result<Vec<String>, String> {
         // folder rather than the staged one.
         if forklift_root() != staged {
             return Err(format!(
-                "A warehouse cannot be prepared at \"{}\" while a bay is entered.", forklift.to_string_lossy()
+                "A warehouse cannot be prepared at \"{}\" while a bay is entered.",
+                forklift.to_string_lossy()
             ));
         }
 
@@ -1052,7 +1214,8 @@ pub fn prepare_warehouse(mode: PrepareMode) -> Result<Vec<String>, String> {
         Placement::Taken => match bay_utils::classify_forklift(&forklift)? {
             // Gone again already: filling it in place would build it unstaged.
             bay_utils::ForkliftKind::Absent => Err(format!(
-                "\"{}\" changed while a warehouse was being prepared there. Try again.", forklift.to_string_lossy()
+                "\"{}\" changed while a warehouse was being prepared there. Try again.",
+                forklift.to_string_lossy()
             )),
             _ => fill_in_place(&forklift, mode),
         },
@@ -1065,11 +1228,14 @@ fn refuse_bay(forklift: &Path) -> Result<(), String> {
     match bay_utils::classify_forklift(forklift)? {
         bay_utils::ForkliftKind::Bay | bay_utils::ForkliftKind::OldFormatBay => Err(format!(
             "\"{}\" belongs to a bay, so a warehouse cannot be prepared there. Remove the bay from its \
-            warehouse first.", forklift.to_string_lossy()
+            warehouse first.",
+            forklift.to_string_lossy()
         )),
         // A folder with no marker is one its caller made or claimed: prepare's commands refuse
         // anything else first (`check_preparable`).
-        bay_utils::ForkliftKind::Warehouse | bay_utils::ForkliftKind::Unprepared | bay_utils::ForkliftKind::Absent => Ok(()),
+        bay_utils::ForkliftKind::Warehouse
+        | bay_utils::ForkliftKind::Unprepared
+        | bay_utils::ForkliftKind::Absent => Ok(()),
     }
 }
 
@@ -1085,22 +1251,31 @@ fn fill_in_place(forklift: &Path, mode: PrepareMode) -> Result<Vec<String>, Stri
     // sidecar is every format's, so taking it adds nothing another format would not read.
     let _lease = lock_utils::FormatLease::shared(forklift).map_err(String::from)?;
     match read_marker(forklift)? {
-        Some(marker) if marker.upgrade.is_some() || marker.format != WAREHOUSE_FORMAT => return Err(format!(
-            "\"{}\" holds a warehouse in format {}{}, so this version of Forklift, which prepares format {}, \
+        Some(marker) if marker.upgrade.is_some() || marker.format != WAREHOUSE_FORMAT => {
+            return Err(format!(
+                "\"{}\" holds a warehouse in format {}{}, so this version of Forklift, which prepares format {}, \
             cannot complete it.",
-            forklift.to_string_lossy(), marker.format,
-            marker.upgrade.as_ref().map_or(String::new(), |upgrade| format!(" with an upgrade to format {} unfinished", upgrade.target)),
-            WAREHOUSE_FORMAT
-        )),
+                forklift.to_string_lossy(),
+                marker.format,
+                marker.upgrade.as_ref().map_or(String::new(), |upgrade| format!(
+                    " with an upgrade to format {} unfinished",
+                    upgrade.target
+                )),
+                WAREHOUSE_FORMAT
+            ));
+        }
         _ => (),
     }
 
     let (mut notes, created) = fill(forklift, forklift)?;
 
     // Each created folder and every folder between it and `forklift`, once each, deepest first.
-    let mut folders: Vec<&Path> = created.iter()
+    let mut folders: Vec<&Path> = created
+        .iter()
         .flat_map(|folder| folder.ancestors().take_while(|dir| dir.starts_with(forklift)))
-        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     folders.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
 
     for dir in folders {
@@ -1131,7 +1306,8 @@ fn fill(forklift: &Path, shown: &Path) -> Result<(Vec<String>, Vec<PathBuf>), St
     // Not a note either, for the same reason; a prepare run again writes it back.
     write_git_self_ignore(forklift)?;
 
-    let (from, to) = (forklift.to_string_lossy().into_owned(), shown.to_string_lossy().into_owned());
+    let (from, to) =
+        (forklift.to_string_lossy().into_owned(), shown.to_string_lossy().into_owned());
     let respell = |path: &str| match path.strip_prefix(&*from) {
         Some(rest) => format!("{}{}", to, rest),
         None => path.to_string(),
@@ -1199,8 +1375,10 @@ pub fn write_git_self_ignore(forklift: &Path) -> Result<(), String> {
 
     match std::fs::symlink_metadata(&path) {
         Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => file_utils::replace_file_atomically(&path, GIT_SELF_IGNORE.as_bytes())
-            .map_err(|e| format!("Error while creating \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            file_utils::replace_file_atomically(&path, GIT_SELF_IGNORE.as_bytes())
+                .map_err(|e| format!("Error while creating \"{}\": {}", path.to_string_lossy(), e))
+        }
         Err(e) => Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e)),
     }
 }
@@ -1259,30 +1437,51 @@ thread_local! {
 /// * `Ok(Placement)` - Whether the folder went in place; the staging folder is gone either way.
 /// * `Err(String)`   - The staging folder could not be made, `build` failed, or the rename failed
 ///                     for another reason; nothing is in place.
-pub(crate) fn place_forklift(forklift: &Path, build: impl FnOnce(&Path) -> Result<(), String>) -> Result<Placement, String> {
-    let name = forklift.file_name()
+pub(crate) fn place_forklift(
+    forklift: &Path,
+    build: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Placement, String> {
+    let name = forklift
+        .file_name()
         .ok_or(format!("Cannot create \"{}\": it has no name.", forklift.to_string_lossy()))?
-        .to_string_lossy().into_owned();
-    let parent = forklift.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        .to_string_lossy()
+        .into_owned();
+    let parent =
+        forklift.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
 
     sweep_staging_leftovers(parent, &name);
 
-    let staging = file_utils::create_first_new_folder(file_utils::pid_numbered(&file_utils::TEMP_COUNTER, |pid, n| {
-        parent.join(format!("{}.tmp~{}-{}", name, pid, n))
-    })).map_err(|e| format!("Error while creating a staging folder beside \"{}\": {}", forklift.to_string_lossy(), e))?;
+    let staging = file_utils::create_first_new_folder(file_utils::pid_numbered(
+        &file_utils::TEMP_COUNTER,
+        |pid, n| parent.join(format!("{}.tmp~{}-{}", name, pid, n)),
+    ))
+    .map_err(|e| {
+        format!(
+            "Error while creating a staging folder beside \"{}\": {}",
+            forklift.to_string_lossy(),
+            e
+        )
+    })?;
 
     let lock_path = staging.join(FILE_NAME_STAGING_LOCK);
-    let lock = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&lock_path)
-        .map_err(|e| format!("Error while creating the lock file \"{}\": {}", lock_path.to_string_lossy(), e))
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+        .map_err(|e| {
+            format!("Error while creating the lock file \"{}\": {}", lock_path.to_string_lossy(), e)
+        })
         .and_then(|file| match file.try_lock() {
             Ok(()) => Ok(file),
             // Only a sweep takes a staging folder's lock, and it is clearing this one.
             Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-                "\"{}\" was being cleared away as it was created. Try again.", staging.to_string_lossy()
+                "\"{}\" was being cleared away as it was created. Try again.",
+                staging.to_string_lossy()
             )),
-            Err(std::fs::TryLockError::Error(e)) => Err(format!(
-                "Error while locking \"{}\": {}", lock_path.to_string_lossy(), e
-            )),
+            Err(std::fs::TryLockError::Error(e)) => {
+                Err(format!("Error while locking \"{}\": {}", lock_path.to_string_lossy(), e))
+            }
         });
 
     let lock = match lock {
@@ -1314,7 +1513,9 @@ pub(crate) fn place_forklift(forklift: &Path, build: impl FnOnce(&Path) -> Resul
     let placed = built.and_then(|()| match file_utils::rename_no_replace(&staged, forklift) {
         Ok(()) => Ok(Placement::Placed),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Placement::Taken),
-        Err(e) => Err(format!("Error while moving \"{}\" into place: {}", forklift.to_string_lossy(), e)),
+        Err(e) => {
+            Err(format!("Error while moving \"{}\" into place: {}", forklift.to_string_lossy(), e))
+        }
     });
 
     // Still holding the lock, so no sweep is in the folder. A real folder this call created, so the
@@ -1397,7 +1598,9 @@ pub fn validate_warehouse_id(id: &str) -> Result<(), String> {
     match warehouse_id_problem(id) {
         None => Ok(()),
         Some(reason) => {
-            let reason = pallet_utils::with_lowercase_hint(reason, id, |lowered| warehouse_id_problem(lowered).is_none());
+            let reason = pallet_utils::with_lowercase_hint(reason, id, |lowered| {
+                warehouse_id_problem(lowered).is_none()
+            });
             Err(format!("\"{}\" is not a valid warehouse id: {}.", id, reason))
         }
     }
@@ -1448,8 +1651,15 @@ mod tests {
 
         for (id, reason) in cases {
             let error = validate_warehouse_id(id).expect_err(id);
-            assert!(error.starts_with(&format!("\"{}\" is not a valid warehouse id: ", id)) && error.ends_with('.')
-                && error.contains(reason), "{:?}: expected the reason {:?}, got {}", id, reason, error);
+            assert!(
+                error.starts_with(&format!("\"{}\" is not a valid warehouse id: ", id))
+                    && error.ends_with('.')
+                    && error.contains(reason),
+                "{:?}: expected the reason {:?}, got {}",
+                id,
+                reason,
+                error
+            );
         }
 
         assert_eq!(
@@ -1463,7 +1673,8 @@ mod tests {
     /// same entry takes the listed spelling; one it lists under no spelling is refused.
     #[test]
     fn a_current_directory_is_respelled_as_its_parents_list_it() {
-        let root = std::env::temp_dir().join(format!("forklift-warehouse-respell-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-warehouse-respell-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("docs/Sub")).unwrap();
 
@@ -1472,7 +1683,10 @@ mod tests {
 
         let folds = root.join("DOCS").exists();
         if folds {
-            assert_eq!(respell_as_listed(&root, Path::new("DOCS/sub")).unwrap(), Path::new("docs/Sub"));
+            assert_eq!(
+                respell_as_listed(&root, Path::new("DOCS/sub")).unwrap(),
+                Path::new("docs/Sub")
+            );
         }
 
         let error = respell_as_listed(&root, Path::new("docs/missing")).unwrap_err();
@@ -1488,35 +1702,51 @@ mod tests {
     fn a_current_directory_below_an_unlistable_parent_keeps_its_spelling() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!("forklift-warehouse-respell-locked-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-warehouse-respell-locked-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("locked/inner")).unwrap();
-        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o100)).unwrap();
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o100))
+            .unwrap();
 
         // Root lists through any mode, so there is no unlistable parent to test.
         let unlistable = std::fs::read_dir(root.join("locked")).is_err();
         assert!(unlistable || unsafe { libc::geteuid() } == 0, "the parent was listable");
         if unlistable {
-            assert_eq!(respell_as_listed(&root, Path::new("locked/inner")).unwrap(), Path::new("locked/inner"));
+            assert_eq!(
+                respell_as_listed(&root, Path::new("locked/inner")).unwrap(),
+                Path::new("locked/inner")
+            );
 
             if root.join("LOCKED").exists() {
-                assert_eq!(respell_as_listed(&root, Path::new("LOCKED/inner")).unwrap(), Path::new("locked/inner"));
+                assert_eq!(
+                    respell_as_listed(&root, Path::new("LOCKED/inner")).unwrap(),
+                    Path::new("locked/inner")
+                );
             }
         }
 
-        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
         file_utils::remove_dir_all(&root).ok();
     }
 
     fn fresh_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-warehouse-{}-{}", label, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-warehouse-{}-{}",
+            label,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     fn list_names_for_test(dir: &Path) -> Vec<String> {
-        std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect()
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
     }
 
     fn prepare_at(root: &Path) -> Result<Vec<String>, String> {
@@ -1526,8 +1756,13 @@ mod tests {
 
     /// The staging folders of `place_forklift` in `dir`.
     fn staging_leftovers(dir: &Path) -> Vec<PathBuf> {
-        std::fs::read_dir(dir).unwrap().flatten()
-            .filter(|entry| entry.file_name().to_str().and_then(file_utils::staged_temp_base) == Some(FOLDER_NAME_FORKLIFT_ROOT))
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry.file_name().to_str().and_then(file_utils::staged_temp_base)
+                    == Some(FOLDER_NAME_FORKLIFT_ROOT)
+            })
             .map(|entry| entry.path())
             .collect()
     }
@@ -1551,15 +1786,29 @@ mod tests {
 
         assert_eq!(has_warehouse_marker(&forklift), Ok(true));
         for name in [FILE_NAME_WAREHOUSE_MARKER, FILE_NAME_WAREHOUSE_MARKER_COPY] {
-            assert_eq!(std::fs::read(forklift.join(name)).unwrap(), framed_marker_bytes("format 1\nfull\n"), "{}", name);
+            assert_eq!(
+                std::fs::read(forklift.join(name)).unwrap(),
+                framed_marker_bytes("format 1\nfull\n"),
+                "{}",
+                name
+            );
         }
         for piece in ["objects", "inventory", "config"] {
             assert!(forklift.join(piece).is_dir(), "{} must be in place", piece);
         }
         assert_eq!(staging_leftovers(&root), Vec::<PathBuf>::new());
         assert_eq!(notes[0], "Created folder \".forklift\".");
-        assert!(notes.iter().any(|note| note == &format!("Created folder \"{}\".", forklift.join("objects").to_string_lossy())), "{:?}", notes);
-        assert!(notes.iter().all(|note| !note.contains(".tmp~")), "a note names a staging path: {:?}", notes);
+        assert!(
+            notes.iter().any(|note| note
+                == &format!("Created folder \"{}\".", forklift.join("objects").to_string_lossy())),
+            "{:?}",
+            notes
+        );
+        assert!(
+            notes.iter().all(|note| !note.contains(".tmp~")),
+            "a note names a staging path: {:?}",
+            notes
+        );
 
         // Prepared again: nothing to do.
         assert_eq!(prepare_at(&root).unwrap(), Vec::<String>::new());
@@ -1597,7 +1846,10 @@ mod tests {
         let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(forklift.join("objects")).unwrap();
         std::fs::write(forklift.join("keep"), "mine").unwrap();
-        assert_eq!(bay_utils::classify_forklift(&forklift), Ok(bay_utils::ForkliftKind::Unprepared));
+        assert_eq!(
+            bay_utils::classify_forklift(&forklift),
+            Ok(bay_utils::ForkliftKind::Unprepared)
+        );
 
         let notes = prepare_at(&root).unwrap();
 
@@ -1628,12 +1880,22 @@ mod tests {
             let leftovers = staging_leftovers(&root);
             assert_eq!(leftovers.len(), 1, "{:?}", leftovers);
             let staging = &leftovers[0];
-            assert!(staging.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_WAREHOUSE_MARKER).is_file(), "built whole");
+            assert!(
+                staging.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_WAREHOUSE_MARKER).is_file(),
+                "built whole"
+            );
 
             let name = staging.file_name().unwrap().to_str().unwrap();
-            for key in [format!("{}{}", key_prefix, name), format!("{}{}/lock", key_prefix, name),
-                        format!("{}{}/.forklift/config/warehouse.toml", key_prefix, name)] {
-                assert!(rules.excludes(&key, false, false, &file_utils::RuleContext::above_root()), "{} must be ignored", key);
+            for key in [
+                format!("{}{}", key_prefix, name),
+                format!("{}{}/lock", key_prefix, name),
+                format!("{}{}/.forklift/config/warehouse.toml", key_prefix, name),
+            ] {
+                assert!(
+                    rules.excludes(&key, false, false, &file_utils::RuleContext::above_root()),
+                    "{} must be ignored",
+                    key
+                );
             }
 
             prepare_at(&root).unwrap();
@@ -1652,16 +1914,26 @@ mod tests {
         let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
 
         let bay = forklift.clone();
-        BEFORE_RENAME.with(|before| *before.borrow_mut() = Some(Box::new(move || {
-            std::fs::create_dir(&bay).unwrap();
-            std::fs::write(bay.join(bay_utils::FILE_NAME_BAY_REDIRECT), "elsewhere\n").unwrap();
-        })));
+        BEFORE_RENAME.with(|before| {
+            *before.borrow_mut() = Some(Box::new(move || {
+                std::fs::create_dir(&bay).unwrap();
+                std::fs::write(bay.join(bay_utils::FILE_NAME_BAY_REDIRECT), "elsewhere\n").unwrap();
+            }))
+        });
 
         let error = prepare_at(&root).unwrap_err();
         assert!(error.contains("belongs to a bay"), "{}", error);
 
-        let names: Vec<_> = std::fs::read_dir(&forklift).unwrap().flatten().map(|entry| entry.file_name()).collect();
-        assert_eq!(names, vec![std::ffi::OsString::from(bay_utils::FILE_NAME_BAY_REDIRECT)], "the bay's folder was filled");
+        let names: Vec<_> = std::fs::read_dir(&forklift)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![std::ffi::OsString::from(bay_utils::FILE_NAME_BAY_REDIRECT)],
+            "the bay's folder was filled"
+        );
         assert!(staging_leftovers(&root).is_empty());
         file_utils::remove_dir_all(&root).ok();
     }
@@ -1679,7 +1951,8 @@ mod tests {
                 std::fs::write(staging.join(FILE_NAME_STAGING_LOCK), "").unwrap();
             }
             if content {
-                std::fs::create_dir_all(staging.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects")).unwrap();
+                std::fs::create_dir_all(staging.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects"))
+                    .unwrap();
             }
             staging
         };
@@ -1690,12 +1963,19 @@ mod tests {
         let lockless_full = make(".forklift.tmp~1-4", false, true);
         let other = make(".forklift.tmp~x-5", true, true);
 
-        let held = std::fs::OpenOptions::new().read(true).write(true).open(live.join(FILE_NAME_STAGING_LOCK)).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(live.join(FILE_NAME_STAGING_LOCK))
+            .unwrap();
         held.try_lock().unwrap();
 
         prepare_at(&root).unwrap();
 
-        assert!(live.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").is_dir(), "a held lock is never swept");
+        assert!(
+            live.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").is_dir(),
+            "a held lock is never swept"
+        );
         assert!(!dead.exists(), "a staging folder whose lock can be taken is dead");
         assert!(!lockless_empty.exists());
         assert!(lockless_full.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").is_dir());
@@ -1719,11 +1999,17 @@ mod tests {
         // No mode, two modes, a word this build does not know, no format, no digest, a newer version,
         // the markers from before the digest and before the format was recorded, and no record header.
         let bad: Vec<Vec<u8>> = vec![
-            framed_marker_bytes("format 1\n"), framed_marker_bytes("format 1\nfull\nsparse\n"),
-            framed_marker_bytes("format 1\nshallow\n"), framed_marker_bytes("full\n"),
-            b"/forklift-warehouse 4\nformat 1\nfull\n".to_vec(), b"/forklift-warehouse 5\nformat 1\nfull\n".to_vec(),
-            b"/forklift-warehouse 3\nformat 1\nfull\n".to_vec(), b"/forklift-warehouse 2\nfull\n".to_vec(),
-            b"/forklift-warehouse 1\n".to_vec(), b"/forklift-warehouse 4".to_vec(), b"warehouse\n".to_vec(),
+            framed_marker_bytes("format 1\n"),
+            framed_marker_bytes("format 1\nfull\nsparse\n"),
+            framed_marker_bytes("format 1\nshallow\n"),
+            framed_marker_bytes("full\n"),
+            b"/forklift-warehouse 4\nformat 1\nfull\n".to_vec(),
+            b"/forklift-warehouse 5\nformat 1\nfull\n".to_vec(),
+            b"/forklift-warehouse 3\nformat 1\nfull\n".to_vec(),
+            b"/forklift-warehouse 2\nfull\n".to_vec(),
+            b"/forklift-warehouse 1\n".to_vec(),
+            b"/forklift-warehouse 4".to_vec(),
+            b"warehouse\n".to_vec(),
         ];
         for bad in bad {
             std::fs::write(forklift.join(FILE_NAME_WAREHOUSE_MARKER), &bad).unwrap();
@@ -1737,18 +2023,30 @@ mod tests {
             assert!(!forklift.join("objects").exists(), "{:?} filled around", bad);
         }
 
-        for (old, what) in [("/forklift-warehouse 1\n", "recorded the warehouse's format"),
-                            ("/forklift-warehouse 3\nformat 1\nfull\n", "carried a digest")] {
+        for (old, what) in [
+            ("/forklift-warehouse 1\n", "recorded the warehouse's format"),
+            ("/forklift-warehouse 3\nformat 1\nfull\n", "carried a digest"),
+        ] {
             std::fs::write(forklift.join(FILE_NAME_WAREHOUSE_MARKER), old).unwrap();
             let error = read_warehouse_marker(&forklift).unwrap_err();
-            assert!(error.contains("older version of Forklift") && error.contains(what), "an old marker must say how it came to be: {}", error);
+            assert!(
+                error.contains("older version of Forklift") && error.contains(what),
+                "an old marker must say how it came to be: {}",
+                error
+            );
         }
 
         for mode in [WarehouseMode::Full, WarehouseMode::Sparse, WarehouseMode::Cache] {
-            std::fs::write(forklift.join(FILE_NAME_WAREHOUSE_MARKER),
-                framed_marker_bytes(&format!("format 1\n{}\n", mode.word()))).unwrap();
+            std::fs::write(
+                forklift.join(FILE_NAME_WAREHOUSE_MARKER),
+                framed_marker_bytes(&format!("format 1\n{}\n", mode.word())),
+            )
+            .unwrap();
             assert_eq!(read_warehouse_marker(&forklift), Ok(Some(mode)));
-            assert_eq!(bay_utils::classify_forklift(&forklift), Ok(bay_utils::ForkliftKind::Warehouse));
+            assert_eq!(
+                bay_utils::classify_forklift(&forklift),
+                Ok(bay_utils::ForkliftKind::Warehouse)
+            );
         }
 
         file_utils::remove_dir_all(&root).ok();
@@ -1764,7 +2062,8 @@ mod tests {
         let root = fresh_dir("marker-pair");
         let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&forklift).unwrap();
-        let marker = WarehouseMarker { format: WAREHOUSE_FORMAT, mode: "full".to_string(), upgrade: None };
+        let marker =
+            WarehouseMarker { format: WAREHOUSE_FORMAT, mode: "full".to_string(), upgrade: None };
         let good = encode_marker(&marker);
         let lay = |name: &str, bytes: Option<Vec<u8>>| match bytes {
             Some(bytes) => std::fs::write(forklift.join(name), bytes).unwrap(),
@@ -1773,7 +2072,12 @@ mod tests {
         type Fault = fn(&[u8]) -> Option<Vec<u8>>;
         let faults: [(&str, Fault); 5] = [
             ("delete", |_| None),
-            ("flip", |bytes| { let mut bytes = bytes.to_vec(); let middle = bytes.len() / 2; bytes[middle] ^= 1; Some(bytes) }),
+            ("flip", |bytes| {
+                let mut bytes = bytes.to_vec();
+                let middle = bytes.len() / 2;
+                bytes[middle] ^= 1;
+                Some(bytes)
+            }),
             ("truncate", |bytes| Some(bytes[..bytes.len() / 2].to_vec())),
             ("zero", |bytes| Some(vec![0; bytes.len()])),
             ("empty", |_| Some(Vec::new())),
@@ -1785,20 +2089,46 @@ mod tests {
                 write_marker(&forklift, &marker).unwrap();
                 lay(hit, damage(&good));
                 let pair = read_marker_pair(&forklift).unwrap();
-                assert_eq!(pair.chosen, Some((marker.clone(), good.clone())), "{} on {}", fault, hit);
+                assert_eq!(
+                    pair.chosen,
+                    Some((marker.clone(), good.clone())),
+                    "{} on {}",
+                    fault,
+                    hit
+                );
                 assert_eq!(pair.stale, vec![hit], "{} on {}", fault, hit);
                 heal_marker_pair(&forklift, &good, &pair.stale);
-                assert_eq!(std::fs::read(forklift.join(hit)).unwrap(), good, "{} on {} healed", fault, hit);
+                assert_eq!(
+                    std::fs::read(forklift.join(hit)).unwrap(),
+                    good,
+                    "{} on {} healed",
+                    fault,
+                    hit
+                );
 
                 lay(twin, None);
                 lay(hit, damage(&good));
                 match damage(&good) {
-                    None => assert!(read_marker_pair(&forklift).unwrap().chosen.is_none(), "both deleted"),
+                    None => assert!(
+                        read_marker_pair(&forklift).unwrap().chosen.is_none(),
+                        "both deleted"
+                    ),
                     Some(_) => {
-                        assert!(read_marker_pair(&forklift).is_err(), "{} on {} beside an absent twin", fault, hit);
+                        assert!(
+                            read_marker_pair(&forklift).is_err(),
+                            "{} on {} beside an absent twin",
+                            fault,
+                            hit
+                        );
                         lay(twin, damage(&good));
                         let both = read_marker_pair(&forklift).unwrap_err();
-                        assert!(both.contains("Its copy cannot be used either") && both.contains(FILE_NAME_WAREHOUSE_MARKER_COPY), "{} on both: {}", fault, both);
+                        assert!(
+                            both.contains("Its copy cannot be used either")
+                                && both.contains(FILE_NAME_WAREHOUSE_MARKER_COPY),
+                            "{} on both: {}",
+                            fault,
+                            both
+                        );
                     }
                 }
             }
@@ -1806,7 +2136,10 @@ mod tests {
 
         // Both valid and differing, as a stop between the copy's write and the primary's leaves them:
         // the primary is the marker and the copy is brought back to it, whichever is the later.
-        let upgrading = WarehouseMarker { upgrade: Some(MarkerUpgrade { target: WAREHOUSE_FORMAT + 1, step: 1 }), ..marker.clone() };
+        let upgrading = WarehouseMarker {
+            upgrade: Some(MarkerUpgrade { target: WAREHOUSE_FORMAT + 1, step: 1 }),
+            ..marker.clone()
+        };
         for (in_primary, in_copy) in [(&marker, &upgrading), (&upgrading, &marker)] {
             lay(primary, Some(encode_marker(in_primary)));
             lay(copy, Some(encode_marker(in_copy)));
@@ -1824,7 +2157,11 @@ mod tests {
             assert_eq!(pair.chosen, Some((marker.clone(), good.clone())), "a folder as {}", hit);
             assert!(pair.stale.is_empty(), "a folder as {} is not rewritten at every opening", hit);
             lay(twin, None);
-            assert!(read_marker_pair(&forklift).is_err(), "a folder as {} beside an absent twin", hit);
+            assert!(
+                read_marker_pair(&forklift).is_err(),
+                "a folder as {} beside an absent twin",
+                hit
+            );
             file_utils::remove_dir(forklift.join(hit)).unwrap();
         }
 
@@ -1834,13 +2171,28 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             write_marker(&forklift, &marker).unwrap();
-            std::fs::set_permissions(forklift.join(primary), std::fs::Permissions::from_mode(0o000)).unwrap();
+            std::fs::set_permissions(
+                forklift.join(primary),
+                std::fs::Permissions::from_mode(0o000),
+            )
+            .unwrap();
             if std::fs::read(forklift.join(primary)).is_err() {
                 let pair = read_marker_pair(&forklift).unwrap();
-                assert_eq!(pair.chosen, Some((marker.clone(), good.clone())), "an unreadable primary");
-                assert!(pair.stale.is_empty(), "an unreadable primary is not rewritten at every opening");
+                assert_eq!(
+                    pair.chosen,
+                    Some((marker.clone(), good.clone())),
+                    "an unreadable primary"
+                );
+                assert!(
+                    pair.stale.is_empty(),
+                    "an unreadable primary is not rewritten at every opening"
+                );
             }
-            std::fs::set_permissions(forklift.join(primary), std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::set_permissions(
+                forklift.join(primary),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
             lay(primary, None);
             lay(copy, None);
         }
@@ -1865,7 +2217,14 @@ mod tests {
         std::fs::create_dir(forklift.join(copy)).unwrap();
         let refusal = read_marker_pair(&forklift).unwrap_err();
         assert!(refusal.starts_with("Error while reading the warehouse marker"), "{}", refusal);
-        assert!(refusal.contains(&format!("Its copy cannot be used either: Error while reading the warehouse marker \"{}", forklift.join(copy).to_string_lossy())), "{}", refusal);
+        assert!(
+            refusal.contains(&format!(
+                "Its copy cannot be used either: Error while reading the warehouse marker \"{}",
+                forklift.join(copy).to_string_lossy()
+            )),
+            "{}",
+            refusal
+        );
         assert!(!refusal.contains("nothing records"), "{}", refusal);
         file_utils::remove_dir(forklift.join(primary)).unwrap();
         file_utils::remove_dir(forklift.join(copy)).unwrap();
@@ -1912,7 +2271,10 @@ mod tests {
     /// The scopes a mode's prepare writes before the marker: both scope files for a sparse
     /// warehouse, neither for a full one or a cache.
     fn scope_files(forklift: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-        (std::fs::read(forklift.join("config").join("fetch-scope")).ok(), std::fs::read(forklift.join("scope")).ok())
+        (
+            std::fs::read(forklift.join("config").join("fetch-scope")).ok(),
+            std::fs::read(forklift.join("scope")).ok(),
+        )
     }
 
     fn origin_in(target: &Path) -> Option<String> {
@@ -1938,7 +2300,11 @@ mod tests {
         let root = fresh_dir("modes");
         let origin = "http://origin.example";
         let sparse = PrepareMode::Sparse { scope: &scope, origin };
-        for (name, mode) in [("full", PrepareMode::Full), ("sparse", sparse), ("cache", PrepareMode::Cache { origin })] {
+        for (name, mode) in [
+            ("full", PrepareMode::Full),
+            ("sparse", sparse),
+            ("cache", PrepareMode::Cache { origin }),
+        ] {
             let target = root.join(name);
             std::fs::create_dir_all(&target).unwrap();
             let forklift = target.join(FOLDER_NAME_FORKLIFT_ROOT);
@@ -1947,9 +2313,18 @@ mod tests {
                 prepare_warehouse(mode).unwrap();
             }
             assert_eq!(read_warehouse_marker(&forklift), Ok(Some(mode.mode())), "{}", name);
-            let expected = if name == "sparse" { (Some(written.clone()), Some(written.clone())) } else { (None, None) };
+            let expected = if name == "sparse" {
+                (Some(written.clone()), Some(written.clone()))
+            } else {
+                (None, None)
+            };
             assert_eq!(scope_files(&forklift), expected, "{}", name);
-            assert_eq!(origin_in(&target).as_deref(), (name != "full").then_some(origin), "{}", name);
+            assert_eq!(
+                origin_in(&target).as_deref(),
+                (name != "full").then_some(origin),
+                "{}",
+                name
+            );
         }
 
         // Filled in place: a `.forklift` with something in it but no marker, as a clone's claim is.
@@ -1972,7 +2347,9 @@ mod tests {
         {
             let _scope = globals::StorageRootScope::enter(&target);
             prepare_warehouse(PrepareMode::Full).unwrap();
-            assert!(crate::util::scope_utils::read_fetch_scope().unwrap_err().contains("is missing"));
+            assert!(
+                crate::util::scope_utils::read_fetch_scope().unwrap_err().contains("is missing")
+            );
         }
         assert_eq!(read_warehouse_marker(&forklift), Ok(Some(WarehouseMode::Sparse)));
         assert_eq!(scope_files(&forklift), (None, Some(written)));
@@ -1987,11 +2364,15 @@ mod tests {
     /// Revert: drop the backstop from `fill_in_place` → the missing folders are made → red.
     #[test]
     fn preparing_over_another_format_adds_nothing() {
-        for (marker, expected) in [("format 2\nfull\n", "format 2"), ("format 1\nfull\nupgrading 2 0\n", "upgrade to format 2 unfinished")] {
+        for (marker, expected) in [
+            ("format 2\nfull\n", "format 2"),
+            ("format 1\nfull\nupgrading 2 0\n", "upgrade to format 2 unfinished"),
+        ] {
             let root = fresh_dir("prepare-other-format");
             let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
             std::fs::create_dir_all(&forklift).unwrap();
-            std::fs::write(forklift.join(FILE_NAME_WAREHOUSE_MARKER), framed_marker_bytes(marker)).unwrap();
+            std::fs::write(forklift.join(FILE_NAME_WAREHOUSE_MARKER), framed_marker_bytes(marker))
+                .unwrap();
 
             let error = prepare_at(&root).unwrap_err();
             assert!(error.contains(expected), "{}", error);
@@ -2017,7 +2398,11 @@ mod tests {
         let step_for = |format| {
             let marker = WarehouseMarker { format, mode: "full".to_string(), upgrade: None };
             match judge_format(&marker, root, Head::Client, &chain) {
-                Err(CoreError::Refusal { code: RefusalCode::WarehouseFormatOlder, next_step, .. }) => next_step,
+                Err(CoreError::Refusal {
+                    code: RefusalCode::WarehouseFormatOlder,
+                    next_step,
+                    ..
+                }) => next_step,
                 other => panic!("format {}: {:?}", format, other),
             }
         };
@@ -2027,10 +2412,15 @@ mod tests {
         assert!(!step_for(1).contains("upgrade"), "{}", step_for(1));
 
         // The same holds for an upgrade of it that did not finish, when this build would finish it.
-        let unfinished = WarehouseMarker { format: 1, mode: "full".to_string(), upgrade: Some(MarkerUpgrade { target: 2, step: 0 }) };
+        let unfinished = WarehouseMarker {
+            format: 1,
+            mode: "full".to_string(),
+            upgrade: Some(MarkerUpgrade { target: 2, step: 0 }),
+        };
         match judge_format(&unfinished, root, Head::Client, &chain) {
-            Err(CoreError::Refusal { code: RefusalCode::WarehouseFormatOlder, next_step, .. }) =>
-                assert!(next_step.contains("\"forklift prepare\""), "{}", next_step),
+            Err(CoreError::Refusal {
+                code: RefusalCode::WarehouseFormatOlder, next_step, ..
+            }) => assert!(next_step.contains("\"forklift prepare\""), "{}", next_step),
             other => panic!("an unfinished upgrade below the floor: {:?}", other),
         }
     }
@@ -2046,7 +2436,12 @@ mod tests {
         std::fs::create_dir_all(&forklift).unwrap();
         let marker = forklift.join(FILE_NAME_WAREHOUSE_MARKER);
 
-        for accepted in ["format 2\nfull\n", "format 2\nsomething-new\n", "format 0\nsomething-old\n", "format 1\nfull\n"] {
+        for accepted in [
+            "format 2\nfull\n",
+            "format 2\nsomething-new\n",
+            "format 0\nsomething-old\n",
+            "format 1\nfull\n",
+        ] {
             std::fs::write(&marker, framed_marker_bytes(accepted)).unwrap();
             assert_eq!(has_warehouse_marker(&forklift), Ok(true), "{:?}", accepted);
         }

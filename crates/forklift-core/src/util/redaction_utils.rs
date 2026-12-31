@@ -17,17 +17,17 @@
 //! it; that refusal only comes early, since no head written after the redaction may name the
 //! content either way.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use crate::util::cell_value::Table;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::object_type::ObjectType;
 use crate::model::operator::Operator;
+use crate::util::cell_value::Table;
 use crate::util::meta_tree::{
-    MetaCheckError, broken,
-    self, CellEnvelope, CellRead, MetaKind, MetaWriter, PalletRules, ParcelChange,
+    self, CellEnvelope, CellRead, MetaCheckError, MetaKind, MetaWriter, PalletRules, ParcelChange,
+    broken,
 };
 use crate::util::office_utils::{self, OfficeState, Role};
 use crate::util::{file_utils, object_utils, pallet_utils};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The name of the redactions meta pallet. Lives in the meta namespace, so it is reached as
 /// `@redactions` and reserves no user pallet name (DESIGN.html §3.3).
@@ -125,7 +125,8 @@ fn validate_reason(reason: &str) -> Result<(), String> {
     if reason.len() > MAX_REASON_BYTES {
         return Err(format!(
             "has a reason of {} bytes; at most {} are allowed",
-            reason.len(), MAX_REASON_BYTES
+            reason.len(),
+            MAX_REASON_BYTES
         ));
     }
 
@@ -199,8 +200,8 @@ impl PalletRules for RedactionsRules {
             let Some(after) = &cell.after else { continue };
 
             if let Some((office, operator)) = change.role_check() {
-                let is_admin = office.find_user(operator)
-                    .is_some_and(|user| matches!(user.role, Role::Admin));
+                let is_admin =
+                    office.find_user(operator).is_some_and(|user| matches!(user.role, Role::Admin));
 
                 if !is_admin {
                     return Err(broken(format!(
@@ -315,7 +316,9 @@ pub fn meta_holders(hash: &str) -> Result<Vec<String>, String> {
         match chain_names(&name, &head, hash) {
             Ok(true) => holders.push(name),
             Ok(false) => {}
-            Err(error) => { undecided.get_or_insert(error); }
+            Err(error) => {
+                undecided.get_or_insert(error);
+            }
         }
     }
 
@@ -426,7 +429,11 @@ pub fn tombstone_holders(redaction: &Redaction) -> Result<Vec<HeadHolder>, Strin
 
 /// Which of `heads`, each a pallet's name and head, names what `redaction` removes; `what` names
 /// that kind of pallet in an error.
-fn holders_among(redaction: &Redaction, heads: Vec<(String, String)>, what: &str) -> Result<Vec<HeadHolder>, String> {
+fn holders_among(
+    redaction: &Redaction,
+    heads: Vec<(String, String)>,
+    what: &str,
+) -> Result<Vec<HeadHolder>, String> {
     let set = RedactedSet::of(redaction);
 
     let partial = crate::util::scope_utils::content_may_be_absent()?;
@@ -439,8 +446,14 @@ fn holders_among(redaction: &Redaction, heads: Vec<(String, String)>, what: &str
             continue;
         }
 
-        let named = object_utils::load_parcel(&head)
-            .and_then(|parcel| tree_names(&parcel.tree_hash, &set, &LocalObjects::default(), &mut Absence::Verdict { partial, remote }));
+        let named = object_utils::load_parcel(&head).and_then(|parcel| {
+            tree_names(
+                &parcel.tree_hash,
+                &set,
+                &LocalObjects::default(),
+                &mut Absence::Verdict { partial, remote },
+            )
+        });
 
         match named {
             Ok(Some((path, hash))) => holders.push(HeadHolder { pallet, head, path, hash }),
@@ -449,7 +462,11 @@ fn holders_among(redaction: &Redaction, heads: Vec<(String, String)>, what: &str
                 undecided.get_or_insert(format!(
                     "The head of {} \"{}\" ({}) cannot be read ({}), so whether it names {} cannot \
                     be told.",
-                    what, pallet, head, error.trim_end_matches('.'), redaction.hash
+                    what,
+                    pallet,
+                    head,
+                    error.trim_end_matches('.'),
+                    redaction.hash
                 ));
             }
         }
@@ -507,12 +524,20 @@ enum Sought<'a> {
 impl HoldingWalk {
     /// The walk of a user pallet at `head`: its tree.
     pub fn of_tree(head: &str) -> HoldingWalk {
-        HoldingWalk { history: false, frontier: vec![(head.to_string(), true)], visited: BTreeSet::new() }
+        HoldingWalk {
+            history: false,
+            frontier: vec![(head.to_string(), true)],
+            visited: BTreeSet::new(),
+        }
     }
 
     /// The walk of a meta pallet at `head`: its whole history.
     pub fn of_history(head: &str) -> HoldingWalk {
-        HoldingWalk { history: true, frontier: vec![(head.to_string(), true)], visited: BTreeSet::new() }
+        HoldingWalk {
+            history: true,
+            frontier: vec![(head.to_string(), true)],
+            visited: BTreeSet::new(),
+        }
     }
 
     /// Read the next object of the walk, judging it against `redaction`. A step that fails
@@ -521,7 +546,11 @@ impl HoldingWalk {
     /// # Returns
     /// * `Ok(WalkProgress)` - Where the walk stands now.
     /// * `Err(String)`      - An object it needs could not be read.
-    pub fn step(&mut self, redaction: &Redaction, objects: &dyn WalkObjects) -> Result<WalkProgress, String> {
+    pub fn step(
+        &mut self,
+        redaction: &Redaction,
+        objects: &dyn WalkObjects,
+    ) -> Result<WalkProgress, String> {
         self.step_judging(Sought::Redaction(redaction), objects)
     }
 
@@ -537,13 +566,25 @@ impl HoldingWalk {
     /// # Panics
     /// On a user pallet's walk ([`HoldingWalk::of_tree`]), which judges a recipe by its
     /// redaction's chunk list: a caller's bug, never a read to retry.
-    pub fn step_for_hash(&mut self, hash: &str, objects: &dyn WalkObjects) -> Result<WalkProgress, String> {
-        assert!(self.history, "a user pallet's walk for {} is stepped by its redaction, never by a bare hash", hash);
+    pub fn step_for_hash(
+        &mut self,
+        hash: &str,
+        objects: &dyn WalkObjects,
+    ) -> Result<WalkProgress, String> {
+        assert!(
+            self.history,
+            "a user pallet's walk for {} is stepped by its redaction, never by a bare hash",
+            hash
+        );
         self.step_judging(Sought::Hash(hash), objects)
     }
 
     /// [`HoldingWalk::step`] for what `sought` names.
-    fn step_judging(&mut self, sought: Sought<'_>, objects: &dyn WalkObjects) -> Result<WalkProgress, String> {
+    fn step_judging(
+        &mut self,
+        sought: Sought<'_>,
+        objects: &dyn WalkObjects,
+    ) -> Result<WalkProgress, String> {
         let hash = match sought {
             Sought::Hash(hash) => hash,
             Sought::Redaction(redaction) => redaction.hash.as_str(),
@@ -584,8 +625,11 @@ impl HoldingWalk {
                 let set = RedactedSet::of(redaction);
 
                 if !set.chunk_lists.is_empty() {
-                    let recipes: Vec<String> = tree.get_files()
-                        .filter(|(_, file)| file.item_type.is_chunked() && file.hash != redaction.hash)
+                    let recipes: Vec<String> = tree
+                        .get_files()
+                        .filter(|(_, file)| {
+                            file.item_type.is_chunked() && file.hash != redaction.hash
+                        })
                         .map(|(_, file)| file.hash.clone())
                         .collect();
                     objects.prefetch(&recipes);
@@ -642,9 +686,11 @@ fn record_command_when(head: &str, path: &str, windows: bool) -> String {
 /// pallets and the pallet heads; the content check refuses a signer who is not an admin, and a
 /// hash already redacted (a fresh `redacted_at` always changes the cells, so a repeat reaches that
 /// check).
-pub fn record_redaction(redaction: &Redaction,
-                        writer: &MetaWriter,
-                        actor: &Operator) -> Result<String, String> {
+pub fn record_redaction(
+    redaction: &Redaction,
+    writer: &MetaWriter,
+    actor: &Operator,
+) -> Result<String, String> {
     validate_redacted_hash(&redaction.hash)?;
     validate_reason(&redaction.reason).map_err(|why| format!("The redaction {}.", why))?;
 
@@ -716,7 +762,10 @@ fn attributed(state: meta_tree::MetaState) -> RedactionsRead {
 /// reads the mirror first and its object store for what the mirror lacks.
 pub trait WalkObjects {
     /// The tree `hash`.
-    fn load_tree(&self, hash: &str) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String>;
+    fn load_tree(
+        &self,
+        hash: &str,
+    ) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String>;
 
     /// The parcel `hash`.
     fn load_parcel(&self, hash: &str) -> Result<crate::model::parcel::Parcel, String>;
@@ -758,11 +807,19 @@ pub enum WithheldRecord {
 /// the rest of the walk.
 #[derive(Default)]
 pub struct LocalObjects {
-    records: std::sync::OnceLock<Result<(crate::util::withholding::WithheldSet, crate::util::unavailable::UnavailableSet), String>>,
+    records: std::sync::OnceLock<
+        Result<
+            (crate::util::withholding::WithheldSet, crate::util::unavailable::UnavailableSet),
+            String,
+        >,
+    >,
 }
 
 impl WalkObjects for LocalObjects {
-    fn load_tree(&self, hash: &str) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String> {
+    fn load_tree(
+        &self,
+        hash: &str,
+    ) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String> {
         object_utils::load_tree_shared(hash)
     }
 
@@ -782,9 +839,16 @@ impl WalkObjects for LocalObjects {
             return Ok(WithheldRecord::NotRecorded);
         }
 
-        let (withheld, unavailable) = self.records.get_or_init(|| {
-            Ok((crate::util::withholding::read_withheld()?, crate::util::unavailable::read_unavailable()?))
-        }).as_ref().map_err(String::clone)?;
+        let (withheld, unavailable) = self
+            .records
+            .get_or_init(|| {
+                Ok((
+                    crate::util::withholding::read_withheld()?,
+                    crate::util::unavailable::read_unavailable()?,
+                ))
+            })
+            .as_ref()
+            .map_err(String::clone)?;
 
         if let Some(digest) = withheld.digest(hash) {
             return Ok(WithheldRecord::Host(digest.known().map(str::to_string)));
@@ -853,7 +917,9 @@ impl RedactedSet {
     fn of(redaction: &Redaction) -> RedactedSet {
         RedactedSet {
             hashes: HashSet::from([redaction.hash.clone()]),
-            chunk_lists: redaction.chunks.iter()
+            chunk_lists: redaction
+                .chunks
+                .iter()
                 .map(|chunks| (chunks.clone(), HashSet::from([redaction.hash.clone()])))
                 .collect(),
         }
@@ -869,7 +935,9 @@ impl RedactedSet {
         // not caught until the cell is read by a forklift that understands it.
         for (hash, cell) in state.cells {
             if let CellRead::Readable(envelope) = &cell {
-                if let Ok(Redaction { chunks: Some(chunks), .. }) = parse_value(&hash, &envelope.value) {
+                if let Ok(Redaction { chunks: Some(chunks), .. }) =
+                    parse_value(&hash, &envelope.value)
+                {
                     set.chunk_lists.entry(chunks).or_default().insert(hash.clone());
                 }
             }
@@ -901,7 +969,10 @@ impl RedactedSet {
             !owners.is_empty()
         });
 
-        RedactedSet { hashes: self.hashes.iter().filter(|hash| keep(hash)).cloned().collect(), chunk_lists }
+        RedactedSet {
+            hashes: self.hashes.iter().filter(|hash| keep(hash)).cloned().collect(),
+            chunk_lists,
+        }
     }
 
     /// Whether this set names nothing.
@@ -929,7 +1000,9 @@ impl RedactedSet {
         Ok(match objects.recipe_chunks(hash) {
             Ok(chunks) => self.chunk_lists.contains_key(&chunk_list_digest(&chunks)),
             Err(_) => match objects.withheld_record(hash)? {
-                WithheldRecord::Host(Some(digest)) | WithheldRecord::Client(Some(digest)) => self.chunk_lists.contains_key(&digest),
+                WithheldRecord::Host(Some(digest)) | WithheldRecord::Client(Some(digest)) => {
+                    self.chunk_lists.contains_key(&digest)
+                }
                 _ => false,
             },
         })
@@ -937,19 +1010,23 @@ impl RedactedSet {
 
     /// The redacted hash a file entry names: its own hash, or for a chunked file, the hash of the
     /// redaction its chunk list matches. A recipe the walk cannot read is judged by `absence`.
-    fn named_by(&self,
-                entry: &crate::model::tree_item::TreeItem,
-                objects: &dyn WalkObjects,
-                absence: &mut Absence) -> Result<Option<String>, String> {
+    fn named_by(
+        &self,
+        entry: &crate::model::tree_item::TreeItem,
+        objects: &dyn WalkObjects,
+        absence: &mut Absence,
+    ) -> Result<Option<String>, String> {
         self.names_file(&entry.hash, entry.item_type, objects, absence)
     }
 
     /// [`RedactedSet::named_by`] for a file of content `hash` stored as `item_type`.
-    fn names_file(&self,
-                  hash: &str,
-                  item_type: DirEntryType,
-                  objects: &dyn WalkObjects,
-                  absence: &mut Absence) -> Result<Option<String>, String> {
+    fn names_file(
+        &self,
+        hash: &str,
+        item_type: DirEntryType,
+        objects: &dyn WalkObjects,
+        absence: &mut Absence,
+    ) -> Result<Option<String>, String> {
         if self.hashes.contains(hash) {
             return Ok(Some(hash.to_string()));
         }
@@ -968,24 +1045,30 @@ impl RedactedSet {
 
     /// [`RedactedSet::names_file`] for the chunked file `hash` whose recipe read failed with
     /// `error`, by what the substrate records of it and by `absence`.
-    fn names_unread(&self,
-                    hash: &str,
-                    error: String,
-                    objects: &dyn WalkObjects,
-                    absence: &mut Absence) -> Result<Option<String>, String> {
-        let uncomparable = |whose: &str| format!(
-            "The recipe {} is not here: {} withholds it, and no digest of its chunk list that this \
+    fn names_unread(
+        &self,
+        hash: &str,
+        error: String,
+        objects: &dyn WalkObjects,
+        absence: &mut Absence,
+    ) -> Result<Option<String>, String> {
+        let uncomparable = |whose: &str| {
+            format!(
+                "The recipe {} is not here: {} withholds it, and no digest of its chunk list that this \
             warehouse can rely on is recorded, so whether it repeats a redacted recipe's chunk list \
             cannot be told.",
-            hash, whose
-        );
+                hash, whose
+            )
+        };
 
         let record = objects.withheld_record(hash)?;
 
         // A recorded digest decides what it can: a match names the file, and a host's own digest
         // is exact, so a mismatch passes it.
         match &record {
-            WithheldRecord::Host(Some(digest)) | WithheldRecord::Client(Some(digest)) if self.chunk_lists.contains_key(digest) => {
+            WithheldRecord::Host(Some(digest)) | WithheldRecord::Client(Some(digest))
+                if self.chunk_lists.contains_key(digest) =>
+            {
                 return Ok(Some(hash.to_string()));
             }
             WithheldRecord::Host(Some(_)) => return Ok(None),
@@ -1022,10 +1105,12 @@ type Named = (String, String);
 /// skipped subtree. A write judge's `absence` records each skipped object, so the write's hold can
 /// see one stored meanwhile. A withheld recipe is judged as [`Absence`] says. In a full warehouse
 /// any other missing object is an error, never a pass.
-fn tree_names(tree: &str,
-              set: &RedactedSet,
-              objects: &dyn WalkObjects,
-              absence: &mut Absence) -> Result<Option<Named>, String> {
+fn tree_names(
+    tree: &str,
+    set: &RedactedSet,
+    objects: &dyn WalkObjects,
+    absence: &mut Absence,
+) -> Result<Option<Named>, String> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut level = vec![(String::new(), tree.to_string())];
 
@@ -1047,7 +1132,8 @@ fn tree_names(tree: &str,
         }
 
         if !set.chunk_lists.is_empty() {
-            let recipes: Vec<String> = loaded_level.iter()
+            let recipes: Vec<String> = loaded_level
+                .iter()
                 .flat_map(|(_, loaded)| loaded.get_files())
                 .filter(|(_, file)| file.item_type.is_chunked() && !set.hashes.contains(&file.hash))
                 .map(|(_, file)| file.hash.clone())
@@ -1064,8 +1150,11 @@ fn tree_names(tree: &str,
                 }
             }
 
-            next.extend(loaded.get_subtrees()
-                .map(|(name, subtree)| (format!("{}{}/", prefix, name), subtree.hash.clone())));
+            next.extend(
+                loaded
+                    .get_subtrees()
+                    .map(|(name, subtree)| (format!("{}{}/", prefix, name), subtree.hash.clone())),
+            );
         }
 
         level = next;
@@ -1108,10 +1197,19 @@ pub fn staging_guard() -> Result<Option<StagingGuard>, String> {
 
 impl StagingGuard {
     /// The redacted hash a file of content `hash`, stored as `item_type`, names, if any.
-    pub fn names_file(&self, hash: &str, item_type: DirEntryType) -> Result<Option<String>, String> {
+    pub fn names_file(
+        &self,
+        hash: &str,
+        item_type: DirEntryType,
+    ) -> Result<Option<String>, String> {
         let mut skipped = HashSet::new();
 
-        self.set.names_file(hash, item_type, &LocalObjects::default(), &mut Absence::Write { partial: self.partial, skipped: &mut skipped })
+        self.set.names_file(
+            hash,
+            item_type,
+            &LocalObjects::default(),
+            &mut Absence::Write { partial: self.partial, skipped: &mut skipped },
+        )
     }
 
     /// The first file under `tree` naming redacted content, as its path from the tree's root and
@@ -1119,7 +1217,12 @@ impl StagingGuard {
     pub fn names_tree(&self, tree: &str) -> Result<Option<(String, String)>, String> {
         let mut skipped = HashSet::new();
 
-        tree_names(tree, &self.set, &LocalObjects::default(), &mut Absence::Write { partial: self.partial, skipped: &mut skipped })
+        tree_names(
+            tree,
+            &self.set,
+            &LocalObjects::default(),
+            &mut Absence::Write { partial: self.partial, skipped: &mut skipped },
+        )
     }
 }
 
@@ -1130,10 +1233,12 @@ impl StagingGuard {
 /// its head as it is, which the head write then adopts: the redactions it holds pending are not
 /// judged here either, while this root has never been served (see [`check_head_write`]). `doing`
 /// names the operation; `next_step` is given the path.
-pub fn refuse_redacted_writes(ops: &[crate::util::shift_utils::FileOp],
-                              adopting: Option<Served>,
-                              doing: &str,
-                              next_step: impl Fn(&str) -> String) -> Result<(), String> {
+pub fn refuse_redacted_writes(
+    ops: &[crate::util::shift_utils::FileOp],
+    adopting: Option<Served>,
+    doing: &str,
+    next_step: impl Fn(&str) -> String,
+) -> Result<(), String> {
     let Some(mut guard) = staging_guard()? else {
         return Ok(());
     };
@@ -1143,7 +1248,13 @@ pub fn refuse_redacted_writes(ops: &[crate::util::shift_utils::FileOp],
 
     if let Some(served) = adopting {
         let applied_here = applied_part(&guard.set)?;
-        let exemption = exempt_adoption(std::mem::take(&mut guard.set), Some(served), served.head, &guard.head, &applied_here)?;
+        let exemption = exempt_adoption(
+            std::mem::take(&mut guard.set),
+            Some(served),
+            served.head,
+            &guard.head,
+            &applied_here,
+        )?;
         guard.set = exemption.set;
         applied = exemption.withheld;
     }
@@ -1169,7 +1280,13 @@ pub fn refuse_redacted_writes(ops: &[crate::util::shift_utils::FileOp],
 /// The `content_redacted` refusal of a bay-local write that would stage the file at `path`, whose
 /// content `hash` is redacted: "Refusing to `doing`", then `outcome`, which says what was left as it
 /// was. `details` carries the path and the hash; no pallet head was refused, so it names none.
-pub fn staging_refusal(doing: &str, path: &str, hash: &str, outcome: &str, next_step: String) -> String {
+pub fn staging_refusal(
+    doing: &str,
+    path: &str,
+    hash: &str,
+    outcome: &str,
+    next_step: String,
+) -> String {
     crate::error::CoreError::refusal_with_details(
         crate::error::RefusalCode::ContentRedacted,
         format!(
@@ -1179,7 +1296,8 @@ pub fn staging_refusal(doing: &str, path: &str, hash: &str, outcome: &str, next_
         ),
         next_step,
         serde_json::json!({ "path": path, "hash": hash }),
-    ).into()
+    )
+    .into()
 }
 
 /// The proof a ref write's new head was checked against the redactions: which write, the
@@ -1232,12 +1350,16 @@ pub struct JudgedRedactions {
 impl RedactionCheck {
     /// Whether this check is for the write of `new` over `expected` to pallet `name` in
     /// `namespace`.
-    pub(crate) fn is_for(&self,
-                         namespace: pallet_utils::PalletNamespace,
-                         name: &str,
-                         expected: Option<&str>,
-                         new: &str) -> bool {
-        self.namespace == namespace && self.name == name && self.expected.as_deref() == expected
+    pub(crate) fn is_for(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+        expected: Option<&str>,
+        new: &str,
+    ) -> bool {
+        self.namespace == namespace
+            && self.name == name
+            && self.expected.as_deref() == expected
             && self.new == new
     }
 
@@ -1253,8 +1375,12 @@ impl RedactionCheck {
     /// place of the head read.
     pub(crate) fn holds(&self, _lock: &crate::util::lock_utils::RefLock) -> Result<bool, String> {
         let stands = match &self.judged {
-            Some(judged) => pallet_utils::meta_ref_stands_as(REDACTIONS_PALLET_NAME, &judged.damage, &judged.copy)
-                .map_err(|error| error.to_string())?,
+            Some(judged) => pallet_utils::meta_ref_stands_as(
+                REDACTIONS_PALLET_NAME,
+                &judged.damage,
+                &judged.copy,
+            )
+            .map_err(|error| error.to_string())?,
             None => pallet_utils::get_meta_pallet_head(REDACTIONS_PALLET_NAME)? == self.redactions,
         };
 
@@ -1317,11 +1443,18 @@ impl HeadWriteCheck {
             // @redactions ref and copy still read as judged; otherwise the move is the answer.
             Err(_) if self.judged.is_some() => {
                 let judged = self.judged.as_ref().expect("matched as judged");
-                pallet_utils::meta_ref_stands_as(REDACTIONS_PALLET_NAME, &judged.damage, &judged.copy).map_err(|e| e.to_string())
+                pallet_utils::meta_ref_stands_as(
+                    REDACTIONS_PALLET_NAME,
+                    &judged.damage,
+                    &judged.copy,
+                )
+                .map_err(|e| e.to_string())
             }
             Err(pallet_utils::RefUpdateError::Redacted { .. }) => Ok(true),
             Err(_) => match &self.redactions {
-                Some(read) => Ok(*read == pallet_utils::get_meta_pallet_head(REDACTIONS_PALLET_NAME)?),
+                Some(read) => {
+                    Ok(*read == pallet_utils::get_meta_pallet_head(REDACTIONS_PALLET_NAME)?)
+                }
                 None => Ok(true),
             },
         }
@@ -1364,9 +1497,14 @@ impl<'a> Served<'a> {
     /// A user pallet's served `head`, beside the `@redactions` head `info`, the remote's
     /// handshake, serves.
     pub fn adopting(head: &'a str, info: &'a crate::model::remote::WarehouseInfo) -> Served<'a> {
-        let redactions = info.pallets.get(&pallet_utils::PalletRef::meta(REDACTIONS_PALLET_NAME).to_wire());
+        let redactions =
+            info.pallets.get(&pallet_utils::PalletRef::meta(REDACTIONS_PALLET_NAME).to_wire());
 
-        Served { head, redactions: redactions.map(String::as_str), report: info.redactions.as_deref() }
+        Served {
+            head,
+            redactions: redactions.map(String::as_str),
+            report: info.redactions.as_deref(),
+        }
     }
 
     /// Whether the remote reports the redaction of `hash` pending: with no report, every one it
@@ -1375,7 +1513,8 @@ impl<'a> Served<'a> {
         match self.report {
             None => true,
             Some(report) => report.iter().any(|redaction| {
-                redaction.hash == hash && redaction.state == crate::model::remote::ServedRedactionState::Pending
+                redaction.hash == hash
+                    && redaction.state == crate::model::remote::ServedRedactionState::Pending
             }),
         }
     }
@@ -1421,15 +1560,25 @@ impl<'a> Served<'a> {
 /// * `Err(RefUpdateError::Redacted)`   - It does; nothing was written.
 /// * `Err(RefUpdateError::Failed)`     - `@redactions` or an object the check needs could not be
 ///                                       read.
-pub fn check_head_write(namespace: pallet_utils::PalletNamespace,
-                        name: &str,
-                        expected: Option<&str>,
-                        new: &str,
-                        served: Option<Served>) -> HeadWriteCheck {
+pub fn check_head_write(
+    namespace: pallet_utils::PalletNamespace,
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    served: Option<Served>,
+) -> HeadWriteCheck {
     let redactions = pallet_utils::get_meta_pallet_head(REDACTIONS_PALLET_NAME);
     let outcome = match &redactions {
-        Ok(redactions) => check_head_write_at(namespace, name, expected, new, served, redactions.clone(), &LocalObjects::default(),
-                                              crate::util::scope_utils::content_may_be_absent),
+        Ok(redactions) => check_head_write_at(
+            namespace,
+            name,
+            expected,
+            new,
+            served,
+            redactions.clone(),
+            &LocalObjects::default(),
+            crate::util::scope_utils::content_may_be_absent,
+        ),
         Err(error) => Err(error.clone().into()),
     };
 
@@ -1441,16 +1590,30 @@ pub fn check_head_write(namespace: pallet_utils::PalletNamespace,
 /// refused where it is read. The write's hold then re-reads `@redactions`' ref and copy in
 /// place of its head, and the write is refused as moved when either is no longer as heal judged
 /// it ([`HeadWriteCheck::judged`]).
-pub(crate) fn check_head_write_judged(namespace: pallet_utils::PalletNamespace,
-                                      name: &str,
-                                      expected: Option<&str>,
-                                      new: &str,
-                                      judged: &JudgedRedactions) -> HeadWriteCheck {
-    let outcome = check_head_write_at(namespace, name, expected, new, None, Some(judged.head.clone()), &LocalObjects::default(),
-                                      crate::util::scope_utils::content_may_be_absent)
-        .map(|check| RedactionCheck { judged: Some(judged.clone()), ..check });
+pub(crate) fn check_head_write_judged(
+    namespace: pallet_utils::PalletNamespace,
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    judged: &JudgedRedactions,
+) -> HeadWriteCheck {
+    let outcome = check_head_write_at(
+        namespace,
+        name,
+        expected,
+        new,
+        None,
+        Some(judged.head.clone()),
+        &LocalObjects::default(),
+        crate::util::scope_utils::content_may_be_absent,
+    )
+    .map(|check| RedactionCheck { judged: Some(judged.clone()), ..check });
 
-    HeadWriteCheck { redactions: Some(Some(judged.head.clone())), outcome, judged: Some(judged.clone()) }
+    HeadWriteCheck {
+        redactions: Some(Some(judged.head.clone())),
+        outcome,
+        judged: Some(judged.clone()),
+    }
 }
 
 /// Check a ref write of `new` over `expected` that a head received, against the redactions at
@@ -1464,28 +1627,41 @@ pub(crate) fn check_head_write_judged(namespace: pallet_utils::PalletNamespace,
 /// * `Err(RefUpdateError::Redacted)`   - It does.
 /// * `Err(RefUpdateError::Failed)`     - `@redactions` or an object the check needs could not be
 ///                                       read.
-pub fn check_received_head_write(namespace: pallet_utils::PalletNamespace,
-                                 name: &str,
-                                 expected: Option<&str>,
-                                 new: &str,
-                                 redactions: Option<&str>,
-                                 objects: &dyn WalkObjects) -> Result<(), pallet_utils::RefUpdateError> {
-    check_head_write_at(namespace, name, expected, new, None, redactions.map(str::to_string), objects, || Ok(false))
-        .map(|_| ())
+pub fn check_received_head_write(
+    namespace: pallet_utils::PalletNamespace,
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    redactions: Option<&str>,
+    objects: &dyn WalkObjects,
+) -> Result<(), pallet_utils::RefUpdateError> {
+    check_head_write_at(
+        namespace,
+        name,
+        expected,
+        new,
+        None,
+        redactions.map(str::to_string),
+        objects,
+        || Ok(false),
+    )
+    .map(|_| ())
 }
 
 /// [`check_head_write`]'s decision against the redactions at `redactions`, walking `objects`.
 /// `partial` says whether to tolerate a subtree or recipe the local store lacks, as a sparse or
 /// cache warehouse does; it is read only for a user pallet's walk, when there is one.
 #[allow(clippy::too_many_arguments)]
-fn check_head_write_at(namespace: pallet_utils::PalletNamespace,
-                       name: &str,
-                       expected: Option<&str>,
-                       new: &str,
-                       served: Option<Served>,
-                       redactions: Option<String>,
-                       objects: &dyn WalkObjects,
-                       partial: impl FnOnce() -> Result<bool, String>) -> Result<RedactionCheck, pallet_utils::RefUpdateError> {
+fn check_head_write_at(
+    namespace: pallet_utils::PalletNamespace,
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    served: Option<Served>,
+    redactions: Option<String>,
+    objects: &dyn WalkObjects,
+    partial: impl FnOnce() -> Result<bool, String>,
+) -> Result<RedactionCheck, pallet_utils::RefUpdateError> {
     let mut check = RedactionCheck {
         namespace,
         name: name.to_string(),
@@ -1515,9 +1691,11 @@ fn check_head_write_at(namespace: pallet_utils::PalletNamespace,
 
     if namespace == pallet_utils::PalletNamespace::User {
         let exemption = exempt_adoption(set, served, new, &redactions, &applied)?;
-        (set, check.adopted, check.exempted, withheld) = (exemption.set, exemption.adopted, exemption.exempted, exemption.withheld);
+        (set, check.adopted, check.exempted, withheld) =
+            (exemption.set, exemption.adopted, exemption.exempted, exemption.withheld);
     } else if served.is_some() {
-        check.exempted = set.hashes.iter().filter(|hash| !applied.hashes.contains(*hash)).cloned().collect();
+        check.exempted =
+            set.hashes.iter().filter(|hash| !applied.hashes.contains(*hash)).cloned().collect();
     }
 
     // An adoption's check is still held to the served mark, though nothing may be left to walk.
@@ -1531,7 +1709,12 @@ fn check_head_write_at(namespace: pallet_utils::PalletNamespace,
         pallet_utils::PalletNamespace::User => {
             let tree = objects.load_parcel(new)?.tree_hash;
             let partial = partial()?;
-            let named = tree_names(&tree, &set, objects, &mut Absence::Write { partial, skipped: &mut check.skipped })?;
+            let named = tree_names(
+                &tree,
+                &set,
+                objects,
+                &mut Absence::Write { partial, skipped: &mut check.skipped },
+            )?;
             let applied = match &named {
                 Some((_, hash)) => withheld.names_hash(hash, objects)?,
                 None => false,
@@ -1539,7 +1722,14 @@ fn check_head_write_at(namespace: pallet_utils::PalletNamespace,
 
             (named, applied)
         }
-        pallet_utils::PalletNamespace::Meta => match meta_parcels_add(expected, served.map(|served| served.head), new, &set, &applied, objects)? {
+        pallet_utils::PalletNamespace::Meta => match meta_parcels_add(
+            expected,
+            served.map(|served| served.head),
+            new,
+            &set,
+            &applied,
+            objects,
+        )? {
             Some(added) => (Some(added.named), added.served),
             None => (None, false),
         },
@@ -1599,12 +1789,21 @@ struct Exemption {
 /// pending. Only once `local` reaches that head: this warehouse verified and took it, so a
 /// set the remote merely sent, or one it never served, exempts nothing. Nor is any redaction in
 /// `applied`, those this warehouse has applied, exempt.
-fn exempt_adoption(set: RedactedSet,
-                   served: Option<Served>,
-                   new: &str,
-                   local: &str,
-                   applied: &RedactedSet) -> Result<Exemption, String> {
-    let none = |set| Ok(Exemption { set, adopted: false, exempted: HashSet::new(), withheld: RedactedSet::default() });
+fn exempt_adoption(
+    set: RedactedSet,
+    served: Option<Served>,
+    new: &str,
+    local: &str,
+    applied: &RedactedSet,
+) -> Result<Exemption, String> {
+    let none = |set| {
+        Ok(Exemption {
+            set,
+            adopted: false,
+            exempted: HashSet::new(),
+            withheld: RedactedSet::default(),
+        })
+    };
 
     let Some(served @ Served { head, redactions: Some(pending), .. }) = served else {
         return none(set);
@@ -1619,7 +1818,8 @@ fn exempt_adoption(set: RedactedSet,
     }
 
     let pending = RedactedSet::at(pending)?;
-    let exempt = pending.filtered(|hash| !applied.hashes.contains(hash) && served.reports_pending(hash));
+    let exempt =
+        pending.filtered(|hash| !applied.hashes.contains(hash) && served.reports_pending(hash));
     let withheld = pending.filtered(|hash| applied.hashes.contains(hash));
     let exempted = exempt.hashes.clone();
 
@@ -1639,25 +1839,28 @@ struct Added {
 /// parcels `expected` does not reach. One `served` reaches is judged only by `applied`, the
 /// redactions this warehouse has applied, which no exemption covers. A meta chain is complete
 /// wherever it is adopted, so an object missing here is an error.
-fn meta_parcels_add(expected: Option<&str>,
-                    served: Option<&str>,
-                    new: &str,
-                    set: &RedactedSet,
-                    applied: &RedactedSet,
-                    objects: &dyn WalkObjects) -> Result<Option<Added>, String> {
+fn meta_parcels_add(
+    expected: Option<&str>,
+    served: Option<&str>,
+    new: &str,
+    set: &RedactedSet,
+    applied: &RedactedSet,
+    objects: &dyn WalkObjects,
+) -> Result<Option<Added>, String> {
     // The parcels `from` reaches that `stop` does not.
-    let ancestry = |from: Option<&str>, stop: &HashSet<String>| -> Result<HashSet<String>, String> {
-        let mut reached: HashSet<String> = HashSet::new();
-        let mut pending: Vec<String> = from.into_iter().map(str::to_string).collect();
+    let ancestry =
+        |from: Option<&str>, stop: &HashSet<String>| -> Result<HashSet<String>, String> {
+            let mut reached: HashSet<String> = HashSet::new();
+            let mut pending: Vec<String> = from.into_iter().map(str::to_string).collect();
 
-        while let Some(parcel) = pending.pop() {
-            if !stop.contains(&parcel) && reached.insert(parcel.clone()) {
-                pending.extend(objects.load_parcel(&parcel)?.parents);
+            while let Some(parcel) = pending.pop() {
+                if !stop.contains(&parcel) && reached.insert(parcel.clone()) {
+                    pending.extend(objects.load_parcel(&parcel)?.parents);
+                }
             }
-        }
 
-        Ok(reached)
-    };
+            Ok(reached)
+        };
 
     // Taking the served head itself adds nothing past it that any exemption leaves to judge.
     if served == Some(new) && applied.is_empty() {
@@ -1718,10 +1921,12 @@ fn tree_objects(tree: &str, objects: &dyn WalkObjects) -> Result<HashSet<String>
 
 /// The first file under meta tree `tree` naming a redacted object that `inherited` (everything
 /// its parents' trees hold) does not. A subtree its parents hold is skipped whole.
-fn tree_adds(tree: &str,
-             inherited: &HashSet<String>,
-             set: &RedactedSet,
-             objects: &dyn WalkObjects) -> Result<Option<Named>, String> {
+fn tree_adds(
+    tree: &str,
+    inherited: &HashSet<String>,
+    set: &RedactedSet,
+    objects: &dyn WalkObjects,
+) -> Result<Option<Named>, String> {
     let mut pending = vec![(String::new(), tree.to_string())];
 
     while let Some((prefix, hash)) = pending.pop() {
@@ -1741,8 +1946,11 @@ fn tree_adds(tree: &str,
             }
         }
 
-        pending.extend(loaded.get_subtrees()
-            .map(|(name, subtree)| (format!("{}{}/", prefix, name), subtree.hash.clone())));
+        pending.extend(
+            loaded
+                .get_subtrees()
+                .map(|(name, subtree)| (format!("{}{}/", prefix, name), subtree.hash.clone())),
+        );
     }
 
     Ok(None)
@@ -1755,8 +1963,11 @@ mod tests {
     fn set(hashes: &[char], chunk_lists: &[(char, &[char])]) -> RedactedSet {
         RedactedSet {
             hashes: hashes.iter().map(|c| c.to_string().repeat(64)).collect(),
-            chunk_lists: chunk_lists.iter()
-                .map(|(digest, owners)| (digest.to_string(), owners.iter().map(|c| c.to_string().repeat(64)).collect()))
+            chunk_lists: chunk_lists
+                .iter()
+                .map(|(digest, owners)| {
+                    (digest.to_string(), owners.iter().map(|c| c.to_string().repeat(64)).collect())
+                })
                 .collect(),
         }
     }
@@ -1780,12 +1991,16 @@ mod tests {
 
         // A redaction the other set holds by hash goes whole, though it read no chunk list for it;
         // a set holding only a chunk list still names something.
-        let judged = set(&['a', 'b'], &[('x', &['a', 'b']), ('y', &['b'])]).without(&set(&['b'], &[]));
+        let judged =
+            set(&['a', 'b'], &[('x', &['a', 'b']), ('y', &['b'])]).without(&set(&['b'], &[]));
         assert_eq!(judged.chunk_lists, set(&[], &[('x', &['a'])]).chunk_lists);
         assert!(!set(&[], &[('x', &['a'])]).is_empty());
 
         let applied_part = set(&['a', 'b'], &[('x', &['a', 'b'])]).filtered(|hash| hash == applied);
-        assert!(applied_part.names_hash(&applied, &LocalObjects::default()).unwrap() && !applied_part.names_hash(&"b".repeat(64), &LocalObjects::default()).unwrap());
+        assert!(
+            applied_part.names_hash(&applied, &LocalObjects::default()).unwrap()
+                && !applied_part.names_hash(&"b".repeat(64), &LocalObjects::default()).unwrap()
+        );
     }
 
     // Revert: skip the applied re-read in `holds` → a check that exempted a hash applied since
@@ -1800,7 +2015,9 @@ mod tests {
             }
         }
 
-        let root = Cleanup(std::env::temp_dir().join(format!("forklift-redaction-holds-{}", std::process::id())));
+        let root = Cleanup(
+            std::env::temp_dir().join(format!("forklift-redaction-holds-{}", std::process::id())),
+        );
         let _ = file_utils::remove_dir_all(&root.0);
         std::fs::create_dir_all(root.0.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = crate::globals::StorageRootScope::enter(&root.0);
@@ -1821,12 +2038,18 @@ mod tests {
         let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
         assert!(check.holds(&lock).unwrap());
 
-        std::fs::write(crate::globals::forklift_root().join("redactions-applied"),
-                       crate::util::record_utils::to_bytes("redactions-applied", 2, ["d".repeat(64)])).unwrap();
+        std::fs::write(
+            crate::globals::forklift_root().join("redactions-applied"),
+            crate::util::record_utils::to_bytes("redactions-applied", 2, ["d".repeat(64)]),
+        )
+        .unwrap();
         assert!(check.holds(&lock).unwrap(), "another hash applied leaves it standing");
 
-        std::fs::write(crate::globals::forklift_root().join("redactions-applied"),
-                       crate::util::record_utils::to_bytes("redactions-applied", 2, [exempted])).unwrap();
+        std::fs::write(
+            crate::globals::forklift_root().join("redactions-applied"),
+            crate::util::record_utils::to_bytes("redactions-applied", 2, [exempted]),
+        )
+        .unwrap();
         assert!(!check.holds(&lock).unwrap());
     }
 
@@ -1893,11 +2116,20 @@ mod tests {
         let command = |path: &str, windows: bool| record_command_when("abc123", path, windows);
 
         for windows in [false, true] {
-            assert_eq!(command("dir/secret.env", windows), "forklift redact record abc123:dir/secret.env -m <reason>");
-            assert_eq!(command("-x.env", windows), "forklift redact record abc123:-x.env -m <reason>");
+            assert_eq!(
+                command("dir/secret.env", windows),
+                "forklift redact record abc123:dir/secret.env -m <reason>"
+            );
+            assert_eq!(
+                command("-x.env", windows),
+                "forklift redact record abc123:-x.env -m <reason>"
+            );
         }
 
-        assert_eq!(command("a b.env", false), "forklift redact record abc123:'a b.env' -m <reason>");
+        assert_eq!(
+            command("a b.env", false),
+            "forklift redact record abc123:'a b.env' -m <reason>"
+        );
         assert_eq!(
             command("a b.env", true),
             "forklift redact record abc123:<path> -m <reason>, with that path quoted for your shell"
@@ -1916,7 +2148,10 @@ mod tests {
     struct Withheld(WithheldRecord);
 
     impl WalkObjects for Withheld {
-        fn load_tree(&self, hash: &str) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String> {
+        fn load_tree(
+            &self,
+            hash: &str,
+        ) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String> {
             Err(format!("no tree {}", hash))
         }
 
@@ -1948,8 +2183,17 @@ mod tests {
 
         for record in [WithheldRecord::Host(known("x")), WithheldRecord::Client(known("x"))] {
             let mut skipped = HashSet::new();
-            assert_eq!(judge(record.clone(), &mut Absence::Write { partial: false, skipped: &mut skipped }), Ok(Some(file.clone())));
-            assert_eq!(judge(record.clone(), &mut Absence::Verdict { partial: false, remote: true }), Ok(Some(file.clone())));
+            assert_eq!(
+                judge(
+                    record.clone(),
+                    &mut Absence::Write { partial: false, skipped: &mut skipped }
+                ),
+                Ok(Some(file.clone()))
+            );
+            assert_eq!(
+                judge(record.clone(), &mut Absence::Verdict { partial: false, remote: true }),
+                Ok(Some(file.clone()))
+            );
             assert_eq!(judge(record.clone(), &mut Absence::Strict), Ok(Some(file.clone())));
             assert!(skipped.is_empty());
             assert!(redacted.names_hash(&file, &Withheld(record)).unwrap());
@@ -1957,18 +2201,45 @@ mod tests {
 
         // A host's own digest is exact: a different one passes everywhere.
         let mut skipped = HashSet::new();
-        assert_eq!(judge(WithheldRecord::Host(known("y")), &mut Absence::Write { partial: false, skipped: &mut skipped }), Ok(None));
-        assert_eq!(judge(WithheldRecord::Host(known("y")), &mut Absence::Verdict { partial: false, remote: false }), Ok(None));
+        assert_eq!(
+            judge(
+                WithheldRecord::Host(known("y")),
+                &mut Absence::Write { partial: false, skipped: &mut skipped }
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            judge(
+                WithheldRecord::Host(known("y")),
+                &mut Absence::Verdict { partial: false, remote: false }
+            ),
+            Ok(None)
+        );
         assert_eq!(judge(WithheldRecord::Host(known("y")), &mut Absence::Strict), Ok(None));
-        assert!(skipped.is_empty() && !redacted.names_hash(&file, &Withheld(WithheldRecord::Host(known("y")))).unwrap());
+        assert!(
+            skipped.is_empty()
+                && !redacted
+                    .names_hash(&file, &Withheld(WithheldRecord::Host(known("y"))))
+                    .unwrap()
+        );
 
         // Nothing to compare: a write lets it through and records it skipped; a host's verdict and
         // a strict walk fail.
         let mut skipped = HashSet::new();
-        assert_eq!(judge(WithheldRecord::Host(None), &mut Absence::Write { partial: false, skipped: &mut skipped }), Ok(None));
+        assert_eq!(
+            judge(
+                WithheldRecord::Host(None),
+                &mut Absence::Write { partial: false, skipped: &mut skipped }
+            ),
+            Ok(None)
+        );
         assert_eq!(skipped, HashSet::from([file.clone()]));
         for absence in [Absence::Verdict { partial: false, remote: true }, Absence::Strict] {
-            assert!(judge(WithheldRecord::Host(None), &mut { absence }).unwrap_err().contains("no digest"));
+            assert!(
+                judge(WithheldRecord::Host(None), &mut { absence })
+                    .unwrap_err()
+                    .contains("no digest")
+            );
         }
         assert!(!redacted.names_hash(&file, &Withheld(WithheldRecord::Host(None))).unwrap());
 
@@ -1976,26 +2247,49 @@ mod tests {
         // without one, nothing does.
         for record in [WithheldRecord::Client(None), WithheldRecord::Client(known("y"))] {
             let mut skipped = HashSet::new();
-            assert_eq!(judge(record.clone(), &mut Absence::Write { partial: false, skipped: &mut skipped }), Ok(None));
+            assert_eq!(
+                judge(
+                    record.clone(),
+                    &mut Absence::Write { partial: false, skipped: &mut skipped }
+                ),
+                Ok(None)
+            );
             assert_eq!(skipped, HashSet::from([file.clone()]));
-            assert_eq!(judge(record.clone(), &mut Absence::Verdict { partial: false, remote: true }), Ok(None));
-            assert!(judge(record.clone(), &mut Absence::Verdict { partial: false, remote: false }).unwrap_err().contains("no digest"));
+            assert_eq!(
+                judge(record.clone(), &mut Absence::Verdict { partial: false, remote: true }),
+                Ok(None)
+            );
+            assert!(
+                judge(record.clone(), &mut Absence::Verdict { partial: false, remote: false })
+                    .unwrap_err()
+                    .contains("no digest")
+            );
             assert!(judge(record, &mut Absence::Strict).is_err());
         }
 
         // A sparse or cache warehouse skips what it lacks, recorded or not, as it never fetched it.
         {
-            let root = std::env::temp_dir().join(format!("forklift-redaction-absence-{}", std::process::id()));
+            let root = std::env::temp_dir()
+                .join(format!("forklift-redaction-absence-{}", std::process::id()));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = crate::globals::StorageRootScope::enter(&root);
             for record in [WithheldRecord::Client(None), WithheldRecord::Host(None)] {
-                assert_eq!(judge(record, &mut Absence::Verdict { partial: true, remote: false }), Ok(None));
+                assert_eq!(
+                    judge(record, &mut Absence::Verdict { partial: true, remote: false }),
+                    Ok(None)
+                );
             }
             let _ = file_utils::remove_dir_all(&root);
         }
 
         // Not withheld: the read's own failure, as before.
-        assert_eq!(judge(WithheldRecord::NotRecorded, &mut Absence::Verdict { partial: false, remote: true }), Err(format!("no recipe {}", file)));
+        assert_eq!(
+            judge(
+                WithheldRecord::NotRecorded,
+                &mut Absence::Verdict { partial: false, remote: true }
+            ),
+            Err(format!("no recipe {}", file))
+        );
     }
 
     /// Trees and parcels by hash for a [`HoldingWalk`], failing the next read of `flaky` once.
@@ -2016,7 +2310,10 @@ mod tests {
     }
 
     impl WalkObjects for Objects {
-        fn load_tree(&self, hash: &str) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String> {
+        fn load_tree(
+            &self,
+            hash: &str,
+        ) -> Result<std::sync::Arc<crate::model::tree_item::TreeItem>, String> {
             self.read(hash, &self.trees)
         }
 
@@ -2048,17 +2345,24 @@ mod tests {
 
         objects.trees.insert(format!("s{}", n), std::sync::Arc::new(subtree));
         objects.trees.insert(format!("t{}", n), std::sync::Arc::new(root));
-        objects.parcels.insert(format!("p{}", n), std::sync::Arc::new(crate::model::parcel::Parcel {
-            tree_hash: format!("t{}", n),
-            parents: parents.iter().map(|parent| parent.to_string()).collect(),
-            actions: Vec::new(),
-            description: None,
-        }));
+        objects.parcels.insert(
+            format!("p{}", n),
+            std::sync::Arc::new(crate::model::parcel::Parcel {
+                tree_hash: format!("t{}", n),
+                parents: parents.iter().map(|parent| parent.to_string()).collect(),
+                actions: Vec::new(),
+                description: None,
+            }),
+        );
         format!("p{}", n)
     }
 
     /// Walk to the end, one step at a time, counting the steps.
-    fn walk_out(walk: &mut HoldingWalk, redaction: &Redaction, objects: &Objects) -> (WalkProgress, usize) {
+    fn walk_out(
+        walk: &mut HoldingWalk,
+        redaction: &Redaction,
+        objects: &Objects,
+    ) -> (WalkProgress, usize) {
         for steps in 1..100 {
             match walk.step(redaction, objects).expect("step") {
                 WalkProgress::Going => {}
@@ -2073,8 +2377,10 @@ mod tests {
     #[test]
     fn a_holding_walk_survives_a_failed_read_and_follows_history_only_for_meta() {
         let leak = "l".repeat(64);
-        let redaction = Redaction { hash: leak.clone(), reason: "a leak".into(), redacted_at: 0, chunks: None };
-        let mut objects = Objects { trees: HashMap::new(), parcels: HashMap::new(), flaky: Default::default() };
+        let redaction =
+            Redaction { hash: leak.clone(), reason: "a leak".into(), redacted_at: 0, chunks: None };
+        let mut objects =
+            Objects { trees: HashMap::new(), parcels: HashMap::new(), flaky: Default::default() };
         let old = history(&mut objects, 1, &[], &leak);
         let new = history(&mut objects, 2, &[&old], &"c".repeat(64));
 
@@ -2086,12 +2392,19 @@ mod tests {
         assert!(walk.step(&redaction, &objects).is_err(), "the subtree read fails");
         assert_eq!(walk, before, "a failed step leaves the walk as it was");
 
-        let saved: HoldingWalk = serde_json::from_str(&serde_json::to_string(&walk).expect("save")).expect("load");
+        let saved: HoldingWalk =
+            serde_json::from_str(&serde_json::to_string(&walk).expect("save")).expect("load");
         let mut walk = saved;
         assert_eq!(walk.step(&redaction, &objects).expect("the subtree"), WalkProgress::Names);
 
-        assert_eq!(walk_out(&mut HoldingWalk::of_tree(&new), &redaction, &objects).0, WalkProgress::Clear);
-        assert_eq!(walk_out(&mut HoldingWalk::of_history(&new), &redaction, &objects).0, WalkProgress::Names);
+        assert_eq!(
+            walk_out(&mut HoldingWalk::of_tree(&new), &redaction, &objects).0,
+            WalkProgress::Clear
+        );
+        assert_eq!(
+            walk_out(&mut HoldingWalk::of_history(&new), &redaction, &objects).0,
+            WalkProgress::Names
+        );
     }
 
     /// Walk a meta pallet's history for a bare hash to the end, one step at a time.
@@ -2111,21 +2424,32 @@ mod tests {
     fn a_history_walk_for_a_bare_hash_finds_it_anywhere_in_history() {
         let kept = "k".repeat(64);
         let other = "o".repeat(64);
-        let mut objects = Objects { trees: HashMap::new(), parcels: HashMap::new(), flaky: Default::default() };
+        let mut objects =
+            Objects { trees: HashMap::new(), parcels: HashMap::new(), flaky: Default::default() };
         let old = history(&mut objects, 1, &[], &kept);
         let new = history(&mut objects, 2, &[&old], &"c".repeat(64));
 
-        assert_eq!(walk_out_for(&mut HoldingWalk::of_history(&new), &kept, &objects), WalkProgress::Names);
-        assert_eq!(walk_out_for(&mut HoldingWalk::of_history(&new), &other, &objects), WalkProgress::Clear);
-        assert_eq!(walk_out_for(&mut HoldingWalk::of_history(&new), &old, &objects), WalkProgress::Names,
-                   "a parcel of the history is named too");
+        assert_eq!(
+            walk_out_for(&mut HoldingWalk::of_history(&new), &kept, &objects),
+            WalkProgress::Names
+        );
+        assert_eq!(
+            walk_out_for(&mut HoldingWalk::of_history(&new), &other, &objects),
+            WalkProgress::Clear
+        );
+        assert_eq!(
+            walk_out_for(&mut HoldingWalk::of_history(&new), &old, &objects),
+            WalkProgress::Names,
+            "a parcel of the history is named too"
+        );
     }
 
     // Revert: drop the assertion in `step_for_hash` → the tree walk is stepped → red.
     #[test]
     #[should_panic(expected = "stepped by its redaction, never by a bare hash")]
     fn a_tree_walk_stepped_by_a_bare_hash_is_a_bug() {
-        let mut objects = Objects { trees: HashMap::new(), parcels: HashMap::new(), flaky: Default::default() };
+        let mut objects =
+            Objects { trees: HashMap::new(), parcels: HashMap::new(), flaky: Default::default() };
         let old = history(&mut objects, 1, &[], &"k".repeat(64));
         let _ = HoldingWalk::of_tree(&old).step_for_hash(&"k".repeat(64), &objects);
     }

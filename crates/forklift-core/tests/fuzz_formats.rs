@@ -21,32 +21,35 @@ use forklift_core::builder::inventory::InventoryBuilder;
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::enums::inventory_item_state::InventoryItemState;
+use forklift_core::enums::object::compact_parcel_version::CompactParcelVersion;
+use forklift_core::enums::object::loose_object_version::LooseObjectVersion;
 use forklift_core::enums::object::parsed_object::ParsedObject;
+use forklift_core::enums::object::recipe_version::RecipeVersion;
+use forklift_core::enums::object::tree_version::TreeVersion;
+use forklift_core::enums::object_type::ObjectType;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
+use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::blob::Blob;
+use forklift_core::model::chunk::Chunk;
 use forklift_core::model::inventory::{Inventory, InventoryItem};
 use forklift_core::model::operator::Operator;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::parcel_action::ParcelAction;
+use forklift_core::model::recipe::{Recipe, RecipeChunk};
 use forklift_core::model::tree_item::TreeItem;
 use forklift_core::parser::inventory::inventory_parser::parse_inventory;
-use forklift_core::parser::object::loose_object_parser::{check as check_loose_object, parse as parse_loose_object};
-use forklift_core::enums::object::compact_parcel_version::CompactParcelVersion;
-use forklift_core::enums::object::loose_object_version::LooseObjectVersion;
-use forklift_core::enums::object::recipe_version::RecipeVersion;
-use forklift_core::enums::object::tree_version::TreeVersion;
-use forklift_core::enums::object_type::ObjectType;
-use forklift_core::model::chunk::Chunk;
-use forklift_core::model::recipe::{Recipe, RecipeChunk};
-use forklift_core::util::byte_utils::{number_from_vlq_bytes, number_to_vlq_bytes};
-use forklift_core::util::chunk_utils::MAX_CHUNK_BYTES;
-use forklift_core::util::cell_value::{Table, Value as CellValue, MAX_NESTING};
-use forklift_core::util::meta_tree::{encode_cell, parse_cell, Stamp, MAX_CELL_BYTES};
-use forklift_core::error::{CoreError, RefusalCode};
-use forklift_core::util::query_utils::{
-    parse_where, MAX_GLOB_CHARS, MAX_IN_VALUES, MAX_PREDICATE_DEPTH, MAX_PREDICATE_LEAVES, MAX_WHERE_BYTES,
+use forklift_core::parser::object::loose_object_parser::{
+    check as check_loose_object, parse as parse_loose_object,
 };
-use serde_json::{json, Value};
+use forklift_core::util::byte_utils::{number_from_vlq_bytes, number_to_vlq_bytes};
+use forklift_core::util::cell_value::{MAX_NESTING, Table, Value as CellValue};
+use forklift_core::util::chunk_utils::MAX_CHUNK_BYTES;
+use forklift_core::util::meta_tree::{MAX_CELL_BYTES, Stamp, encode_cell, parse_cell};
+use forklift_core::util::query_utils::{
+    MAX_GLOB_CHARS, MAX_IN_VALUES, MAX_PREDICATE_DEPTH, MAX_PREDICATE_LEAVES, MAX_WHERE_BYTES,
+    parse_where,
+};
+use serde_json::{Value, json};
 
 #[path = "../src/util/peak_alloc.rs"]
 mod peak_alloc;
@@ -75,11 +78,7 @@ impl Rng {
 
     /// A value in `0..n` (0 when `n == 0`).
     fn below(&mut self, n: usize) -> usize {
-        if n == 0 {
-            0
-        } else {
-            (self.next_u64() % n as u64) as usize
-        }
+        if n == 0 { 0 } else { (self.next_u64() % n as u64) as usize }
     }
 
     fn byte(&mut self) -> u8 {
@@ -167,14 +166,13 @@ fn tree_object_bytes(rng: &mut Rng) -> Vec<u8> {
 
 fn parcel_seed(rng: &mut Rng) -> Parcel {
     let action = |rng: &mut Rng| ParcelAction {
-        operator: Operator {
-            identifier: "1a2b3c4d-0000-4000-8000-1234567890ab".to_string(),
-        },
+        operator: Operator { identifier: "1a2b3c4d-0000-4000-8000-1234567890ab".to_string() },
         action: if rng.bool() { ParcelActionType::Author } else { ParcelActionType::Stack },
         // A description is either absent or non-empty: the builder normalizes `Some("")` to
         // `None`, so generating an empty string would make the round-trip check spuriously fail.
         description: if rng.bool() { None } else { Some(random_name(rng)) },
-        timestamp: chrono::DateTime::from_timestamp(1_700_000_000 + rng.below(1000) as i64, 0).unwrap(),
+        timestamp: chrono::DateTime::from_timestamp(1_700_000_000 + rng.below(1000) as i64, 0)
+            .unwrap(),
     };
 
     Parcel {
@@ -213,7 +211,11 @@ fn inventory_seed_up_to(rng: &mut Rng, max_items: usize) -> (Inventory, Vec<Stri
             file_size: rng.next_u64(),
             hash: random_hash(rng),
             file_name_length: name.len() as u64,
-            state: if rng.bool() { InventoryItemState::Normal } else { InventoryItemState::Deleted },
+            state: if rng.bool() {
+                InventoryItemState::Normal
+            } else {
+                InventoryItemState::Deleted
+            },
             name: name.clone(),
         });
         names.push(name);
@@ -293,7 +295,11 @@ fn cell_bytes(rng: &mut Rng) -> Vec<u8> {
 }
 
 fn cell_bytes_up_to(rng: &mut Rng, max_keys: usize) -> Vec<u8> {
-    let stamp = if rng.bool() { Stamp::Signer(random_hash(rng)) } else { Stamp::Operator(random_name(rng)) };
+    let stamp = if rng.bool() {
+        Stamp::Signer(random_hash(rng))
+    } else {
+        Stamp::Operator(random_name(rng))
+    };
     let mut value = Table::new();
 
     for _ in 0..rng.below(max_keys) {
@@ -301,7 +307,10 @@ fn cell_bytes_up_to(rng: &mut Rng, max_keys: usize) -> Vec<u8> {
             0 => random_name(rng).into(),
             1 => (rng.next_u64() as i64).into(),
             2 => rng.bool().into(),
-            3 => (0..rng.below(3)).map(|_| random_name(rng).into()).collect::<Vec<CellValue>>().into(),
+            3 => (0..rng.below(3))
+                .map(|_| random_name(rng).into())
+                .collect::<Vec<CellValue>>()
+                .into(),
             _ => {
                 let mut nested = Table::new();
                 nested.insert(&random_name(rng), random_name(rng));
@@ -311,7 +320,8 @@ fn cell_bytes_up_to(rng: &mut Rng, max_keys: usize) -> Vec<u8> {
         value.insert(&random_name(rng), item);
     }
 
-    encode_cell(&stamp, "fuzz.shape 1", &value).expect("a generated cell is within the size and depth limits")
+    encode_cell(&stamp, "fuzz.shape 1", &value)
+        .expect("a generated cell is within the size and depth limits")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -402,19 +412,21 @@ fn parsers_never_panic_on_mutated_or_random_input() {
 /// * an inventory: about 2.2 times;
 /// * a meta cell: the 64 times that `docs/guide/contributing.md` states. The cells generated here
 ///   stay far below it; `a_costly_cell_stays_within_its_bound` holds the costly ones.
-const ENTRY_POINT_BOUNDS: [(&str, usize, usize); 3] = [
-    ("loose_object", 5, 16 * 1024),
-    ("inventory", 3, 16 * 1024),
-    ("meta_cell", 64, 64 * 1024),
-];
+const ENTRY_POINT_BOUNDS: [(&str, usize, usize); 3] =
+    [("loose_object", 5, 16 * 1024), ("inventory", 3, 16 * 1024), ("meta_cell", 64, 64 * 1024)];
 
 // A row missing from `ENTRY_POINT_BOUNDS` would be dropped by the `zip` below, unbounded.
 const _: () = assert!(ENTRY_POINT_BOUNDS.len() == ENTRY_POINTS.len());
 
 /// Measure every entry point on `bytes` and check it against its bound.
 fn parse_within_bounds(bytes: &[u8], case: &str) {
-    for ((label, parse), (bound_label, factor, overhead)) in ENTRY_POINTS.iter().zip(ENTRY_POINT_BOUNDS) {
-        assert_eq!(*label, bound_label, "ENTRY_POINT_BOUNDS lists the entry points in ENTRY_POINTS order");
+    for ((label, parse), (bound_label, factor, overhead)) in
+        ENTRY_POINTS.iter().zip(ENTRY_POINT_BOUNDS)
+    {
+        assert_eq!(
+            *label, bound_label,
+            "ENTRY_POINT_BOUNDS lists the entry points in ENTRY_POINTS order"
+        );
         let ((), peak) = peak_alloc::measure(|| parse(bytes));
         peak_alloc::assert_within(label, case, bytes.len(), peak, factor, overhead);
     }
@@ -430,7 +442,12 @@ fn every_parser_holds_memory_in_proportion_to_its_input() {
         tree_object_bytes,
         parcel_object_bytes,
         |rng| LooseObjectBuilder::build_recipe(&recipe_seed(rng)).content,
-        |rng| LooseObjectBuilder::build_chunk(&Chunk { content: (0..rng.below(64)).map(|_| rng.byte()).collect() }).content,
+        |rng| {
+            LooseObjectBuilder::build_chunk(&Chunk {
+                content: (0..rng.below(64)).map(|_| rng.byte()).collect(),
+            })
+            .content
+        },
         inventory_bytes,
         cell_bytes,
     ];
@@ -546,7 +563,8 @@ fn cells_round_trip() {
     let mut rng = Rng::new(0xCE11_2002);
     for _ in 0..500 {
         let bytes = cell_bytes(&mut rng);
-        let parsed = parse_cell(&bytes).unwrap_or_else(|e| panic!("{}: {:?}", e, String::from_utf8_lossy(&bytes)));
+        let parsed = parse_cell(&bytes)
+            .unwrap_or_else(|e| panic!("{}: {:?}", e, String::from_utf8_lossy(&bytes)));
         assert_eq!(encode_cell(&parsed.stamp, &parsed.schema, &parsed.value).unwrap(), bytes);
     }
 }
@@ -626,7 +644,10 @@ mod regressions {
         body.extend(number_to_vlq_bytes(1_700_000_000)); // timestamp
         body.extend(number_to_vlq_bytes(u64::MAX)); // operator-id length
         body.push(b'x');
-        let err = forklift_core::parser::object::parcel::compact_parcel_parser::parse_compact_parcel(0, &body);
+        let err =
+            forklift_core::parser::object::parcel::compact_parcel_parser::parse_compact_parcel(
+                0, &body,
+            );
         assert!(err.is_err(), "a huge field length must be an error, not a panic");
     }
 
@@ -640,9 +661,11 @@ mod regressions {
     fn bundle_import_rejects_a_huge_record_length_without_allocating_it() {
         // A private storage scope: `import` resolves the object root from the thread-local scope,
         // and the scope is thread-local so this stays isolated from the parallel tests.
-        let temp = std::env::temp_dir().join(format!("forklift-fuzz-bundle-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-fuzz-bundle-{}", std::process::id()));
         let _ = forklift_core::util::file_utils::remove_dir_all(&temp);
-        std::fs::create_dir_all(temp.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        std::fs::create_dir_all(temp.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT))
+            .unwrap();
         let _scope = forklift_core::globals::StorageRootScope::enter(&temp);
 
         let mut raw = Vec::new();
@@ -659,7 +682,11 @@ mod regressions {
         let admission = std::collections::HashSet::from(["a".repeat(64)]);
         let result = import_streamed_bundle(std::io::Cursor::new(&raw), admission);
         let error = result.err().expect("a huge record length must be an error, not a panic/abort");
-        assert!(error.contains("declares 18446744073709551615 bytes"), "refused on its length: {}", error);
+        assert!(
+            error.contains("declares 18446744073709551615 bytes"),
+            "refused on its length: {}",
+            error
+        );
 
         forklift_core::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -671,7 +698,7 @@ mod regressions {
     #[test]
     fn a_delta_with_a_dishonest_declared_length_is_refused_without_allocating_it() {
         use forklift_core::util::delta_utils::{
-            compress_delta, decompress_delta, MAX_DELTA_TARGET_BYTES,
+            MAX_DELTA_TARGET_BYTES, compress_delta, decompress_delta,
         };
 
         let base = b"the quick brown fox\n".repeat(8);
@@ -724,7 +751,10 @@ fn recipe_seed(rng: &mut Rng) -> Recipe {
 
 fn recipe_seed_up_to(rng: &mut Rng, max_chunks: usize) -> Recipe {
     let chunks: Vec<RecipeChunk> = (0..rng.below(max_chunks))
-        .map(|_| RecipeChunk { hash: random_hash(rng), size: 1 + rng.below(MAX_CHUNK_BYTES) as u64 })
+        .map(|_| RecipeChunk {
+            hash: random_hash(rng),
+            size: 1 + rng.below(MAX_CHUNK_BYTES) as u64,
+        })
         .collect();
     Recipe {
         content_hash: random_hash(rng),
@@ -745,7 +775,13 @@ fn first_version_text(text: &str) -> String {
 fn every_version_fixtures(rng: &mut Rng) -> Vec<(String, Vec<u8>)> {
     let mut fixtures = vec![
         ("blob".to_string(), blob_object_bytes(rng)),
-        ("chunk".to_string(), LooseObjectBuilder::build_chunk(&Chunk { content: (0..rng.below(64)).map(|_| rng.byte()).collect() }).content),
+        (
+            "chunk".to_string(),
+            LooseObjectBuilder::build_chunk(&Chunk {
+                content: (0..rng.below(64)).map(|_| rng.byte()).collect(),
+            })
+            .content,
+        ),
     ];
     for code in 1.. {
         let Ok(version) = TreeVersion::from_code(code) else { break };
@@ -754,10 +790,17 @@ fn every_version_fixtures(rng: &mut Rng) -> Vec<(String, Vec<u8>)> {
             let seed = tree;
             tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
             for (name, child) in seed.get_subtrees().chain(seed.get_files()) {
-                tree.add_child(TreeItem::new(first_version_text(name), child.hash.clone(), child.item_type));
+                tree.add_child(TreeItem::new(
+                    first_version_text(name),
+                    child.hash.clone(),
+                    child.item_type,
+                ));
             }
         }
-        fixtures.push((format!("tree v{}", code), wrap(ObjectType::Tree, &version.get_builder()(&tree))));
+        fixtures.push((
+            format!("tree v{}", code),
+            wrap(ObjectType::Tree, &version.get_builder()(&tree)),
+        ));
     }
     for code in 1.. {
         let Ok(version) = CompactParcelVersion::from_code(code) else { break };
@@ -768,11 +811,17 @@ fn every_version_fixtures(rng: &mut Rng) -> Vec<(String, Vec<u8>)> {
             }
             parcel.description = parcel.description.as_deref().map(first_version_text);
         }
-        fixtures.push((format!("parcel v{}", code), wrap(ObjectType::Parcel, &version.get_builder()(&parcel))));
+        fixtures.push((
+            format!("parcel v{}", code),
+            wrap(ObjectType::Parcel, &version.get_builder()(&parcel)),
+        ));
     }
     for code in 1.. {
         let Ok(version) = RecipeVersion::from_code(code) else { break };
-        fixtures.push((format!("recipe v{}", code), wrap(ObjectType::Recipe, &version.get_builder()(&recipe_seed(rng)))));
+        fixtures.push((
+            format!("recipe v{}", code),
+            wrap(ObjectType::Recipe, &version.get_builder()(&recipe_seed(rng))),
+        ));
     }
     fixtures
 }
@@ -790,12 +839,18 @@ fn rebuild(bytes: &[u8], parsed: &ParsedObject) -> Vec<u8> {
     match parsed {
         ParsedObject::Blob(blob) => LooseObjectBuilder::build_blob(blob).content,
         ParsedObject::Chunk(chunk) => LooseObjectBuilder::build_chunk(chunk).content,
-        ParsedObject::Tree(tree) =>
-            wrap(ObjectType::Tree, &TreeVersion::from_code(body_version()).unwrap().get_builder()(tree)),
-        ParsedObject::Parcel(parcel) =>
-            wrap(ObjectType::Parcel, &CompactParcelVersion::from_code(body_version()).unwrap().get_builder()(parcel)),
-        ParsedObject::Recipe(recipe) =>
-            wrap(ObjectType::Recipe, &RecipeVersion::from_code(body_version()).unwrap().get_builder()(recipe)),
+        ParsedObject::Tree(tree) => wrap(
+            ObjectType::Tree,
+            &TreeVersion::from_code(body_version()).unwrap().get_builder()(tree),
+        ),
+        ParsedObject::Parcel(parcel) => wrap(
+            ObjectType::Parcel,
+            &CompactParcelVersion::from_code(body_version()).unwrap().get_builder()(parcel),
+        ),
+        ParsedObject::Recipe(recipe) => wrap(
+            ObjectType::Recipe,
+            &RecipeVersion::from_code(body_version()).unwrap().get_builder()(recipe),
+        ),
     }
 }
 
@@ -809,9 +864,13 @@ fn respell_a_vlq_end(bytes: &mut Vec<u8>, rng: &mut Rng) {
         header_len += number_from_vlq_bytes(header_len, bytes).unwrap().1;
     }
     header_len += 1;
-    let object_type = ObjectType::from_code(number_from_vlq_bytes(number_from_vlq_bytes(0, bytes).unwrap().1, bytes).unwrap().0).unwrap();
+    let object_type = ObjectType::from_code(
+        number_from_vlq_bytes(number_from_vlq_bytes(0, bytes).unwrap().1, bytes).unwrap().0,
+    )
+    .unwrap();
 
-    let candidates: Vec<usize> = (0..bytes.len()).filter(|&at| at + 1 != header_len && bytes[at] < 0x80).collect();
+    let candidates: Vec<usize> =
+        (0..bytes.len()).filter(|&at| at + 1 != header_len && bytes[at] < 0x80).collect();
     if candidates.is_empty() {
         return;
     }
@@ -842,7 +901,8 @@ fn every_accepted_object_is_in_its_canonical_form() {
 
     for _ in 0..3000 {
         for (label, fixture) in every_version_fixtures(&mut rng) {
-            let parsed = parse_loose_object(&fixture).unwrap_or_else(|e| panic!("{}: {}", label, e));
+            let parsed =
+                parse_loose_object(&fixture).unwrap_or_else(|e| panic!("{}: {}", label, e));
             assert_eq!(rebuild(&fixture, &parsed), fixture, "{} does not round-trip", label);
 
             let mut bytes = fixture;
@@ -852,19 +912,34 @@ fn every_accepted_object_is_in_its_canonical_form() {
                 mutate(&mut bytes, &mut rng);
             }
             let parsed = parse_loose_object(&bytes);
-            assert_eq!(check_loose_object(&bytes).err(), parsed.as_ref().err().cloned(),
-                "{}: the check and the parser disagree on {:02x?}", label, bytes);
+            assert_eq!(
+                check_loose_object(&bytes).err(),
+                parsed.as_ref().err().cloned(),
+                "{}: the check and the parser disagree on {:02x?}",
+                label,
+                bytes
+            );
             let Ok(parsed) = parsed else { continue };
             let rebuilt = rebuild(&bytes, &parsed);
-            assert!(rebuilt == bytes, "{} mutated to a second spelling\n  in : {:02x?}\n  out: {:02x?}",
-                label, bytes, rebuilt);
+            assert!(
+                rebuilt == bytes,
+                "{} mutated to a second spelling\n  in : {:02x?}\n  out: {:02x?}",
+                label,
+                bytes,
+                rebuilt
+            );
             *accepted.entry(label).or_default() += 1;
         }
     }
 
     // The property is only as strong as the mutated inputs that still parse.
     for label in ["blob", "chunk", "tree v1", "tree v2", "parcel v1", "parcel v2", "recipe v1"] {
-        assert!(accepted.get(label).copied().unwrap_or(0) >= 20, "too few accepted {} mutations: {:?}", label, accepted);
+        assert!(
+            accepted.get(label).copied().unwrap_or(0) >= 20,
+            "too few accepted {} mutations: {:?}",
+            label,
+            accepted
+        );
     }
 }
 
@@ -886,17 +961,22 @@ fn grammar_accepts(node: &Value, depth: usize, leaves: &mut usize) -> bool {
         return false;
     }
     let Some(object) = node.as_object() else { return false };
-    let combinators: Vec<&String> = object.keys().filter(|key| ["all", "any", "not"].contains(&key.as_str())).collect();
+    let combinators: Vec<&String> =
+        object.keys().filter(|key| ["all", "any", "not"].contains(&key.as_str())).collect();
     match combinators.as_slice() {
         [] => {
             *leaves += 1;
             *leaves <= MAX_PREDICATE_LEAVES && grammar_accepts_leaf(object)
         }
-        [combinator] if object.len() == 1 => match (combinator.as_str(), &object[combinator.as_str()]) {
-            ("not", inner) => grammar_accepts(inner, depth + 1, leaves),
-            (_, Value::Array(children)) => children.iter().all(|child| grammar_accepts(child, depth + 1, leaves)),
-            _ => false,
-        },
+        [combinator] if object.len() == 1 => {
+            match (combinator.as_str(), &object[combinator.as_str()]) {
+                ("not", inner) => grammar_accepts(inner, depth + 1, leaves),
+                (_, Value::Array(children)) => {
+                    children.iter().all(|child| grammar_accepts(child, depth + 1, leaves))
+                }
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
@@ -905,9 +985,11 @@ fn grammar_accepts_leaf(object: &serde_json::Map<String, Value>) -> bool {
     if object.keys().any(|key| !["field", "op", "value"].contains(&key.as_str())) {
         return false;
     }
-    let (Some(field), Some(op), Some(value)) =
-        (object.get("field").and_then(Value::as_str), object.get("op").and_then(Value::as_str), object.get("value"))
-    else {
+    let (Some(field), Some(op), Some(value)) = (
+        object.get("field").and_then(Value::as_str),
+        object.get("op").and_then(Value::as_str),
+        object.get("value"),
+    ) else {
         return false;
     };
 
@@ -915,28 +997,43 @@ fn grammar_accepts_leaf(object: &serde_json::Map<String, Value>) -> bool {
     let membership = |ne_ok: bool, each: &dyn Fn(&Value) -> bool| match op {
         "eq" => each(value),
         "ne" => ne_ok && each(value),
-        "in" => value.as_array().is_some_and(|items| items.len() <= MAX_IN_VALUES && items.iter().all(each)),
+        "in" => value
+            .as_array()
+            .is_some_and(|items| items.len() <= MAX_IN_VALUES && items.iter().all(each)),
         _ => false,
     };
     let string = |value: &Value| value.is_string();
-    let one_of = |names: &'static [&'static str]| move |value: &Value| value.as_str().is_some_and(|text| names.contains(&text));
+    let one_of = |names: &'static [&'static str]| {
+        move |value: &Value| value.as_str().is_some_and(|text| names.contains(&text))
+    };
     let hash_prefix = |value: &Value| {
         value.as_str().is_some_and(|text| {
-            (1..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            (1..=64).contains(&text.len())
+                && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         })
     };
-    let date = |value: &Value| value.as_str().is_some_and(|text| chrono::DateTime::parse_from_rfc3339(text).is_ok());
-    let glob = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty() && text.chars().count() <= MAX_GLOB_CHARS);
+    let date = |value: &Value| {
+        value.as_str().is_some_and(|text| chrono::DateTime::parse_from_rfc3339(text).is_ok())
+    };
+    let glob = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|text| !text.is_empty() && text.chars().count() <= MAX_GLOB_CHARS)
+    };
 
     match field {
         "author.operator" | "stacker.operator" | "signer.operator" => membership(true, &string),
         "author.date" | "stacker.date" => match op {
             "before" | "after" => date(value),
-            "between" => value.as_array().is_some_and(|bounds| bounds.len() == 2 && bounds.iter().all(date)),
+            "between" => {
+                value.as_array().is_some_and(|bounds| bounds.len() == 2 && bounds.iter().all(date))
+            }
             _ => false,
         },
         "author.class" | "signer.class" => membership(true, &one_of(&CLASSES)),
-        "author.supervisor" => membership(true, &|value: &Value| value.is_string() || value.is_null()),
+        "author.supervisor" => {
+            membership(true, &|value: &Value| value.is_string() || value.is_null())
+        }
         "author.role" => membership(true, &one_of(&ROLES)),
         "signer.key" | "parcel" => membership(false, &hash_prefix),
         "signer.boundary" => membership(false, &one_of(&["vouched", "suspect"])),
@@ -944,13 +1041,14 @@ fn grammar_accepts_leaf(object: &serde_json::Map<String, Value>) -> bool {
         "is_merge" => op == "eq" && value.is_boolean(),
         "parents.count" => op == "eq" && value.as_u64().is_some(),
         "provenance.model" | "provenance.tool" | "provenance.session" => {
-            if op == "matches" { glob(value) } else { membership(true, &string) }
+            if op == "matches" {
+                glob(value)
+            } else {
+                membership(true, &string)
+            }
         }
         "tag" => membership(false, &string),
-        "path" => {
-            op == "touches"
-                && value.as_str().is_some_and(warehouse_relative)
-        }
+        "path" => op == "touches" && value.as_str().is_some_and(warehouse_relative),
         _ => false,
     }
 }
@@ -979,20 +1077,45 @@ fn warehouse_relative(text: &str) -> bool {
 /// A valid leaf for every field the grammar names.
 fn predicate_leaf(rng: &mut Rng) -> Value {
     let pick = |rng: &mut Rng, names: &[&str]| names[rng.below(names.len())].to_string();
-    let leaf = |field: &str, op: &str, value: Value| json!({ "field": field, "op": op, "value": value });
+    let leaf =
+        |field: &str, op: &str, value: Value| json!({ "field": field, "op": op, "value": value });
     match rng.below(14) {
-        0 => leaf(&pick(rng, &["author.operator", "stacker.operator", "signer.operator"]), &pick(rng, &["eq", "ne"]), json!(random_name(rng))),
-        1 => leaf(&pick(rng, &["author.date", "stacker.date"]), &pick(rng, &["before", "after"]), json!(DATE)),
+        0 => leaf(
+            &pick(rng, &["author.operator", "stacker.operator", "signer.operator"]),
+            &pick(rng, &["eq", "ne"]),
+            json!(random_name(rng)),
+        ),
+        1 => leaf(
+            &pick(rng, &["author.date", "stacker.date"]),
+            &pick(rng, &["before", "after"]),
+            json!(DATE),
+        ),
         2 => leaf("author.date", "between", json!([DATE, "2026-04-01T00:00:00+02:00"])),
-        3 => leaf(&pick(rng, &["author.class", "signer.class"]), "in", json!([pick(rng, &CLASSES), pick(rng, &CLASSES)])),
-        4 => leaf("author.supervisor", "eq", if rng.bool() { Value::Null } else { json!("alice@corp") }),
+        3 => leaf(
+            &pick(rng, &["author.class", "signer.class"]),
+            "in",
+            json!([pick(rng, &CLASSES), pick(rng, &CLASSES)]),
+        ),
+        4 => leaf(
+            "author.supervisor",
+            "eq",
+            if rng.bool() { Value::Null } else { json!("alice@corp") },
+        ),
         5 => leaf("author.role", "ne", json!(pick(rng, &ROLES))),
-        6 => leaf(&pick(rng, &["signer.key", "parcel"]), "eq", json!(&random_hash(rng)[..1 + rng.below(64)])),
+        6 => leaf(
+            &pick(rng, &["signer.key", "parcel"]),
+            "eq",
+            json!(&random_hash(rng)[..1 + rng.below(64)]),
+        ),
         7 => leaf("signer.boundary", "in", json!(["vouched", "suspect"])),
         8 => leaf("description", "matches", json!(pick(rng, &["fix", "fix*walk", "?", "*"]))),
         9 => leaf("is_merge", "eq", json!(rng.bool())),
         10 => leaf("parents.count", "eq", json!(rng.below(3))),
-        11 => leaf(&pick(rng, &["provenance.model", "provenance.tool", "provenance.session"]), &pick(rng, &["matches", "eq"]), json!("claude-*")),
+        11 => leaf(
+            &pick(rng, &["provenance.model", "provenance.tool", "provenance.session"]),
+            &pick(rng, &["matches", "eq"]),
+            json!("claude-*"),
+        ),
         12 => leaf("tag", "in", json!(["v1.0", random_name(rng)])),
         _ => leaf("path", "touches", json!(pick(rng, &["src", "src/app.rs", "."]))),
     }
@@ -1006,7 +1129,8 @@ fn predicate_tree(rng: &mut Rng, room: usize) -> Value {
     match rng.below(3) {
         0 => json!({ "not": predicate_tree(rng, room - 1) }),
         kind => {
-            let children: Vec<Value> = (0..rng.below(4)).map(|_| predicate_tree(rng, room - 1)).collect();
+            let children: Vec<Value> =
+                (0..rng.below(4)).map(|_| predicate_tree(rng, room - 1)).collect();
             if kind == 1 { json!({ "all": children }) } else { json!({ "any": children }) }
         }
     }
@@ -1015,9 +1139,44 @@ fn predicate_tree(rng: &mut Rng, room: usize) -> Value {
 /// Values a mutation writes into a tree: each sits at the edge of some rule.
 fn edge_value(rng: &mut Rng) -> Value {
     let strings = [
-        "", "*", "fix*", "9f", "9F", "9g", "ABC", "human", "agent", "admin", "vouched", "suspect", "unresolved",
-        DATE, "2026-13-01T00:00:00Z", "yesterday", "all", "any", "not", "eq", "ne", "in", "matches", "touches",
-        "between", "field", "op", "value", "src", ".", "../outside", "src/..", "src/../..", "./", "a/./b", "/abs", "a\u{0}b", "\u{e9}",
+        "",
+        "*",
+        "fix*",
+        "9f",
+        "9F",
+        "9g",
+        "ABC",
+        "human",
+        "agent",
+        "admin",
+        "vouched",
+        "suspect",
+        "unresolved",
+        DATE,
+        "2026-13-01T00:00:00Z",
+        "yesterday",
+        "all",
+        "any",
+        "not",
+        "eq",
+        "ne",
+        "in",
+        "matches",
+        "touches",
+        "between",
+        "field",
+        "op",
+        "value",
+        "src",
+        ".",
+        "../outside",
+        "src/..",
+        "src/../..",
+        "./",
+        "a/./b",
+        "/abs",
+        "a\u{0}b",
+        "\u{e9}",
     ];
     match rng.below(12) {
         0 => Value::Null,
@@ -1028,7 +1187,9 @@ fn edge_value(rng: &mut Rng) -> Value {
         5 => json!([]),
         6 => json!({}),
         7 => json!([DATE, DATE]),
-        8 => Value::Array((0..MAX_IN_VALUES + rng.below(2)).map(|i| json!(format!("v{i}"))).collect()),
+        8 => Value::Array(
+            (0..MAX_IN_VALUES + rng.below(2)).map(|i| json!(format!("v{i}"))).collect(),
+        ),
         9 => json!("f".repeat(64 + rng.below(2))),
         10 => json!("x".repeat(MAX_GLOB_CHARS + rng.below(2))),
         _ => json!(strings[rng.below(strings.len())]),
@@ -1038,8 +1199,24 @@ fn edge_value(rng: &mut Rng) -> Value {
 /// Path spellings for a `touches` leaf: some name a place inside the warehouse, the root among
 /// them, and the rest climb out of it, are absolute, empty or carry a control character.
 const PATH_SPELLINGS: &[&str] = &[
-    "src", "src/app.rs", ".", "./", "src/..", "a/./b", "a//b", "src/", "\u{e9}/x",
-    "", "..", "../outside", "src/../..", "a/../../b", "/abs", "/", "a\u{1}b", "a\tb",
+    "src",
+    "src/app.rs",
+    ".",
+    "./",
+    "src/..",
+    "a/./b",
+    "a//b",
+    "src/",
+    "\u{e9}/x",
+    "",
+    "..",
+    "../outside",
+    "src/../..",
+    "a/../../b",
+    "/abs",
+    "/",
+    "a\u{1}b",
+    "a\tb",
 ];
 
 /// Give every `touches` leaf in `node` a spelling from [`PATH_SPELLINGS`].
@@ -1047,7 +1224,10 @@ fn respell_paths(node: &mut Value, rng: &mut Rng) {
     match node {
         Value::Object(object) => {
             if object.get("op") == Some(&json!("touches")) && object.contains_key("value") {
-                object.insert("value".to_string(), json!(PATH_SPELLINGS[rng.below(PATH_SPELLINGS.len())]));
+                object.insert(
+                    "value".to_string(),
+                    json!(PATH_SPELLINGS[rng.below(PATH_SPELLINGS.len())]),
+                );
             }
             object.values_mut().for_each(|child| respell_paths(child, rng));
         }
@@ -1129,11 +1309,19 @@ const PREDICATE_OVERHEAD: usize = 16 * 1024;
 /// panic or of an error that is not the predicate refusal.
 fn decode_predicate(payload: &str) -> Result<bool, String> {
     let owned = payload.to_string();
-    let (verdict, peak) = std::panic::catch_unwind(move || peak_alloc::measure(|| parse_where(&owned).map(|_| ())))
-        .map_err(|_| "the decoder panicked".to_string())?;
+    let (verdict, peak) =
+        std::panic::catch_unwind(move || peak_alloc::measure(|| parse_where(&owned).map(|_| ())))
+            .map_err(|_| "the decoder panicked".to_string())?;
     // A payload over the size cap is refused before it is read, holding only the refusal.
     let factor = if payload.len() > MAX_WHERE_BYTES { 0 } else { PREDICATE_FACTOR };
-    peak_alloc::assert_within("parse_where", "a fuzzed predicate", payload.len(), peak, factor, PREDICATE_OVERHEAD);
+    peak_alloc::assert_within(
+        "parse_where",
+        "a fuzzed predicate",
+        payload.len(),
+        peak,
+        factor,
+        PREDICATE_OVERHEAD,
+    );
     match verdict {
         Ok(()) => Ok(true),
         Err(error) => match CoreError::from(error) {
@@ -1162,8 +1350,11 @@ fn predicates_are_accepted_exactly_when_the_grammar_accepts_them() {
         let expected = payload.len() <= MAX_WHERE_BYTES && grammar_accepts(&tree, 1, &mut 0);
         match decode_predicate(&payload) {
             Ok(verdict) if verdict == expected => {}
-            Ok(verdict) => panic!("case {case}: the decoder {} what the grammar {}: {payload}",
-                if verdict { "accepted" } else { "refused" }, if expected { "accepts" } else { "refuses" }),
+            Ok(verdict) => panic!(
+                "case {case}: the decoder {} what the grammar {}: {payload}",
+                if verdict { "accepted" } else { "refused" },
+                if expected { "accepts" } else { "refuses" }
+            ),
             Err(what) => panic!("case {case}: {what}: {payload}"),
         }
         if expected { accepted += 1 } else { refused += 1 }
@@ -1175,7 +1366,13 @@ fn predicates_are_accepted_exactly_when_the_grammar_accepts_them() {
 
 /// Write `node` as JSON, spelling the first key of the `target`-th object (in writing order) a
 /// second time, with the value `again`.
-fn write_with_duplicate(node: &Value, target: usize, again: &Value, seen: &mut usize, out: &mut String) {
+fn write_with_duplicate(
+    node: &Value,
+    target: usize,
+    again: &Value,
+    seen: &mut usize,
+    out: &mut String,
+) {
     match node {
         Value::Object(object) => {
             let this = *seen;
@@ -1268,11 +1465,26 @@ fn a_costly_cell_stays_within_its_bound() {
     let head = format!("signer = \"{}\"\nschema = \"fuzz.shape 1\"\n[value]\n", "a".repeat(64));
     let room = MAX_CELL_BYTES - head.len() - 200;
     let filled = |unit: &str| unit.repeat(room / unit.len());
-    let array = |element: &str| format!("{head}a = [{}{element}]\n", filled(&format!("{element}, ")));
-    let nested = |depth: usize, open: &str, inner: &str, close: &str| format!("{}{inner}{}", open.repeat(depth), close.repeat(depth));
-    let inline = |width: usize| format!("{{ {} }}", (0..width).map(|key| format!("{} = 0", (b'a' + key as u8) as char)).collect::<Vec<_>>().join(", "));
-    let wide = |count: usize, open: &str, separator: &str, close: &str|
-        format!("{head}{open}{}{close}", (0..count).map(|key| format!("{key:05} = 0")).collect::<Vec<_>>().join(separator));
+    let array =
+        |element: &str| format!("{head}a = [{}{element}]\n", filled(&format!("{element}, ")));
+    let nested = |depth: usize, open: &str, inner: &str, close: &str| {
+        format!("{}{inner}{}", open.repeat(depth), close.repeat(depth))
+    };
+    let inline = |width: usize| {
+        format!(
+            "{{ {} }}",
+            (0..width)
+                .map(|key| format!("{} = 0", (b'a' + key as u8) as char))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let wide = |count: usize, open: &str, separator: &str, close: &str| {
+        format!(
+            "{head}{open}{}{close}",
+            (0..count).map(|key| format!("{key:05} = 0")).collect::<Vec<_>>().join(separator)
+        )
+    };
     // The longest array of zeros whose length is just past a power of two.
     let doubled = format!("{head}a = [{}0]\n", "0, ".repeat(131_072));
 
@@ -1310,10 +1522,16 @@ fn a_costly_cell_stays_within_its_bound() {
     let refused = [
         ("dotted keys", format!("{head}a = [{}0]\n", filled(&dotted))),
         ("table headers", format!("{head}{}", filled("[a]\n"))),
-        ("dotted keys after a multi-line string", format!("{head}a = [\"\"\"a\"\"\"\", {}0]", filled(&dotted))),
+        (
+            "dotted keys after a multi-line string",
+            format!("{head}a = [\"\"\"a\"\"\"\", {}0]", filled(&dotted)),
+        ),
         ("dotted keys after a broken string", format!("{head}a = [\"a\n, {}0]", filled(&dotted))),
         ("dotted keys after a quote in a word", format!("{head}a = [x\", {}0]\n", filled(&dotted))),
-        ("dotted keys with no value", format!("{head}{}", filled(&format!("x\"{}a\n", "a.".repeat(78))))),
+        (
+            "dotted keys with no value",
+            format!("{head}{}", filled(&format!("x\"{}a\n", "a.".repeat(78)))),
+        ),
         ("packed tables", array("{a={a=0}}")),
         ("packed arrays", format!("{head}a = [{}[0]]\n", filled("[0],"))),
         ("over the limit", format!("{head}a = \"{}\"\n", "x".repeat(MAX_CELL_BYTES))),
@@ -1328,5 +1546,12 @@ fn a_costly_cell_stays_within_its_bound() {
     let late = array("[0]").replace("]\n", "]");
     let (parsed, peak) = peak_alloc::measure(|| parse_cell(late.as_bytes()).map(drop));
     assert!(parsed.is_err());
-    peak_alloc::assert_within("meta_cell", "a last byte missing", late.len(), peak, FACTOR, 64 * 1024);
+    peak_alloc::assert_within(
+        "meta_cell",
+        "a last byte missing",
+        late.len(),
+        peak,
+        FACTOR,
+        64 * 1024,
+    );
 }

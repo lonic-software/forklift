@@ -1,7 +1,7 @@
-use serde::Serialize;
-use forklift_core::util::pack_utils;
 use crate::events;
 use crate::output::{self, CommandOutput};
+use forklift_core::util::pack_utils;
+use serde::Serialize;
 
 /// Handle the compact command: pack the warehouse's objects into a few dense pack files
 /// (see `docs/OBJECT_STORE_SCALING.md`). Deltas similar objects, and never removes an
@@ -21,9 +21,7 @@ use crate::output::{self, CommandOutput};
 ///   `redelta` was passed without `all`.
 pub fn handle_command(all: bool, redelta: bool) -> Result<(), String> {
     if redelta && !all {
-        return Err(
-            "--redelta re-encodes everything and only makes sense with --all.".to_string()
-        );
+        return Err("--redelta re-encodes everything and only makes sense with --all.".to_string());
     }
 
     let stats = pack_utils::compact(all, redelta, all, &events::progress())?;
@@ -38,20 +36,28 @@ pub fn handle_command(all: bool, redelta: bool) -> Result<(), String> {
         corrupt_skipped: stats.corrupt_skipped,
         over_ceiling_skipped: stats.over_ceiling_skipped,
         damaged_packs_dropped: stats.damaged_packs_dropped,
-        damaged_packs_kept: stats.damaged_packs_kept.into_iter().map(|kept| KeptDamagedPack {
-            index_path: kept.index_path,
-            error: kept.error,
-            unaccounted: kept.unaccounted,
-        }).collect(),
+        damaged_packs_kept: stats
+            .damaged_packs_kept
+            .into_iter()
+            .map(|kept| KeptDamagedPack {
+                index_path: kept.index_path,
+                error: kept.error,
+                unaccounted: kept.unaccounted,
+            })
+            .collect(),
         signature_tables_written: stats.signature_tables_written,
         signatures_moved: stats.signatures_moved,
         signature_leftovers_removed: stats.signature_leftovers_removed,
         signatures_dropped: stats.signatures_dropped,
-        signature_conflicts: stats.signature_conflicts.into_iter().map(|conflict| SignatureConflict {
-            parcel: conflict.parcel,
-            sidecar_path: conflict.sidecar_path,
-            reason: conflict.reason,
-        }).collect(),
+        signature_conflicts: stats
+            .signature_conflicts
+            .into_iter()
+            .map(|conflict| SignatureConflict {
+                parcel: conflict.parcel,
+                sidecar_path: conflict.sidecar_path,
+                reason: conflict.reason,
+            })
+            .collect(),
         signature_tables_unreadable: stats.signature_tables_unreadable,
     });
 
@@ -192,25 +198,29 @@ impl Compacted {
         if self.signatures_moved > 0 {
             println!(
                 "Moved {} signature{} into signature tables.",
-                self.signatures_moved, plural(self.signatures_moved),
+                self.signatures_moved,
+                plural(self.signatures_moved),
             );
         }
         if self.signature_tables_written > 0 {
             println!(
                 "Wrote {} signature table{}.",
-                self.signature_tables_written, plural(self.signature_tables_written),
+                self.signature_tables_written,
+                plural(self.signature_tables_written),
             );
         }
         if self.signatures_dropped > 0 {
             println!(
                 "Dropped {} signature{} of parcels no longer in the store.",
-                self.signatures_dropped, plural(self.signatures_dropped),
+                self.signatures_dropped,
+                plural(self.signatures_dropped),
             );
         }
         if self.signature_leftovers_removed > 0 {
             println!(
                 "Removed {} signature file{} already held in signature tables.",
-                self.signature_leftovers_removed, plural(self.signature_leftovers_removed),
+                self.signature_leftovers_removed,
+                plural(self.signature_leftovers_removed),
             );
         }
         for conflict in &self.signature_conflicts {
@@ -280,11 +290,8 @@ impl CommandOutput for Compacted {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Compacted>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Compacted>()]
 }

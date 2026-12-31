@@ -29,7 +29,14 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 6] = [Field::Forklift, Field::ForkliftServer, Field::Git, Field::Source, Field::Out, Field::Only];
+    pub const ALL: [Field; 6] = [
+        Field::Forklift,
+        Field::ForkliftServer,
+        Field::Git,
+        Field::Source,
+        Field::Out,
+        Field::Only,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -168,7 +175,11 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("proof-load-desktop-form-{}-{}", name, std::process::id()));
+        let folder = std::env::temp_dir().join(format!(
+            "proof-load-desktop-form-{}-{}",
+            name,
+            std::process::id()
+        ));
         std::fs::create_dir_all(&folder).expect("a scratch folder");
         folder
     }
@@ -202,12 +213,18 @@ mod tests {
         let file = folder.join("a-file");
         std::fs::write(&file, "").expect("written");
         assert_eq!(binary("forklift"), Some("Give the binary's full path."));
-        assert_eq!(binary(&folder.join("missing").display().to_string()), Some("No file at this path."));
+        assert_eq!(
+            binary(&folder.join("missing").display().to_string()),
+            Some("No file at this path.")
+        );
         assert_eq!(binary(&folder.display().to_string()), Some("No file at this path."));
         assert_eq!(binary(""), None);
         assert_eq!(source(""), Some("A run needs the source tree."));
         assert_eq!(source(&file.display().to_string()), Some("No folder at this path."));
-        assert_eq!(out(&folder.display().to_string()), Some("This folder is not empty. A run needs an empty or new one."));
+        assert_eq!(
+            out(&folder.display().to_string()),
+            Some("This folder is not empty. A run needs an empty or new one.")
+        );
         assert_eq!(out(&file.display().to_string()), Some("This is a file, not a folder."));
         assert_eq!(out("relative"), Some("Give the folder's full path."));
         let empty = scratch("empty");
@@ -217,15 +234,25 @@ mod tests {
         {
             let link = folder.join("link");
             std::os::unix::fs::symlink(&empty, &link).expect("a link");
-            assert_eq!(out(&link.display().to_string()), Some("This is a link. Give the folder itself."));
+            assert_eq!(
+                out(&link.display().to_string()),
+                Some("This is a link. Give the folder itself.")
+            );
             let dangling = folder.join("dangling");
             std::os::unix::fs::symlink(folder.join("nothing"), &dangling).expect("a link");
-            assert_eq!(out(&dangling.display().to_string()), Some("This is a link. Give the folder itself."));
+            assert_eq!(
+                out(&dangling.display().to_string()),
+                Some("This is a link. Give the folder itself.")
+            );
         }
         assert_eq!(only("signd"), Some("No scenario has this id."));
         assert_eq!(only("signed"), None);
         assert_eq!(only(" "), None);
-        let form = Form { source: folder.display().to_string(), out: folder.display().to_string(), ..Form::default() };
+        let form = Form {
+            source: folder.display().to_string(),
+            out: folder.display().to_string(),
+            ..Form::default()
+        };
         assert!(form.options().is_none());
     }
 }

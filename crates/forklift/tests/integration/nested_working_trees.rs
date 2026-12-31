@@ -28,8 +28,8 @@ struct Warehouse {
 impl Warehouse {
     /// A prepared warehouse in `<base>/warehouse` with nothing loaded.
     fn empty(name: &str) -> Warehouse {
-        let base = std::env::temp_dir()
-            .join(format!("forklift-nested-{}-{}", name, std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("forklift-nested-{}-{}", name, std::process::id()));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -102,8 +102,17 @@ impl Warehouse {
         let output = self.run_ok(&["--json", "stocktake"]);
         let json: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
 
-        json["data"][section].as_array().cloned().unwrap_or_default().iter()
-            .map(|change| (change["kind"].as_str().unwrap().to_string(), change["path"].as_str().unwrap().to_string()))
+        json["data"][section]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|change| {
+                (
+                    change["kind"].as_str().unwrap().to_string(),
+                    change["path"].as_str().unwrap().to_string(),
+                )
+            })
             .collect()
     }
 
@@ -121,7 +130,8 @@ impl Warehouse {
         let head = pallet_utils::get_pallet_head("main").unwrap().unwrap();
         let parcel = object_utils::load_parcel(&head).unwrap();
         let mut tree = object_utils::load_tree(&parcel.tree_hash).unwrap();
-        let changed = store(LooseObjectBuilder::build_blob(&Blob { content: b"changed\n".to_vec() }));
+        let changed =
+            store(LooseObjectBuilder::build_blob(&Blob { content: b"changed\n".to_vec() }));
         tree.add_child(file("app.txt", &changed));
 
         for item in extra(&changed) {
@@ -137,8 +147,13 @@ impl Warehouse {
         };
         let parcel_hash = store(LooseObjectBuilder::build_parcel(&crafted));
 
-        pallet_utils::update_pallet_head(name, pallet_utils::get_pallet_head(name).unwrap().as_deref(), &parcel_hash, &pallet_utils::RefPreconditions::NONE)
-            .unwrap();
+        pallet_utils::update_pallet_head(
+            name,
+            pallet_utils::get_pallet_head(name).unwrap().as_deref(),
+            &parcel_hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
     }
 }
 
@@ -181,8 +196,10 @@ fn git_in(root: &Path, args: &[&str]) {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
-        .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-        .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+        .env("GIT_AUTHOR_NAME", "Ada")
+        .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+        .env("GIT_COMMITTER_NAME", "Ada")
+        .env("GIT_COMMITTER_EMAIL", "ada@example.com")
         .output()
         .expect("git must be installed to run this test");
     assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
@@ -191,7 +208,12 @@ fn git_in(root: &Path, args: &[&str]) {
 /// `None` when `output` refused naming `needle` and the working directory is exactly as it was:
 /// `app.txt` (which every crafted pallet changes, and which sorts first) still holds `payload\n`,
 /// and `absent` was never created. Otherwise what went wrong, for a test that collects arms.
-fn refused_and_untouched(warehouse: &Warehouse, output: &Output, needle: &str, absent: &str) -> Option<String> {
+fn refused_and_untouched(
+    warehouse: &Warehouse,
+    output: &Output,
+    needle: &str,
+    absent: &str,
+) -> Option<String> {
     let mut problems = Vec::new();
 
     if output.status.success() {
@@ -217,7 +239,9 @@ fn every_materializer_refuses_a_metadata_folder_below_the_top_level_and_writes_n
 
     for (index, name) in [".forklift", ".ForkLift", "FORKLI~1"].into_iter().enumerate() {
         let warehouse = Warehouse::new(&format!("materialize-{}", index));
-        warehouse.craft_pallet("evil", |blob| vec![tree("sub", vec![tree(name, vec![file("config", blob)])])]);
+        warehouse.craft_pallet("evil", |blob| {
+            vec![tree("sub", vec![tree(name, vec![file("config", blob)])])]
+        });
         let needle = format!("{:?}", name);
 
         let shift = warehouse.run(&["shift", "evil"]);
@@ -234,7 +258,9 @@ fn every_materializer_refuses_a_metadata_folder_below_the_top_level_and_writes_n
 
     // `main` moves on, so the consolidate is a real merge.
     let warehouse = Warehouse::new("materialize-merge");
-    warehouse.craft_pallet("evil", |blob| vec![tree("sub", vec![tree(".forklift", vec![file("config", blob)])])]);
+    warehouse.craft_pallet("evil", |blob| {
+        vec![tree("sub", vec![tree(".forklift", vec![file("config", blob)])])]
+    });
     warehouse.write("zzz.txt", "ours\n");
     warehouse.run_ok(&["load", "zzz.txt"]);
     warehouse.run_ok(&["stack", "-m", "ours"]);
@@ -251,7 +277,9 @@ fn every_materializer_refuses_a_metadata_folder_below_the_top_level_and_writes_n
 #[test]
 fn a_crafted_tree_with_an_ordinary_nested_name_shifts() {
     let warehouse = Warehouse::new("materialize-ordinary");
-    warehouse.craft_pallet("evil", |blob| vec![tree("sub", vec![tree("forklift", vec![file("config", blob)])])]);
+    warehouse.craft_pallet("evil", |blob| {
+        vec![tree("sub", vec![tree("forklift", vec![file("config", blob)])])]
+    });
 
     warehouse.run_ok(&["shift", "evil"]);
     assert_eq!(warehouse.read("app.txt"), "changed\n");
@@ -278,8 +306,17 @@ fn stack_refuses_a_metadata_folder_name_below_the_top_level() {
 
         let stack = warehouse.run(&["stack", "-m", "nested"]);
         assert!(!stack.status.success(), "stack accepted {}", written);
-        assert!(stderr(&stack).contains(&format!("{:?}", refused)), "the refusal must name {}: {}", refused, stderr(&stack));
-        assert!(stderr(&stack).contains("unload it and add it to .forkliftignore"), "{}", stderr(&stack));
+        assert!(
+            stderr(&stack).contains(&format!("{:?}", refused)),
+            "the refusal must name {}: {}",
+            refused,
+            stderr(&stack)
+        );
+        assert!(
+            stderr(&stack).contains("unload it and add it to .forkliftignore"),
+            "{}",
+            stderr(&stack)
+        );
         assert_eq!(warehouse.head("main"), head, "a parcel was stacked");
 
         warehouse.run_ok(&["unload", refused]);
@@ -303,25 +340,40 @@ fn an_untracked_nested_working_tree_is_left_to_itself() {
 
     warehouse.run_ok(&["load", "."]);
     let staged = warehouse.changes("staged");
-    assert_eq!(staged, vec![("added".to_string(), "other.txt".to_string())], "only other.txt may be staged");
+    assert_eq!(
+        staged,
+        vec![("added".to_string(), "other.txt".to_string())],
+        "only other.txt may be staged"
+    );
 
     let unstaged = warehouse.changes("unstaged");
     assert!(unstaged.contains(&("untracked".to_string(), "sub/".to_string())), "{:?}", unstaged);
-    assert!(!unstaged.iter().any(|(_, path)| path.starts_with("sub/") && path != "sub/"),
-        "nothing below sub/ may be listed: {:?}", unstaged);
+    assert!(
+        !unstaged.iter().any(|(_, path)| path.starts_with("sub/") && path != "sub/"),
+        "nothing below sub/ may be listed: {:?}",
+        unstaged
+    );
 
     for target in ["sub", "sub/x.txt", "sub/.forklift"] {
         let load = warehouse.run(&["load", target]);
         assert!(!load.status.success(), "load {} must refuse", target);
-        assert!(stderr(&load).contains("\"sub\"") || stderr(&load).contains("metadata folder"),
-            "load {} must say why: {}", target, stderr(&load));
+        assert!(
+            stderr(&load).contains("\"sub\"") || stderr(&load).contains("metadata folder"),
+            "load {} must say why: {}",
+            target,
+            stderr(&load)
+        );
     }
     assert_eq!(warehouse.changes("staged"), staged, "a refused load staged something");
 
     // The nested working tree is its own: a command run inside it answers from it.
     let inner = warehouse.run_at(&warehouse.path("sub"), &["--json", "stocktake"]);
     assert!(inner.status.success(), "{}", stderr(&inner));
-    assert!(stdout(&inner).contains("x.txt"), "the nested warehouse must see its own file: {}", stdout(&inner));
+    assert!(
+        stdout(&inner).contains("x.txt"),
+        "the nested warehouse must see its own file: {}",
+        stdout(&inner)
+    );
 }
 
 /// An untracked folder holding nothing but another working tree, deeper down, is listed as one
@@ -357,24 +409,41 @@ fn a_tracked_folder_that_becomes_a_nested_working_tree_refuses_until_it_is_remov
         for args in refusing {
             let refused = warehouse.run(args);
             assert!(!refused.status.success(), "`{}` must refuse", args.join(" "));
-            assert!(stderr(&refused).contains("\"forklift remove sub\""),
-                "`{}` must name the way out: {}", args.join(" "), stderr(&refused));
+            assert!(
+                stderr(&refused).contains("\"forklift remove sub\""),
+                "`{}` must name the way out: {}",
+                args.join(" "),
+                stderr(&refused)
+            );
         }
 
         warehouse.run_ok(&["remove", "sub"]);
         let named = warehouse.run(&["load", "sub/x.txt"]);
         assert!(!named.status.success(), "a named load into the nested tree must still refuse");
-        assert!(stderr(&named).contains("that working tree's to load"),
-            "once removed, the named load must not name the way out again: {}", stderr(&named));
+        assert!(
+            stderr(&named).contains("that working tree's to load"),
+            "once removed, the named load must not name the way out again: {}",
+            stderr(&named)
+        );
         if after_load {
             warehouse.run_ok(&["load", "."]);
         }
         warehouse.run_ok(&["stack", "-m", "leave sub"]);
 
         warehouse.run_ok(&["load", "."]);
-        assert_eq!(warehouse.changes("staged"), Vec::<(String, String)>::new(), "after_load {}", after_load);
+        assert_eq!(
+            warehouse.changes("staged"),
+            Vec::<(String, String)>::new(),
+            "after_load {}",
+            after_load
+        );
         let unstaged = warehouse.changes("unstaged");
-        assert_eq!(unstaged, vec![("untracked".to_string(), "sub/".to_string())], "after_load {}", after_load);
+        assert_eq!(
+            unstaged,
+            vec![("untracked".to_string(), "sub/".to_string())],
+            "after_load {}",
+            after_load
+        );
         assert_eq!(warehouse.read("sub/x.txt"), "tracked\n", "the way out must keep the files");
     }
 }
@@ -484,7 +553,11 @@ fn replacing_a_folder_holding_an_ignored_file_refuses_and_writes_nothing() {
 
     let shift = warehouse.run(&["shift", "flip"]);
     assert!(!shift.status.success(), "shift replaced a folder holding an ignored file");
-    assert!(stderr(&shift).contains("untracked files:\n  a\n"), "the refusal must name the folder: {}", stderr(&shift));
+    assert!(
+        stderr(&shift).contains("untracked files:\n  a\n"),
+        "the refusal must name the folder: {}",
+        stderr(&shift)
+    );
     assert_eq!(warehouse.read("0.txt"), "zero\n", "the earlier-sorting 0.txt was rewritten");
     assert_eq!(warehouse.read("a/x"), "tracked\n", "the tracked a/x was removed");
     assert_eq!(warehouse.read("a/junk"), "ignored\n");
@@ -513,21 +586,26 @@ fn import_git_refuses_a_metadata_folder_below_the_top_level() {
     // warehouse `prepare` finds.
     forklift_core::util::file_utils::remove_dir_all(root.join("sub")).unwrap();
 
-    let run = |args: &[&str]| forklift_command()
-        .args(args)
-        .current_dir(&root)
-        .env("FORKLIFT_GLOBAL_CONFIG", home.join("global-config.toml"))
-        .env("FORKLIFT_KEYS_DIR", home.join("keys"))
-        .output()
-        .unwrap();
+    let run = |args: &[&str]| {
+        forklift_command()
+            .args(args)
+            .current_dir(&root)
+            .env("FORKLIFT_GLOBAL_CONFIG", home.join("global-config.toml"))
+            .env("FORKLIFT_KEYS_DIR", home.join("keys"))
+            .output()
+            .unwrap()
+    };
     assert!(run(&["prepare"]).status.success());
     assert!(run(&["config", "set", "operator.identifier", "nested@forklift"]).status.success());
 
     let import = run(&["git", "import", "."]);
     let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     assert!(!import.status.success(), "git import accepted the planted folder");
-    assert!(stderr(&import).contains("\"sub\"") && stderr(&import).contains("\".forklift\""),
-        "the refusal must name where: {}", stderr(&import));
+    assert!(
+        stderr(&import).contains("\"sub\"") && stderr(&import).contains("\".forklift\""),
+        "the refusal must name where: {}",
+        stderr(&import)
+    );
 }
 
 /// narrow refuses to delete a dropped subtree holding another working tree, whatever the ignore
@@ -544,7 +622,16 @@ fn narrow_refuses_to_delete_a_nested_working_tree_whatever_the_rules_say() {
         warehouse.run_ok(&["stack", "-m", "base"]);
 
         let bay = warehouse.base.join("scoped");
-        warehouse.run_ok(&["bay", "add", "scoped", bay.to_str().unwrap(), "--scope", "a", "--scope", "b"]);
+        warehouse.run_ok(&[
+            "bay",
+            "add",
+            "scoped",
+            bay.to_str().unwrap(),
+            "--scope",
+            "a",
+            "--scope",
+            "b",
+        ]);
         if let Some(ignore) = &ignore {
             std::fs::write(bay.join(".forkliftignore"), ignore).unwrap();
         }

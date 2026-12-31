@@ -20,10 +20,13 @@ struct TestWarehouse {
 
 impl TestWarehouse {
     fn new(name: &str) -> TestWarehouse {
-        let root = std::env::temp_dir()
-            .join(format!("forklift-test-{}-{}", name, std::process::id()));
-        let home = std::env::temp_dir()
-            .join(format!("forklift-test-{}-{}-home", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-test-{}-{}", name, std::process::id()));
+        let home = std::env::temp_dir().join(format!(
+            "forklift-test-{}-{}-home",
+            name,
+            std::process::id()
+        ));
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         let _ = forklift_core::util::file_utils::remove_dir_all(&home);
@@ -76,8 +79,11 @@ impl TestWarehouse {
     /// Delete a parcel object (and its signature sidecar) from the loose store.
     fn delete_parcel(&self, hash: &str) {
         let objects = self.root.join(".forklift").join("objects").join(&hash[0..2]);
-        forklift_core::util::file_utils::remove_file(objects.join(&hash[2..])).expect("the parcel object existed");
-        let _ = forklift_core::util::file_utils::remove_file(objects.join(format!("{}.sig", &hash[2..])));
+        forklift_core::util::file_utils::remove_file(objects.join(&hash[2..]))
+            .expect("the parcel object existed");
+        let _ = forklift_core::util::file_utils::remove_file(
+            objects.join(format!("{}.sig", &hash[2..])),
+        );
     }
 }
 
@@ -102,13 +108,18 @@ fn stdout(output: &Output) -> String {
 }
 
 fn json(output: &Output) -> serde_json::Value {
-    serde_json::from_str(&stdout(output)).unwrap_or_else(|error| {
-        panic!("not JSON ({}): {}", error, stdout(output))
-    })
+    serde_json::from_str(&stdout(output))
+        .unwrap_or_else(|error| panic!("not JSON ({}): {}", error, stdout(output)))
 }
 
 fn configure_operator(warehouse: &TestWarehouse) {
-    assert_success(&warehouse.run(&["config", "set", "--global", "operator.identifier", "test@forklift"]));
+    assert_success(&warehouse.run(&[
+        "config",
+        "set",
+        "--global",
+        "operator.identifier",
+        "test@forklift",
+    ]));
 }
 
 /// Generate a keypair for `operator_id` (switching the warehouse operator to it and back
@@ -119,7 +130,8 @@ fn keygen_admit_args(warehouse: &TestWarehouse, operator_id: &str) -> Vec<String
     let keygen = stdout(&warehouse.run(&["profile", "keygen"]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "test@forklift"]));
 
-    keygen.lines()
+    keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -130,7 +142,9 @@ fn keygen_admit_args(warehouse: &TestWarehouse, operator_id: &str) -> Vec<String
 
 fn extract_parcel_hash(stack_output: &Output) -> String {
     let text = stdout(stack_output);
-    let line = text.lines().find(|line| line.contains("Stacked parcel"))
+    let line = text
+        .lines()
+        .find(|line| line.contains("Stacked parcel"))
         .unwrap_or_else(|| panic!("no 'Stacked parcel' line in: {}", text));
 
     line.split_whitespace().nth(2).unwrap().to_string()
@@ -149,8 +163,14 @@ fn signed_warehouse_with_agent(name: &str) -> TestWarehouse {
 
     let agent = keygen_admit_args(&warehouse, "agent@forklift");
     assert_success(&warehouse.run(&[
-        "office", "admit", &agent[0], &agent[1], &agent[2],
-        "--agent", "--supervisor", "test@forklift",
+        "office",
+        "admit",
+        &agent[0],
+        &agent[1],
+        &agent[2],
+        "--agent",
+        "--supervisor",
+        "test@forklift",
     ]));
 
     warehouse
@@ -272,7 +292,8 @@ fn verified_query_filters_on_the_signer_never_the_recorded_author() {
 
     // Recorded trust (the labeled opt-out) answers from the parcel's own claim: the picked
     // parcel reads as human-authored there — visibly labeled, and visibly different.
-    let recorded = json(&warehouse.run(&["--json", "query", "main", "--recorded", "--class", "agent"]));
+    let recorded =
+        json(&warehouse.run(&["--json", "query", "main", "--recorded", "--class", "agent"]));
     let reported = matches_of(&recorded);
     assert!(
         !reported.iter().any(|(hash, _, _)| hash == &picked),
@@ -324,7 +345,8 @@ fn predicate_bounds_and_malformed_predicates_refuse_with_exit_18() {
         .join(",");
     let leaf_bomb = format!("{{\"all\":[{}]}}", leaves);
     let in_values = (0..257).map(|i| format!("\"{}\"", i)).collect::<Vec<_>>().join(",");
-    let in_bomb = format!("{{\"field\":\"author.operator\",\"op\":\"in\",\"value\":[{}]}}", in_values);
+    let in_bomb =
+        format!("{{\"field\":\"author.operator\",\"op\":\"in\",\"value\":[{}]}}", in_values);
     let glob_bomb = format!(
         "{{\"field\":\"description\",\"op\":\"matches\",\"value\":\"{}\"}}",
         "x".repeat(257)
@@ -399,7 +421,8 @@ fn a_predicate_that_could_read_as_everything_is_refused_never_widened() {
     }
 
     // A key id typed in capitals names the same key, as it does for the office commands.
-    let upper = json(&warehouse.run(&["--json", "query", "main", "--signer", &agent_key.to_uppercase()]));
+    let upper =
+        json(&warehouse.run(&["--json", "query", "main", "--signer", &agent_key.to_uppercase()]));
     assert_eq!(
         matched_hashes(&upper),
         std::iter::once(agent_parcel.clone()).collect(),
@@ -415,7 +438,9 @@ fn a_predicate_that_could_read_as_everything_is_refused_never_widened() {
         agent_key,
         "}".repeat(14)
     );
-    let both = json(&warehouse.run(&["--json", "query", "main", "--class", "agent", "--where", &at_depth]));
+    let both = json(
+        &warehouse.run(&["--json", "query", "main", "--class", "agent", "--where", &at_depth]),
+    );
     assert_eq!(matched_hashes(&both), std::iter::once(agent_parcel).collect());
 }
 
@@ -435,8 +460,7 @@ fn query_pages_deterministically_with_a_cursor() {
     }
 
     let full = json(&warehouse.run(&["--json", "query"]));
-    let all_hashes: Vec<String> =
-        matches_of(&full).into_iter().map(|(hash, _, _)| hash).collect();
+    let all_hashes: Vec<String> = matches_of(&full).into_iter().map(|(hash, _, _)| hash).collect();
     assert_eq!(all_hashes.len(), 6);
 
     // Read the same history two matches at a time; the concatenation must reproduce the
@@ -445,8 +469,7 @@ fn query_pages_deterministically_with_a_cursor() {
     let mut cursor: Option<String> = None;
 
     loop {
-        let mut args: Vec<String> =
-            vec!["--json".into(), "query".into(), "-n".into(), "2".into()];
+        let mut args: Vec<String> = vec!["--json".into(), "query".into(), "-n".into(), "2".into()];
         if let Some(cursor) = &cursor {
             args.push("--after".into());
             args.push(cursor.clone());
@@ -523,9 +546,17 @@ fn provenance_matches_and_absence_is_not_negation() {
     assert_success(&warehouse.run(&["load", "attributed.txt"]));
     let attributed = extract_parcel_hash(&warehouse.run(&["stack", "-m", "attributed work"]));
     assert_success(&warehouse.run(&[
-        "manifest", "provenance", &attributed,
-        "--model", "claude-opus-4-8", "--tool", "claude-code", "--session", "sess-1",
-        "-m", "generated the module",
+        "manifest",
+        "provenance",
+        &attributed,
+        "--model",
+        "claude-opus-4-8",
+        "--tool",
+        "claude-code",
+        "--session",
+        "sess-1",
+        "-m",
+        "generated the module",
     ]));
 
     // A parcel attributed to a different model, to pin the negation-match direction.
@@ -533,7 +564,13 @@ fn provenance_matches_and_absence_is_not_negation() {
     assert_success(&warehouse.run(&["load", "other.txt"]));
     let other_model = extract_parcel_hash(&warehouse.run(&["stack", "-m", "other model work"]));
     assert_success(&warehouse.run(&[
-        "manifest", "provenance", &other_model, "--model", "gpt-5", "-m", "not claude",
+        "manifest",
+        "provenance",
+        &other_model,
+        "--model",
+        "gpt-5",
+        "-m",
+        "not claude",
     ]));
 
     // --model matches exactly the attributed parcel.
@@ -551,14 +588,31 @@ fn provenance_matches_and_absence_is_not_negation() {
     // not sweep up the parcels with no provenance at all (base, bare) — only the parcel with
     // a genuinely different recorded model.
     let negated = json(&warehouse.run(&[
-        "--json", "query", "--where",
+        "--json",
+        "query",
+        "--where",
         r#"{"not":{"field":"provenance.model","op":"matches","value":"claude-*"}}"#,
     ]));
     let negated_hashes = matched_hashes(&negated);
-    assert!(!negated_hashes.contains(&base), "a parcel with no provenance must not match: {:?}", negated_hashes);
-    assert!(!negated_hashes.contains(&bare), "a parcel with no provenance must not match: {:?}", negated_hashes);
-    assert!(!negated_hashes.contains(&attributed), "the claude-attributed parcel must not match its own negation");
-    assert!(negated_hashes.contains(&other_model), "a parcel with a different recorded model must match: {:?}", negated_hashes);
+    assert!(
+        !negated_hashes.contains(&base),
+        "a parcel with no provenance must not match: {:?}",
+        negated_hashes
+    );
+    assert!(
+        !negated_hashes.contains(&bare),
+        "a parcel with no provenance must not match: {:?}",
+        negated_hashes
+    );
+    assert!(
+        !negated_hashes.contains(&attributed),
+        "the claude-attributed parcel must not match its own negation"
+    );
+    assert!(
+        negated_hashes.contains(&other_model),
+        "a parcel with a different recorded model must match: {:?}",
+        negated_hashes
+    );
 }
 
 #[test]
@@ -608,10 +662,17 @@ fn tags_are_membership_and_an_absent_pallet_is_unknown_not_false() {
     // Membership, not evidence: since `@tags` exists, an untagged parcel plainly does not
     // carry "v1" — `not: {tag eq v1}` matches it (False, not Unknown).
     let negated = json(&warehouse.run(&[
-        "--json", "query", "--where", r#"{"not":{"field":"tag","op":"eq","value":"v1"}}"#,
+        "--json",
+        "query",
+        "--where",
+        r#"{"not":{"field":"tag","op":"eq","value":"v1"}}"#,
     ]));
     let negated_hashes = matched_hashes(&negated);
-    assert!(negated_hashes.contains(&untagged), "an untagged parcel matches not(tag eq v1): {:?}", negated_hashes);
+    assert!(
+        negated_hashes.contains(&untagged),
+        "an untagged parcel matches not(tag eq v1): {:?}",
+        negated_hashes
+    );
     assert!(!negated_hashes.contains(&tagged), "the tagged parcel must not match its own negation");
 }
 
@@ -663,20 +724,24 @@ fn touches_matches_the_changed_path_and_respects_first_parent_only() {
     assert_success(&merge_output);
     let merge_parcel = extract_merge_hash(&merge_output);
 
-    let feature_matched = json(&warehouse.run(&["--json", "query", "main", "--touches", "feature"]));
+    let feature_matched =
+        json(&warehouse.run(&["--json", "query", "main", "--touches", "feature"]));
     let feature_hashes = matched_hashes(&feature_matched);
     assert!(
         feature_hashes.contains(&side_parcel),
-        "the side-line parcel that introduced the change must match: {:?}", feature_hashes
+        "the side-line parcel that introduced the change must match: {:?}",
+        feature_hashes
     );
     assert!(
         feature_hashes.contains(&main_work),
-        "main's own parcel that introduced the (identical) change must match too: {:?}", feature_hashes
+        "main's own parcel that introduced the (identical) change must match too: {:?}",
+        feature_hashes
     );
     assert!(
         !feature_hashes.contains(&merge_parcel),
         "the merge parcel's own result at the path matches its first parent, so it must not \
-         match, even though its other parent touched the path: {:?}", feature_hashes
+         match, even though its other parent touched the path: {:?}",
+        feature_hashes
     );
 }
 
@@ -773,7 +838,8 @@ fn signed_revoked_matches_carry_vouched_or_suspect_boundary() {
     assert!(human.contains("signed-revoked") && human.contains("suspect"), "{}", human);
     assert!(
         human.contains("outside the revocation's vouched history"),
-        "the honesty note must call out the suspect match: {}", human
+        "the honesty note must call out the suspect match: {}",
+        human
     );
 
     // The predicate: matches the suspect parcel when seeded there; matches nothing walking
@@ -781,13 +847,13 @@ fn signed_revoked_matches_carry_vouched_or_suspect_boundary() {
     // vouched, not suspect).
     let suspect_predicate = r#"{"field":"signer.boundary","op":"eq","value":"suspect"}"#;
 
-    let matched = json(&warehouse.run(&[
-        "--json", "query", &suspect_parcel, "--where", suspect_predicate,
-    ]));
+    let matched =
+        json(&warehouse.run(&["--json", "query", &suspect_parcel, "--where", suspect_predicate]));
     assert_eq!(
         matched_hashes(&matched),
         std::collections::HashSet::from([suspect_parcel.clone()]),
-        "{:?}", matched
+        "{:?}",
+        matched
     );
 
     let matched = json(&warehouse.run(&["--json", "query", "main", "--where", suspect_predicate]));
@@ -802,19 +868,20 @@ fn signed_revoked_matches_carry_vouched_or_suspect_boundary() {
     assert_eq!(
         matched_hashes(&matched),
         std::collections::HashSet::from([vouched_parcel.clone()]),
-        "{:?}", matched
+        "{:?}",
+        matched
     );
 
     // Seeding at the suspect parcel also walks its parent (the vouched parcel is the side
     // pallet's branch point), so the vouched match legitimately reappears here — the
     // assertion is that the suspect parcel itself never satisfies "vouched", not that the
     // whole walk comes up empty.
-    let matched = json(&warehouse.run(&[
-        "--json", "query", &suspect_parcel, "--where", vouched_predicate,
-    ]));
+    let matched =
+        json(&warehouse.run(&["--json", "query", &suspect_parcel, "--where", vouched_predicate]));
     assert!(
         !matched_hashes(&matched).contains(&suspect_parcel),
-        "the suspect parcel must never satisfy signer.boundary eq vouched: {:?}", matched
+        "the suspect parcel must never satisfy signer.boundary eq vouched: {:?}",
+        matched
     );
 
     // `signer.boundary` is a signer leaf (like `signer.key`/`signer.operator`): no recorded

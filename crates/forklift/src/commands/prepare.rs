@@ -1,6 +1,6 @@
-use serde::Serialize;
-use forklift_core::util::warehouse_utils;
 use crate::output::{self, CommandOutput};
+use forklift_core::util::warehouse_utils;
+use serde::Serialize;
 
 /// Handle the prepare command: create the missing pieces of a warehouse in the current
 /// directory. With `--verbose`, every created piece is reported.
@@ -54,11 +54,8 @@ impl CommandOutput for Prepared {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Prepared>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Prepared>()]
 }

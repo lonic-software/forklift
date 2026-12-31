@@ -51,7 +51,8 @@ pub fn parse_tree(offset: usize, content: &[u8]) -> Result<TreeItem, String> {
 pub fn check_tree(offset: usize, content: &[u8]) -> Result<(), String> {
     let entries = Entries::of_tree(offset, content)?;
 
-    let mut canonical = byte_utils::number_to_vlq_bytes(entries.version.code()) == content[offset..entries.cursor];
+    let mut canonical =
+        byte_utils::number_to_vlq_bytes(entries.version.code()) == content[offset..entries.cursor];
     let mut written = Vec::new();
     let mut last: Option<TreeEntry> = None;
 
@@ -70,7 +71,10 @@ pub fn check_tree(offset: usize, content: &[u8]) -> Result<(), String> {
 
         // Debug-quoted, so the refusal shows the bad value with any hidden character escaped.
         if !object_utils::is_object_hash(entry.hash) {
-            return Err(format!("The tree entry {:?} has hash {:?}, which is not an object hash.", entry.name, entry.hash));
+            return Err(format!(
+                "The tree entry {:?} has hash {:?}, which is not an object hash.",
+                entry.name, entry.hash
+            ));
         }
 
         let is_tree = entry.item_type == DirEntryType::Tree;
@@ -123,7 +127,11 @@ impl<'a> Entries<'a> {
         let (version_code, bytes_read) = byte_utils::number_from_vlq_bytes(offset, content)
             .map_err(|e| format!("Failed to parse version code: {}", e))?;
 
-        Ok(Entries { version: TreeVersion::from_code(version_code)?, content, cursor: offset + bytes_read })
+        Ok(Entries {
+            version: TreeVersion::from_code(version_code)?,
+            content,
+            cursor: offset + bytes_read,
+        })
     }
 }
 
@@ -177,7 +185,9 @@ pub fn check_entry_name(name: &str) -> Result<(), String> {
     };
 
     match reason {
-        Some(reason) => Err(format!("The tree entry name {:?} {}, so it is refused.", name, reason)),
+        Some(reason) => {
+            Err(format!("The tree entry name {:?} {}, so it is refused.", name, reason))
+        }
         None => Ok(()),
     }
 }
@@ -192,10 +202,22 @@ mod tests {
         let hash = "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc";
 
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree.add_child(TreeItem::new("normal.txt".to_string(), hash.to_string(), DirEntryType::Normal));
+        tree.add_child(TreeItem::new(
+            "normal.txt".to_string(),
+            hash.to_string(),
+            DirEntryType::Normal,
+        ));
         // Names containing new line and EOT bytes must survive the round trip.
-        tree.add_child(TreeItem::new("with\nnewline".to_string(), hash.to_string(), DirEntryType::Executable));
-        tree.add_child(TreeItem::new("with\u{3}end-of-text".to_string(), hash.to_string(), DirEntryType::Normal));
+        tree.add_child(TreeItem::new(
+            "with\nnewline".to_string(),
+            hash.to_string(),
+            DirEntryType::Executable,
+        ));
+        tree.add_child(TreeItem::new(
+            "with\u{3}end-of-text".to_string(),
+            hash.to_string(),
+            DirEntryType::Normal,
+        ));
         tree.add_child(TreeItem::new("subdir".to_string(), hash.to_string(), DirEntryType::Tree));
 
         let object = TreeObjectBuilder::build(&tree);
@@ -219,15 +241,22 @@ mod tests {
         let hash = "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc";
 
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree.add_child(TreeItem::new("big.bin".to_string(), hash.to_string(), DirEntryType::NormalChunked));
-        tree.add_child(TreeItem::new("run.sh".to_string(), hash.to_string(), DirEntryType::ExecutableChunked));
+        tree.add_child(TreeItem::new(
+            "big.bin".to_string(),
+            hash.to_string(),
+            DirEntryType::NormalChunked,
+        ));
+        tree.add_child(TreeItem::new(
+            "run.sh".to_string(),
+            hash.to_string(),
+            DirEntryType::ExecutableChunked,
+        ));
 
         let object = TreeObjectBuilder::build(&tree);
         let parsed = parse_tree(0, &object.content).unwrap();
 
-        let types: std::collections::BTreeMap<String, DirEntryType> = parsed.get_files()
-            .map(|(name, item)| (name.clone(), item.item_type))
-            .collect();
+        let types: std::collections::BTreeMap<String, DirEntryType> =
+            parsed.get_files().map(|(name, item)| (name.clone(), item.item_type)).collect();
         assert_eq!(types["big.bin"], DirEntryType::NormalChunked);
         assert_eq!(types["run.sh"], DirEntryType::ExecutableChunked);
     }
@@ -251,7 +280,11 @@ mod tests {
 
         // The version is a single-byte VLQ; the next byte is the entry type code — set it to 7.
         let type_index = 1;
-        assert_eq!(bytes[type_index], DirEntryType::Normal.get_code() as u8, "sanity: found the type byte");
+        assert_eq!(
+            bytes[type_index],
+            DirEntryType::Normal.get_code() as u8,
+            "sanity: found the type byte"
+        );
         bytes[type_index] = 7;
 
         assert!(parse_tree(0, &bytes).is_err(), "an unknown entry type code must fail the parse");
@@ -278,7 +311,11 @@ mod tests {
                     .err()
                     .unwrap_or_else(|| panic!("{:?} ({:?}) must be refused", name, item_type));
 
-                assert!(error.contains(&format!("{:?}", name)), "the refusal names the entry: {}", error);
+                assert!(
+                    error.contains(&format!("{:?}", name)),
+                    "the refusal names the entry: {}",
+                    error
+                );
             }
         }
     }
@@ -287,7 +324,9 @@ mod tests {
     fn ordinary_and_unusual_names_are_accepted() {
         // Dots inside a name, a leading dot, non-ASCII, and control characters (legal in file
         // names; renders sanitize them) all stay valid.
-        for name in ["a.txt", ".hidden", "...", "..a", "café", "with\nnewline", "tab\there", "x\u{1f}y"] {
+        for name in
+            ["a.txt", ".hidden", "...", "..a", "café", "with\nnewline", "tab\there", "x\u{1f}y"]
+        {
             let parsed = parse_tree(0, &tree_bytes(&[(name, HASH, DirEntryType::Normal)]))
                 .unwrap_or_else(|e| panic!("{:?} must be accepted: {}", name, e));
 
@@ -298,7 +337,9 @@ mod tests {
     #[test]
     fn an_entry_hash_that_is_not_an_object_hash_is_refused() {
         let bad = "../../outside";
-        let error = parse_tree(0, &tree_bytes(&[("a.txt", bad, DirEntryType::Normal)])).err().expect("the tree must be refused");
+        let error = parse_tree(0, &tree_bytes(&[("a.txt", bad, DirEntryType::Normal)]))
+            .err()
+            .expect("the tree must be refused");
 
         assert!(error.contains(&format!("{:?}", bad)), "the refusal names the hash: {}", error);
         assert!(error.contains("\"a.txt\""), "the refusal names the entry: {}", error);
@@ -306,13 +347,15 @@ mod tests {
 
     #[test]
     fn a_file_and_a_subtree_sharing_a_name_are_refused() {
-        let bytes = tree_bytes(&[("x", HASH, DirEntryType::Normal), ("x", HASH, DirEntryType::Tree)]);
+        let bytes =
+            tree_bytes(&[("x", HASH, DirEntryType::Normal), ("x", HASH, DirEntryType::Tree)]);
         let error = parse_tree(0, &bytes).err().expect("the tree must be refused");
 
         assert!(error.contains("more than one entry named \"x\""), "{}", error);
 
         // The positive twin: two different names parse.
-        let bytes = tree_bytes(&[("x", HASH, DirEntryType::Normal), ("y", HASH, DirEntryType::Tree)]);
+        let bytes =
+            tree_bytes(&[("x", HASH, DirEntryType::Normal), ("y", HASH, DirEntryType::Tree)]);
         assert!(parse_tree(0, &bytes).is_ok());
     }
 
@@ -321,7 +364,8 @@ mod tests {
         for item_type in [DirEntryType::Normal, DirEntryType::Tree] {
             // The builder's tree model cannot hold the repeat, so the second entry is appended.
             let mut bytes = tree_bytes(&[("x", HASH, item_type)]);
-            TreeVersion::V2026_07_02.write_entry(&mut bytes, &TreeEntry { name: "x", hash: HASH, item_type });
+            TreeVersion::V2026_07_02
+                .write_entry(&mut bytes, &TreeEntry { name: "x", hash: HASH, item_type });
 
             let error = parse_tree(0, &bytes).err().expect("the tree must be refused");
             assert!(error.contains("more than one entry named \"x\""), "{}", error);
@@ -337,7 +381,8 @@ mod tests {
     /// over the subtrees → an order this refuses is accepted.
     #[test]
     fn exactly_the_builders_order_of_distinct_names_is_accepted() {
-        let choices: Vec<(&str, DirEntryType)> = ["a", "ab", "b"].into_iter()
+        let choices: Vec<(&str, DirEntryType)> = ["a", "ab", "b"]
+            .into_iter()
             .flat_map(|name| [(name, DirEntryType::Tree), (name, DirEntryType::Normal)])
             .collect();
         let mut sequences: Vec<Vec<(&str, DirEntryType)>> = vec![Vec::new()];
@@ -360,19 +405,25 @@ mod tests {
             for sequence in &sequences {
                 let mut bytes = byte_utils::number_to_vlq_bytes(version.code());
                 for (name, item_type) in sequence {
-                    version.write_entry(&mut bytes, &TreeEntry { name, hash: HASH, item_type: *item_type });
+                    version.write_entry(
+                        &mut bytes,
+                        &TreeEntry { name, hash: HASH, item_type: *item_type },
+                    );
                 }
 
                 let mut expected = sequence.clone();
                 expected.sort_by_key(|(name, item_type)| (*item_type != DirEntryType::Tree, *name));
-                let names: std::collections::HashSet<&str> = sequence.iter().map(|(name, _)| *name).collect();
+                let names: std::collections::HashSet<&str> =
+                    sequence.iter().map(|(name, _)| *name).collect();
                 let legal = expected == *sequence && names.len() == sequence.len();
 
                 let checked = check_tree(0, &bytes);
                 assert_eq!(checked.is_ok(), legal, "{:?}: {:?}", sequence, checked);
                 match parse_tree(0, &bytes) {
                     Ok(tree) => {
-                        let read: Vec<(&str, DirEntryType)> = tree.get_subtrees().chain(tree.get_files())
+                        let read: Vec<(&str, DirEntryType)> = tree
+                            .get_subtrees()
+                            .chain(tree.get_files())
                             .map(|(name, item)| (name.as_str(), item.item_type))
                             .collect();
                         assert_eq!(read, *sequence);

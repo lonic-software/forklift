@@ -1,19 +1,25 @@
 use std::collections::BTreeMap;
 
-use serde::Serialize;
-use forklift_core::error::{sanitize, CoreError, RefusalCode};
-use forklift_core::util::kv_utils::short;
-use forklift_core::util::office_utils::Role;
-use forklift_core::util::applied_redactions::{self, RedactionState, RedactionStatus, RemoteReport};
-use forklift_core::util::lock_utils::{ServeLock, StoreAccessLock, StoreLock};
-use forklift_core::util::redaction_deleter::{self, Checkout, CopyHolder, Deletion};
-use forklift_core::util::redaction_utils::{self, AttributedRedaction, HeadHolder, RedactedKind, Redaction};
-use forklift_core::util::remote_utils::RemoteClient;
-use forklift_core::util::{config_utils, mirror_utils, object_utils, pallet_utils, remote_utils, unavailable};
 use crate::cli::RedactAction;
 use crate::commands::lower;
 use crate::events;
 use crate::output::{self, CommandOutput};
+use forklift_core::error::{CoreError, RefusalCode, sanitize};
+use forklift_core::util::applied_redactions::{
+    self, RedactionState, RedactionStatus, RemoteReport,
+};
+use forklift_core::util::kv_utils::short;
+use forklift_core::util::lock_utils::{ServeLock, StoreAccessLock, StoreLock};
+use forklift_core::util::office_utils::Role;
+use forklift_core::util::redaction_deleter::{self, Checkout, CopyHolder, Deletion};
+use forklift_core::util::redaction_utils::{
+    self, AttributedRedaction, HeadHolder, RedactedKind, Redaction,
+};
+use forklift_core::util::remote_utils::RemoteClient;
+use forklift_core::util::{
+    config_utils, mirror_utils, object_utils, pallet_utils, remote_utils, unavailable,
+};
+use serde::Serialize;
 
 /// Handle the redact command: permanent redactions of stored content. Without a subcommand, the
 /// redactions are listed.
@@ -58,7 +64,8 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
     let writer = lower::meta_writer(&operator)?;
 
     if let Some(office) = writer.office() {
-        let is_admin = office.find_user(&operator.identifier)
+        let is_admin = office
+            .find_user(&operator.identifier)
             .is_some_and(|user| matches!(user.role, Role::Admin));
 
         if !is_admin {
@@ -72,13 +79,17 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
     // Read before resolving: an applied redaction's object is deleted, so a bare hash already
     // redacted would otherwise be refused as absent from the store rather than as redacted.
     let read = redaction_utils::read_redactions()?;
-    let already = |hash: &str| read.redactions.iter().any(|existing| existing.redaction.hash == hash)
-        || read.unreadable.iter().any(|existing| existing.hash == hash);
-    let already_redacted = |hash: &str| format!(
-        "Object {} is already redacted; a redaction is permanent. \"forklift redact list\" shows \
+    let already = |hash: &str| {
+        read.redactions.iter().any(|existing| existing.redaction.hash == hash)
+            || read.unreadable.iter().any(|existing| existing.hash == hash)
+    };
+    let already_redacted = |hash: &str| {
+        format!(
+            "Object {} is already redacted; a redaction is permanent. \"forklift redact list\" shows \
         where it stands.",
-        hash
-    );
+            hash
+        )
+    };
 
     if already(target) {
         return Err(already_redacted(target));
@@ -96,18 +107,19 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
         return Err(meta_held_refusal(&hash, &holders));
     }
 
-    let chunks = match kind {
-        RedactedKind::Blob => None,
-        RedactedKind::Recipe => {
-            let chunks = object_utils::recipe_chunk_hashes(&hash).map_err(|e| format!(
+    let chunks =
+        match kind {
+            RedactedKind::Blob => None,
+            RedactedKind::Recipe => {
+                let chunks = object_utils::recipe_chunk_hashes(&hash).map_err(|e| format!(
                 "Object {} is a chunked file's recipe, and its chunk list cannot be read here \
                 ({}); record the redaction in a warehouse that holds the recipe.",
                 hash, e
             ))?;
 
-            Some(redaction_utils::chunk_list_digest(&chunks))
-        }
-    };
+                Some(redaction_utils::chunk_list_digest(&chunks))
+            }
+        };
 
     let redaction = Redaction {
         hash: hash.clone(),
@@ -135,14 +147,21 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
     let state = applied
         .map(|statuses| statuses.into_iter().next().map(|status| status.state))
         .unwrap_or_else(|why| Some(RedactionState::Undecided(why)))
-        .unwrap_or_else(|| RedactionState::Undecided(format!(
-            "The redaction of {} is not readable at the new @redactions head.", hash
-        )));
+        .unwrap_or_else(|| {
+            RedactionState::Undecided(format!(
+                "The redaction of {} is not readable at the new @redactions head.",
+                hash
+            ))
+        });
 
     // An apply that failed could not read what the deletion reads; its status already says why.
     if apply_failed {
         output::emit(&Recorded {
-            hash, chunked: kind == RedactedKind::Recipe, redactions_head, status: StateView::from(&state), deletion: None,
+            hash,
+            chunked: kind == RedactedKind::Recipe,
+            redactions_head,
+            status: StateView::from(&state),
+            deletion: None,
             mirror_copy: None,
         });
 
@@ -158,7 +177,11 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
     let mirror_copy = mirror_copy(state.is_applied());
 
     output::emit(&Recorded {
-        hash, chunked: kind == RedactedKind::Recipe, redactions_head, status: StateView::from(&state), deletion,
+        hash,
+        chunked: kind == RedactedKind::Recipe,
+        redactions_head,
+        status: StateView::from(&state),
+        deletion,
         mirror_copy,
     });
 
@@ -186,7 +209,9 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
 pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
     let (held, uncounted) = match redaction_deleter::applied_copies() {
         Ok(copies) if !copies.owes_deletion() => {
-            return Ok((!copies.held.is_empty()).then(|| DeletionView::from(Deletion { held: copies.held, ..Deletion::default() })));
+            return Ok((!copies.held.is_empty()).then(|| {
+                DeletionView::from(Deletion { held: copies.held, ..Deletion::default() })
+            }));
         }
         Ok(copies) => (copies.held, None),
         Err(why) => (BTreeMap::new(), Some(why)),
@@ -196,7 +221,8 @@ pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
     let with_census = |why: String| match &uncounted {
         Some(census) => format!(
             "{} Which copies are still held could not be told either: {}",
-            why.trim_end(), census.trim_end()
+            why.trim_end(),
+            census.trim_end()
         ),
         None => why,
     };
@@ -225,7 +251,12 @@ pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
         Err(held) => return Ok(owed(held)),
     };
 
-    let deletion = redaction_deleter::delete_applied(&store_lock, &serve_lock, &store_access, &events::progress())?;
+    let deletion = redaction_deleter::delete_applied(
+        &store_lock,
+        &serve_lock,
+        &store_access,
+        &events::progress(),
+    )?;
 
     // Under the same hold, drop what the unavailable record lists that is present again, or that
     // nothing names any more when the live walk was whole (`unavailable::prune`). Its
@@ -249,10 +280,9 @@ fn resolve_target(target: &str) -> Result<(String, RedactedKind), String> {
         return Ok((target.to_string(), kind));
     }
 
-    let (revision, path) = target.split_once(':').ok_or_else(|| format!(
-        "\"{}\" is neither a full object hash nor \"<revision>:<path>\".",
-        target
-    ))?;
+    let (revision, path) = target.split_once(':').ok_or_else(|| {
+        format!("\"{}\" is neither a full object hash nor \"<revision>:<path>\".", target)
+    })?;
 
     if revision.is_empty() || path.is_empty() {
         return Err(format!("\"{}\" needs both a revision and a path around the \":\".", target));
@@ -260,9 +290,8 @@ fn resolve_target(target: &str) -> Result<(String, RedactedKind), String> {
 
     let parcel_hash = pallet_utils::resolve_revision(revision)?;
     let tree_hash = object_utils::load_parcel(&parcel_hash)?.tree_hash;
-    let resolved = object_utils::resolve_tree_file(&tree_hash, path).map_err(|error| {
-        crate::commands::scope::explain_unfetched(&tree_hash, path, error)
-    })?;
+    let resolved = object_utils::resolve_tree_file(&tree_hash, path)
+        .map_err(|error| crate::commands::scope::explain_unfetched(&tree_hash, path, error))?;
 
     let Some((hash, entry_type)) = resolved else {
         return Err(format!(
@@ -300,7 +329,8 @@ fn meta_held_refusal(hash: &str, holders: &[String]) -> String {
         ),
         "rotate or revoke the exposed secret",
         serde_json::json!({ "hash": hash, "meta_pallets": names }),
-    ).into()
+    )
+    .into()
 }
 
 /// The [`RefusalCode::HeadNamesContent`] refusal for `hash`, which the head of every pallet in
@@ -309,21 +339,28 @@ fn meta_held_refusal(hash: &str, holders: &[String]) -> String {
 /// (else the first), then records the redaction (see [`record_step`]).
 fn head_held_refusal(hash: &str, holders: &[HeadHolder]) -> String {
     let position = pallet_utils::read_position().ok();
-    let chosen = holders.iter()
+    let chosen = holders
+        .iter()
         .find(|holder| position.as_ref().is_some_and(|position| position.pallet == holder.pallet))
         .unwrap_or(&holders[0]);
     let record = record_step(hash, chosen, holders);
     let then = match holders.len() {
         1 => record,
-        _ => format!("take it out of the other heads in details.heads the same way, then {}", record),
+        _ => {
+            format!("take it out of the other heads in details.heads the same way, then {}", record)
+        }
     };
-    let named: Vec<String> = holders.iter()
+    let named: Vec<String> = holders
+        .iter()
         .map(|holder| format!("pallet \"{}\" as \"{}\"", holder.pallet, holder.path))
         .collect();
-    let heads: Vec<serde_json::Value> = holders.iter()
-        .map(|holder| serde_json::json!({
-            "pallet": holder.pallet, "head": holder.head, "path": holder.path,
-        }))
+    let heads: Vec<serde_json::Value> = holders
+        .iter()
+        .map(|holder| {
+            serde_json::json!({
+                "pallet": holder.pallet, "head": holder.head, "path": holder.path,
+            })
+        })
         .collect();
 
     CoreError::refusal_with_details(
@@ -336,7 +373,8 @@ fn head_held_refusal(hash: &str, holders: &[HeadHolder]) -> String {
         ),
         remote_utils::take_out_next_step(&chosen.pallet, &chosen.head, &chosen.path, &then),
         serde_json::json!({ "hash": hash, "heads": heads }),
-    ).into()
+    )
+    .into()
 }
 
 /// The command that records the redaction of `hash` once the file is out of the heads: at a head
@@ -372,7 +410,8 @@ async fn apply() -> Result<(), String> {
     let before = applied_redactions::read_applied()?;
 
     // The remote is asked only while some redaction here is still to apply.
-    let waiting = read.redactions.iter().any(|attributed| !before.contains(&attributed.redaction.hash));
+    let waiting =
+        read.redactions.iter().any(|attributed| !before.contains(&attributed.redaction.hash));
     let (report, remote_unread) = match waiting && RemoteClient::is_configured() {
         true => match remote_report().await {
             Ok(report) => (Some(report), None),
@@ -387,10 +426,14 @@ async fn apply() -> Result<(), String> {
         \"forklift redact apply\" again to finish.",
         why.trim_end()
     ))?;
-    let newly = statuses.iter().any(|status| status.state.is_applied() && !before.contains(&status.hash));
+    let newly =
+        statuses.iter().any(|status| status.state.is_applied() && !before.contains(&status.hash));
 
     output::emit(&RedactionList {
-        deletion, remote_unread, mirror_copy: mirror_copy(newly), ..RedactionList::new(&read, &statuses)
+        deletion,
+        remote_unread,
+        mirror_copy: mirror_copy(newly),
+        ..RedactionList::new(&read, &statuses)
     });
 
     Ok(())
@@ -421,15 +464,19 @@ pub(crate) fn apply_on_report(report: &RemoteReport) -> Result<Vec<String>, Stri
         return Ok(Vec::new());
     }
 
-    Ok(applied_redactions::apply(&read, None, Some(report))?.into_iter()
+    Ok(applied_redactions::apply(&read, None, Some(report))?
+        .into_iter()
         .filter(|status| status.state.is_applied() && !before.contains(&status.hash))
         .map(|status| status.hash)
         .collect())
 }
 
 /// Whether `report` lists a redaction `read` holds that `applied` does not.
-fn lists_unapplied(read: &redaction_utils::RedactionsRead, applied: &applied_redactions::AppliedSet,
-                   report: &RemoteReport) -> bool {
+fn lists_unapplied(
+    read: &redaction_utils::RedactionsRead,
+    applied: &applied_redactions::AppliedSet,
+    report: &RemoteReport,
+) -> bool {
     read.redactions.iter().any(|attributed| {
         let hash = &attributed.redaction.hash;
         !applied.contains(hash) && report.lists(hash)
@@ -542,7 +589,9 @@ impl CommandOutput for Recorded {
 
         println!(
             "Recorded the redaction of {} {} (@redactions head {}).",
-            what, self.hash, short(&self.redactions_head)
+            what,
+            self.hash,
+            short(&self.redactions_head)
         );
         println!("It is {}.", self.status.describe());
 
@@ -654,7 +703,9 @@ impl From<&CopyHolder> for HolderView {
         };
         let (kind, pallet, bay) = match holder {
             CopyHolder::Pallet(name) => (HolderKind::Pallet, Some(name.clone()), None),
-            CopyHolder::MetaHistory(name) => (HolderKind::MetaHistory, Some(format!("@{}", name)), None),
+            CopyHolder::MetaHistory(name) => {
+                (HolderKind::MetaHistory, Some(format!("@{}", name)), None)
+            }
             CopyHolder::AdoptedHistory => (HolderKind::AdoptedHistory, None, None),
             CopyHolder::Base(checkout) => (HolderKind::Base, None, bay(checkout)),
             CopyHolder::Parked(_) => (HolderKind::Parked, None, None),
@@ -673,8 +724,13 @@ impl From<Deletion> for DeletionView {
             deleted: deletion.objects,
             chunks_deleted: deletion.chunks,
             bytes_freed: deletion.bytes_freed,
-            kept: deletion.held.iter()
-                .map(|(hash, holders)| KeptView { hash: hash.clone(), holders: holders.iter().map(HolderView::from).collect() })
+            kept: deletion
+                .held
+                .iter()
+                .map(|(hash, holders)| KeptView {
+                    hash: hash.clone(),
+                    holders: holders.iter().map(HolderView::from).collect(),
+                })
                 .collect(),
             owed: None,
         }
@@ -701,17 +757,21 @@ impl DeletionView {
         if !self.deleted.is_empty() || self.chunks_deleted > 0 {
             println!(
                 "Deleted {} redacted object(s) and {} chunk(s), freeing {}.",
-                self.deleted.len(), self.chunks_deleted, output::human_bytes(self.bytes_freed)
+                self.deleted.len(),
+                self.chunks_deleted,
+                output::human_bytes(self.bytes_freed)
             );
         }
 
         // Holder names are another operator's text, so they are sanitized.
         for kept in &self.kept {
-            let by: Vec<String> = kept.holders.iter().map(|holder| sanitize(&holder.description)).collect();
+            let by: Vec<String> =
+                kept.holders.iter().map(|holder| sanitize(&holder.description)).collect();
 
             println!(
                 "Kept {}: named by {}. Take the file out of it, then run \"forklift redact apply\" to delete it.",
-                kept.hash, by.join(", ")
+                kept.hash,
+                by.join(", ")
             );
         }
     }
@@ -778,14 +838,25 @@ impl RedactionList {
     fn new(read: &redaction_utils::RedactionsRead, statuses: &[RedactionStatus]) -> RedactionList {
         assert_eq!(read.redactions.len(), statuses.len(), "one status per readable redaction");
 
-        let redactions = read.redactions.iter().zip(statuses)
+        let redactions = read
+            .redactions
+            .iter()
+            .zip(statuses)
             .map(|(attributed, status)| RedactionView::new(attributed, &status.state))
             .collect();
-        let unreadable = read.unreadable.iter()
+        let unreadable = read
+            .unreadable
+            .iter()
             .map(|cell| UnreadableView { hash: cell.hash.clone(), reason: cell.reason.clone() })
             .collect();
 
-        RedactionList { redactions, unreadable, deletion: None, remote_unread: None, mirror_copy: None }
+        RedactionList {
+            redactions,
+            unreadable,
+            deletion: None,
+            remote_unread: None,
+            mirror_copy: None,
+        }
     }
 }
 
@@ -873,17 +944,30 @@ pub(crate) struct HeadView {
 impl From<&RedactionState> for StateView {
     fn from(state: &RedactionState) -> Self {
         let view = |state| StateView {
-            state, heads: Vec::new(), tombstones: Vec::new(), meta_pallets: Vec::new(), reason: None,
+            state,
+            heads: Vec::new(),
+            tombstones: Vec::new(),
+            meta_pallets: Vec::new(),
+            reason: None,
         };
-        let heads = |holders: &[forklift_core::util::redaction_utils::HeadHolder]| holders.iter()
-            .map(|holder| HeadView { pallet: holder.pallet.clone(), head: holder.head.clone(), path: holder.path.clone() })
-            .collect();
+        let heads = |holders: &[forklift_core::util::redaction_utils::HeadHolder]| {
+            holders
+                .iter()
+                .map(|holder| HeadView {
+                    pallet: holder.pallet.clone(),
+                    head: holder.head.clone(),
+                    path: holder.path.clone(),
+                })
+                .collect()
+        };
 
         match state {
             RedactionState::Applied => view(StateName::Applied),
             RedactionState::AwaitingRemote => view(StateName::AwaitingRemote),
             RedactionState::Ready => view(StateName::Ready),
-            RedactionState::Undecided(reason) => StateView { reason: Some(reason.clone()), ..view(StateName::Undecided) },
+            RedactionState::Undecided(reason) => {
+                StateView { reason: Some(reason.clone()), ..view(StateName::Undecided) }
+            }
             RedactionState::Held { heads: held, tombstones, meta_pallets } => StateView {
                 heads: heads(held),
                 tombstones: heads(tombstones),
@@ -901,19 +985,41 @@ impl StateView {
         match self.state {
             StateName::Applied => "applied".to_string(),
             StateName::AwaitingRemote => "pending until the remote reports it applied".to_string(),
-            StateName::Ready => "pending, and nothing names it any more: `forklift redact apply` applies it".to_string(),
+            StateName::Ready => {
+                "pending, and nothing names it any more: `forklift redact apply` applies it"
+                    .to_string()
+            }
             StateName::Held => {
-                let mut by: Vec<String> = self.heads.iter()
-                    .map(|head| format!("pallet \"{}\" as \"{}\"", sanitize(&head.pallet), sanitize(&head.path)))
+                let mut by: Vec<String> = self
+                    .heads
+                    .iter()
+                    .map(|head| {
+                        format!(
+                            "pallet \"{}\" as \"{}\"",
+                            sanitize(&head.pallet),
+                            sanitize(&head.path)
+                        )
+                    })
                     .collect();
                 by.extend(self.tombstones.iter().map(|head| {
-                    format!("the tombstone of deleted pallet \"{}\" as \"{}\"", sanitize(&head.pallet), sanitize(&head.path))
+                    format!(
+                        "the tombstone of deleted pallet \"{}\" as \"{}\"",
+                        sanitize(&head.pallet),
+                        sanitize(&head.path)
+                    )
                 }));
-                by.extend(self.meta_pallets.iter().map(|name| format!("the history of {}", sanitize(name))));
+                by.extend(
+                    self.meta_pallets
+                        .iter()
+                        .map(|name| format!("the history of {}", sanitize(name))),
+                );
 
                 format!("pending: named by {}", by.join(", "))
             }
-            StateName::Undecided => format!("pending: {}", sanitize(self.reason.as_deref().unwrap_or("")).trim_end_matches('.')),
+            StateName::Undecided => format!(
+                "pending: {}",
+                sanitize(self.reason.as_deref().unwrap_or("")).trim_end_matches('.')
+            ),
         }
     }
 }
@@ -946,7 +1052,10 @@ impl CommandOutput for RedactionList {
 
             println!(
                 "{}  {}{}  {}",
-                redaction.hash, sanitize(&redaction.redactor), signed, sanitize(&redaction.reason)
+                redaction.hash,
+                sanitize(&redaction.redactor),
+                signed,
+                sanitize(&redaction.reason)
             );
             println!("    {}", redaction.status.describe());
         }
@@ -1000,16 +1109,24 @@ mod tests {
         let main = holder("main", "x");
         let side = holder("side", "y");
 
-        assert_eq!(record_step("x", &main, &[main.clone(), side.clone()]),
-                   "forklift redact record main-head:main.bin -m <reason>");
-        assert_eq!(record_step("x", &side, &[main.clone(), side.clone()]),
-                   "forklift redact record main-head:main.bin -m <reason>");
-        assert_eq!(record_step("x", &side, std::slice::from_ref(&side)),
-                   "forklift redact record x -m <reason>");
+        assert_eq!(
+            record_step("x", &main, &[main.clone(), side.clone()]),
+            "forklift redact record main-head:main.bin -m <reason>"
+        );
+        assert_eq!(
+            record_step("x", &side, &[main.clone(), side.clone()]),
+            "forklift redact record main-head:main.bin -m <reason>"
+        );
+        assert_eq!(
+            record_step("x", &side, std::slice::from_ref(&side)),
+            "forklift redact record x -m <reason>"
+        );
 
         let other = holder("other", "x");
 
-        assert_eq!(record_step("x", &other, &[main.clone(), other.clone()]),
-                   "forklift redact record other-head:other.bin -m <reason>");
+        assert_eq!(
+            record_step("x", &other, &[main.clone(), other.clone()]),
+            "forklift redact record other-head:other.bin -m <reason>"
+        );
     }
 }

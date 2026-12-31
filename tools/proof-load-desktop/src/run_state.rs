@@ -3,9 +3,9 @@
 //! window drains the channel into a `Meter` every frame. Stop sets the flag `cancelled` answers.
 //! Nothing here draws, so the reducer is tested without egui.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
 
 use proof_load::report::{Category, Report};
 use proof_load::run::{self, Progress, RunError, RunOptions};
@@ -46,7 +46,11 @@ impl Lane {
     /// lane announced and has not started.
     pub fn leds(&self) -> Vec<Led> {
         let queued = self.blocks.map_or(0, |blocks| blocks.saturating_sub(self.started.len()));
-        self.started.iter().map(|(_, led)| *led).chain(std::iter::repeat_n(Led::Queued, queued)).collect()
+        self.started
+            .iter()
+            .map(|(_, led)| *led)
+            .chain(std::iter::repeat_n(Led::Queued, queued))
+            .collect()
     }
 }
 
@@ -64,15 +68,24 @@ impl Meter {
     /// started, is shown as it finished rather than dropped.
     pub fn apply(&mut self, event: Event) {
         match event {
-            Event::Lane(category, blocks) => match self.lanes.iter_mut().find(|lane| lane.category == category) {
-                Some(lane) => lane.blocks = blocks,
-                None => self.lanes.push(Lane { category, blocks, started: Vec::new() }),
-            },
-            Event::Started(category, block) => self.lane(category).started.push((block, Led::Running)),
+            Event::Lane(category, blocks) => {
+                match self.lanes.iter_mut().find(|lane| lane.category == category) {
+                    Some(lane) => lane.blocks = blocks,
+                    None => self.lanes.push(Lane { category, blocks, started: Vec::new() }),
+                }
+            }
+            Event::Started(category, block) => {
+                self.lane(category).started.push((block, Led::Running))
+            }
             Event::Finished(category, block, failed) => {
                 let led = if failed { Led::Failed } else { Led::Passed };
                 let lane = self.lane(category);
-                match lane.started.iter_mut().rev().find(|(name, state)| *name == block && *state == Led::Running) {
+                match lane
+                    .started
+                    .iter_mut()
+                    .rev()
+                    .find(|(name, state)| *name == block && *state == Led::Running)
+                {
                     Some(started) => started.1 = led,
                     None => lane.started.push((block, led)),
                 }
@@ -156,10 +169,11 @@ impl Worker {
         std::thread::spawn(move || {
             // A run that panics still ends: the window is told the harness failed, and why, rather
             // than left waiting for a Done that never comes.
-            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&channel))) {
-                Ok(result) => result.map(Box::new).map_err(Ended::Run),
-                Err(panic) => Err(Ended::Internal(panicked(&*panic))),
-            };
+            let result =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&channel))) {
+                    Ok(result) => result.map(Box::new).map_err(Ended::Run),
+                    Err(panic) => Err(Ended::Internal(panicked(&*panic))),
+                };
             channel.send(Event::Done(result));
         });
         Worker { events, stop }
@@ -175,7 +189,9 @@ impl Worker {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !events.iter().any(|event| matches!(event, Event::Done(_))) {
-                        events.push(Event::Done(Err(Ended::Internal("the run ended without a result".to_string()))));
+                        events.push(Event::Done(Err(Ended::Internal(
+                            "the run ended without a result".to_string(),
+                        ))));
                     }
                     break;
                 }
@@ -213,7 +229,12 @@ mod tests {
     use super::*;
 
     fn finished(meter: &Meter, category: Category) -> Vec<Led> {
-        meter.lanes.iter().find(|lane| lane.category == category).map(Lane::leds).unwrap_or_default()
+        meter
+            .lanes
+            .iter()
+            .find(|lane| lane.category == category)
+            .map(Lane::leds)
+            .unwrap_or_default()
     }
 
     /// The meter shows each lane's blocks as they start and finish, the rest of an announced
@@ -225,17 +246,26 @@ mod tests {
         let mut meter = Meter::default();
         meter.apply(Event::Lane(Category::DamagedFiles, Some(4)));
         meter.apply(Event::Started(Category::DamagedFiles, "a".into()));
-        assert_eq!(finished(&meter, Category::DamagedFiles), [Led::Running, Led::Queued, Led::Queued, Led::Queued]);
+        assert_eq!(
+            finished(&meter, Category::DamagedFiles),
+            [Led::Running, Led::Queued, Led::Queued, Led::Queued]
+        );
         meter.apply(Event::Finished(Category::DamagedFiles, "a".into(), false));
         meter.apply(Event::Started(Category::DamagedFiles, "b".into()));
         meter.apply(Event::Finished(Category::DamagedFiles, "b".into(), true));
         meter.apply(Event::Started(Category::DamagedFiles, "c".into()));
-        assert_eq!(finished(&meter, Category::DamagedFiles), [Led::Passed, Led::Failed, Led::Running, Led::Queued]);
+        assert_eq!(
+            finished(&meter, Category::DamagedFiles),
+            [Led::Passed, Led::Failed, Led::Running, Led::Queued]
+        );
         // A lane that did not say how many blocks it runs shows only the ones it started.
         meter.apply(Event::Lane(Category::Network, None));
         meter.apply(Event::Started(Category::Network, "n".into()));
         assert_eq!(finished(&meter, Category::Network), [Led::Running]);
-        assert_eq!(meter.lanes.iter().map(|lane| lane.category).collect::<Vec<_>>(), [Category::DamagedFiles, Category::Network]);
+        assert_eq!(
+            meter.lanes.iter().map(|lane| lane.category).collect::<Vec<_>>(),
+            [Category::DamagedFiles, Category::Network]
+        );
     }
 
     /// A block's finish lights the block of that name that is running, not an earlier one of the
@@ -266,7 +296,11 @@ mod tests {
                 progress.lane(Category::DamagedFiles, Some(1));
                 progress.message("built");
                 wait.recv().expect("the test lets the run go on");
-                if progress.cancelled() { Err(RunError::Cancelled) } else { Err(RunError::Refused("not stopped".into())) }
+                if progress.cancelled() {
+                    Err(RunError::Cancelled)
+                } else {
+                    Err(RunError::Refused("not stopped".into()))
+                }
             },
             || {},
         );
@@ -286,9 +320,16 @@ mod tests {
     #[test]
     fn a_panicking_run_ends_on_an_internal_error() {
         let worker = Worker::start_with(|_| panic!("index out of bounds"), || {});
-        assert_eq!(worker.next(), Some(Event::Done(Err(Ended::Internal("index out of bounds".into())))));
+        assert_eq!(
+            worker.next(),
+            Some(Event::Done(Err(Ended::Internal("index out of bounds".into()))))
+        );
         assert_eq!(worker.next(), None);
         let events = worker.drain();
-        assert_eq!(events, [Event::Done(Err(Ended::Internal("the run ended without a result".into())))], "a gone worker reads as ended");
+        assert_eq!(
+            events,
+            [Event::Done(Err(Ended::Internal("the run ended without a result".into())))],
+            "a gone worker reads as ended"
+        );
     }
 }

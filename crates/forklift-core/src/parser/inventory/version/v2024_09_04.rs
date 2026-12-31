@@ -80,60 +80,69 @@ fn parse_item(offset: usize, content: &[u8]) -> Result<(InventoryItem, usize), S
             timestamp
         })?;
 
-    let device = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .map(|(device, bytes_read)| {
+    let device = byte_utils::number_from_vlq_bytes(offset + cursor, content).map(
+        |(device, bytes_read)| {
             cursor += bytes_read;
             device
-        })?;
+        },
+    )?;
 
-    let inode = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .map(|(inode, bytes_read)| {
+    let inode = byte_utils::number_from_vlq_bytes(offset + cursor, content).map(
+        |(inode, bytes_read)| {
             cursor += bytes_read;
             inode
-        })?;
+        },
+    )?;
 
-    let item_type = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .and_then(|(item_type_code, bytes_read)| {
+    let item_type = byte_utils::number_from_vlq_bytes(offset + cursor, content).and_then(
+        |(item_type_code, bytes_read)| {
             cursor += bytes_read;
             DirEntryType::from_code(item_type_code)
-        })?;
+        },
+    )?;
 
-    let user_id = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .map(|(user_id, bytes_read)| {
+    let user_id = byte_utils::number_from_vlq_bytes(offset + cursor, content).map(
+        |(user_id, bytes_read)| {
             cursor += bytes_read;
             user_id
-        })?;
+        },
+    )?;
 
-    let group_id = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .map(|(group_id, bytes_read)| {
+    let group_id = byte_utils::number_from_vlq_bytes(offset + cursor, content).map(
+        |(group_id, bytes_read)| {
             cursor += bytes_read;
             group_id
-        })?;
+        },
+    )?;
 
-    let file_size = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .map(|(file_size, bytes_read)| {
+    let file_size = byte_utils::number_from_vlq_bytes(offset + cursor, content).map(
+        |(file_size, bytes_read)| {
             cursor += bytes_read;
             file_size
-        })?;
+        },
+    )?;
 
-    let hash = byte_utils::read_until_byte_value(offset + cursor, content, globals::BYTE_END_OF_TEXT)
-        .ok_or("Expected inventory item hash, but not found.".to_string())
-        .and_then(|(hash, bytes_read)| {
-            cursor += bytes_read;
-            String::from_utf8(hash).map_err(|_| "Failed to parse hash.".to_string())
-        })?;
+    let hash =
+        byte_utils::read_until_byte_value(offset + cursor, content, globals::BYTE_END_OF_TEXT)
+            .ok_or("Expected inventory item hash, but not found.".to_string())
+            .and_then(|(hash, bytes_read)| {
+                cursor += bytes_read;
+                String::from_utf8(hash).map_err(|_| "Failed to parse hash.".to_string())
+            })?;
 
-    let file_name_length = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .map(|(file_name_length, bytes_read)| {
+    let file_name_length = byte_utils::number_from_vlq_bytes(offset + cursor, content).map(
+        |(file_name_length, bytes_read)| {
             cursor += bytes_read;
             file_name_length
-        })?;
+        },
+    )?;
 
-    let state = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .and_then(|(state_code, bytes_read)| {
+    let state = byte_utils::number_from_vlq_bytes(offset + cursor, content).and_then(
+        |(state_code, bytes_read)| {
             cursor += bytes_read;
             InventoryItemState::from_code(state_code)
-        })?;
+        },
+    )?;
 
     // The name is read using the serialized name length instead of reading until the next
     // new line byte: file names may legally contain new line bytes, and the length field
@@ -142,7 +151,8 @@ fn parse_item(offset: usize, content: &[u8]) -> Result<(InventoryItem, usize), S
     // `file_name_length` is an untrusted length prefix, so fold the overflow guard into the bounds
     // check: a huge value is reported as truncated rather than panicking on the addition (an
     // `attempt to add with overflow` in debug, a wrapped out-of-range slice in release).
-    let name_end = name_start.checked_add(file_name_length as usize)
+    let name_end = name_start
+        .checked_add(file_name_length as usize)
         .filter(|end| *end <= content.len())
         .ok_or_else(|| "Inventory item name is truncated.".to_string())?;
 

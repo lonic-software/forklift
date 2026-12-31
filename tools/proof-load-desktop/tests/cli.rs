@@ -9,5 +9,8 @@ fn a_report_folder_that_cannot_be_read_is_refused() {
         .expect("the binary runs");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.starts_with("proof-load-desktop: cannot read /nonexistent/proof-load-run"), "{stderr}");
+    assert!(
+        stderr.starts_with("proof-load-desktop: cannot read /nonexistent/proof-load-run"),
+        "{stderr}"
+    );
 }

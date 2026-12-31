@@ -1,13 +1,13 @@
-use serde::Serialize;
-use forklift_core::util::cherry_pick_utils::{self, CherryPickState};
-use forklift_core::util::{
-    file_utils, load_guard_utils, merge_utils, object_utils, office_utils, operation_utils, pallet_utils,
-    stack_utils,
-};
-use forklift_core::util::operation_utils::OperationKind;
 use crate::commands::consolidate;
 use crate::commands::merge_abort;
 use crate::output::{self, CommandOutput};
+use forklift_core::util::cherry_pick_utils::{self, CherryPickState};
+use forklift_core::util::operation_utils::OperationKind;
+use forklift_core::util::{
+    file_utils, load_guard_utils, merge_utils, object_utils, office_utils, operation_utils,
+    pallet_utils, stack_utils,
+};
+use serde::Serialize;
 
 /// Handle the pick command (§9.1 #8): apply a parcel's diff onto the current pallet
 /// as a new, author-preserving, freshly-signed parcel.
@@ -38,10 +38,7 @@ pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(
 
     // A pick applies a diff (the merge machinery) into the working directory, which could
     // touch out-of-scope paths a scoped bay never materialized, so it refuses here.
-    crate::commands::scope::refuse_in_scoped_bay(
-        "pick",
-        "Run it from a full bay.",
-    )?;
+    crate::commands::scope::refuse_in_scoped_bay("pick", "Run it from a full bay.")?;
 
     let position = pallet_utils::read_position()?;
     let current = position.pallet.clone();
@@ -49,13 +46,11 @@ pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(
     // A pick materializes into the working directory, so it cannot start on top of an
     // in-progress consolidation or another in-progress pick.
     if merge_utils::read_consolidation_state()?.is_some() {
-        return Err(
-            format!(
-                "A consolidation is in progress. Complete it (resolve, \"forklift load\", \"forklift stack\") or \
+        return Err(format!(
+            "A consolidation is in progress. Complete it (resolve, \"forklift load\", \"forklift stack\") or \
                 abort it (\"{}\") before picking.",
-                merge_abort::ABORT_COMMAND
-            )
-        );
+            merge_abort::ABORT_COMMAND
+        ));
     }
 
     if cherry_pick_utils::read_state()?.is_some() {
@@ -95,7 +90,12 @@ pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(
     // before the check, so a file edited after it is never trusted.
     let anchor = file_utils::take_stat_anchor()?;
 
-    consolidate::ensure_warehouse_is_clean(Some(&our_tree), "a pick", &format!("forklift pick {}", revision)).await?;
+    consolidate::ensure_warehouse_is_clean(
+        Some(&our_tree),
+        "a pick",
+        &format!("forklift pick {}", revision),
+    )
+    .await?;
 
     // The pick's base is the source's first-parent tree (its "before"); an empty tree for a
     // root parcel, so every file it introduces is new relative to nothing.
@@ -115,7 +115,12 @@ pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(
     // every path is in scope and materialized, exactly today's behavior.
     let scope = forklift_core::util::scope_utils::PathScope::full();
     let mut actions = merge_utils::compute_merge_actions(
-        &base_tree, &our_tree, &theirs_tree, &current, &source_label, &scope,
+        &base_tree,
+        &our_tree,
+        &theirs_tree,
+        &current,
+        &source_label,
+        &scope,
     )?;
 
     // Every change the source made is already present here: an empty pick.
@@ -129,10 +134,12 @@ pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(
     consolidate::keep_aliased_files(&mut actions, &our_tree, &scope)?;
     let ledger = consolidate::ensure_no_untracked_collisions(&actions, &source_label)?;
     consolidate::ensure_actions_present(&actions)?;
-    consolidate::refuse_redacted_actions(&actions, &theirs_tree, &format!("pick {}", short), |path| format!(
-        "make the change by hand without \"{}\" instead of picking {}",
-        path, short
-    ))?;
+    consolidate::refuse_redacted_actions(
+        &actions,
+        &theirs_tree,
+        &format!("pick {}", short),
+        |path| format!("make the change by hand without \"{}\" instead of picking {}", path, short),
+    )?;
 
     // The completing parcel's message: the -m override, else the source's own message. A source
     // with none (a git commit imported with an empty message, say) needs -m, asked for before the
@@ -146,7 +153,13 @@ pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(
         ));
     }
 
-    consolidate::raise_merge_marker(OperationKind::CherryPick, &current, &our_head, &our_tree, &theirs_tree)?;
+    consolidate::raise_merge_marker(
+        OperationKind::CherryPick,
+        &current,
+        &our_head,
+        &our_tree,
+        &theirs_tree,
+    )?;
 
     let mut conflicts = consolidate::apply_merge_actions(&ledger, &actions)?;
 
@@ -163,7 +176,8 @@ pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(
         #[cfg(test)]
         tests::BEFORE_PICK_STACK.with(|seam| seam.take().map(|seam| seam()));
 
-        let parcel = consolidate::stack_completion(description, &our_head, &our_tree, anchor).await?;
+        let parcel =
+            consolidate::stack_completion(description, &our_head, &our_tree, anchor).await?;
 
         output::emit(&Picked::applied(&source, &current, &parcel));
     } else {
@@ -246,7 +260,9 @@ impl CommandOutput for Picked {
             PickOutcome::Conflicts => {
                 println!(
                     "Picking {} onto \"{}\" produced {} conflict(s):",
-                    short, self.pallet, self.conflicts.len()
+                    short,
+                    self.pallet,
+                    self.conflicts.len()
                 );
 
                 for path in &self.conflicts {
@@ -263,13 +279,10 @@ impl CommandOutput for Picked {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Picked>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Picked>()]
 }
 
 /// The label a pick's conflict markers give the picked side. `abort` recomputes the pick's output
@@ -281,8 +294,8 @@ pub(crate) fn conflict_label(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forklift_core::util::stocktake_utils;
     use crate::test_support::{self, Warehouse};
+    use forklift_core::util::stocktake_utils;
 
     thread_local! {
         /// Runs once just before a clean pick's parcel is stacked.
@@ -295,33 +308,71 @@ mod tests {
         let warehouse = Warehouse::with_working_tree("cherry-pick-moved");
         test_support::configure_operator();
 
-        let base = test_support::store_parcel(&test_support::store_files(&[("a.txt", b"base\n"), ("b.txt", b"base\n")]), &[]);
+        let base = test_support::store_parcel(
+            &test_support::store_files(&[("a.txt", b"base\n"), ("b.txt", b"base\n")]),
+            &[],
+        );
         let our_tree = test_support::store_files(&[("a.txt", b"ours\n"), ("b.txt", b"base\n")]);
         let our_head = test_support::store_parcel(&our_tree, &[&base]);
-        let source = test_support::store_parcel(&test_support::store_files(&[("a.txt", b"base\n"), ("b.txt", b"picked\n")]), &[&base]);
-        let elsewhere = test_support::store_parcel(&test_support::store_tree("a.txt", b"elsewhere\n"), &[&our_head]);
+        let source = test_support::store_parcel(
+            &test_support::store_files(&[("a.txt", b"base\n"), ("b.txt", b"picked\n")]),
+            &[&base],
+        );
+        let elsewhere = test_support::store_parcel(
+            &test_support::store_tree("a.txt", b"elsewhere\n"),
+            &[&our_head],
+        );
 
-        pallet_utils::update_pallet_head("main", None, &our_head, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(our_head.clone()))).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &our_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new(
+            "main",
+            Some(our_head.clone()),
+        ))
+        .unwrap();
         test_support::check_out(&our_tree);
 
         // Another bay stacks on "main" after the pick was applied, before its parcel is stacked.
         let moved_to = elsewhere.clone();
-        BEFORE_PICK_STACK.with(|seam| seam.set(Some(Box::new(move || {
-            pallet_utils::update_pallet_head("main", Some(&our_head), &moved_to, &pallet_utils::RefPreconditions::NONE).unwrap();
-        }))));
+        BEFORE_PICK_STACK.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                pallet_utils::update_pallet_head(
+                    "main",
+                    Some(&our_head),
+                    &moved_to,
+                    &pallet_utils::RefPreconditions::NONE,
+                )
+                .unwrap();
+            })))
+        });
 
         let error = test_support::block_on(handle_command(&source, None))
             .expect_err("a pick over a moved pallet must be refused");
         assert!(error.contains("moved") && error.contains("Nothing was changed"), "{}", error);
 
-        assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), Some(elsewhere),
-            "the other bay's parcel must stay the head");
-        assert!(test_support::file_holds(&warehouse.root, "b.txt", b"base\n"),
-            "the working tree must be back at the head this pick started from");
+        assert_eq!(
+            pallet_utils::get_pallet_head("main").unwrap(),
+            Some(elsewhere),
+            "the other bay's parcel must stay the head"
+        );
+        assert!(
+            test_support::file_holds(&warehouse.root, "b.txt", b"base\n"),
+            "the working tree must be back at the head this pick started from"
+        );
 
-        let staged = test_support::block_on(stocktake_utils::collect_staged_changes(Some(&our_tree))).unwrap();
-        assert!(staged.is_empty(), "the inventory must be back at our tree: staged {:?}", staged.len());
+        let staged =
+            test_support::block_on(stocktake_utils::collect_staged_changes(Some(&our_tree)))
+                .unwrap();
+        assert!(
+            staged.is_empty(),
+            "the inventory must be back at our tree: staged {:?}",
+            staged.len()
+        );
         assert!(cherry_pick_utils::read_state().unwrap().is_none(), "no pick may stay in progress");
     }
 }

@@ -2,13 +2,13 @@
 //! bare warehouse over HTTP, driven by the real CLI — lift, lower, clone, bundles,
 //! trust, and the server-side verification guarantees of the protocol.
 
+use forklift_core::util::progress_utils::Progress;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use forklift_core::util::progress_utils::Progress;
 
 mod common;
-use common::{backdate, forklift_command, hold_store_access, server_binary, ServerProcess};
+use common::{ServerProcess, backdate, forklift_command, hold_store_access, server_binary};
 
 /// `forklift-server` with fsync off, for the same reason as [`forklift_command`].
 fn server_command() -> Command {
@@ -19,7 +19,10 @@ fn server_command() -> Command {
 
 /// A bearer token's SHA-256 digest, the only form `forklift-server` is configured with.
 fn token_digest(token: &str) -> String {
-    <sha2::Sha256 as sha2::Digest>::digest(token.as_bytes()).iter().map(|byte| format!("{:02x}", byte)).collect()
+    <sha2::Sha256 as sha2::Digest>::digest(token.as_bytes())
+        .iter()
+        .map(|byte| format!("{:02x}", byte))
+        .collect()
 }
 
 /// A `forklift-server` tokens file binding each `(token, operator id)` pair, by the token's
@@ -41,8 +44,8 @@ struct TestArea {
 
 impl TestArea {
     fn new(name: &str) -> TestArea {
-        let root = std::env::temp_dir()
-            .join(format!("forklift-remote-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-remote-{}-{}", name, std::process::id()));
 
         // A leftover directory from a previous run must not leak state into this one.
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
@@ -122,19 +125,24 @@ impl Server {
         let root = area.path("server-root");
         let root_str = root.to_str().unwrap().to_string();
 
-        let prepared = server_command()
-            .args(["prepare", "--root", &root_str])
-            .output()
-            .unwrap();
+        let prepared = server_command().args(["prepare", "--root", &root_str]).output().unwrap();
 
-        assert!(prepared.status.success(), "server prepare failed: {}",
-                String::from_utf8_lossy(&prepared.stderr));
+        assert!(
+            prepared.status.success(),
+            "server prepare failed: {}",
+            String::from_utf8_lossy(&prepared.stderr)
+        );
 
-        Server::spawn(vec![
-            "serve".to_string(),
-            "--root".to_string(), root_str,
-            "--addr".to_string(), "127.0.0.1:0".to_string(),
-        ], token)
+        Server::spawn(
+            vec![
+                "serve".to_string(),
+                "--root".to_string(),
+                root_str,
+                "--addr".to_string(),
+                "127.0.0.1:0".to_string(),
+            ],
+            token,
+        )
     }
 
     /// Serve a bare warehouse with a per-operator token file (transport authorization).
@@ -142,20 +150,26 @@ impl Server {
         let root = area.path("server-root");
         let root_str = root.to_str().unwrap().to_string();
 
-        let prepared = server_command()
-            .args(["prepare", "--root", &root_str])
-            .output()
-            .unwrap();
+        let prepared = server_command().args(["prepare", "--root", &root_str]).output().unwrap();
 
-        assert!(prepared.status.success(), "server prepare failed: {}",
-                String::from_utf8_lossy(&prepared.stderr));
+        assert!(
+            prepared.status.success(),
+            "server prepare failed: {}",
+            String::from_utf8_lossy(&prepared.stderr)
+        );
 
-        Server::spawn(vec![
-            "serve".to_string(),
-            "--root".to_string(), root_str,
-            "--addr".to_string(), "127.0.0.1:0".to_string(),
-            "--tokens".to_string(), area.path(tokens_relative).to_str().unwrap().to_string(),
-        ], token)
+        Server::spawn(
+            vec![
+                "serve".to_string(),
+                "--root".to_string(),
+                root_str,
+                "--addr".to_string(),
+                "127.0.0.1:0".to_string(),
+                "--tokens".to_string(),
+                area.path(tokens_relative).to_str().unwrap().to_string(),
+            ],
+            token,
+        )
     }
 
     /// Prepare and serve a bare warehouse under a named root of the area — a second,
@@ -164,19 +178,24 @@ impl Server {
         let root = area.path(root_relative);
         let root_str = root.to_str().unwrap().to_string();
 
-        let prepared = server_command()
-            .args(["prepare", "--root", &root_str])
-            .output()
-            .unwrap();
+        let prepared = server_command().args(["prepare", "--root", &root_str]).output().unwrap();
 
-        assert!(prepared.status.success(), "server prepare failed: {}",
-                String::from_utf8_lossy(&prepared.stderr));
+        assert!(
+            prepared.status.success(),
+            "server prepare failed: {}",
+            String::from_utf8_lossy(&prepared.stderr)
+        );
 
-        Server::spawn(vec![
-            "serve".to_string(),
-            "--root".to_string(), root_str,
-            "--addr".to_string(), "127.0.0.1:0".to_string(),
-        ], token)
+        Server::spawn(
+            vec![
+                "serve".to_string(),
+                "--root".to_string(),
+                root_str,
+                "--addr".to_string(),
+                "127.0.0.1:0".to_string(),
+            ],
+            token,
+        )
     }
 
     /// Serve a folder of warehouses (multi-warehouse mode) on an ephemeral port.
@@ -184,11 +203,16 @@ impl Server {
         let base = area.path("warehouses-base");
         std::fs::create_dir_all(&base).unwrap();
 
-        Server::spawn(vec![
-            "serve".to_string(),
-            "--warehouses".to_string(), base.to_str().unwrap().to_string(),
-            "--addr".to_string(), "127.0.0.1:0".to_string(),
-        ], token)
+        Server::spawn(
+            vec![
+                "serve".to_string(),
+                "--warehouses".to_string(),
+                base.to_str().unwrap().to_string(),
+                "--addr".to_string(),
+                "127.0.0.1:0".to_string(),
+            ],
+            token,
+        )
     }
 
     fn spawn(mut args: Vec<String>, token: Option<&str>) -> Server {
@@ -208,12 +232,14 @@ impl Server {
             None => args.push("--open".to_string()),
         }
 
-        let mut process = ServerProcess::new(server_command()
-            .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap());
+        let mut process = ServerProcess::new(
+            server_command()
+                .args(&args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
 
         // The single startup line carries the bound address (port 0 picks a free one).
         let stdout = process.child().stdout.take().unwrap();
@@ -221,11 +247,8 @@ impl Server {
 
         BufReader::new(stdout).read_line(&mut line).unwrap();
 
-        let url = line.trim()
-            .rsplit(' ')
-            .next()
-            .expect("the startup line ends with the URL")
-            .to_string();
+        let url =
+            line.trim().rsplit(' ').next().expect("the startup line ends with the URL").to_string();
 
         assert!(url.starts_with("http://"), "unexpected startup line: {}", line);
 
@@ -241,11 +264,16 @@ impl Server {
     /// server holds nothing, so nothing is removed first.
     fn restart(&mut self, area: &TestArea) {
         let addr = self.url.trim_start_matches("http://").to_string();
-        let restarted = Server::spawn(vec![
-            "serve".to_string(),
-            "--root".to_string(), area.path("server-root").to_str().unwrap().to_string(),
-            "--addr".to_string(), addr,
-        ], None);
+        let restarted = Server::spawn(
+            vec![
+                "serve".to_string(),
+                "--root".to_string(),
+                area.path("server-root").to_str().unwrap().to_string(),
+                "--addr".to_string(),
+                addr,
+            ],
+            None,
+        );
 
         assert_eq!(restarted.url, self.url, "the server came back at the same address");
         *self = restarted;
@@ -257,8 +285,11 @@ impl Server {
             .output()
             .unwrap();
 
-        assert!(output.status.success(), "server bundle failed: {}",
-                String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "server bundle failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
         output
     }
@@ -324,7 +355,8 @@ fn http_get(server_url: &str, path: &str) -> (String, String) {
         stream,
         "GET {} HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         path, address
-    ).unwrap();
+    )
+    .unwrap();
 
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
@@ -340,15 +372,15 @@ fn http_status(server_url: &str, method: &str, path: &str, token: Option<&str>) 
     let address = server_url.strip_prefix("http://").unwrap();
     let mut stream = std::net::TcpStream::connect(address).unwrap();
 
-    let auth = token
-        .map(|token| format!("Authorization: Bearer {}\r\n", token))
-        .unwrap_or_default();
+    let auth =
+        token.map(|token| format!("Authorization: Bearer {}\r\n", token)).unwrap_or_default();
 
     write!(
         stream,
         "{} {} HTTP/1.1\r\nHost: {}\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
         method, path, address, auth
-    ).unwrap();
+    )
+    .unwrap();
 
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
@@ -369,20 +401,31 @@ fn http_send_json(server_url: &str, method: &str, path: &str, body: &str) -> (St
 }
 
 /// [`http_send_json`], with `token` as the bearer credential when one is given.
-fn http_send_json_as(server_url: &str, method: &str, path: &str, body: &str, token: Option<&str>) -> (String, String) {
+fn http_send_json_as(
+    server_url: &str,
+    method: &str,
+    path: &str,
+    body: &str,
+    token: Option<&str>,
+) -> (String, String) {
     let address = server_url.strip_prefix("http://").unwrap();
     let mut stream = std::net::TcpStream::connect(address).unwrap();
 
-    let auth = token
-        .map(|token| format!("Authorization: Bearer {}\r\n", token))
-        .unwrap_or_default();
+    let auth =
+        token.map(|token| format!("Authorization: Bearer {}\r\n", token)).unwrap_or_default();
 
     write!(
         stream,
         "{} {} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\n\
         Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-        method, path, address, auth, body.len(), body
-    ).unwrap();
+        method,
+        path,
+        address,
+        auth,
+        body.len(),
+        body
+    )
+    .unwrap();
 
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
@@ -432,10 +475,15 @@ fn path_object_hash(area: &TestArea, dir: &str, parcel: &str, path: &str) -> Str
         let peeked = area.forklift(dir, &["--json", "store", "peek", &hash]);
         assert_success(&peeked);
         let value: serde_json::Value = serde_json::from_str(&stdout(&peeked)).unwrap();
-        hash = value["data"]["entries"].as_array().unwrap().iter()
+        hash = value["data"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
             .find(|entry| entry["name"] == component)
-            .unwrap_or_else(|| panic!("no tree entry \"{}\" under {}", component, hash))
-            ["hash"].as_str().unwrap().to_string();
+            .unwrap_or_else(|| panic!("no tree entry \"{}\" under {}", component, hash))["hash"]
+            .as_str()
+            .unwrap()
+            .to_string();
     }
 
     hash
@@ -443,8 +491,7 @@ fn path_object_hash(area: &TestArea, dir: &str, parcel: &str, path: &str) -> Str
 
 /// The object-store path of a loose object in a warehouse under the area (bays share it).
 fn object_store_path(area: &TestArea, warehouse_dir: &str, hash: &str) -> PathBuf {
-    area.path(warehouse_dir)
-        .join(".forklift").join("objects").join(&hash[0..2]).join(&hash[2..])
+    area.path(warehouse_dir).join(".forklift").join("objects").join(&hash[0..2]).join(&hash[2..])
 }
 
 /// Create a warehouse under the area with the operator configured and the remote set.
@@ -452,7 +499,12 @@ fn prepare_warehouse(area: &TestArea, name: &str, remote_url: &str) {
     std::fs::create_dir_all(area.path(name)).unwrap();
 
     assert_success(&area.forklift(name, &["prepare"]));
-    assert_success(&area.forklift(name, &["config", "set", "--global", "operator.identifier", "tester@forklift"]));
+    assert_success(
+        &area.forklift(
+            name,
+            &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+        ),
+    );
     assert_success(&area.forklift(name, &["config", "set", "remote.url", remote_url]));
 }
 
@@ -546,9 +598,17 @@ fn git_add_all_stages_nothing_of_a_clones_forklift_folder() {
     assert!(area.read_file("b/.forklift/config/warehouse.toml").contains("secret"));
 
     let git = |args: &[&str]| {
-        let output = Command::new("git").args(args).current_dir(area.path("b")).output()
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(area.path("b"))
+            .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
     git(&["init", "-q", "-b", "main"]);
@@ -639,7 +699,11 @@ fn a_sparse_franchise_keeps_the_root_ignore_file_in_scope() {
     assert_success(&area.forklift("dev", &["lift"]));
 
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src"]));
-    assert_eq!(area.read_file("sparse/.forkliftignore"), rules, "the root ignore file is materialized");
+    assert_eq!(
+        area.read_file("sparse/.forkliftignore"),
+        rules,
+        "the root ignore file is materialized"
+    );
     assert!(!area.path("sparse/README").exists(), "another root file stays sealed");
     assert!(!area.path("sparse/docs").exists(), "an out-of-scope folder stays sealed");
 
@@ -647,10 +711,25 @@ fn a_sparse_franchise_keeps_the_root_ignore_file_in_scope() {
     let scope = area.forklift("sparse", &["--json", "scope"]);
     assert_success(&scope);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["checkout_scope"], serde_json::json!(["src"]), "{}", stdout(&scope));
-    assert_eq!(scope_json["data"]["implicit_scope"], serde_json::json!([".forkliftignore", ".gitignore"]), "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["checkout_scope"],
+        serde_json::json!(["src"]),
+        "{}",
+        stdout(&scope)
+    );
+    assert_eq!(
+        scope_json["data"]["implicit_scope"],
+        serde_json::json!([".forkliftignore", ".gitignore"]),
+        "{}",
+        stdout(&scope)
+    );
     assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src"]), "{}", stdout(&scope));
-    assert_eq!(scope_json["data"]["implicit_fetch_scope"], serde_json::json!([".forkliftignore", ".gitignore"]), "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["implicit_fetch_scope"],
+        serde_json::json!([".forkliftignore", ".gitignore"]),
+        "{}",
+        stdout(&scope)
+    );
 
     // The rules are in force: an ignored build folder inside the scope reads clean.
     area.write_file("sparse/src/build/out.txt", "generated\n");
@@ -666,7 +745,11 @@ fn a_sparse_franchise_keeps_the_root_ignore_file_in_scope() {
     assert_success(&area.forklift("sparse", &["lift"]));
     assert_success(&area.forklift("dev", &["lower"]));
     assert_eq!(area.read_file("dev/.forkliftignore"), widened);
-    assert_eq!(area.read_file("dev/README"), "readme v1\n", "the sealed root file survives the sparse stack");
+    assert_eq!(
+        area.read_file("dev/README"),
+        "readme v1\n",
+        "the sealed root file survives the sparse stack"
+    );
     assert_eq!(area.read_file("dev/docs/guide.md"), "guide v1\n");
 
     // And an edit made on the full side reaches the sparse one.
@@ -685,7 +768,12 @@ fn a_sparse_franchise_keeps_the_root_ignore_file_in_scope() {
 
     let status = area.forklift("sparse", &["--json", "stocktake"]);
     let json: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
-    assert_eq!(json["data"]["staged"], serde_json::json!([{"kind": "modified", "path": "src/a.txt"}]), "{}", stdout(&status));
+    assert_eq!(
+        json["data"]["staged"],
+        serde_json::json!([{"kind": "modified", "path": "src/a.txt"}]),
+        "{}",
+        stdout(&status)
+    );
     assert!(json["data"].get("unstaged").is_none(), "{}", stdout(&status));
 }
 
@@ -706,8 +794,9 @@ fn a_sparse_checkout_unstages_the_root_ignore_file_and_narrows_past_an_edit_to_i
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src", "--only", "docs"]));
+    assert_success(
+        &area.forklift(".", &["clone", &server.url, "sparse", "--only", "src", "--only", "docs"]),
+    );
 
     // A staged edit to the rules unstages back to the head's version, by name and as part of
     // the root folder — the folder form rebuilds the root shard, whose files are on the spine.
@@ -719,15 +808,27 @@ fn a_sparse_checkout_unstages_the_root_ignore_file_and_narrows_past_an_edit_to_i
     let status = area.forklift("sparse", &["--json", "stocktake"]);
     assert_success(&status);
     let json: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
-    assert_eq!(json["data"]["staged_count"], serde_json::json!(0), "the edit is unstaged: {}", stdout(&status));
-    assert_eq!(json["data"]["unstaged"], serde_json::json!([{"kind": "modified", "path": ".forkliftignore"}]),
-        "{}", stdout(&status));
+    assert_eq!(
+        json["data"]["staged_count"],
+        serde_json::json!(0),
+        "the edit is unstaged: {}",
+        stdout(&status)
+    );
+    assert_eq!(
+        json["data"]["unstaged"],
+        serde_json::json!([{"kind": "modified", "path": ".forkliftignore"}]),
+        "{}",
+        stdout(&status)
+    );
 
     // The edit is still on disk, unstaged; narrowing "docs" away is not blocked by it.
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
     assert!(!area.path("sparse/docs").exists(), "the narrowed prefix is de-materialized");
-    assert_eq!(area.read_file("sparse/.forkliftignore"), "/src/build\n*.log\n",
-        "the unstaged edit to the rules survives the narrow");
+    assert_eq!(
+        area.read_file("sparse/.forkliftignore"),
+        "/src/build\n*.log\n",
+        "the unstaged edit to the rules survives the narrow"
+    );
 }
 
 /// A sparse clone holds the `.gitignore` of every folder above its scope, so it ignores exactly
@@ -751,8 +852,16 @@ fn a_sparse_franchise_holds_the_spine_gitignore_files_and_ignores_what_a_full_on
     assert_success(&area.forklift("dev", &["lift"]));
 
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
-    assert_eq!(area.read_file("sparse/.gitignore"), "*.log\n", "the root .gitignore is materialized");
-    assert_eq!(area.read_file("sparse/src/.gitignore"), "build/\n", "a spine .gitignore is materialized");
+    assert_eq!(
+        area.read_file("sparse/.gitignore"),
+        "*.log\n",
+        "the root .gitignore is materialized"
+    );
+    assert_eq!(
+        area.read_file("sparse/src/.gitignore"),
+        "build/\n",
+        "a spine .gitignore is materialized"
+    );
     assert_eq!(area.read_file("sparse/src/api/.gitignore"), "tmp/\n");
     assert!(!area.path("sparse/src/web").exists(), "a .gitignore beside the scope stays sealed");
     assert!(!area.path("sparse/docs").exists());
@@ -766,17 +875,33 @@ fn a_sparse_franchise_holds_the_spine_gitignore_files_and_ignores_what_a_full_on
 
     // Each level's rules are in force in both checkouts alike, and an unignored file still shows.
     for checkout in ["dev", "sparse"] {
-        for file in ["src/api/x.log", "src/api/build/out.o", "src/api/tmp/t", "src/api/deep/build/o"] {
+        for file in
+            ["src/api/x.log", "src/api/build/out.o", "src/api/tmp/t", "src/api/deep/build/o"]
+        {
             area.write_file(&format!("{}/{}", checkout, file), "generated\n");
         }
         area.write_file(&format!("{}/src/api/new.txt", checkout), "new\n");
         let status = area.forklift(checkout, &["--json", "stocktake"]);
         assert_success(&status);
         let json: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
-        assert_eq!(json["data"]["staged_count"], serde_json::json!(0), "{}: {}", checkout, stdout(&status));
-        assert_eq!(json["data"]["unstaged"], serde_json::json!([{"kind": "untracked", "path": "src/api/new.txt"}]),
-            "{}: {}", checkout, stdout(&status));
-        forklift_core::util::file_utils::remove_file(area.path(&format!("{}/src/api/new.txt", checkout))).unwrap();
+        assert_eq!(
+            json["data"]["staged_count"],
+            serde_json::json!(0),
+            "{}: {}",
+            checkout,
+            stdout(&status)
+        );
+        assert_eq!(
+            json["data"]["unstaged"],
+            serde_json::json!([{"kind": "untracked", "path": "src/api/new.txt"}]),
+            "{}: {}",
+            checkout,
+            stdout(&status)
+        );
+        forklift_core::util::file_utils::remove_file(
+            area.path(&format!("{}/src/api/new.txt", checkout)),
+        )
+        .unwrap();
     }
 
     // An edit to a spine .gitignore made in the sparse checkout stacks, lifts and reaches a full one.
@@ -786,7 +911,11 @@ fn a_sparse_franchise_holds_the_spine_gitignore_files_and_ignores_what_a_full_on
     assert_success(&area.forklift("sparse", &["lift"]));
     assert_success(&area.forklift("dev", &["lower"]));
     assert_eq!(area.read_file("dev/src/.gitignore"), "build/\n*.o\n");
-    assert_eq!(area.read_file("dev/src/web/.gitignore"), "*.txt\n", "the sealed .gitignore survives the sparse stack");
+    assert_eq!(
+        area.read_file("dev/src/web/.gitignore"),
+        "*.txt\n",
+        "the sealed .gitignore survives the sparse stack"
+    );
     assert_eq!(area.read_file("dev/docs/guide.md"), "guide v1\n");
 
     // And an edit made on the full side reaches the sparse one.
@@ -821,8 +950,10 @@ fn narrow_takes_a_spine_gitignore_it_no_longer_needs_and_refuses_while_it_is_edi
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs", "--only", "lib"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs", "--only", "lib"],
+    ));
     assert_eq!(area.read_file("sparse/src/.gitignore"), "build/\n");
 
     // A staged edit to it blocks narrowing src/api away, naming the file, and survives.
@@ -832,7 +963,11 @@ fn narrow_takes_a_spine_gitignore_it_no_longer_needs_and_refuses_while_it_is_edi
     assert_eq!(refused.status.code(), Some(12), "narrow_unclean exits 12: {}", stderr(&refused));
     let json: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     assert_eq!(json["error"]["code"], "narrow_unclean", "{}", stdout(&refused));
-    assert!(json["error"]["message"].as_str().unwrap().contains("\"src/.gitignore\""), "{}", stdout(&refused));
+    assert!(
+        json["error"]["message"].as_str().unwrap().contains("\"src/.gitignore\""),
+        "{}",
+        stdout(&refused)
+    );
     assert_eq!(area.read_file("sparse/src/.gitignore"), "build/\n*.o\n");
     assert!(area.path("sparse/src/api/a.txt").exists(), "nothing is removed by a refused narrow");
 
@@ -852,19 +987,36 @@ fn narrow_takes_a_spine_gitignore_it_no_longer_needs_and_refuses_while_it_is_edi
     area.write_file("sparse/src/.gitignore", "build/\n");
     area.write_file("sparse/src/build/out.o", "generated\n");
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/api"]));
-    assert!(!area.path("sparse/src/.gitignore").exists(), "the spine .gitignore leaves with the prefix");
+    assert!(
+        !area.path("sparse/src/.gitignore").exists(),
+        "the spine .gitignore leaves with the prefix"
+    );
     assert!(!area.path("sparse/src/api").exists());
-    assert_eq!(area.read_file("sparse/src/build/out.o"), "generated\n", "the folder keeps what is not tracked");
+    assert_eq!(
+        area.read_file("sparse/src/build/out.o"),
+        "generated\n",
+        "the folder keeps what is not tracked"
+    );
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["implicit_scope"], serde_json::json!([".forkliftignore", ".gitignore"]), "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["implicit_scope"],
+        serde_json::json!([".forkliftignore", ".gitignore"]),
+        "{}",
+        stdout(&scope)
+    );
 
     // No removal is staged for it, and what it ignored is no longer ignored: the rules left too.
     let status = area.forklift("sparse", &["--json", "stocktake"]);
     assert_success(&status);
     let json: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
     assert_eq!(json["data"]["staged_count"], serde_json::json!(0), "{}", stdout(&status));
-    assert_eq!(json["data"]["unstaged"], serde_json::json!([{"kind": "untracked", "path": "src/"}]), "{}", stdout(&status));
+    assert_eq!(
+        json["data"]["unstaged"],
+        serde_json::json!([{"kind": "untracked", "path": "src/"}]),
+        "{}",
+        stdout(&status)
+    );
     forklift_core::util::file_utils::remove_dir_all(area.path("sparse/src")).unwrap();
 
     // A scoped stack goes through, and a full checkout keeps the file.
@@ -894,7 +1046,10 @@ fn narrow_removes_only_what_leaves_the_scope() {
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "lib", "--only", "lib/sub", "--only", "docs"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "lib", "--only", "lib/sub", "--only", "docs"],
+    ));
 
     // lib still holds lib/sub, so dropping it removes nothing and keeps the edit in it.
     area.write_file("sparse/lib/sub/s.txt", "s v2\n");
@@ -902,7 +1057,12 @@ fn narrow_removes_only_what_leaves_the_scope() {
     assert_eq!(area.read_file("sparse/lib/sub/s.txt"), "s v2\n");
     let status = area.forklift("sparse", &["--json", "stocktake"]);
     let json: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
-    assert_eq!(json["data"]["unstaged"], serde_json::json!([{"kind": "modified", "path": "lib/sub/s.txt"}]), "{}", stdout(&status));
+    assert_eq!(
+        json["data"]["unstaged"],
+        serde_json::json!([{"kind": "modified", "path": "lib/sub/s.txt"}]),
+        "{}",
+        stdout(&status)
+    );
     assert_success(&area.forklift("sparse", &["load", "lib/sub/s.txt"]));
     assert_success(&area.forklift("sparse", &["stack", "-m", "s v2"]));
 }
@@ -934,10 +1094,26 @@ fn a_sparse_warehouse_with_an_unversioned_scope_file_is_refused() {
 
         for verb in [&["stocktake"][..], &["stack", "-m", "nothing"][..]] {
             let refused = area.forklift("sparse", verb);
-            assert!(!refused.status.success(), "{:?} must refuse {:?}: {}", verb, contents, stdout(&refused));
-            assert!(stderr(&refused).contains("older version of Forklift"), "{:?}: {}", verb, stderr(&refused));
+            assert!(
+                !refused.status.success(),
+                "{:?} must refuse {:?}: {}",
+                verb,
+                contents,
+                stdout(&refused)
+            );
+            assert!(
+                stderr(&refused).contains("older version of Forklift"),
+                "{:?}: {}",
+                verb,
+                stderr(&refused)
+            );
             // The fetch scope is read first, and heal is its way out.
-            assert!(stderr(&refused).contains("\"forklift heal\""), "{:?}: {}", verb, stderr(&refused));
+            assert!(
+                stderr(&refused).contains("\"forklift heal\""),
+                "{:?}: {}",
+                verb,
+                stderr(&refused)
+            );
         }
     }
 }
@@ -1036,23 +1212,43 @@ type Intercept = dyn Fn(&str, &str) -> Option<Vec<u8>> + Send + Sync;
 type Rewrite = dyn Fn(&str) -> String + Send + Sync;
 
 impl InterceptingProxy {
-    fn start(upstream: &str, intercept: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static) -> InterceptingProxy {
+    fn start(
+        upstream: &str,
+        intercept: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) -> InterceptingProxy {
         InterceptingProxy::start_seeing(upstream, move |path, _| intercept(path))
     }
 
     /// As [`InterceptingProxy::start`], with `intercept` also given the request's head.
-    fn start_seeing(upstream: &str,
-                    intercept: impl Fn(&str, &str) -> Option<Vec<u8>> + Send + Sync + 'static) -> InterceptingProxy {
-        InterceptingProxy::launch(upstream, std::sync::Arc::new(intercept), std::sync::Arc::new(str::to_string))
+    fn start_seeing(
+        upstream: &str,
+        intercept: impl Fn(&str, &str) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) -> InterceptingProxy {
+        InterceptingProxy::launch(
+            upstream,
+            std::sync::Arc::new(intercept),
+            std::sync::Arc::new(str::to_string),
+        )
     }
 
     /// A proxy that intercepts nothing and forwards each request with its path rewritten by
     /// `rewrite`, as an intermediary that normalizes paths before routing does.
-    fn start_rewriting(upstream: &str, rewrite: impl Fn(&str) -> String + Send + Sync + 'static) -> InterceptingProxy {
-        InterceptingProxy::launch(upstream, std::sync::Arc::new(|_: &str, _: &str| None), std::sync::Arc::new(rewrite))
+    fn start_rewriting(
+        upstream: &str,
+        rewrite: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> InterceptingProxy {
+        InterceptingProxy::launch(
+            upstream,
+            std::sync::Arc::new(|_: &str, _: &str| None),
+            std::sync::Arc::new(rewrite),
+        )
     }
 
-    fn launch(upstream: &str, intercept: std::sync::Arc<Intercept>, rewrite: std::sync::Arc<Rewrite>) -> InterceptingProxy {
+    fn launch(
+        upstream: &str,
+        intercept: std::sync::Arc<Intercept>,
+        rewrite: std::sync::Arc<Rewrite>,
+    ) -> InterceptingProxy {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let upstream = upstream.trim_start_matches("http://").trim_end_matches('/').to_string();
@@ -1065,17 +1261,21 @@ impl InterceptingProxy {
                 let intercept = std::sync::Arc::clone(&intercept);
                 let rewrite = std::sync::Arc::clone(&rewrite);
 
-                std::thread::spawn(move || InterceptingProxy::serve(downstream, &upstream, &*intercept, &*rewrite));
+                std::thread::spawn(move || {
+                    InterceptingProxy::serve(downstream, &upstream, &*intercept, &*rewrite)
+                });
             }
         });
 
         InterceptingProxy { url }
     }
 
-    fn serve(mut downstream: std::net::TcpStream,
-             upstream: &str,
-             intercept: &Intercept,
-             rewrite: &Rewrite) {
+    fn serve(
+        mut downstream: std::net::TcpStream,
+        upstream: &str,
+        intercept: &Intercept,
+        rewrite: &Rewrite,
+    ) {
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 8192];
 
@@ -1097,8 +1297,13 @@ impl InterceptingProxy {
             .filter(|line| !line.to_ascii_lowercase().starts_with("connection:"))
             .map(str::to_string)
             .collect();
-        let content_length: usize = headers.iter()
-            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+        let content_length: usize = headers
+            .iter()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|v| v.trim().to_string())
+            })
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
 
@@ -1120,7 +1325,9 @@ impl InterceptingProxy {
 
         let Ok(mut server) = std::net::TcpStream::connect(upstream) else { return };
         let request_line = request_line.replacen(path, &rewrite(path), 1);
-        let mut forwarded = format!("{}\r\n{}\r\nConnection: close\r\n\r\n", request_line, headers.join("\r\n")).into_bytes();
+        let mut forwarded =
+            format!("{}\r\n{}\r\nConnection: close\r\n\r\n", request_line, headers.join("\r\n"))
+                .into_bytes();
         forwarded.extend_from_slice(&body);
 
         if server.write_all(&forwarded).is_err() {
@@ -1169,7 +1376,11 @@ fn lower_names_a_closed_batch_lane_and_a_healthy_lower_does_not() {
     let direct = area.forklift("direct", &["lower"]);
     assert_success(&direct);
     assert!(stdout(&direct).contains("Lowered pallet \"main\""), "{}", stdout(&direct));
-    assert!(!stdout(&direct).contains(fallback), "a healthy lower names no fallback: {}", stdout(&direct));
+    assert!(
+        !stdout(&direct).contains(fallback),
+        "a healthy lower names no fallback: {}",
+        stdout(&direct)
+    );
     assert!(!stdout(&direct).contains("one object at a time"), "{}", stdout(&direct));
 
     let proxied = area.forklift("proxied", &["--json", "lower"]);
@@ -1227,7 +1438,11 @@ fn a_lower_refused_over_an_untracked_file_leaves_nothing_standing() {
     assert_eq!(area.read_file("b/added.txt"), "mine\n");
 
     let stacked = area.forklift("b", &["stack", "-m", "nothing"]);
-    assert!(stderr(&stacked).contains("Nothing to stack"), "no operation may stand: {}", stderr(&stacked));
+    assert!(
+        stderr(&stacked).contains("Nothing to stack"),
+        "no operation may stand: {}",
+        stderr(&stacked)
+    );
 }
 
 /// A bay whose remote moved only `app.txt` lowers past every local change the new parcel leaves
@@ -1244,8 +1459,14 @@ fn a_lower_keeps_the_local_changes_the_remote_left_alone() {
     let server = Server::start(&area, None);
 
     prepare_warehouse(&area, "a", &server.url);
-    for (path, content) in [("app.txt", "app v1\n"), ("bob.txt", "bob v1\n"), ("staged.txt", "staged v1\n"),
-                            ("gone.txt", "gone\n"), ("lost.txt", "lost\n"), ("mv/from.txt", "moving\n")] {
+    for (path, content) in [
+        ("app.txt", "app v1\n"),
+        ("bob.txt", "bob v1\n"),
+        ("staged.txt", "staged v1\n"),
+        ("gone.txt", "gone\n"),
+        ("lost.txt", "lost\n"),
+        ("mv/from.txt", "moving\n"),
+    ] {
         area.write_file(&format!("a/{}", path), content);
     }
     assert_success(&area.forklift("a", &["load", "."]));
@@ -1278,8 +1499,12 @@ fn a_lower_keeps_the_local_changes_the_remote_left_alone() {
     let was: serde_json::Value = serde_json::from_str(&before).unwrap();
     assert_eq!(json["data"]["staged"], was["data"]["staged"], "{}", stdout(&status));
     assert_eq!(json["data"]["staged"].as_array().map(Vec::len), Some(4), "{}", stdout(&status));
-    assert_eq!(json["data"]["unstaged"], serde_json::json!([{"kind": "modified", "path": "bob.txt"}, {"kind": "removed", "path": "lost.txt"}]),
-               "{}", stdout(&status));
+    assert_eq!(
+        json["data"]["unstaged"],
+        serde_json::json!([{"kind": "modified", "path": "bob.txt"}, {"kind": "removed", "path": "lost.txt"}]),
+        "{}",
+        stdout(&status)
+    );
 }
 
 /// A lower carries local changes across without reading the ignore file, so one the current
@@ -1305,17 +1530,30 @@ fn a_lower_carries_a_change_while_the_ignore_file_is_refused() {
 
     area.write_file("b/.forkliftignore", "^target(/.*)?$\n");
     let refused = area.forklift("b", &["stocktake"]);
-    assert!(!refused.status.success() && stderr(&refused).contains("reads as a regex"), "{}", stderr(&refused));
+    assert!(
+        !refused.status.success() && stderr(&refused).contains("reads as a regex"),
+        "{}",
+        stderr(&refused)
+    );
 
     assert_success(&area.forklift("b", &["lower"]));
     assert_eq!(area.read_file("b/app.txt"), "app v2\n");
     assert_eq!(area.read_file("b/.forkliftignore"), "^target(/.*)?$\n");
     let refused = area.forklift("b", &["stocktake"]);
-    assert!(!refused.status.success() && stderr(&refused).contains("reads as a regex"), "{}", stderr(&refused));
+    assert!(
+        !refused.status.success() && stderr(&refused).contains("reads as a regex"),
+        "{}",
+        stderr(&refused)
+    );
 
     area.write_file("b/.forkliftignore", "re:^target(/.*)?$\n");
     let status = json_of(&area.forklift("b", &["--json", "stocktake"]));
-    assert_eq!(status["data"]["unstaged"], serde_json::json!([{"kind": "modified", "path": ".forkliftignore"}]), "{}", status);
+    assert_eq!(
+        status["data"]["unstaged"],
+        serde_json::json!([{"kind": "modified", "path": ".forkliftignore"}]),
+        "{}",
+        status
+    );
 }
 
 /// A lower whose remote parcel touches a local change refuses, naming every such path and none
@@ -1331,7 +1569,12 @@ fn a_lower_over_a_local_change_it_would_touch_refuses_and_changes_nothing() {
     let server = Server::start(&area, None);
 
     prepare_warehouse(&area, "a", &server.url);
-    for (path, content) in [("app.txt", "app v1\n"), ("app2.txt", "app2 v1\n"), ("old/x.txt", "x\n"), ("safe.txt", "safe\n")] {
+    for (path, content) in [
+        ("app.txt", "app v1\n"),
+        ("app2.txt", "app2 v1\n"),
+        ("old/x.txt", "x\n"),
+        ("safe.txt", "safe\n"),
+    ] {
         area.write_file(&format!("a/{}", path), content);
     }
     assert_success(&area.forklift("a", &["load", "."]));
@@ -1399,10 +1642,19 @@ fn a_lower_during_a_consolidation_is_refused() {
     assert_success(&area.forklift("b", &["load", "app.txt"]));
     assert_success(&area.forklift("b", &["stack", "-m", "main"]));
     let consolidated = area.forklift("b", &["consolidate", "side"]);
-    assert!(area.path("b/.forklift/consolidation").exists(), "{}{}", stdout(&consolidated), stderr(&consolidated));
+    assert!(
+        area.path("b/.forklift/consolidation").exists(),
+        "{}{}",
+        stdout(&consolidated),
+        stderr(&consolidated)
+    );
 
     let lowered = area.forklift("b", &["lower"]);
-    assert!(!lowered.status.success() && stderr(&lowered).contains("A consolidation is in progress"), "{}", stderr(&lowered));
+    assert!(
+        !lowered.status.success() && stderr(&lowered).contains("A consolidation is in progress"),
+        "{}",
+        stderr(&lowered)
+    );
 }
 
 /// A lower over an undo that stopped before it put a consolidation back is refused, naming the
@@ -1443,7 +1695,12 @@ fn a_lower_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
     assert_success(&area.forklift("a", &["lift"]));
 
     let consolidated = area.forklift("b", &["consolidate", "side"]);
-    assert!(area.path("b/.forklift/consolidation").exists(), "{}{}", stdout(&consolidated), stderr(&consolidated));
+    assert!(
+        area.path("b/.forklift/consolidation").exists(),
+        "{}{}",
+        stdout(&consolidated),
+        stderr(&consolidated)
+    );
     area.write_file("b/f.txt", "resolved\n");
     assert_success(&area.forklift("b", &["load", "f.txt"]));
     assert_success(&area.forklift("b", &["stack", "-m", "resolved"]));
@@ -1453,32 +1710,67 @@ fn a_lower_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
     let journal = area.path("b/.forklift/journal.json");
     let stacked = std::fs::read_to_string(&journal).unwrap();
     assert_success(&area.forklift("b", &["undo"]));
-    for name in ["consolidation", "consolidation-copy", "consolidation-skeleton", "consolidation-skeleton-copy"] {
+    for name in [
+        "consolidation",
+        "consolidation-copy",
+        "consolidation-skeleton",
+        "consolidation-skeleton-copy",
+    ] {
         let path = area.path(&format!("b/.forklift/{}", name));
         if path.exists() {
             forklift_core::util::file_utils::remove_file(&path).unwrap();
         }
     }
     let at = stacked.rfind("\"undo_started\":false").expect("the journal has an unmarked entry");
-    std::fs::write(&journal, format!("{}\"undo_started\":true{}", &stacked[..at], &stacked[at + "\"undo_started\":false".len()..])).unwrap();
+    std::fs::write(
+        &journal,
+        format!(
+            "{}\"undo_started\":true{}",
+            &stacked[..at],
+            &stacked[at + "\"undo_started\":false".len()..]
+        ),
+    )
+    .unwrap();
     let position = std::fs::read_to_string(area.path("b/.forklift/position")).unwrap();
 
     let refused = area.forklift("b", &["--json", "lower"]);
     assert_eq!(refused.status.code(), Some(72), "{}{}", stdout(&refused), stderr(&refused));
-    let error = serde_json::from_str::<serde_json::Value>(&stdout(&refused)).unwrap()["error"].clone();
-    assert_eq!((error["code"].as_str(), error["next_step"].as_str()), (Some("undo_unfinished"), Some("forklift undo")), "{}", error);
+    let error =
+        serde_json::from_str::<serde_json::Value>(&stdout(&refused)).unwrap()["error"].clone();
+    assert_eq!(
+        (error["code"].as_str(), error["next_step"].as_str()),
+        (Some("undo_unfinished"), Some("forklift undo")),
+        "{}",
+        error
+    );
     // The lower has already synced trust and the meta pallets by the time it refuses, so its
     // message claims only that the bay was not moved.
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("The bay was not moved.") && !message.contains("Nothing was"), "{}", message);
-    assert_eq!(std::fs::read_to_string(area.path("b/.forklift/position")).unwrap(), position, "the bay stays where it was");
+    assert!(
+        message.contains("The bay was not moved.") && !message.contains("Nothing was"),
+        "{}",
+        message
+    );
+    assert_eq!(
+        std::fs::read_to_string(area.path("b/.forklift/position")).unwrap(),
+        position,
+        "the bay stays where it was"
+    );
     assert_eq!(area.read_file("b/f.txt"), "resolved\n");
     assert_eq!(area.read_file("b/g.txt"), "g\n");
 
     assert_success(&area.forklift("b", &["undo"]));
     assert_success(&area.forklift("b", &["stack", "-m", "restacked"]));
-    let history = serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift("b", &["--json", "history"]))).unwrap();
-    assert_eq!(history["data"]["entries"][0]["parents"].as_array().map(Vec::len), Some(2), "{}", history);
+    let history = serde_json::from_str::<serde_json::Value>(&stdout(
+        &area.forklift("b", &["--json", "history"]),
+    ))
+    .unwrap();
+    assert_eq!(
+        history["data"]["entries"][0]["parents"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        history
+    );
 }
 
 // A bay whose pallet another bay already lowered to the remote's head is behind, not up to date.
@@ -1507,8 +1799,12 @@ fn lowering_in_a_bay_another_bay_already_lowered_names_the_catch_up() {
     assert_success(&area.forklift("b", &["lower"]));
 
     let lowered = area.forklift("b-bay", &["lower"]);
-    assert!(!lowered.status.success() && stderr(&lowered).contains("forklift shift main"), "{}{}",
-        stdout(&lowered), stderr(&lowered));
+    assert!(
+        !lowered.status.success() && stderr(&lowered).contains("forklift shift main"),
+        "{}{}",
+        stdout(&lowered),
+        stderr(&lowered)
+    );
     assert_eq!(area.read_file("b-bay/f.txt"), "v1\n");
 }
 
@@ -1543,7 +1839,8 @@ fn the_direct_head_answers_upload_targets_all_direct() {
     assert_eq!(json["targets"], serde_json::json!({}), "a direct head stages nothing: {}", body);
     assert!(
         json["direct"].as_array().unwrap().iter().any(|h| h == &serde_json::json!(head)),
-        "the missing head must be offered as a direct upload: {}", body
+        "the missing head must be offered as a direct upload: {}",
+        body
     );
 
     // After the lift the same hash is `present`, nothing left to upload.
@@ -1552,7 +1849,8 @@ fn the_direct_head_answers_upload_targets_all_direct() {
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(
         json["present"].as_array().unwrap().iter().any(|h| h == &serde_json::json!(head)),
-        "after lifting the object is present: {}", body
+        "after lifting the object is present: {}",
+        body
     );
     assert!(json["direct"].as_array().unwrap().is_empty(), "nothing left to upload: {}", body);
     assert_eq!(json["targets"], serde_json::json!({}), "{}", body);
@@ -1597,8 +1895,11 @@ fn every_hash_taking_endpoint_refuses_an_uppercase_spelling_as_client_error() {
     assert_ne!(upper, head, "the parcel hash must carry a letter for the probe to mean anything");
 
     // The control: the canonical spelling is present, so the refusals below are about spelling.
-    let (status, body) = http_post_json(&server.url, "/v1/objects/missing",
-        &format!("{{\"hashes\":[\"{}\"]}}", head));
+    let (status, body) = http_post_json(
+        &server.url,
+        "/v1/objects/missing",
+        &format!("{{\"hashes\":[\"{}\"]}}", head),
+    );
     assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
     assert!(!body.contains(&head), "the lifted parcel is present: {}", body);
 
@@ -1608,18 +1909,32 @@ fn every_hash_taking_endpoint_refuses_an_uppercase_spelling_as_client_error() {
         ("missing", http_post_json(&server.url, "/v1/objects/missing", &batch)),
         ("upload-targets", http_post_json(&server.url, "/v1/objects/upload-targets", &targets)),
         ("batch", http_post_json(&server.url, "/v1/objects/batch", &batch)),
-        ("holds", http_post_json(&server.url, "/v1/holds/main",
-                                 &format!("{{\"candidates\":[\"{}\"]}}", upper))),
+        (
+            "holds",
+            http_post_json(
+                &server.url,
+                "/v1/holds/main",
+                &format!("{{\"candidates\":[\"{}\"]}}", upper),
+            ),
+        ),
         ("object", http_get(&server.url, &format!("/v1/objects/{}", upper))),
         ("signature", http_get(&server.url, &format!("/v1/signatures/{}", upper))),
         ("object put", http_send_json(&server.url, "PUT", &format!("/v1/objects/{}", upper), "{}")),
-        ("signature put", http_send_json(&server.url, "PUT", &format!("/v1/signatures/{}", upper), "{}")),
+        (
+            "signature put",
+            http_send_json(&server.url, "PUT", &format!("/v1/signatures/{}", upper), "{}"),
+        ),
     ];
     for (endpoint, (status, body)) in responses {
         assert!(status.starts_with("HTTP/1.1 422"), "{}: {} / {}", endpoint, status, body);
         // The spelling check's own refusal, not another 422 further in.
         assert!(body.contains("not an object hash"), "{}: {}", endpoint, body);
-        assert!(!body.contains(&upper), "{}: the client's value is not repeated: {}", endpoint, body);
+        assert!(
+            !body.contains(&upper),
+            "{}: the client's value is not repeated: {}",
+            endpoint,
+            body
+        );
     }
 }
 
@@ -1635,16 +1950,19 @@ fn the_holds_endpoint_answers_held_for_lifted_history_and_not_held_for_the_rest(
         assert_success(&area.forklift("a", &["load", "."]));
         let stacked = area.forklift("a", &["stack", "-m", &format!("round {}", round)]);
         assert_success(&stacked);
-        parcels.push(stdout(&stacked)
-            .split_whitespace()
-            .find(|word| word.len() == 64)
-            .expect("the stack output carries the parcel hash")
-            .to_string());
+        parcels.push(
+            stdout(&stacked)
+                .split_whitespace()
+                .find(|word| word.len() == 64)
+                .expect("the stack output carries the parcel hash")
+                .to_string(),
+        );
     }
     assert_success(&area.forklift("a", &["lift"]));
 
     let stranger = "0".repeat(64);
-    let request = format!("{{\"candidates\":[\"{}\",\"{}\",\"{}\"]}}", parcels[0], parcels[1], stranger);
+    let request =
+        format!("{{\"candidates\":[\"{}\",\"{}\",\"{}\"]}}", parcels[0], parcels[1], stranger);
 
     let (status, body) = http_post_json(&server.url, "/v1/holds/main", &request);
     assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
@@ -1661,8 +1979,11 @@ fn the_holds_endpoint_answers_held_for_lifted_history_and_not_held_for_the_rest(
 
     // One candidate past the cap, and a name no pallet can carry, are refused.
     let over_cap: Vec<String> = (0..17).map(|n| format!("\"{:064x}\"", n)).collect();
-    let (status, body) = http_post_json(&server.url, "/v1/holds/main",
-        &format!("{{\"candidates\":[{}]}}", over_cap.join(",")));
+    let (status, body) = http_post_json(
+        &server.url,
+        "/v1/holds/main",
+        &format!("{{\"candidates\":[{}]}}", over_cap.join(",")),
+    );
     assert!(status.starts_with("HTTP/1.1 422"), "{} / {}", status, body);
 
     let (status, body) = http_post_json(&server.url, "/v1/holds/../main", &request);
@@ -1715,10 +2036,20 @@ fn a_diverged_lower_merges_and_stops_on_a_conflict() {
 
     // B's lower merges the remote's head in, and both sides changed base.txt.
     let conflicted = area.forklift("b", &["--json", "lower"]);
-    assert_eq!(conflicted.status.code(), Some(47), "{}{}", stdout(&conflicted), stderr(&conflicted));
+    assert_eq!(
+        conflicted.status.code(),
+        Some(47),
+        "{}{}",
+        stdout(&conflicted),
+        stderr(&conflicted)
+    );
     let value = json_of(&conflicted);
     assert_eq!(value["error"]["code"], "merge_conflicts", "{}", value);
-    assert!(value["error"]["message"].as_str().unwrap().contains("conflict markers: base.txt."), "{}", value);
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains("conflict markers: base.txt."),
+        "{}",
+        value
+    );
     assert_eq!(value["error"]["details"]["paths"], serde_json::json!(["base.txt"]), "{}", value);
     assert_eq!(user_head(&area, "b", "main"), ours, "a conflict stacks nothing");
     let stocktake = json_of(&area.forklift("b", &["--json", "stocktake"]));
@@ -1829,7 +2160,10 @@ fn a_dirty_diverged_lower_refuses_and_writes_nothing() {
         assert_eq!(refused.status.code(), Some(4), "{}{}", stdout(&refused), stderr(&refused));
         let value = json_of(&refused);
         assert_eq!(value["error"]["code"], "conflict", "{}", value);
-        assert_eq!(value["error"]["next_step"], format!("forklift park; then forklift {} side", command).as_str());
+        assert_eq!(
+            value["error"]["next_step"],
+            format!("forklift park; then forklift {} side", command).as_str()
+        );
     }
 
     // Its next step clears it.
@@ -1866,7 +2200,11 @@ fn a_stale_ref_update_is_a_remote_ahead_refusal_on_the_wire() {
     assert_eq!(value["code"], "remote_ahead", "{}", body);
     assert_eq!(value["next_step"], "forklift lower", "{}", body);
     let message = value["error"].as_str().unwrap();
-    assert!(message.contains(&second) && !message.contains('\u{1f}'), "the de-framed message: {}", body);
+    assert!(
+        message.contains(&second) && !message.contains('\u{1f}'),
+        "the de-framed message: {}",
+        body
+    );
 }
 
 #[test]
@@ -1889,8 +2227,10 @@ fn a_scoped_merge_lifts_without_reading_the_out_of_scope_object() {
     assert_success(&area.forklift("dev", &["lift"]));
 
     let work_dir = area.path("dev-work");
-    assert_success(&area.forklift("dev",
-        &["bay", "add", "work", work_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&area.forklift(
+        "dev",
+        &["bay", "add", "work", work_dir.to_str().unwrap(), "--scope", "src/api"],
+    ));
     assert_success(&area.forklift("dev-work", &["lift"])); // server "work" = base
 
     // A second machine clones the scoped "work" pallet (full), changes the out-of-scope subtree,
@@ -1922,8 +2262,11 @@ fn a_scoped_merge_lifts_without_reading_the_out_of_scope_object() {
     // second parent (the remote "work" head) and never loads it; the remote already holds it.
     let lifted = area.forklift("dev-work", &["lift"]);
     assert_success(&lifted);
-    assert!(stdout(&lifted).contains("Lifted") || stdout(&lifted).contains("up to date"),
-        "the scoped merge must lift: {}", stdout(&lifted));
+    assert!(
+        stdout(&lifted).contains("Lifted") || stdout(&lifted).contains("up to date"),
+        "the scoped merge must lift: {}",
+        stdout(&lifted)
+    );
 }
 
 #[test]
@@ -1956,7 +2299,8 @@ fn server_never_exposes_an_unverified_object() {
         check,
         "GET /v1/objects/{} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
         claimed, address
-    ).unwrap();
+    )
+    .unwrap();
 
     let mut fetched = String::new();
     check.read_to_string(&mut fetched).unwrap();
@@ -1988,8 +2332,11 @@ fn signed_history_round_trips_and_the_server_audits() {
     // The clone adopts the anchor and audits clean offline.
     let franchised = area.forklift(".", &["clone", &server.url, "b"]);
     assert_success(&franchised);
-    assert!(stdout(&franchised).contains("Adopted the remote's trust anchor"),
-            "{}", stdout(&franchised));
+    assert!(
+        stdout(&franchised).contains("Adopted the remote's trust anchor"),
+        "{}",
+        stdout(&franchised)
+    );
 
     let audit = area.forklift("b", &["audit"]);
     assert_success(&audit);
@@ -2014,7 +2361,8 @@ fn signed_history_round_trips_and_the_server_audits() {
     assert_success(&stacked);
 
     let line = stdout(&stacked);
-    let hash = line.split_whitespace()
+    let hash = line
+        .split_whitespace()
         .find(|word| word.len() == 64)
         .expect("the stack output contains the parcel hash")
         .to_string();
@@ -2077,8 +2425,12 @@ fn optimistic_lift_auto_merges_a_disjoint_divergence_but_stops_on_overlap() {
     assert_success(&area.forklift("b", &["stack", "-m", "b edits shared"]));
     let refused = area.forklift("b", &["lift"]);
     assert!(!refused.status.success(), "an overlapping divergence must not auto-merge");
-    assert!(stderr(&refused).contains("diverged") && stderr(&refused).contains("forklift lower; then forklift lift"),
-        "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("diverged")
+            && stderr(&refused).contains("forklift lower; then forklift lift"),
+        "{}",
+        stderr(&refused)
+    );
     assert_eq!(area.read_file("b/shared.txt"), "from b\n"); // untouched — no half-merge
 }
 
@@ -2122,7 +2474,10 @@ fn optimistic_lift_refuses_on_an_incomplete_load_before_writing_consolidation_st
     std::fs::write(&marker_path, "./\n").unwrap();
 
     let lifted = area.forklift("b", &["--json", "lift"]);
-    assert!(!lifted.status.success(), "the lift must refuse, not auto-merge over an incomplete load");
+    assert!(
+        !lifted.status.success(),
+        "the lift must refuse, not auto-merge over an incomplete load"
+    );
     assert_eq!(lifted.status.code(), Some(20));
     let value: serde_json::Value = serde_json::from_str(&stdout(&lifted)).unwrap();
     assert_eq!(value["error"]["code"], "incomplete_load");
@@ -2182,16 +2537,27 @@ fn a_lift_over_a_merge_in_progress_stops_diverged_and_leaves_it() {
     assert_success(&area.forklift("b", &["load", "."]));
     assert_success(&area.forklift("b", &["stack", "-m", "b's change"]));
     let _ = area.forklift("b", &["consolidate", "side"]);
-    assert!(area.path("b/.forklift/consolidation").exists(), "the consolidate stopped on its conflict");
+    assert!(
+        area.path("b/.forklift/consolidation").exists(),
+        "the consolidate stopped on its conflict"
+    );
     area.write_file("b/shared.txt", "b\n");
     assert_success(&area.forklift("b", &["load", "shared.txt"]));
     let state = std::fs::read(area.path("b/.forklift/consolidation")).unwrap();
 
     let refused = area.forklift("b", &["lift"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
-    assert!(stderr(&refused).contains("diverged") && stderr(&refused).contains("Next step: forklift lower; then forklift lift"),
-        "{}", stderr(&refused));
-    assert_eq!(std::fs::read(area.path("b/.forklift/consolidation")).unwrap(), state, "the merge in progress is untouched");
+    assert!(
+        stderr(&refused).contains("diverged")
+            && stderr(&refused).contains("Next step: forklift lower; then forklift lift"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(
+        std::fs::read(area.path("b/.forklift/consolidation")).unwrap(),
+        state,
+        "the merge in progress is untouched"
+    );
     assert!(!area.path("b/from_a.txt").exists(), "nothing of theirs was merged in");
 }
 
@@ -2215,7 +2581,11 @@ fn manifest_syncs_across_remotes_and_replays_when_diverged() {
     // A clone carries the manifest, not just the working history.
     let franchised = area.forklift(".", &["clone", &server.url, "b"]);
     assert_success(&franchised);
-    assert!(stdout(&franchised).contains("Adopted the @manifest pallet"), "{}", stdout(&franchised));
+    assert!(
+        stdout(&franchised).contains("Adopted the @manifest pallet"),
+        "{}",
+        stdout(&franchised)
+    );
     assert!(stdout(&area.forklift("b", &["manifest", "show", "main"])).contains("LGTM"));
 
     // Diverge the manifest: B records and publishes a note; A records a different note
@@ -2232,12 +2602,20 @@ fn manifest_syncs_across_remotes_and_replays_when_diverged() {
     // cells) and lifts the result.
     let lowered = area.forklift("a", &["lower"]);
     assert_success(&lowered);
-    assert!(stdout(&lowered).contains("Replayed the local @manifest changes"), "{}", stdout(&lowered));
+    assert!(
+        stdout(&lowered).contains("Replayed the local @manifest changes"),
+        "{}",
+        stdout(&lowered)
+    );
     assert_success(&area.forklift("a", &["lift"]));
 
     // Both notes and the approval are now visible from A, and B sees them after lowering.
     let a_view = stdout(&area.forklift("a", &["manifest", "show", "main"]));
-    assert!(a_view.contains("from a") && a_view.contains("from b") && a_view.contains("LGTM"), "{}", a_view);
+    assert!(
+        a_view.contains("from a") && a_view.contains("from b") && a_view.contains("LGTM"),
+        "{}",
+        a_view
+    );
 
     assert_success(&area.forklift("b", &["lower"]));
     let b_view = stdout(&area.forklift("b", &["manifest", "show", "main"]));
@@ -2274,9 +2652,10 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
 
     let worker_id = "worker@forklift";
     let worker = keygen_admit_args(&area, worker_id);
-    assert_success(&area.forklift("a", &[
-        "office", "admit", &worker[0], &worker[1], &worker[2], "--role", "admin",
-    ]));
+    assert_success(&area.forklift(
+        "a",
+        &["office", "admit", &worker[0], &worker[1], &worker[2], "--role", "admin"],
+    ));
     assert_success(&area.forklift("a", &["lift"]));
 
     // The worker, an admin for now, tags and publishes a release; a second tag stays local.
@@ -2326,25 +2705,47 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
     let refused = area.forklift("b", &["--json", "lift"]);
     let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
     assert!(message.contains("not an admin"), "{}", message);
-    assert!(message.ends_with(&format!(" This lift still lifted pallet \"main\" to {}.", worker_head)), "{}", message);
+    assert!(
+        message.ends_with(&format!(" This lift still lifted pallet \"main\" to {}.", worker_head)),
+        "{}",
+        message
+    );
     let refused = area.forklift("b", &["lift"]);
     assert!(!refused.status.success(), "a demoted tagger's tag must not be admitted");
     assert!(stderr(&refused).contains("not an admin"), "{}", stderr(&refused));
-    assert!(stderr(&refused).contains("\"forklift lower --keep @tags:<path>=theirs --confirm\" drops it"), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused)
+            .contains("\"forklift lower --keep @tags:<path>=theirs --confirm\" drops it"),
+        "{}",
+        stderr(&refused)
+    );
 
     // From a pallet with nothing stacked, the failed @tags is all the lift did: it does not say
     // there was nothing to lift.
     stand_bay_at(&area, "b", "fresh", "");
     let refused = area.forklift("b", &["lift"]);
     assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
-    assert!(stderr(&refused).contains("Pallet \"fresh\" has nothing stacked yet, so it was not lifted."), "{}", stderr(&refused));
-    assert!(stderr(&refused).contains("not an admin") && !stderr(&refused).contains("This lift still"), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused)
+            .contains("Pallet \"fresh\" has nothing stacked yet, so it was not lifted."),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(
+        stderr(&refused).contains("not an admin") && !stderr(&refused).contains("This lift still"),
+        "{}",
+        stderr(&refused)
+    );
     stand_bay_at(&area, "b", "main", &worker_head);
 
     // The way out: lower with theirs at the refused tag. Ours is refused, since nothing on the
     // remote conflicts with it, and so is theirs at a path with no local change.
     let remote_tags = area.read_file("c/.forklift/meta/tags").trim().to_string();
-    assert_ne!(area.read_file("b/.forklift/meta/tags").trim(), remote_tags, "b's @tags must start ahead");
+    assert_ne!(
+        area.read_file("b/.forklift/meta/tags").trim(),
+        remote_tags,
+        "b's @tags must start ahead"
+    );
 
     let kept_ours = area.forklift("b", &["lower", "--keep", "@tags:v1.1=ours"]);
     assert!(!kept_ours.status.success(), "{}", stdout(&kept_ours));
@@ -2362,7 +2763,8 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
     // a drop signs no parcel. The admin first takes the worker's parcel on main.
     assert_success(&area.forklift("a", &["lower"]));
     let list = stdout(&area.forklift("a", &["office", "list"]));
-    let worker_key_id = list.lines()
+    let worker_key_id = list
+        .lines()
         .rev()
         .find(|line| line.trim_start().starts_with("key "))
         .and_then(|line| line.split_whitespace().nth(1))
@@ -2373,16 +2775,29 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
     assert_success(&area.forklift("b", &["lower"]));
 
     assert_success(&area.forklift("b", &["lower", "--keep", "@tags:v1.1=theirs", "--confirm"]));
-    assert_eq!(area.read_file("b/.forklift/meta/tags").trim(), remote_tags, "theirs returns @tags to the remote's head");
-    assert!(!area.forklift("b", &["tag", "show", "v1.1"]).status.success(), "the refused tag is dropped");
-    assert!(stdout(&area.forklift("b", &["tag", "show", "v1.0"])).contains("release"), "the admitted tag stays");
+    assert_eq!(
+        area.read_file("b/.forklift/meta/tags").trim(),
+        remote_tags,
+        "theirs returns @tags to the remote's head"
+    );
+    assert!(
+        !area.forklift("b", &["tag", "show", "v1.1"]).status.success(),
+        "the refused tag is dropped"
+    );
+    assert!(
+        stdout(&area.forklift("b", &["tag", "show", "v1.0"])).contains("release"),
+        "the admitted tag stays"
+    );
     assert_success(&area.forklift("b", &["lift"]));
 
     // In sync again, a resolution has nothing to resolve.
     let in_sync = area.forklift("b", &["lower", "--keep", "@tags:v1.1=theirs", "--confirm"]);
     assert!(!in_sync.status.success(), "{}", stdout(&in_sync));
-    assert!(stderr(&in_sync).contains("@tags holds no local change the remote lacks"), "{}", stderr(&in_sync));
-
+    assert!(
+        stderr(&in_sync).contains("@tags holds no local change the remote lacks"),
+        "{}",
+        stderr(&in_sync)
+    );
 }
 
 /// A held tag whose tagger was demoted since is told with the hint that the remote refuses such a
@@ -2403,9 +2818,10 @@ fn a_held_tag_the_remote_would_refuse_names_the_drop_hint_too() {
 
     let worker_id = "worker@forklift";
     let worker = keygen_admit_args(&area, worker_id);
-    assert_success(&area.forklift("a", &[
-        "office", "admit", &worker[0], &worker[1], &worker[2], "--role", "admin",
-    ]));
+    assert_success(&area.forklift(
+        "a",
+        &["office", "admit", &worker[0], &worker[1], &worker[2], "--role", "admin"],
+    ));
     assert_success(&area.forklift("a", &["lift"]));
 
     // The worker, an admin for now, tags a parcel only its own warehouse holds.
@@ -2428,7 +2844,11 @@ fn a_held_tag_the_remote_would_refuse_names_the_drop_hint_too() {
     assert!(why.contains(&format!(
         "@tags was not lifted: it adds a tag whose parcel the remote is not known to hold (v1 on {})", &side[..12]
     )), "the tag is held: {}", why);
-    assert!(why.contains("or drop the tag with \"forklift lower --keep @tags:v1=theirs --confirm\"."), "its own drop: {}", why);
+    assert!(
+        why.contains("or drop the tag with \"forklift lower --keep @tags:v1=theirs --confirm\"."),
+        "its own drop: {}",
+        why
+    );
     assert!(why.contains(
         "If the remote refuses a local change, \"forklift lower --keep @tags:<path>=theirs --confirm\" drops it."
     ), "the hint is told: {}", why);
@@ -2463,10 +2883,18 @@ fn hauls_sync_across_remotes_and_replay_when_diverged() {
     let first_head = pallet_head(&area, "a", "feat");
     assert_success(&area.forklift("a", &["shift", "main"]));
 
-    let opened = area.forklift("a", &["--json", "haul", "open", "--target", "main", "--source", "feat", "--title", "Feat", "-m", "review"]);
+    let opened = area.forklift(
+        "a",
+        &[
+            "--json", "haul", "open", "--target", "main", "--source", "feat", "--title", "Feat",
+            "-m", "review",
+        ],
+    );
     assert_success(&opened);
     let id = serde_json::from_str::<serde_json::Value>(&stdout(&opened)).unwrap()["data"]["id"]
-        .as_str().unwrap().to_string();
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let lifted = area.forklift("a", &["lift"]);
     assert_success(&lifted);
@@ -2474,7 +2902,10 @@ fn hauls_sync_across_remotes_and_replay_when_diverged() {
 
     // A clone carries the haul.
     assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
-    assert!(stdout(&area.forklift("b", &["haul", "show", &id])).contains("Feat"), "b must see the haul");
+    assert!(
+        stdout(&area.forklift("b", &["haul", "show", &id])).contains("Feat"),
+        "b must see the haul"
+    );
 
     // Diverge: B comments and publishes; A comments, and opens a second haul, on the same base
     // without lowering.
@@ -2482,23 +2913,36 @@ fn hauls_sync_across_remotes_and_replay_when_diverged() {
     assert_success(&area.forklift("b", &["lift"]));
 
     assert_success(&area.forklift("a", &["haul", "comment", &id, "-m", "from a"]));
-    let second = area.forklift("a", &["--json", "haul", "open", "--target", "main", "--source", "feat", "--title", "Again"]);
+    let second = area.forklift(
+        "a",
+        &["--json", "haul", "open", "--target", "main", "--source", "feat", "--title", "Again"],
+    );
     assert_success(&second);
     let second = serde_json::from_str::<serde_json::Value>(&stdout(&second)).unwrap()["data"]["id"]
-        .as_str().unwrap().to_string();
+        .as_str()
+        .unwrap()
+        .to_string();
     let refused = area.forklift("a", &["lift"]);
     assert!(!refused.status.success(), "a diverged @haul lift must be refused");
-    assert!(!stderr(&refused).contains("drops it"), "a diverged pallet is lowered, not dropped: {}", stderr(&refused));
+    assert!(
+        !stderr(&refused).contains("drops it"),
+        "a diverged pallet is lowered, not dropped: {}",
+        stderr(&refused)
+    );
 
     // Keeping theirs at a haul A opened locally drops it whole; A's comment, under a different
     // path from B's, replays onto the remote's and lifts.
-    let lowered = area.forklift("a", &["lower", "--keep", &format!("@haul:{}=theirs", second), "--confirm"]);
+    let lowered =
+        area.forklift("a", &["lower", "--keep", &format!("@haul:{}=theirs", second), "--confirm"]);
     assert_success(&lowered);
     assert!(stdout(&lowered).contains("Replayed the local @haul"), "{}", stdout(&lowered));
 
     let a_view = stdout(&area.forklift("a", &["haul", "show", &id]));
     assert!(a_view.contains("from a") && a_view.contains("from b"), "{}", a_view);
-    assert!(!area.forklift("a", &["haul", "show", &second]).status.success(), "the kept-theirs haul is gone");
+    assert!(
+        !area.forklift("a", &["haul", "show", &second]).status.success(),
+        "the kept-theirs haul is gone"
+    );
 
     // A close racing an update is a conflict on the state cell, named and resolvable: B closes
     // the haul while A moves it to new work.
@@ -2519,12 +2963,28 @@ fn hauls_sync_across_remotes_and_replay_when_diverged() {
     let pallets = &value["error"]["details"]["pallets"];
     assert_eq!(pallets[0]["pallet"], "@haul");
     assert_eq!(pallets[0]["conflicts"][0]["path"], format!("{}/state", id));
-    assert_eq!(pallets[0]["conflicts"][0]["theirs"]["value"], format!("closed at head {}", first_head));
+    assert_eq!(
+        pallets[0]["conflicts"][0]["theirs"]["value"],
+        format!("closed at head {}", first_head)
+    );
 
-    assert_success(&area.forklift("a", &["lower", "--keep", &format!("@haul:{}/state=theirs", id), "--confirm"]));
-    let show = |side: &str| serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift(side, &["--json", "haul", "show", &id])))
-        .unwrap()["data"].clone();
-    assert_eq!((show("a")["status"].as_str(), show("a")["head"].as_str()), (Some("closed"), Some(first_head.as_str())));
+    assert_success(
+        &area.forklift(
+            "a",
+            &["lower", "--keep", &format!("@haul:{}/state=theirs", id), "--confirm"],
+        ),
+    );
+    let show = |side: &str| {
+        serde_json::from_str::<serde_json::Value>(&stdout(
+            &area.forklift(side, &["--json", "haul", "show", &id]),
+        ))
+        .unwrap()["data"]
+            .clone()
+    };
+    assert_eq!(
+        (show("a")["status"].as_str(), show("a")["head"].as_str()),
+        (Some("closed"), Some(first_head.as_str()))
+    );
 
     // A merge racing an update is a conflict on the same cell too, never a merge recorded at a
     // head it did not merge: B moves the haul to other work and lifts while A merges the head it
@@ -2558,26 +3018,46 @@ fn hauls_sync_across_remotes_and_replay_when_diverged() {
     // after A's main is lifted, replays it.
     let held = area.forklift("a", &["lower", "--keep", &format!("@haul:{}/state=ours", id)]);
     assert!(!held.status.success(), "{}", stdout(&held));
-    assert!(stderr(&held).contains("records a merge whose parcel the remote's target does not hold yet"), "{}", stderr(&held));
+    assert!(
+        stderr(&held)
+            .contains("records a merge whose parcel the remote's target does not hold yet"),
+        "{}",
+        stderr(&held)
+    );
     assert!(stderr(&held).contains("run \"forklift lower\" again"), "{}", stderr(&held));
-    assert!(stderr(&held).contains(&format!("\"forklift lower --keep @haul:{}/state=theirs --confirm\"", id)), "{}", stderr(&held));
+    assert!(
+        stderr(&held)
+            .contains(&format!("\"forklift lower --keep @haul:{}/state=theirs --confirm\"", id)),
+        "{}",
+        stderr(&held)
+    );
 
     // Lifted from another pallet, the record would still wait, but @haul has diverged: the lift
     // says so, rather than sending A to lift a target that would not clear it.
     assert_success(&area.forklift("a", &["shift", "feat"]));
     let diverged = area.forklift("a", &["lift"]);
     assert!(!diverged.status.success(), "{}", stdout(&diverged));
-    assert!(stderr(&diverged).contains("\"@haul\" and the remote have diverged"), "{}", stderr(&diverged));
+    assert!(
+        stderr(&diverged).contains("\"@haul\" and the remote have diverged"),
+        "{}",
+        stderr(&diverged)
+    );
     assert!(!stderr(&diverged).contains("was not lifted"), "{}", stderr(&diverged));
     assert_success(&area.forklift("a", &["shift", "main"]));
 
     let lifted = area.forklift("a", &["lift"]);
     assert!(!lifted.status.success(), "@haul is still diverged: {}", stdout(&lifted));
-    assert_eq!(remote_pallet_head(&server, "main").as_deref(), Some(pallet_head(&area, "a", "main").as_str()));
+    assert_eq!(
+        remote_pallet_head(&server, "main").as_deref(),
+        Some(pallet_head(&area, "a", "main").as_str())
+    );
 
     assert_success(&area.forklift("a", &["lower", "--keep", &format!("@haul:{}/state=ours", id)]));
     let merged = show("a");
-    assert_eq!((merged["status"].as_str(), merged["head"].as_str()), (Some("merged"), Some(a_head.as_str())));
+    assert_eq!(
+        (merged["status"].as_str(), merged["head"].as_str()),
+        (Some("merged"), Some(a_head.as_str()))
+    );
     assert_success(&area.forklift("a", &["lift"]));
     assert_success(&area.forklift("b", &["lower"]));
     assert_eq!(show("b")["status"], "merged");
@@ -2595,10 +3075,16 @@ fn remote_pallet_head(server: &Server, pallet: &str) -> Option<String> {
 
 /// Open a haul from `feat` into `main` in a warehouse under the area, returning its id.
 fn open_haul(area: &TestArea, dir: &str, title: &str) -> String {
-    let opened = area.forklift(dir, &["--json", "haul", "open", "--target", "main", "--source", "feat", "--title", title]);
+    let opened = area.forklift(
+        dir,
+        &["--json", "haul", "open", "--target", "main", "--source", "feat", "--title", title],
+    );
     assert_success(&opened);
 
-    serde_json::from_str::<serde_json::Value>(&stdout(&opened)).unwrap()["data"]["id"].as_str().unwrap().to_string()
+    serde_json::from_str::<serde_json::Value>(&stdout(&opened)).unwrap()["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 /// Stack `content` at `path` on the current pallet of a warehouse under the area.
@@ -2643,7 +3129,11 @@ fn a_lifted_tag_waits_until_the_remote_holds_its_parcel() {
     let why = stderr(&held);
     assert!(why.contains(&format!("@tags was not lifted: it adds a tag whose parcel the remote is not known to hold (v2 on {})", &side[..12])), "{}", why);
     assert_eq!(remote_pallet_head(&server, "@tags"), published, "the remote's @tags did not move");
-    assert_eq!(remote_pallet_head(&server, "main"), Some(pallet_head(&area, "a", "main")), "main still lifted");
+    assert_eq!(
+        remote_pallet_head(&server, "main"),
+        Some(pallet_head(&area, "a", "main")),
+        "main still lifted"
+    );
 
     assert_success(&area.forklift("a", &["shift", "side"]));
     assert_success(&area.forklift("a", &["lift"]));
@@ -2659,7 +3149,11 @@ fn a_lifted_tag_waits_until_the_remote_holds_its_parcel() {
     let held = area.forklift("a", &["lift"]);
     assert!(!held.status.success(), "{}", stdout(&held));
     let printed = "forklift lower --keep @tags:v3=theirs --keep @tags:v3b=theirs --confirm";
-    assert!(stderr(&held).contains(&format!("or drop the tags with \"{}\".", printed)), "{}", stderr(&held));
+    assert!(
+        stderr(&held).contains(&format!("or drop the tags with \"{}\".", printed)),
+        "{}",
+        stderr(&held)
+    );
     let args: Vec<&str> = printed.split(' ').skip(1).collect();
     assert_success(&area.forklift("a", &args));
     assert!(!area.forklift("a", &["tag", "show", "v3"]).status.success(), "v3 was dropped");
@@ -2676,7 +3170,11 @@ fn a_lifted_tag_waits_until_the_remote_holds_its_parcel() {
     assert_success(&area.forklift("a", &["tag", "create", "v4", &old]));
     stand_bay_at(&area, "a", "fresh", "");
     let unborn = area.forklift("a", &["lift"]);
-    assert!(stderr(&unborn).contains("This lift still lifted the @tags pallet."), "{}", stderr(&unborn));
+    assert!(
+        stderr(&unborn).contains("This lift still lifted the @tags pallet."),
+        "{}",
+        stderr(&unborn)
+    );
     assert_eq!(remote_pallet_head(&server, "@tags"), Some(local_tags()), "v4 went");
 }
 
@@ -2696,9 +3194,10 @@ fn a_replayed_tag_waits_until_the_remote_holds_its_parcel() {
     assert_success(&area.forklift("a", &["office", "enroll"]));
     let worker_id = "worker@forklift";
     let worker = keygen_admit_args(&area, worker_id);
-    assert_success(&area.forklift("a", &[
-        "office", "admit", &worker[0], &worker[1], &worker[2], "--role", "admin",
-    ]));
+    assert_success(&area.forklift(
+        "a",
+        &["office", "admit", &worker[0], &worker[1], &worker[2], "--role", "admin"],
+    ));
     assert_success(&area.forklift("a", &["lift"]));
     let base = pallet_head(&area, "a", "main");
 
@@ -2715,7 +3214,11 @@ fn a_replayed_tag_waits_until_the_remote_holds_its_parcel() {
     diverge("w1", "b1.txt");
     assert_success(&area.forklift("a", &["tag", "create", "v1", &base]));
     assert_success(&area.forklift("a", &["lower"]));
-    assert_eq!(remote_meta_head(&area, "a", "@tags"), Some(area.read_file("a/.forklift/meta/tags").trim().to_string()), "v1 went");
+    assert_eq!(
+        remote_meta_head(&area, "a", "@tags"),
+        Some(area.read_file("a/.forklift/meta/tags").trim().to_string()),
+        "v1 went"
+    );
 
     // A tag on a pallet never lifted is held, and the remote's @tags does not move.
     assert_success(&area.forklift("a", &["pallet", "create", "side"]));
@@ -2745,7 +3248,11 @@ fn a_replayed_tag_waits_until_the_remote_holds_its_parcel() {
     let c = area.forklift("a", &["tag", "show", "c"]);
     assert_success(&c);
     assert!(!stdout(&c).contains(&base[..12]), "c is B's: {}", stdout(&c));
-    assert_eq!(remote_meta_head(&area, "a", "@tags"), Some(area.read_file("a/.forklift/meta/tags").trim().to_string()), "the rest went");
+    assert_eq!(
+        remote_meta_head(&area, "a", "@tags"),
+        Some(area.read_file("a/.forklift/meta/tags").trim().to_string()),
+        "the rest went"
+    );
 }
 
 /// A warehouse "a" on `server` with an enrolled office, `main` and `feat` lifted, standing on main.
@@ -2791,8 +3298,13 @@ fn a_haul_merge_lifts_with_its_target() {
     assert_success(&area.forklift("a", &["haul", "consolidate", &second]));
     stack_file(&area, "a", "base.txt", "resolved\n");
     assert_success(&area.forklift("a", &["haul", "consolidate", &second]));
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift("a", &["--json", "haul", "show", &second])))
-        .unwrap()["data"]["status"], "merged");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdout(
+            &area.forklift("a", &["--json", "haul", "show", &second])
+        ))
+        .unwrap()["data"]["status"],
+        "merged"
+    );
     assert_success(&area.forklift("a", &["undo"]));
     assert_eq!(pallet_head(&area, "a", "main"), main, "the undo took main back");
 
@@ -2839,9 +3351,17 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
     assert!(why.contains("@haul was not lifted"), "{}", why);
-    assert!(why.contains(&format!("haul {} merged as", &first[..12])) && why.contains("into \"main\""), "{}", why);
+    assert!(
+        why.contains(&format!("haul {} merged as", &first[..12])) && why.contains("into \"main\""),
+        "{}",
+        why
+    );
     assert!(why.contains("an operator who may write the target lifts it"), "{}", why);
-    assert_eq!(remote_pallet_head(&server, "@haul"), remote_haul, "the remote's @haul did not move");
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        remote_haul,
+        "the remote's @haul did not move"
+    );
 
     // On main, a lower fetches B's head (and refuses the divergence); the lift then merges it,
     // lands main, and the record goes with it.
@@ -2850,7 +3370,10 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     let lifted = area.forklift("a", &["lift"]);
     assert_success(&lifted);
     assert!(stdout(&lifted).contains("Lifted the @haul pallet"), "{}", stdout(&lifted));
-    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        Some(area.read_file("a/.forklift/meta/haul").trim().to_string())
+    );
 
     // The target's own lift fails on an overlap: the record is held, and so is a tag on main's
     // new head, whose parcel the remote lacks too; @kv (a manifest value), which nothing holds, still
@@ -2875,18 +3398,44 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     let failed = area.forklift("a", &["lift"]);
     assert!(!failed.status.success(), "{}", stdout(&failed));
     let why = stderr(&failed);
-    assert!(why.contains(&format!("haul {} merged as", &second[..12])) && why.contains("into \"main\""), "{}", why);
-    assert_eq!(remote_pallet_head(&server, "@haul"), remote_haul, "the remote's @haul did not move");
+    assert!(
+        why.contains(&format!("haul {} merged as", &second[..12])) && why.contains("into \"main\""),
+        "{}",
+        why
+    );
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        remote_haul,
+        "the remote's @haul did not move"
+    );
     assert!(why.contains("v1.0 on "), "a tag on main's unlifted head is held too: {}", why);
     assert_eq!(remote_pallet_head(&server, "@tags"), None, "the remote's @tags did not move");
     let kv = area.read_file("a/.forklift/meta/kv").trim().to_string();
-    assert_eq!(remote_pallet_head(&server, "@kv"), Some(kv), "a meta pallet nothing holds still lifts");
+    assert_eq!(
+        remote_pallet_head(&server, "@kv"),
+        Some(kv),
+        "a meta pallet nothing holds still lifts"
+    );
 
     // Neither pallet's own drop is printed, since run alone it leaves the other held: one command
     // drops both, after the facts, in the order they lifted.
-    assert!(!why.contains("or drop the tag") && !why.contains("or drop the record"), "no pallet's own drop: {}", why);
-    let printed = format!("forklift lower --keep @tags:v1.0=theirs --keep @haul:{}/state=theirs --confirm", second);
-    assert!(why.contains(&format!("Or drop the tag of @tags and the record of @haul at once with \"{}\".", printed)), "{}", why);
+    assert!(
+        !why.contains("or drop the tag") && !why.contains("or drop the record"),
+        "no pallet's own drop: {}",
+        why
+    );
+    let printed = format!(
+        "forklift lower --keep @tags:v1.0=theirs --keep @haul:{}/state=theirs --confirm",
+        second
+    );
+    assert!(
+        why.contains(&format!(
+            "Or drop the tag of @tags and the record of @haul at once with \"{}\".",
+            printed
+        )),
+        "{}",
+        why
+    );
 
     // Run as printed, it clears both even though the remote has no @tags at all (the same lower
     // then stops on main's divergence from B, which is not what this checks).
@@ -2895,10 +3444,18 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     assert!(!stderr(&dropped).contains("Could not sync"), "nothing is held: {}", stderr(&dropped));
     assert!(stdout(&dropped).contains("Replayed the local @tags changes"), "{}", stdout(&dropped));
     assert!(!area.forklift("a", &["tag", "show", "v1.0"]).status.success(), "v1.0 was dropped");
-    let shown: serde_json::Value = serde_json::from_str(&stdout(&area.forklift("a", &["--json", "haul", "show", &second]))).unwrap();
+    let shown: serde_json::Value =
+        serde_json::from_str(&stdout(&area.forklift("a", &["--json", "haul", "show", &second])))
+            .unwrap();
     assert_eq!(shown["data"]["status"], "open", "the merge record is dropped");
-    assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("a/.forklift/meta/tags").trim().to_string()));
-    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
+    assert_eq!(
+        remote_pallet_head(&server, "@tags"),
+        Some(area.read_file("a/.forklift/meta/tags").trim().to_string())
+    );
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        Some(area.read_file("a/.forklift/meta/haul").trim().to_string())
+    );
 }
 
 /// Held merge records name a way out for an operator who cannot lift the target: one command,
@@ -2929,24 +3486,40 @@ fn held_haul_merges_name_one_drop_that_keeps_the_rest_of_the_haul() {
     assert!(why.contains(&format!("haul {} merged as", &id[..12])), "{}", why);
     assert!(why.contains(&format!("haul {} merged as", &second[..12])), "{}", why);
     // The records come in @haul's path order, that is by haul id.
-    let mut keeps = [format!("--keep @haul:{}/state=theirs", id), format!("--keep @haul:{}=theirs", second)];
+    let mut keeps =
+        [format!("--keep @haul:{}/state=theirs", id), format!("--keep @haul:{}=theirs", second)];
     keeps.sort();
     let printed = format!("forklift lower {} --confirm", keeps.join(" "));
-    assert!(why.contains(&format!("or drop the records with \"{}\" (which drops haul {}, not on the remote yet).", printed, &second[..12])),
-            "{}", why);
+    assert!(
+        why.contains(&format!(
+            "or drop the records with \"{}\" (which drops haul {}, not on the remote yet).",
+            printed,
+            &second[..12]
+        )),
+        "{}",
+        why
+    );
 
     let command: Vec<&str> = printed.split(' ').skip(1).collect();
     let dropped = area.forklift("a", &command);
     assert_success(&dropped);
     assert!(stdout(&dropped).contains("Replayed the local @haul"), "{}", stdout(&dropped));
 
-    let shown: serde_json::Value = serde_json::from_str(&stdout(&area.forklift("a", &["--json", "haul", "show", &id]))).unwrap();
+    let shown: serde_json::Value =
+        serde_json::from_str(&stdout(&area.forklift("a", &["--json", "haul", "show", &id])))
+            .unwrap();
     assert_eq!(shown["data"]["status"], "open", "the merge record is dropped");
-    assert!(stdout(&area.forklift("a", &["haul", "show", &id])).contains("kept"), "the comment stays");
+    assert!(
+        stdout(&area.forklift("a", &["haul", "show", &id])).contains("kept"),
+        "the comment stays"
+    );
     let gone = area.forklift("a", &["--json", "haul", "show", &second]);
     assert!(!gone.status.success(), "the haul the remote lacked is dropped");
     assert!(stdout(&gone).contains("No haul matches"), "{}", stdout(&gone));
-    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        Some(area.read_file("a/.forklift/meta/haul").trim().to_string())
+    );
 }
 
 /// A lower whose replay of a diverged @haul is held names one drop that also repeats the
@@ -2984,28 +3557,49 @@ fn a_held_haul_replay_names_one_drop_that_repeats_its_resolutions() {
     let held = area.forklift("a", &["lower", "--keep", &format!("@haul:{}/state=ours", k)]);
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
-    assert!(why.contains(&format!("haul {} merged as", &h1[..12])) && why.contains(&format!("haul {} merged as", &h2[..12])), "{}", why);
+    assert!(
+        why.contains(&format!("haul {} merged as", &h1[..12]))
+            && why.contains(&format!("haul {} merged as", &h2[..12])),
+        "{}",
+        why
+    );
 
     // The records come in @haul's path order, that is by haul id; the resolutions follow.
-    let mut keeps = [format!("--keep @haul:{}/state=theirs", h1), format!("--keep @haul:{}=theirs", h2)];
+    let mut keeps =
+        [format!("--keep @haul:{}/state=theirs", h1), format!("--keep @haul:{}=theirs", h2)];
     keeps.sort();
     let printed = format!("forklift lower {} {} --confirm", keeps.join(" "), resolved);
-    assert!(why.contains(&format!("or drop the records with \"{}\" (which drops haul {}, not on the remote yet).", printed, &h2[..12])),
-            "{}", why);
+    assert!(
+        why.contains(&format!(
+            "or drop the records with \"{}\" (which drops haul {}, not on the remote yet).",
+            printed,
+            &h2[..12]
+        )),
+        "{}",
+        why
+    );
 
     let command: Vec<&str> = printed.split(' ').skip(1).collect();
     let dropped = area.forklift("a", &command);
     assert_success(&dropped);
     assert!(stdout(&dropped).contains("Replayed the local @haul"), "{}", stdout(&dropped));
 
-    let status = |id: &str| serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift("a", &["--json", "haul", "show", id])))
-        .unwrap()["data"]["status"].clone();
+    let status = |id: &str| {
+        serde_json::from_str::<serde_json::Value>(&stdout(
+            &area.forklift("a", &["--json", "haul", "show", id]),
+        ))
+        .unwrap()["data"]["status"]
+            .clone()
+    };
     assert_eq!(status(&k), "open", "K keeps A's state, as resolved");
     assert_eq!(status(&h1), "open", "H1's merge record is dropped");
     let gone = area.forklift("a", &["--json", "haul", "show", &h2]);
     assert!(!gone.status.success(), "H2, which the remote lacked, is dropped");
     assert!(stdout(&gone).contains("No haul matches"), "{}", stdout(&gone));
-    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        Some(area.read_file("a/.forklift/meta/haul").trim().to_string())
+    );
 }
 
 /// Two meta pallets held in one lower name one drop for both, after facts that name neither's own:
@@ -3053,24 +3647,60 @@ fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
     // A tag on main's unlifted merge, whose parcel the remote lacks.
     assert_success(&area.forklift("a", &["tag", "create", "v2", "main"]));
 
-    let held = area.forklift("a", &[
-        "lower", "--keep", &format!("@haul:{}/state=ours", k), "--keep", "@tags:c=theirs",
-        "--keep", &format!("@kv:{}/ci=theirs", subject), "--keep", &format!("@manifest:{}=ours", subject), "--confirm",
-    ]);
+    let held = area.forklift(
+        "a",
+        &[
+            "lower",
+            "--keep",
+            &format!("@haul:{}/state=ours", k),
+            "--keep",
+            "@tags:c=theirs",
+            "--keep",
+            &format!("@kv:{}/ci=theirs", subject),
+            "--keep",
+            &format!("@manifest:{}=ours", subject),
+            "--confirm",
+        ],
+    );
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
     assert!(why.contains("Could not sync 3 meta pallet(s)."), "{}", why);
     assert!(why.contains("@manifest holds no local change the remote lacks"), "{}", why);
-    assert!(why.contains(&format!("haul {} merged as", &h1[..12])) && why.contains("v2 on "), "{}", why);
-    assert!(!why.contains("or drop the records") && !why.contains("or drop the tag"), "no pallet's own drop: {}", why);
+    assert!(
+        why.contains(&format!("haul {} merged as", &h1[..12])) && why.contains("v2 on "),
+        "{}",
+        why
+    );
+    assert!(
+        !why.contains("or drop the records") && !why.contains("or drop the tag"),
+        "no pallet's own drop: {}",
+        why
+    );
 
     let lead = "Or drop the records of @haul and the tag of @tags at once with \"";
     let at = why.find(lead).unwrap_or_else(|| panic!("one drop for both: {}", why)) + lead.len();
     let printed = &why[at..at + why[at..].find('"').unwrap()];
-    assert!(why[at + printed.len()..].starts_with(&format!("\" (which drops haul {}, not on the remote yet).", &h2[..12])), "{}", why);
-    assert!(printed.contains(&format!("--keep @kv:{}/ci=theirs", subject)), "the conflicted pallet's resolution is repeated: {}", printed);
-    assert!(!printed.contains("@manifest:"), "the resolution with nothing to resolve is left out: {}", printed);
-    assert!(why.contains("Also: @kv conflicted with the remote"), "the open conflict is named: {}", why);
+    assert!(
+        why[at + printed.len()..]
+            .starts_with(&format!("\" (which drops haul {}, not on the remote yet).", &h2[..12])),
+        "{}",
+        why
+    );
+    assert!(
+        printed.contains(&format!("--keep @kv:{}/ci=theirs", subject)),
+        "the conflicted pallet's resolution is repeated: {}",
+        printed
+    );
+    assert!(
+        !printed.contains("@manifest:"),
+        "the resolution with nothing to resolve is left out: {}",
+        printed
+    );
+    assert!(
+        why.contains("Also: @kv conflicted with the remote"),
+        "the open conflict is named: {}",
+        why
+    );
 
     // Run as printed, it drops what held both; only the open conflict is left, and resolving it
     // finishes the lower.
@@ -3078,21 +3708,54 @@ fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
     let dropped = area.forklift("a", &command);
     assert!(!dropped.status.success(), "{}", stdout(&dropped));
     assert!(!stderr(&dropped).contains("Could not sync"), "nothing held: {}", stderr(&dropped));
-    assert!(stdout(&dropped).contains("@kv changed differently on both sides"), "{}", stdout(&dropped));
-    assert_success(&area.forklift("a", &[
-        "lower", "--keep", &format!("@kv:{}/ci=theirs", subject), "--keep", &format!("@kv:{}/env=theirs", subject), "--confirm",
-    ]));
+    assert!(
+        stdout(&dropped).contains("@kv changed differently on both sides"),
+        "{}",
+        stdout(&dropped)
+    );
+    assert_success(&area.forklift(
+        "a",
+        &[
+            "lower",
+            "--keep",
+            &format!("@kv:{}/ci=theirs", subject),
+            "--keep",
+            &format!("@kv:{}/env=theirs", subject),
+            "--confirm",
+        ],
+    ));
 
-    let status = |id: &str| serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift("a", &["--json", "haul", "show", id])))
-        .unwrap()["data"]["status"].clone();
+    let status = |id: &str| {
+        serde_json::from_str::<serde_json::Value>(&stdout(
+            &area.forklift("a", &["--json", "haul", "show", id]),
+        ))
+        .unwrap()["data"]["status"]
+            .clone()
+    };
     assert_eq!(status(&k), "open", "K keeps A's state, as resolved");
     assert_eq!(status(&h1), "open", "H1's merge record is dropped");
-    assert!(!area.forklift("a", &["haul", "show", &h2]).status.success(), "H2, which the remote lacked, is dropped");
+    assert!(
+        !area.forklift("a", &["haul", "show", &h2]).status.success(),
+        "H2, which the remote lacked, is dropped"
+    );
     assert!(!area.forklift("a", &["tag", "show", "v2"]).status.success(), "v2 is dropped");
-    assert!(!stdout(&area.forklift("a", &["tag", "show", "c"])).contains(&feat[..12]), "c is B's, as resolved");
-    assert_eq!(stdout(&area.forklift("a", &["manifest", "get", &subject, "ci"])).trim(), "red", "ci is B's, as resolved");
-    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
-    assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("a/.forklift/meta/tags").trim().to_string()));
+    assert!(
+        !stdout(&area.forklift("a", &["tag", "show", "c"])).contains(&feat[..12]),
+        "c is B's, as resolved"
+    );
+    assert_eq!(
+        stdout(&area.forklift("a", &["manifest", "get", &subject, "ci"])).trim(),
+        "red",
+        "ci is B's, as resolved"
+    );
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        Some(area.read_file("a/.forklift/meta/haul").trim().to_string())
+    );
+    assert_eq!(
+        remote_pallet_head(&server, "@tags"),
+        Some(area.read_file("a/.forklift/meta/tags").trim().to_string())
+    );
 }
 
 /// A merge held on the first lift of @haul names dropping it too: with no remote side, keeping
@@ -3117,10 +3780,14 @@ fn a_held_haul_merge_on_a_remote_without_haul_drops_to_a_first_parcel() {
     assert!(why.contains(&drop), "{}", why);
     assert_eq!(remote_pallet_head(&server, "@haul"), None);
 
-    let dropped = area.forklift("a", &["lower", "--keep", &format!("@haul:{}=theirs", id), "--confirm"]);
+    let dropped =
+        area.forklift("a", &["lower", "--keep", &format!("@haul:{}=theirs", id), "--confirm"]);
     assert_success(&dropped);
     assert!(stdout(&dropped).contains("Replayed the local @haul"), "{}", stdout(&dropped));
-    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
+    assert_eq!(
+        remote_pallet_head(&server, "@haul"),
+        Some(area.read_file("a/.forklift/meta/haul").trim().to_string())
+    );
     assert!(!area.forklift("a", &["haul", "show", &id]).status.success(), "the haul is dropped");
 }
 
@@ -3139,19 +3806,32 @@ fn a_rehost_refuses_a_merge_by_a_writer_since_ungranted_until_regranted() {
     let id = open_haul(&area, "a", "Feat");
 
     let dev = keygen_admit_args(&area, "dev@forklift");
-    assert_success(&area.forklift("a", &["office", "admit", &dev[0], &dev[1], &dev[2], "--role", "writer"]));
+    assert_success(
+        &area.forklift("a", &["office", "admit", &dev[0], &dev[1], &dev[2], "--role", "writer"]),
+    );
     assert_success(&area.forklift("a", &["config", "set", "operator.identifier", "dev@forklift"]));
     assert_success(&area.forklift("a", &["haul", "consolidate", &id]));
-    assert_success(&area.forklift("a", &["config", "set", "operator.identifier", "tester@forklift"]));
-    assert_success(&area.forklift("a", &["office", "role", "dev@forklift", "writer", "--pallet", "feat"]));
+    assert_success(
+        &area.forklift("a", &["config", "set", "operator.identifier", "tester@forklift"]),
+    );
+    assert_success(
+        &area.forklift("a", &["office", "role", "dev@forklift", "writer", "--pallet", "feat"]),
+    );
 
     let refused = area.forklift("a", &["lift"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
     assert!(
-        stderr(&refused).contains("records a merge into main, but is signed by dev@forklift, who may not write it"),
-        "{}", stderr(&refused)
+        stderr(&refused).contains(
+            "records a merge into main, but is signed by dev@forklift, who may not write it"
+        ),
+        "{}",
+        stderr(&refused)
     );
-    assert_eq!(remote_pallet_head(&server, "main"), Some(pallet_head(&area, "a", "main")), "the target itself lifted");
+    assert_eq!(
+        remote_pallet_head(&server, "main"),
+        Some(pallet_head(&area, "a", "main")),
+        "the target itself lifted"
+    );
     assert_eq!(remote_pallet_head(&server, "@haul"), None);
 
     assert_success(&area.forklift("a", &["office", "role", "dev@forklift", "writer"]));
@@ -3176,11 +3856,13 @@ fn bundles_speed_up_franchising() {
 
     let franchised = area.forklift(".", &["clone", &server.url, "c"]);
     assert_success(&franchised);
-    assert!(stdout(&franchised).contains("Imported the remote's bundle"),
-            "{}", stdout(&franchised));
+    assert!(
+        stdout(&franchised).contains("Imported the remote's bundle"),
+        "{}",
+        stdout(&franchised)
+    );
     // Everything came from the bundle; the loose walk had nothing left to fetch.
-    assert!(stdout(&franchised).contains("0 object(s) fetched loose"),
-            "{}", stdout(&franchised));
+    assert!(stdout(&franchised).contains("0 object(s) fetched loose"), "{}", stdout(&franchised));
 
     assert_eq!(area.read_file("c/one.txt"), "one\n");
     assert_eq!(area.read_file("c/two.txt"), "two\n");
@@ -3210,11 +3892,21 @@ fn a_bundle_that_lags_the_remote_heads_still_imports_with_its_signatures() {
 
     let franchised = area.forklift(".", &["clone", &server.url, "c"]);
     assert_success(&franchised);
-    assert!(stdout(&franchised).contains("Imported the remote's bundle"), "{}", stdout(&franchised));
-    assert!(!stdout(&franchised).contains("and 0 signature(s)"),
-            "the bundle's signed parcels keep their sidecars: {}", stdout(&franchised));
-    assert!(!stdout(&franchised).contains("0 object(s) fetched loose"),
-            "the lift after the bundle came through the walk: {}", stdout(&franchised));
+    assert!(
+        stdout(&franchised).contains("Imported the remote's bundle"),
+        "{}",
+        stdout(&franchised)
+    );
+    assert!(
+        !stdout(&franchised).contains("and 0 signature(s)"),
+        "the bundle's signed parcels keep their sidecars: {}",
+        stdout(&franchised)
+    );
+    assert!(
+        !stdout(&franchised).contains("0 object(s) fetched loose"),
+        "the lift after the bundle came through the walk: {}",
+        stdout(&franchised)
+    );
 
     assert_eq!(area.read_file("c/one.txt"), "one\n");
     assert_eq!(area.read_file("c/two.txt"), "two\n");
@@ -3239,8 +3931,10 @@ fn a_bundle_in_another_version_is_refused_and_franchise_falls_back_to_the_walk()
     assert_success(&area.forklift("a", &["stack", "-m", "walked"]));
     assert_success(&area.forklift("a", &["lift"]));
 
-    for (name, foreign) in [("record-stream", "forklift-bundle 2026-07-11\nnever read"),
-                            ("previous-native", "forklift-bundle 2026-07-13\nnever read")] {
+    for (name, foreign) in [
+        ("record-stream", "forklift-bundle 2026-07-11\nnever read"),
+        ("previous-native", "forklift-bundle 2026-07-13\nnever read"),
+    ] {
         let served = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = std::sync::Arc::clone(&served);
         let proxy = InterceptingProxy::start(&server.url, move |path| {
@@ -3248,18 +3942,32 @@ fn a_bundle_in_another_version_is_refused_and_franchise_falls_back_to_the_walk()
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    foreign.len(), foreign
-                ).into_bytes()
+                    foreign.len(),
+                    foreign
+                )
+                .into_bytes()
             })
         });
 
         let franchised = area.forklift(".", &["clone", &proxy.url, name]);
         assert_success(&franchised);
-        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1, "{}: the bundle was offered", name);
-        assert!(!stdout(&franchised).contains("Imported the remote's bundle"), "{}", stdout(&franchised));
+        assert_eq!(
+            served.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{}: the bundle was offered",
+            name
+        );
+        assert!(
+            !stdout(&franchised).contains("Imported the remote's bundle"),
+            "{}",
+            stdout(&franchised)
+        );
         assert_eq!(area.read_file(&format!("{}/one.txt", name)), "one\n");
-        assert!(!area.path(&format!("{}/.forklift/bundles/latest", name)).exists(),
-                "{}: an unsupported bundle is not kept as the warehouse's own", name);
+        assert!(
+            !area.path(&format!("{}/.forklift/bundles/latest", name)).exists(),
+            "{}: an unsupported bundle is not kept as the warehouse's own",
+            name
+        );
     }
 }
 
@@ -3279,12 +3987,19 @@ fn a_server_holding_a_previous_version_bundle_still_franchises() {
     assert_success(&area.forklift("a", &["lift"]));
 
     server.rebuild_bundle(&area);
-    std::fs::write(area.path("server-root/.forklift/bundles/latest"),
-                   "forklift-bundle 2026-07-13\nbuilt before the upgrade").unwrap();
+    std::fs::write(
+        area.path("server-root/.forklift/bundles/latest"),
+        "forklift-bundle 2026-07-13\nbuilt before the upgrade",
+    )
+    .unwrap();
 
     let franchised = area.forklift(".", &["clone", &server.url, "b"]);
     assert_success(&franchised);
-    assert!(!stdout(&franchised).contains("Imported the remote's bundle"), "{}", stdout(&franchised));
+    assert!(
+        !stdout(&franchised).contains("Imported the remote's bundle"),
+        "{}",
+        stdout(&franchised)
+    );
     assert_eq!(area.read_file("b/one.txt"), "one\n");
     assert!(!area.path("b/.forklift/bundles/latest").exists());
 }
@@ -3298,7 +4013,10 @@ struct BundleStub {
 }
 
 impl BundleStub {
-    fn start(upstream: &str, answer: impl Fn(usize, &str) -> Vec<u8> + Send + Sync + 'static) -> BundleStub {
+    fn start(
+        upstream: &str,
+        answer: impl Fn(usize, &str) -> Vec<u8> + Send + Sync + 'static,
+    ) -> BundleStub {
         let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = std::sync::Arc::clone(&heads);
         let proxy = InterceptingProxy::start_seeing(upstream, move |path, head| {
@@ -3346,12 +4064,15 @@ fn rest_of_bundle_answer(tag: &str, bundle: &[u8], start: usize) -> Vec<u8> {
 
 /// The value of `name` in a lowercased request head.
 fn request_header(head: &str, name: &str) -> Option<String> {
-    head.lines().find_map(|line| line.strip_prefix(&format!("{}:", name)).map(|value| value.trim().to_string()))
+    head.lines().find_map(|line| {
+        line.strip_prefix(&format!("{}:", name)).map(|value| value.trim().to_string())
+    })
 }
 
 /// The value of `key` in the clone record of `directory`.
 fn franchise_record_value(area: &TestArea, directory: &str, key: &str) -> Option<String> {
-    area.read_file(&format!("{}/.forklift/franchise", directory)).lines()
+    area.read_file(&format!("{}/.forklift/franchise", directory))
+        .lines()
         .find_map(|line| line.strip_prefix(&format!("{}=", key)).map(str::to_string))
 }
 
@@ -3457,12 +4178,22 @@ fn a_resumed_bundle_that_does_not_reassemble_is_downloaded_again_in_full() {
 
         let resumed = franchise_checkpointing(&area, &stub.url, name);
         assert_success(&resumed);
-        assert!(json_of(&resumed)["data"].get("bundle_objects").is_some(), "{}: {}", name, stdout(&resumed));
+        assert!(
+            json_of(&resumed)["data"].get("bundle_objects").is_some(),
+            "{}: {}",
+            name,
+            stdout(&resumed)
+        );
 
         let heads = stub.heads();
         assert_eq!(heads.len(), 3, "{}", name);
         assert_eq!(request_header(&heads[1], "range"), Some(format!("bytes={}-", cut)), "{}", name);
-        assert_eq!(request_header(&heads[2], "range"), None, "{}: downloaded once more in full", name);
+        assert_eq!(
+            request_header(&heads[2], "range"),
+            None,
+            "{}: downloaded once more in full",
+            name
+        );
     }
 }
 
@@ -3476,7 +4207,8 @@ fn a_bundle_failing_its_digest_in_one_piece_fails_the_attempt_and_keeps_nothing(
     let (server, mut bundle) = warehouse_with_a_bundle(&area);
     let middle = bundle.len() / 2;
     bundle[middle] ^= 0xFF;
-    let stub = BundleStub::start(&server.url, move |_, _| bundle_answer("\"t1\"", &bundle, bundle.len()));
+    let stub =
+        BundleStub::start(&server.url, move |_, _| bundle_answer("\"t1\"", &bundle, bundle.len()));
 
     let failed = franchise_checkpointing(&area, &stub.url, "b");
     assert!(!failed.status.success(), "{}", stdout(&failed));
@@ -3504,12 +4236,15 @@ fn a_digest_valid_bundle_that_fails_import_keeps_nothing() {
     bad.extend_from_slice(digest.as_bytes());
     let cut = bad.len() / 2;
 
-    for (name, kept) in [("one-piece", None), ("kept-whole", Some(bad.len())), ("completed", Some(cut))] {
+    for (name, kept) in
+        [("one-piece", None), ("kept-whole", Some(bad.len())), ("completed", Some(cut))]
+    {
         let (served_bad, served_good) = (bad.clone(), good.clone());
         let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let attempt = std::sync::Arc::clone(&attempts);
         let stub = BundleStub::start(&server.url, move |_, head| {
-            match (attempt.load(std::sync::atomic::Ordering::SeqCst), request_header(head, "range")) {
+            match (attempt.load(std::sync::atomic::Ordering::SeqCst), request_header(head, "range"))
+            {
                 (0, None) if kept.is_some() => bundle_answer("\"t1\"", &served_bad, cut),
                 (0, None) => bundle_answer("\"t1\"", &served_bad, served_bad.len()),
                 (0, Some(_)) => rest_of_bundle_answer("\"t1\"", &served_bad, cut),
@@ -3523,27 +4258,62 @@ fn a_digest_valid_bundle_that_fails_import_keeps_nothing() {
 
         if kept == Some(bad.len()) {
             // Whole but not yet imported, as a crash between the last byte and the import leaves it.
-            std::fs::write(area.path(&format!("{}/.forklift/bundles/partial", name)), &bad).unwrap();
+            std::fs::write(area.path(&format!("{}/.forklift/bundles/partial", name)), &bad)
+                .unwrap();
             let path = area.path(&format!("{}/.forklift/franchise", name));
             let bytes = std::fs::read(&path).unwrap();
-            let record = std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes)).unwrap()
-                .replace(&format!("bundle.length={}", cut), &format!("bundle.length={}", bad.len()));
-            std::fs::write(&path, forklift_core::util::record_utils::with_digest(record.into_bytes())).unwrap();
+            let record =
+                std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes))
+                    .unwrap()
+                    .replace(
+                        &format!("bundle.length={}", cut),
+                        &format!("bundle.length={}", bad.len()),
+                    );
+            std::fs::write(
+                &path,
+                forklift_core::util::record_utils::with_digest(record.into_bytes()),
+            )
+            .unwrap();
         }
 
         let failed = franchise_checkpointing(&area, &stub.url, name);
         assert!(!failed.status.success(), "{}: {}", name, stdout(&failed));
-        assert_eq!(franchise_record_value(&area, name, "bundle").as_deref(), Some("none"), "{}", name);
-        assert!(stdout(&failed).contains("is corrupt"), "{}: the import failed, not the envelope: {}", name, stdout(&failed));
-        assert_eq!(stub.heads().len(), if name == "completed" { 2 } else { 1 }, "{}: a whole kept file needs no request", name);
+        assert_eq!(
+            franchise_record_value(&area, name, "bundle").as_deref(),
+            Some("none"),
+            "{}",
+            name
+        );
+        assert!(
+            stdout(&failed).contains("is corrupt"),
+            "{}: the import failed, not the envelope: {}",
+            name,
+            stdout(&failed)
+        );
+        assert_eq!(
+            stub.heads().len(),
+            if name == "completed" { 2 } else { 1 },
+            "{}: a whole kept file needs no request",
+            name
+        );
         assert!(!area.path(&format!("{}/.forklift/bundles/partial", name)).exists(), "{}", name);
 
         attempts.store(1, std::sync::atomic::Ordering::SeqCst);
         let heads_before = stub.heads().len();
         let finished = franchise_checkpointing(&area, &stub.url, name);
         assert_success(&finished);
-        assert!(json_of(&finished)["data"].get("bundle_objects").is_some(), "{}: {}", name, stdout(&finished));
-        assert_eq!(request_header(&stub.heads()[heads_before], "range"), None, "{}: requested afresh", name);
+        assert!(
+            json_of(&finished)["data"].get("bundle_objects").is_some(),
+            "{}: {}",
+            name,
+            stdout(&finished)
+        );
+        assert_eq!(
+            request_header(&stub.heads()[heads_before], "range"),
+            None,
+            "{}: requested afresh",
+            name
+        );
     }
 }
 
@@ -3610,14 +4380,16 @@ fn a_token_protected_remote_requires_the_token() {
 fn the_environment_token_is_dialed_with_and_never_remembered() {
     let area = TestArea::new("env-token");
     let server = Server::start(&area, Some("sesame"));
-    let with_token = |dir: &str, token: &str, args: &[&str]| forklift_command()
-        .args(args)
-        .current_dir(area.path(dir))
-        .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
-        .env("FORKLIFT_KEYS_DIR", area.path("shared-keys"))
-        .env("FORKLIFT_REMOTE_TOKEN", token)
-        .output()
-        .unwrap();
+    let with_token = |dir: &str, token: &str, args: &[&str]| {
+        forklift_command()
+            .args(args)
+            .current_dir(area.path(dir))
+            .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
+            .env("FORKLIFT_KEYS_DIR", area.path("shared-keys"))
+            .env("FORKLIFT_REMOTE_TOKEN", token)
+            .output()
+            .unwrap()
+    };
 
     prepare_warehouse(&area, "a", &server.url);
     area.write_file("a/secret.txt", "locked\n");
@@ -3634,7 +4406,11 @@ fn the_environment_token_is_dialed_with_and_never_remembered() {
 
     // A blank variable is refused by name, not read as unset.
     let blank = with_token("a", " ", &["lower"]);
-    assert!(stderr(&blank).contains("FORKLIFT_REMOTE_TOKEN is set but empty"), "{}", stderr(&blank));
+    assert!(
+        stderr(&blank).contains("FORKLIFT_REMOTE_TOKEN is set but empty"),
+        "{}",
+        stderr(&blank)
+    );
 
     // Clone dials with it and remembers nothing.
     assert_success(&with_token(".", "sesame", &["clone", &server.url, "b"]));
@@ -3676,12 +4452,23 @@ fn a_move_dials_the_previous_origin_with_its_own_token_never_the_variable() {
     let draft_root = history_with_roots(&area, "a", &head)[1].1.clone();
     let draft = file_of(&area, "a", &subtree_of(&area, "a", &draft_root, "docs"), "notes.txt");
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache", "--token", "old"]));
+    assert_success(
+        &area.forklift(".", &["clone", &server.url, "cached", "--cache", "--token", "old"]),
+    );
 
     let copy = serve_copy_with(&area, "server-root", "copy-root", Some("new"));
     let added = server_command()
-        .args(["withhold", "add", "--root", area.path("copy-root").to_str().unwrap(), &draft, "--statement", "court order"])
-        .output().unwrap();
+        .args([
+            "withhold",
+            "add",
+            "--root",
+            area.path("copy-root").to_str().unwrap(),
+            &draft,
+            "--statement",
+            "court order",
+        ])
+        .output()
+        .unwrap();
     assert_success(&added);
 
     let moved = forklift_command()
@@ -3694,8 +4481,14 @@ fn a_move_dials_the_previous_origin_with_its_own_token_never_the_variable() {
         .unwrap();
     let json = json_of(&moved);
     assert_eq!(json["error"]["code"], "origin_move_incomplete", "{}", json);
-    assert!(json["error"]["message"].as_str().unwrap().contains(&format!("current origin \"{}\" does not withhold", server.url)),
-            "the previous origin answered with its own token: {}", json);
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("current origin \"{}\" does not withhold", server.url)),
+        "the previous origin answered with its own token: {}",
+        json
+    );
     assert_eq!(configured_remote(&area, "cached"), server.url);
 }
 
@@ -3791,11 +4584,15 @@ fn a_boundary_command_advises_the_same_after_every_failed_handshake() {
     let server = Server::start(&area, Some("root"));
     let answering = |status: &str, body: &str| {
         let answer = format!(
-            "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, body.len(), body
+            "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            status,
+            body.len(),
+            body
         );
         InterceptingProxy::start(&server.url, move |_| Some(answer.clone().into_bytes())).url
     };
-    let other_protocol = r#"{"protocol":"999","default_pallet":"main","pallets":{},"trust":null,"chunking":false}"#;
+    let other_protocol =
+        r#"{"protocol":"999","default_pallet":"main","pallets":{},"trust":null,"chunking":false}"#;
     let known_code = r#"{"error":"no","code":"trust_changed","next_step":"Ask its operator."}"#;
     let unknown_code = r#"{"error":"no","code":"from_the_future","next_step":"Upgrade first."}"#;
 
@@ -3813,18 +4610,23 @@ fn a_boundary_command_advises_the_same_after_every_failed_handshake() {
         (answering("404 Not Found", "no such site"), "(404)"),
         (answering("502 Bad Gateway", "<html>"), "(502)"),
         (answering("200 OK", "<html>"), "is not valid JSON"),
-        (answering("200 OK", other_protocol), "names a protocol version this Forklift does not recognize"),
+        (
+            answering("200 OK", other_protocol),
+            "names a protocol version this Forklift does not recognize",
+        ),
         (answering("409 Conflict", known_code), "Ask its operator."),
         (answering("409 Conflict", unknown_code), "Upgrade first."),
     ] {
         for (dir, command, advice) in [
             (
-                "enrolled", "rotate",
+                "enrolled",
+                "rotate",
                 "Run this again once this failure is resolved, or pass --offline, knowing that parcels signed \
                 by the revoked key that only the remote has would fall outside the boundary and fail audit.",
             ),
             (
-                "unenrolled", "enroll",
+                "unenrolled",
+                "enroll",
                 "Run this again once this failure is resolved, or pass --offline only if the remote is gone \
                 for good: unsigned history that only the remote has would fall outside the boundary, and \
                 lifting to it would be refused.",
@@ -3848,9 +4650,18 @@ fn multi_warehouse_serving_isolates_warehouses() {
     let server = Server::start_multi(&area, Some("admin"));
 
     // Warehouse creation is explicit and idempotent: 201, then 200.
-    assert_eq!(http_status(&server.url, "PUT", "/warehouses/alpha", Some("admin")), "HTTP/1.1 201 Created");
-    assert_eq!(http_status(&server.url, "PUT", "/warehouses/alpha", Some("admin")), "HTTP/1.1 200 OK");
-    assert_eq!(http_status(&server.url, "PUT", "/warehouses/beta", Some("admin")), "HTTP/1.1 201 Created");
+    assert_eq!(
+        http_status(&server.url, "PUT", "/warehouses/alpha", Some("admin")),
+        "HTTP/1.1 201 Created"
+    );
+    assert_eq!(
+        http_status(&server.url, "PUT", "/warehouses/alpha", Some("admin")),
+        "HTTP/1.1 200 OK"
+    );
+    assert_eq!(
+        http_status(&server.url, "PUT", "/warehouses/beta", Some("admin")),
+        "HTTP/1.1 201 Created"
+    );
 
     // Two warehouses on one server: the id travels inside remote.url.
     prepare_warehouse(&area, "a", &format!("{}/warehouses/alpha", server.url));
@@ -3868,9 +4679,10 @@ fn multi_warehouse_serving_isolates_warehouses() {
     assert_success(&area.forklift("b", &["lift"]));
 
     // A clone of alpha gets alpha's history and nothing of beta's.
-    let franchised = area.forklift(".", &[
-        "clone", &format!("{}/warehouses/alpha", server.url), "c", "--token", "admin",
-    ]);
+    let franchised = area.forklift(
+        ".",
+        &["clone", &format!("{}/warehouses/alpha", server.url), "c", "--token", "admin"],
+    );
     assert_success(&franchised);
     assert_eq!(area.read_file("c/alpha.txt"), "alpha content\n");
     assert!(!area.path("c/beta.txt").exists());
@@ -3895,15 +4707,21 @@ fn warehouse_creation_is_gated_and_validated() {
     let open = Server::start_multi(&area, None);
     let (status, body) = http_send_json(&open.url, "PUT", "/warehouses/alpha", "");
     assert_eq!(status, "HTTP/1.1 403 Forbidden");
-    assert!(body.contains("start the server with --token-sha256, or token_sha256 in the config file"),
-            "the refusal names the flag that sets the static token: {}", body);
+    assert!(
+        body.contains("start the server with --token-sha256, or token_sha256 in the config file"),
+        "the refusal names the flag that sets the static token: {}",
+        body
+    );
     drop(open);
 
     let area = TestArea::new("create-gate2");
     let server = Server::start_multi(&area, Some("admin"));
 
     // The token is required, and ids are validated (no hidden folders, no traversal).
-    assert_eq!(http_status(&server.url, "PUT", "/warehouses/alpha", None), "HTTP/1.1 401 Unauthorized");
+    assert_eq!(
+        http_status(&server.url, "PUT", "/warehouses/alpha", None),
+        "HTTP/1.1 401 Unauthorized"
+    );
     assert_eq!(
         http_status(&server.url, "PUT", "/warehouses/.hidden", Some("admin")),
         "HTTP/1.1 422 Unprocessable Entity"
@@ -3924,7 +4742,10 @@ fn operator_tokens_enforce_roles_and_pallet_grants() {
 
     // Server tokens map to operator ids (opaque strings; these tests pick readable
     // ones — unset identities would mint pseudonymous UUIDs instead).
-    area.write_file("tokens.toml", &operators_file(&[("w-token", "worker@forklift"), ("r-token", "reader@forklift")]));
+    area.write_file(
+        "tokens.toml",
+        &operators_file(&[("w-token", "worker@forklift"), ("r-token", "reader@forklift")]),
+    );
 
     let server = Server::start_with_tokens(&area, Some("root"), "tokens.toml");
 
@@ -3943,28 +4764,32 @@ fn operator_tokens_enforce_roles_and_pallet_grants() {
     let reader_id = "reader@forklift";
 
     let worker = keygen_admit_args(&area, worker_id);
-    assert_success(&area.forklift("a", &[
-        "office", "admit", &worker[0], &worker[1], &worker[2],
-        "--role", "writer", "--pallet", "main",
-    ]));
+    assert_success(&area.forklift(
+        "a",
+        &[
+            "office", "admit", &worker[0], &worker[1], &worker[2], "--role", "writer", "--pallet",
+            "main",
+        ],
+    ));
 
     let reader = keygen_admit_args(&area, reader_id);
-    assert_success(&area.forklift("a", &[
-        "office", "admit", &reader[0], &reader[1], &reader[2], "--role", "reader",
-    ]));
+    assert_success(&area.forklift(
+        "a",
+        &["office", "admit", &reader[0], &reader[1], &reader[2], "--role", "reader"],
+    ));
 
     assert_success(&area.forklift("a", &["lift"]));
 
     // A non-admin cannot manage the office locally either.
     let refused_admit = area.forklift("a", &["office", "role", worker_id, "admin"]);
     assert_success(&refused_admit); // the admin CAN change roles...
-    assert_success(&area.forklift("a", &["office", "role", worker_id, "writer", "--pallet", "main"]));
+    assert_success(
+        &area.forklift("a", &["office", "role", worker_id, "writer", "--pallet", "main"]),
+    );
     assert_success(&area.forklift("a", &["lift"]));
 
     // The writer works from a clone, authenticated by their own token.
-    let franchised = area.forklift(".", &[
-        "clone", &server.url, "b", "--token", "w-token",
-    ]);
+    let franchised = area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]);
     assert_success(&franchised);
     // The worker's identity on this "machine": the warehouse-scoped override.
     assert_success(&area.forklift("b", &["config", "set", "operator.identifier", worker_id]));
@@ -3999,9 +4824,7 @@ fn operator_tokens_enforce_roles_and_pallet_grants() {
     assert!(stdout(&lifted).contains("Lifted the office pallet"), "{}", stdout(&lifted));
 
     // The reader can clone (read) but not lift (write).
-    let franchised = area.forklift(".", &[
-        "clone", &server.url, "c", "--token", "r-token",
-    ]);
+    let franchised = area.forklift(".", &["clone", &server.url, "c", "--token", "r-token"]);
     assert_success(&franchised);
     assert_eq!(area.read_file("c/code.txt"), "v2 by worker\n");
 
@@ -4043,7 +4866,9 @@ fn regenesis_is_gated_by_the_static_token_and_accepted_consciously() {
 
     // The worker clones B before the reset.
     assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
-    assert_success(&area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]));
+    assert_success(
+        &area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]),
+    );
 
     // Total key loss on A's side: nobody can extend the chain anymore.
     forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
@@ -4088,7 +4913,8 @@ fn regenesis_is_gated_by_the_static_token_and_accepted_consciously() {
 
     // --confirm binds the acceptance to the value shown: any other value is refused, with
     // fresh details naming the current one, and nothing is accepted.
-    let wrong = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &previous]);
+    let wrong =
+        area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &previous]);
     let details = trust_changed_details(&wrong);
     assert_eq!(details["current"], current.as_str());
     assert_eq!(details["previous"], previous.as_str());
@@ -4096,20 +4922,41 @@ fn regenesis_is_gated_by_the_static_token_and_accepted_consciously() {
 
     // B's office is the head the new anchor adopts, so nothing is lost: a --drop-office goes unused,
     // the acceptance runs as without it, and the result says that no head was dropped.
-    let office_head = std::fs::read_to_string(area.path("b/.forklift/meta/office")).unwrap().trim().to_string();
-    let unused = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current, "--drop-office", &office_head]);
+    let office_head =
+        std::fs::read_to_string(area.path("b/.forklift/meta/office")).unwrap().trim().to_string();
+    let unused = area.forklift(
+        "b",
+        &[
+            "--json",
+            "office",
+            "accept-regenesis",
+            "--confirm",
+            &current,
+            "--drop-office",
+            &office_head,
+        ],
+    );
     assert_success(&unused);
     let value = json_of(&unused);
     assert_eq!(value["data"]["accepted"], true, "{}", value);
     assert!(value["data"]["dropped_office_head"].is_null(), "{}", value);
-    assert!(value["data"]["message"].as_str().unwrap().contains("No office head was dropped by this run."), "{}", value);
+    assert!(
+        value["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("No office head was dropped by this run."),
+        "{}",
+        value
+    );
 
     // Nothing is pending now. Re-confirming the held value is success; confirming any other is
     // refused, so a caller never reads "nothing to accept" as its value being trusted.
-    let again = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+    let again =
+        area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
     assert_success(&again);
     assert_eq!(json_of(&again)["data"]["accepted"], false, "{}", stdout(&again));
-    let stale = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &previous]);
+    let stale =
+        area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &previous]);
     let details = trust_changed_details(&stale);
     assert_eq!(details["what_changed"], "unexpected");
     assert_eq!(details["current"], current.as_str());
@@ -4127,7 +4974,8 @@ fn regenesis_is_gated_by_the_static_token_and_accepted_consciously() {
 fn plant_torn_taint(area: &TestArea, warehouse: &str) {
     let taint_dir = area.path(warehouse).join(".forklift").join("taint");
     std::fs::create_dir_all(&taint_dir).unwrap();
-    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n").unwrap();
+    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n")
+        .unwrap();
 }
 
 /// Set up warehouse A on a server with static token "root", enrolled and lifted, then re-genesis
@@ -4163,9 +5011,12 @@ fn a_franchise_after_a_regenesis_holds_the_adopted_history_and_heals() {
     assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
     plant_torn_taint(&area, "c");
     let healed = area.forklift("c", &["heal"]);
-    assert!(healed.status.success(),
+    assert!(
+        healed.status.success(),
         "heal must clear on a clone of a re-genesis'd remote: {:?}\n{}",
-        healed.status.code(), stderr(&healed));
+        healed.status.code(),
+        stderr(&healed)
+    );
 }
 
 /// A resume enforces the trust genesis its first attempt saw, as if `--expect` were given again:
@@ -4175,7 +5026,8 @@ fn a_franchise_after_a_regenesis_holds_the_adopted_history_and_heals() {
 fn a_resume_refuses_a_remote_whose_anchor_changed_since_the_first_attempt() {
     let area = TestArea::new("clone-resume-regenesis");
     let server = regenesis_on_remote(&area, |server| {
-        let failed = area.forklift(".", &["clone", &server.url, "half", "--token", "root", "--only", "nowhere"]);
+        let failed = area
+            .forklift(".", &["clone", &server.url, "half", "--token", "root", "--only", "nowhere"]);
         assert_eq!(failed.status.code(), Some(30), "{}{}", stdout(&failed), stderr(&failed));
     });
 
@@ -4183,9 +5035,23 @@ fn a_resume_refuses_a_remote_whose_anchor_changed_since_the_first_attempt() {
     assert_eq!(refused.status.code(), Some(22), "{}{}", stdout(&refused), stderr(&refused));
     let value = json_of(&refused);
     assert_eq!(value["error"]["code"], "trust_changed", "{}", value);
-    assert!(value["error"]["message"].as_str().unwrap().contains("is bound to the genesis its first attempt saw"), "{}", value);
-    assert!(value["error"]["next_step"].as_str().unwrap().contains("delete \"half\" and clone again"), "{}", value);
-    assert!(area.path("half/.forklift/franchise").is_file(), "a refused resume keeps the directory");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("is bound to the genesis its first attempt saw"),
+        "{}",
+        value
+    );
+    assert!(
+        value["error"]["next_step"].as_str().unwrap().contains("delete \"half\" and clone again"),
+        "{}",
+        value
+    );
+    assert!(
+        area.path("half/.forklift/franchise").is_file(),
+        "a refused resume keeps the directory"
+    );
 
     // A fresh clone of the same remote adopts the new anchor (with a warning), as always.
     assert_success(&area.forklift(".", &["clone", &server.url, "fresh", "--token", "root"]));
@@ -4201,7 +5067,9 @@ fn accepting_a_regenesis_from_behind_holds_the_adopted_history_and_heals() {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
         // The office moves on after B's clone, so B never holds the head the reset adopts.
         let worker = keygen_admit_args(&area, "worker@forklift");
-        assert_success(&area.forklift("a", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
+        assert_success(
+            &area.forklift("a", &["office", "admit", &worker[0], &worker[1], &worker[2]]),
+        );
         assert_success(&area.forklift("a", &["lift"]));
     });
     let _ = &server;
@@ -4212,19 +5080,33 @@ fn accepting_a_regenesis_from_behind_holds_the_adopted_history_and_heals() {
 
     plant_torn_taint(&area, "b");
     let healed = area.forklift("b", &["heal"]);
-    assert!(healed.status.success(),
+    assert!(
+        healed.status.success(),
         "heal must clear after accepting a re-genesis from behind: {:?}\n{}",
-        healed.status.code(), stderr(&healed));
+        healed.status.code(),
+        stderr(&healed)
+    );
 }
 
 /// Rewrite the anchor held in the server's storage to adopt `adopts`, as a dishonest server would.
 fn make_server_anchor_adopt(area: &TestArea, adopts: &str) {
     let path = area.path("server-root/.forklift/trust");
     let held = std::fs::read_to_string(&path).unwrap();
-    let rewritten: Vec<String> = held.lines()
-        .map(|line| if line.starts_with("adopts") { format!("adopts = \"{}\"", adopts) } else { line.to_string() })
+    let rewritten: Vec<String> = held
+        .lines()
+        .map(|line| {
+            if line.starts_with("adopts") {
+                format!("adopts = \"{}\"", adopts)
+            } else {
+                line.to_string()
+            }
+        })
         .collect();
-    assert!(rewritten.iter().any(|line| line.contains(adopts)), "the anchor adopts a head: {}", held);
+    assert!(
+        rewritten.iter().any(|line| line.contains(adopts)),
+        "the anchor adopts a head: {}",
+        held
+    );
     std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
 }
 
@@ -4250,12 +5132,19 @@ fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
     let server = regenesis_on_remote(&area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
         let worker = keygen_admit_args(&area, "worker@forklift");
-        assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
+        assert_success(
+            &area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]),
+        );
     });
     // The same re-genesis while it still adopts the old office is offered.
     let offered = area.forklift("b", &["--json", "office", "accept-regenesis"]);
     let current = trust_changed_details(&offered)["current"].as_str().unwrap().to_string();
-    assert!(stderr(&offered).contains("--confirm") || stdout(&offered).contains("--confirm"), "{}{}", stdout(&offered), stderr(&offered));
+    assert!(
+        stderr(&offered).contains("--confirm") || stdout(&offered).contains("--confirm"),
+        "{}{}",
+        stdout(&offered),
+        stderr(&offered)
+    );
 
     make_server_anchor_adopt_nothing(&area);
     let office = std::fs::read(area.path("b/.forklift/meta/office")).unwrap();
@@ -4270,7 +5159,12 @@ fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
         assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{:?}", args);
         let said = format!("{}{}", stdout(&refused), stderr(&refused));
         assert!(said.contains("adopts no office head"), "{:?}: {}", args, said);
-        assert!(!said.contains("--confirm") && !said.contains("--drop-office"), "{:?}: {}", args, said);
+        assert!(
+            !said.contains("--confirm") && !said.contains("--drop-office"),
+            "{:?}: {}",
+            args,
+            said
+        );
     }
 
     prepare_warehouse(&area, "unenrolled", &server.url);
@@ -4279,18 +5173,34 @@ fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
         let refused = area.forklift(dir, &["--json", "office", command]);
         assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{}", command);
         let said = format!("{}{}", stdout(&refused), stderr(&refused));
-        assert!(said.contains("Run this again once this failure is resolved"), "{}: {}", command, said);
+        assert!(
+            said.contains("Run this again once this failure is resolved"),
+            "{}: {}",
+            command,
+            said
+        );
         assert!(!said.contains("--confirm"), "{}: {}", command, said);
     }
     assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
 
-    assert_eq!(std::fs::read(area.path("b/.forklift/meta/office")).unwrap(), office, "the office stands");
-    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "the held anchor stands");
+    assert_eq!(
+        std::fs::read(area.path("b/.forklift/meta/office")).unwrap(),
+        office,
+        "the office stands"
+    );
+    assert_eq!(
+        std::fs::read(area.path("b/.forklift/trust")).unwrap(),
+        trust,
+        "the held anchor stands"
+    );
 }
 
 /// The head a warehouse holds for a user pallet.
 fn user_head(area: &TestArea, warehouse: &str, pallet: &str) -> String {
-    std::fs::read_to_string(area.path(&format!("{}/.forklift/pallets/{}", warehouse, pallet))).unwrap().trim().to_string()
+    std::fs::read_to_string(area.path(&format!("{}/.forklift/pallets/{}", warehouse, pallet)))
+        .unwrap()
+        .trim()
+        .to_string()
 }
 
 /// The first place a remote's anchor is taken: a clone. An anchor adopting a user head is refused
@@ -4322,11 +5232,18 @@ fn accepting_a_regenesis_refuses_an_anchor_adopting_anything_but_office_history(
     make_server_anchor_adopt(&area, &main);
     let held = std::fs::read(area.path("b/.forklift/trust")).unwrap();
 
-    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let refused = area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]);
     assert!(!refused.status.success(), "{}{}", stdout(&refused), stderr(&refused));
     assert!(stderr(&refused).contains("Refusing the trust anchor"), "{}", stderr(&refused));
-    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), held, "the held anchor stands");
+    assert_eq!(
+        std::fs::read(area.path("b/.forklift/trust")).unwrap(),
+        held,
+        "the held anchor stands"
+    );
 }
 
 /// FORK-645: B moves its office before the reset and never lifts it, so the head the new anchor
@@ -4339,23 +5256,47 @@ fn accepting_a_regenesis_refuses_to_drop_an_unlifted_office_head_unless_it_is_na
     let _server = regenesis_on_remote(&area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
         let worker = keygen_admit_args(&area, "worker@forklift");
-        assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
+        assert_success(
+            &area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]),
+        );
     });
     let office = area.path("b/.forklift/meta/office");
     let unlifted = std::fs::read_to_string(&office).unwrap().trim().to_string();
     let trust = std::fs::read(area.path("b/.forklift/trust")).unwrap();
-    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let other = "e".repeat(64);
 
     for named in [None, Some(other.as_str())] {
         let mut args = vec!["--json", "office", "accept-regenesis", "--confirm", current.as_str()];
         args.extend(named.iter().flat_map(|head| ["--drop-office", *head]));
         let refused = area.forklift("b", &args);
-        assert_eq!(refused.status.code(), Some(39), "{:?}: {}{}", named, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(39),
+            "{:?}: {}{}",
+            named,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json_of(&refused);
         assert_eq!(value["error"]["code"], "confirmation_required", "{:?}: {}", named, value);
-        assert_eq!(value["error"]["details"]["office_head"], unlifted.as_str(), "{:?}: {}", named, value);
-        assert_eq!(value["error"]["details"]["genesis"], current.as_str(), "{:?}: {}", named, value);
+        assert_eq!(
+            value["error"]["details"]["office_head"],
+            unlifted.as_str(),
+            "{:?}: {}",
+            named,
+            value
+        );
+        assert_eq!(
+            value["error"]["details"]["genesis"],
+            current.as_str(),
+            "{:?}: {}",
+            named,
+            value
+        );
         assert_eq!(
             value["error"]["next_step"].as_str().unwrap(),
             format!(
@@ -4363,35 +5304,99 @@ fn accepting_a_regenesis_refuses_to_drop_an_unlifted_office_head_unless_it_is_na
                 --confirm {} --drop-office {}\" to drop them.",
                 unlifted, current, unlifted
             ),
-            "{:?}", named
+            "{:?}",
+            named
         );
-        assert_eq!(std::fs::read_to_string(&office).unwrap().trim(), unlifted, "{:?}: the office stands", named);
-        assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "{:?}: the anchor stands", named);
+        assert_eq!(
+            std::fs::read_to_string(&office).unwrap().trim(),
+            unlifted,
+            "{:?}: the office stands",
+            named
+        );
+        assert_eq!(
+            std::fs::read(area.path("b/.forklift/trust")).unwrap(),
+            trust,
+            "{:?}: the anchor stands",
+            named
+        );
     }
 
     // Without --confirm, --drop-office accepts nothing, even naming the right head.
-    let unconfirmed = area.forklift("b", &["office", "accept-regenesis", "--drop-office", &unlifted]);
+    let unconfirmed =
+        area.forklift("b", &["office", "accept-regenesis", "--drop-office", &unlifted]);
     assert!(!unconfirmed.status.success(), "{}", stdout(&unconfirmed));
-    assert!(stderr(&unconfirmed).contains("--drop-office takes effect only with --confirm"), "{}", stderr(&unconfirmed));
-    assert_eq!(std::fs::read_to_string(&office).unwrap().trim(), unlifted, "unconfirmed: the office stands");
-    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "unconfirmed: the anchor stands");
+    assert!(
+        stderr(&unconfirmed).contains("--drop-office takes effect only with --confirm"),
+        "{}",
+        stderr(&unconfirmed)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&office).unwrap().trim(),
+        unlifted,
+        "unconfirmed: the office stands"
+    );
+    assert_eq!(
+        std::fs::read(area.path("b/.forklift/trust")).unwrap(),
+        trust,
+        "unconfirmed: the anchor stands"
+    );
 
-    let accepted = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current, "--drop-office", &unlifted]);
+    let accepted = area.forklift(
+        "b",
+        &[
+            "--json",
+            "office",
+            "accept-regenesis",
+            "--confirm",
+            &current,
+            "--drop-office",
+            &unlifted,
+        ],
+    );
     assert_success(&accepted);
     let value = json_of(&accepted);
     assert_eq!(value["data"]["accepted"], true, "{}", value);
     assert_eq!(value["data"]["dropped_office_head"], unlifted.as_str(), "{}", value);
-    assert!(value["data"]["message"].as_str().unwrap().contains(&format!("Dropped office head: {}", unlifted)), "{}", value);
-    assert_ne!(std::fs::read_to_string(&office).unwrap().trim(), unlifted, "the office moved to the remote's");
+    assert!(
+        value["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Dropped office head: {}", unlifted)),
+        "{}",
+        value
+    );
+    assert_ne!(
+        std::fs::read_to_string(&office).unwrap().trim(),
+        unlifted,
+        "the office moved to the remote's"
+    );
 
     // A retry of the same command, its outcome unseen, is answered as already accepted: it neither
     // refuses nor claims a drop of its own.
-    let retried = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current, "--drop-office", &unlifted]);
+    let retried = area.forklift(
+        "b",
+        &[
+            "--json",
+            "office",
+            "accept-regenesis",
+            "--confirm",
+            &current,
+            "--drop-office",
+            &unlifted,
+        ],
+    );
     assert_success(&retried);
     let value = json_of(&retried);
     assert_eq!(value["data"]["accepted"], false, "{}", value);
     assert!(value["data"]["dropped_office_head"].is_null(), "{}", value);
-    assert!(value["data"]["message"].as_str().unwrap().contains("No office head was dropped by this run."), "{}", value);
+    assert!(
+        value["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("No office head was dropped by this run."),
+        "{}",
+        value
+    );
     assert_success(&area.forklift("b", &["lower"]));
 }
 
@@ -4403,13 +5408,28 @@ fn stop_an_acceptance_between_its_writes(area: &TestArea) -> (Server, String, Ve
     let server = regenesis_on_remote(area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
     });
-    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let previous = std::fs::read(area.path("b/.forklift/trust")).unwrap();
 
     assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
-    std::fs::write(area.path("b/.forklift/trust"), std::fs::read(area.path("c/.forklift/trust")).unwrap()).unwrap();
-    assert_ne!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), previous, "the trust file holds the new anchor");
-    assert_eq!(std::fs::read(area.path("b/.forklift/trust-copy")).unwrap(), previous, "the copy holds the previous anchor");
+    std::fs::write(
+        area.path("b/.forklift/trust"),
+        std::fs::read(area.path("c/.forklift/trust")).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(
+        std::fs::read(area.path("b/.forklift/trust")).unwrap(),
+        previous,
+        "the trust file holds the new anchor"
+    );
+    assert_eq!(
+        std::fs::read(area.path("b/.forklift/trust-copy")).unwrap(),
+        previous,
+        "the copy holds the previous anchor"
+    );
 
     (server, current, previous)
 }
@@ -4426,10 +5446,18 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
     let (_server, current, previous) = stop_an_acceptance_between_its_writes(&area);
     let interrupted = std::fs::read(area.path("b/.forklift/trust")).unwrap();
 
-    for args in [vec!["--json", "office", "accept-regenesis"], vec!["--json", "office", "accept-regenesis", "--confirm", &current]] {
+    for args in [
+        vec!["--json", "office", "accept-regenesis"],
+        vec!["--json", "office", "accept-regenesis", "--confirm", &current],
+    ] {
         let refused = area.forklift("b", &args);
         assert!(!refused.status.success(), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
-        assert!(!stdout(&refused).contains("nothing to accept"), "{:?}: {}", args, stdout(&refused));
+        assert!(
+            !stdout(&refused).contains("nothing to accept"),
+            "{:?}: {}",
+            args,
+            stdout(&refused)
+        );
         let value = json_of(&refused);
         assert_eq!(value["error"]["code"], "trust_damaged", "{:?}: {}", args, value);
         assert_eq!(value["error"]["next_step"], "forklift heal", "{:?}: {}", args, value);
@@ -4437,11 +5465,20 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
             "An acceptance of the remote's re-genesis that stopped after writing the trust file leaves this state; accept \
             again once heal has run. The trust file can be restored from its copy."
         ), "{:?}: {}", args, value);
-        assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), interrupted, "{:?}: the refusal writes nothing", args);
+        assert_eq!(
+            std::fs::read(area.path("b/.forklift/trust")).unwrap(),
+            interrupted,
+            "{:?}: the refusal writes nothing",
+            args
+        );
     }
 
     assert_success(&area.forklift("b", &["heal"]));
-    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), previous, "heal puts the previous anchor back from its copy");
+    assert_eq!(
+        std::fs::read(area.path("b/.forklift/trust")).unwrap(),
+        previous,
+        "heal puts the previous anchor back from its copy"
+    );
 
     assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
     assert_success(&area.forklift("b", &["lower"]));
@@ -4463,7 +5500,10 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         let _server = regenesis_on_remote(&area, |server| {
             assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
         });
-        let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+        let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let previous = std::fs::read(area.path("b/.forklift/trust")).unwrap();
         assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
 
@@ -4485,18 +5525,35 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         let left = std::fs::read(&copy).ok();
 
         // A confirm naming another genesis is refused and writes nothing.
-        let wrong = area.forklift("b", &["office", "accept-regenesis", "--confirm", &"0".repeat(64)]);
+        let wrong =
+            area.forklift("b", &["office", "accept-regenesis", "--confirm", &"0".repeat(64)]);
         assert!(!wrong.status.success(), "{}: {}{}", copy_left, stdout(&wrong), stderr(&wrong));
-        assert_eq!(std::fs::read(&copy).ok(), left, "{}: a refused confirm leaves the copy", copy_left);
-        assert_eq!(copy.is_dir(), copy_left == "directory", "{}: a refused confirm leaves the copy's path", copy_left);
+        assert_eq!(
+            std::fs::read(&copy).ok(),
+            left,
+            "{}: a refused confirm leaves the copy",
+            copy_left
+        );
+        assert_eq!(
+            copy.is_dir(),
+            copy_left == "directory",
+            "{}: a refused confirm leaves the copy's path",
+            copy_left
+        );
 
-        let again = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+        let again =
+            area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
         assert_success(&again);
         let value = json_of(&again);
         let message = value["data"]["message"].as_str().unwrap();
         assert_eq!(value["data"]["accepted"], false, "{}: {}", copy_left, value);
         assert!(message.contains("nothing to accept"), "{}: {}", copy_left, value);
-        assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: the trust file is untouched", copy_left);
+        assert_eq!(
+            std::fs::read(&trust).unwrap(),
+            accepted,
+            "{}: the trust file is untouched",
+            copy_left
+        );
 
         let left_for_heal = "The trust file's copy does not match the trust file in a way this command settles, and \
             it was not written; run \"forklift heal\" to see what stands.";
@@ -4505,21 +5562,43 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
             assert!(message.contains(left_for_heal), "{}: {}", copy_left, value);
             match copy_left {
                 "directory" => assert!(copy.is_dir(), "directory: the copy's path is left"),
-                _ => assert_eq!(std::fs::read(&copy).unwrap(), b"version = 999\n".to_vec(), "newer: the copy is left"),
+                _ => assert_eq!(
+                    std::fs::read(&copy).unwrap(),
+                    b"version = 999\n".to_vec(),
+                    "newer: the copy is left"
+                ),
             }
             continue;
         }
 
         if copy_left == "differ" {
-            assert_eq!(std::fs::read(&copy).unwrap(), differing, "differ: a copy heal would not choose over is left");
+            assert_eq!(
+                std::fs::read(&copy).unwrap(),
+                differing,
+                "differ: a copy heal would not choose over is left"
+            );
             assert!(message.contains(left_for_heal), "{}", value);
             let healed = area.forklift("b", &["heal"]);
-            assert!(!healed.status.success(), "differ: heal refuses to choose: {}{}", stdout(&healed), stderr(&healed));
-            assert!(stderr(&healed).contains("differ, and both verify the office pallet"), "{}", stderr(&healed));
+            assert!(
+                !healed.status.success(),
+                "differ: heal refuses to choose: {}{}",
+                stdout(&healed),
+                stderr(&healed)
+            );
+            assert!(
+                stderr(&healed).contains("differ, and both verify the office pallet"),
+                "{}",
+                stderr(&healed)
+            );
             continue;
         }
 
-        assert_eq!(std::fs::read(&copy).ok(), Some(accepted.clone()), "{}: the copy is brought level with the trust file", copy_left);
+        assert_eq!(
+            std::fs::read(&copy).ok(),
+            Some(accepted.clone()),
+            "{}: the copy is brought level with the trust file",
+            copy_left
+        );
         assert!(message.contains(
             "The trust file's copy did not match the trust file (an acceptance that stopped before writing it leaves \
             it so) and was written from it."
@@ -4528,7 +5607,12 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         // The copy now stands in for a lost trust file.
         forklift_core::util::file_utils::remove_file(&trust).unwrap();
         assert_success(&area.forklift("b", &["heal"]));
-        assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: heal restores the accepted anchor from the copy", copy_left);
+        assert_eq!(
+            std::fs::read(&trust).unwrap(),
+            accepted,
+            "{}: heal restores the accepted anchor from the copy",
+            copy_left
+        );
         assert_success(&area.forklift("b", &["lower"]));
     }
 }
@@ -4543,14 +5627,22 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
 fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
     for copy_left in ["previous", "missing", "differ"] {
         let area = TestArea::new(&format!("regenesis-served-copy-{}", copy_left));
-        let (trust, copy) = (area.path("server-root/.forklift/trust"), area.path("server-root/.forklift/trust-copy"));
+        let (trust, copy) = (
+            area.path("server-root/.forklift/trust"),
+            area.path("server-root/.forklift/trust-copy"),
+        );
         let mut previous = Vec::new();
         let mut server = regenesis_on_remote(&area, |_| previous = std::fs::read(&trust).unwrap());
         server.stop();
 
         let anchor = std::fs::read(&trust).unwrap();
         assert_ne!(anchor, previous, "{}: the re-genesis wrote the new anchor", copy_left);
-        assert_eq!(std::fs::read(&copy).unwrap(), anchor, "{}: a finished install writes its copy", copy_left);
+        assert_eq!(
+            std::fs::read(&copy).unwrap(),
+            anchor,
+            "{}: a finished install writes its copy",
+            copy_left
+        );
         let differing = with_later_enabling(&anchor);
         match copy_left {
             "previous" => std::fs::write(&copy, &previous).unwrap(),
@@ -4558,12 +5650,18 @@ fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
             _ => std::fs::write(&copy, &differing).unwrap(),
         }
 
-        let left_for_heal = "the trust file's copy does not match the trust file, and it was not written";
+        let left_for_heal =
+            "the trust file's copy does not match the trust file, and it was not written";
         let logged = serve_until(&area, |logged| match copy_left {
             "differ" => logged.contains(left_for_heal),
             _ => std::fs::read(&copy).is_ok_and(|bytes| bytes == anchor),
         });
-        assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: the trust file is untouched", copy_left);
+        assert_eq!(
+            std::fs::read(&trust).unwrap(),
+            anchor,
+            "{}: the trust file is untouched",
+            copy_left
+        );
 
         if copy_left == "differ" {
             assert_eq!(std::fs::read(&copy).unwrap(), differing, "differ: the copy is left");
@@ -4572,7 +5670,12 @@ fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
             continue;
         }
 
-        assert!(!logged.contains("the trust file's copy"), "{}: a levelled copy is no warning: {}", copy_left, logged);
+        assert!(
+            !logged.contains("the trust file's copy"),
+            "{}: a levelled copy is no warning: {}",
+            copy_left,
+            logged
+        );
         forklift_core::util::file_utils::remove_file(&trust).unwrap();
 
         // A lost trust file is named as that, with its own way out, and not as a copy to check.
@@ -4583,7 +5686,12 @@ fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
         assert!(!logged.contains("copy was not checked"), "{}", logged);
 
         assert_success(&area.forklift("server-root", &["heal"]));
-        assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: heal restores the new anchor from the copy", copy_left);
+        assert_eq!(
+            std::fs::read(&trust).unwrap(),
+            anchor,
+            "{}: heal restores the new anchor from the copy",
+            copy_left
+        );
     }
 }
 
@@ -4591,12 +5699,21 @@ fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
 /// log; a server that is not done within 30 seconds fails the test.
 fn serve_until(area: &TestArea, done: impl Fn(&str) -> bool) -> String {
     let log = area.path("server.log");
-    let mut process = ServerProcess::new(server_command()
-        .args(["serve", "--root", area.path("server-root").to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&log).unwrap())
-        .spawn()
-        .unwrap());
+    let mut process = ServerProcess::new(
+        server_command()
+            .args([
+                "serve",
+                "--root",
+                area.path("server-root").to_str().unwrap(),
+                "--addr",
+                "127.0.0.1:0",
+                "--open",
+            ])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+    );
     let logged = || String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
 
@@ -4611,12 +5728,15 @@ fn serve_until(area: &TestArea, done: impl Fn(&str) -> bool) -> String {
 
 /// The trust file `anchor` with another enabling time, which still verifies the office.
 fn with_later_enabling(anchor: &[u8]) -> Vec<u8> {
-    std::str::from_utf8(anchor).unwrap().lines()
+    std::str::from_utf8(anchor)
+        .unwrap()
+        .lines()
         .map(|line| match line.strip_prefix("enabled_at = ") {
             Some(at) => format!("enabled_at = {}\n", at.parse::<i64>().unwrap() + 1),
             None => format!("{}\n", line),
         })
-        .collect::<String>().into_bytes()
+        .collect::<String>()
+        .into_bytes()
 }
 
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
@@ -4650,27 +5770,59 @@ fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
     ] {
         let refused = area.forklift("b", &args);
         assert!(!refused.status.success(), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
-        assert!(!stdout(&refused).contains("nothing to accept"), "{:?}: {}", args, stdout(&refused));
+        assert!(
+            !stdout(&refused).contains("nothing to accept"),
+            "{:?}: {}",
+            args,
+            stdout(&refused)
+        );
         let value = json_of(&refused);
         assert_ne!(value["error"]["next_step"], "forklift heal", "{:?}: {}", args, value);
         let message = value["error"]["message"].as_str().unwrap();
-        assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{:?}: {}", args, value);
-        assert!(!message.contains("An acceptance of the remote's re-genesis"), "{:?}: {}", args, value);
+        assert!(
+            message.contains(&format!(
+                "The office chain does not reach the genesis parcel {}",
+                current
+            )),
+            "{:?}: {}",
+            args,
+            value
+        );
+        assert!(
+            !message.contains("An acceptance of the remote's re-genesis"),
+            "{:?}: {}",
+            args,
+            value
+        );
         assert!(message.contains(
             "The warehouse may have been tampered with. Nothing here tells whether the anchor or the office \
             pallet changed. Restore this warehouse from a backup if you have one, or clone it again (\"forklift \
             clone\") from a remote you trust."
         ), "{:?}: {}", args, value);
         assert!(!message.contains("forklift lower"), "{:?}: {}", args, value);
-        assert_eq!(std::fs::read(&trust).unwrap(), interrupted, "{:?}: the refusal writes nothing", args);
-        assert_eq!(std::fs::read(&office).unwrap(), office_head, "{:?}: nor moves the office", args);
+        assert_eq!(
+            std::fs::read(&trust).unwrap(),
+            interrupted,
+            "{:?}: the refusal writes nothing",
+            args
+        );
+        assert_eq!(
+            std::fs::read(&office).unwrap(),
+            office_head,
+            "{:?}: nor moves the office",
+            args
+        );
     }
 
     // Heal has nothing to restore from, and says the same.
     let healed = area.forklift("b", &["heal"]);
     let said = format!("{}{}", stdout(&healed), stderr(&healed));
     assert!(said.contains("does not verify the office pallet, and its copy"), "{}", said);
-    assert!(said.contains("Nothing here tells whether the anchor or the office pallet changed."), "{}", said);
+    assert!(
+        said.contains("Nothing here tells whether the anchor or the office pallet changed."),
+        "{}",
+        said
+    );
     assert!(!said.contains("forklift lower"), "{}", said);
     assert_eq!(std::fs::read(&trust).unwrap(), interrupted, "heal writes nothing");
 
@@ -4711,12 +5863,18 @@ fn an_office_beside_the_remote_anchor_that_cannot_be_judged_refuses_as_itself() 
             }
         }
 
-        let refused = area.forklift("c", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+        let refused =
+            area.forklift("c", &["--json", "office", "accept-regenesis", "--confirm", &current]);
         assert!(!refused.status.success(), "{}: {}{}", row, stdout(&refused), stderr(&refused));
         assert!(!stdout(&refused).contains("nothing to accept"), "{}: {}", row, stdout(&refused));
         let value = json_of(&refused);
         let message = value["error"]["message"].as_str().unwrap();
-        assert!(!message.contains("An acceptance of the remote's re-genesis"), "{}: {}", row, value);
+        assert!(
+            !message.contains("An acceptance of the remote's re-genesis"),
+            "{}: {}",
+            row,
+            value
+        );
         match row {
             "unborn" => {
                 assert_eq!(value["error"]["code"], "ref_damaged", "{}: {}", row, value);
@@ -4776,7 +5934,13 @@ fn enroll_refuses_an_office_with_no_anchor_and_its_ways_out_work() {
 
     // A reset has no anchor to replace, and must not send this state back to enroll.
     let reset = area.forklift("a", &["--json", "office", "regenesis", "--confirm"]);
-    assert_eq!(json_of(&reset)["error"]["code"], "trust_damaged", "{}{}", stdout(&reset), stderr(&reset));
+    assert_eq!(
+        json_of(&reset)["error"]["code"],
+        "trust_damaged",
+        "{}{}",
+        stdout(&reset),
+        stderr(&reset)
+    );
 
     std::fs::write(&trust, &held).unwrap();
     assert_success(&area.forklift("a", &["audit", "@office"]));
@@ -4785,12 +5949,22 @@ fn enroll_refuses_an_office_with_no_anchor_and_its_ways_out_work() {
     forklift_core::util::file_utils::remove_file(&trust).unwrap();
     assert!(!area.forklift("a", &["office", "enroll"]).status.success());
     let judged = area.forklift("a", &["--json", "pallet", "restore", "nothing", "--remote"]);
-    assert_eq!(json_of(&judged)["error"]["code"], "trust_damaged", "{}{}", stdout(&judged), stderr(&judged));
+    assert_eq!(
+        json_of(&judged)["error"]["code"],
+        "trust_damaged",
+        "{}{}",
+        stdout(&judged),
+        stderr(&judged)
+    );
     assert!(!trust.exists(), "no anchor is written");
     assert_success(&area.forklift("a", &["lower"]));
     assert_eq!(std::fs::read(&trust).unwrap(), held, "lower restores the anchor");
     assert_success(&area.forklift("a", &["audit", "@office"]));
-    assert_eq!(std::fs::read(area.path("a/.forklift/trust-copy")).unwrap(), held, "and writes its copy");
+    assert_eq!(
+        std::fs::read(area.path("a/.forklift/trust-copy")).unwrap(),
+        held,
+        "and writes its copy"
+    );
 
     // A copy standing beside the missing file witnesses this warehouse's own anchor, so not even
     // lower writes the remote's over it; the refusal names moving the copy aside, and it stays.
@@ -4801,7 +5975,11 @@ fn enroll_refuses_an_office_with_no_anchor_and_its_ways_out_work() {
     let value = json_of(&lowered);
     assert_eq!(value["error"]["code"], "trust_damaged", "{}", value);
     let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains("its copy stands beside it") && message.contains("move aside"), "{}", message);
+    assert!(
+        message.contains("its copy stands beside it") && message.contains("move aside"),
+        "{}",
+        message
+    );
     assert_eq!(std::fs::read(&copy).unwrap(), b"not a trust file", "the copy is unchanged");
     assert!(!trust.exists(), "no anchor is written");
     forklift_core::util::file_utils::remove_file(&copy).unwrap();
@@ -4817,8 +5995,17 @@ fn enroll_refuses_an_office_with_no_anchor_and_its_ways_out_work() {
     let value = json_of(&lowered);
     assert_eq!(value["error"]["code"], "trust_damaged", "{}", value);
     let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains("was written by an older version of Forklift") && !message.contains("is damaged"), "{}", message);
-    assert!(message.contains("neither reads nor upgrades") && message.contains("move aside whichever"), "{}", message);
+    assert!(
+        message.contains("was written by an older version of Forklift")
+            && !message.contains("is damaged"),
+        "{}",
+        message
+    );
+    assert!(
+        message.contains("neither reads nor upgrades") && message.contains("move aside whichever"),
+        "{}",
+        message
+    );
     assert_eq!(std::fs::read(&trust).unwrap(), older.as_bytes(), "the trust file is unchanged");
     forklift_core::util::file_utils::rename(&trust, area.path("trust.older")).unwrap();
     forklift_core::util::file_utils::rename(&copy, area.path("trust-copy.older")).unwrap();
@@ -4859,7 +6046,11 @@ fn a_lost_anchor_over_a_remote_that_reset_its_trust_clones_again() {
 
 /// Write a parcel straight into the server's storage and point `pallet` at it, as a push the server
 /// has no reason to refuse. Returns the parcel's hash.
-fn plant_on_server(area: &TestArea, pallet: &str, parcel: forklift_core::model::parcel::Parcel) -> String {
+fn plant_on_server(
+    area: &TestArea,
+    pallet: &str,
+    parcel: forklift_core::model::parcel::Parcel,
+) -> String {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 
     let root = area.path("server-root");
@@ -4869,7 +6060,8 @@ fn plant_on_server(area: &TestArea, pallet: &str, parcel: forklift_core::model::
     std::fs::write(
         forklift_core::util::pallet_utils::get_pallets_folder().join(pallet),
         format!("{}\n", object.hash),
-    ).unwrap();
+    )
+    .unwrap();
     object.hash
 }
 
@@ -4906,10 +6098,16 @@ fn a_sparse_warehouse_adopts_in_full_a_meta_parcel_its_user_head_descends_from()
     // hand, since nothing would shift to a tree holding the metadata folder.
     let held = user_head(&area, "a", "main");
     let bytes = std::fs::read(area.path("a/.forklift/position")).unwrap();
-    let position = std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes)).unwrap();
+    let position =
+        std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes))
+            .unwrap();
     area.write_file("a/.forklift/pallets/descends", &format!("{}\n", newer));
     let moved = position.replacen("main", "descends", 1).replace(&held, &newer);
-    std::fs::write(area.path("a/.forklift/position"), forklift_core::util::record_utils::with_digest(moved.into_bytes())).unwrap();
+    std::fs::write(
+        area.path("a/.forklift/position"),
+        forklift_core::util::record_utils::with_digest(moved.into_bytes()),
+    )
+    .unwrap();
     area.write_file("a/src/code.txt", "v2\n");
     assert_success(&area.forklift("a", &["load", "."]));
     assert_success(&area.forklift("a", &["stack", "-m", "on a meta head"]));
@@ -4925,7 +6123,9 @@ fn a_sparse_warehouse_adopts_in_full_a_meta_parcel_its_user_head_descends_from()
     };
     move_tags(&newer, &older);
     area.write_file("server-root/.forklift/pallets/main", &format!("{}\n", descends));
-    assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--token", "root", "--only", "src"]));
+    assert_success(
+        &area.forklift(".", &["clone", &server.url, "sparse", "--token", "root", "--only", "src"]),
+    );
     assert_eq!(user_head(&area, "sparse", "main"), descends);
 
     move_tags(&older, &newer);
@@ -4959,7 +6159,10 @@ fn plant_wedged_head(area: &TestArea, pallet: &str, at: &str) -> String {
         match components.split_first() {
             None => tree.add_child(entry),
             Some((name, rest)) => {
-                let existing = tree.get_subtrees().find(|(child, _)| child == name).map(|(_, subtree)| subtree.hash.clone());
+                let existing = tree
+                    .get_subtrees()
+                    .find(|(child, _)| child == name)
+                    .map(|(_, subtree)| subtree.hash.clone());
                 let child = with_entry(existing.as_deref(), rest, entry);
                 tree.add_child(TreeItem::new(name.to_string(), child, DirEntryType::Tree));
             }
@@ -4969,27 +6172,41 @@ fn plant_wedged_head(area: &TestArea, pallet: &str, at: &str) -> String {
         object.hash
     }
 
-    let head = area.read_file(&format!("server-root/.forklift/pallets/{}", pallet)).trim().to_string();
+    let head =
+        area.read_file(&format!("server-root/.forklift/pallets/{}", pallet)).trim().to_string();
     let tree_hash = {
         let root = area.path("server-root");
         let _scope = forklift_core::globals::StorageRootScope::enter(&root);
         let root_tree = object_utils::load_parcel(&head).unwrap().tree_hash;
 
         let mut metadata = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        metadata.add_child(TreeItem::new("escaped.txt".to_string(), first_blob(&root_tree), DirEntryType::Normal));
+        metadata.add_child(TreeItem::new(
+            "escaped.txt".to_string(),
+            first_blob(&root_tree),
+            DirEntryType::Normal,
+        ));
         let mut metadata = LooseObjectBuilder::build_tree(&metadata);
         metadata.store().unwrap();
 
-        let components: Vec<&str> = at.split('/').filter(|component| !component.is_empty()).collect();
-        with_entry(Some(&root_tree), &components, TreeItem::new(".forklift".to_string(), metadata.hash.clone(), DirEntryType::Tree))
+        let components: Vec<&str> =
+            at.split('/').filter(|component| !component.is_empty()).collect();
+        with_entry(
+            Some(&root_tree),
+            &components,
+            TreeItem::new(".forklift".to_string(), metadata.hash.clone(), DirEntryType::Tree),
+        )
     };
 
-    plant_on_server(area, pallet, forklift_core::model::parcel::Parcel {
-        tree_hash,
-        parents: vec![head],
-        actions: Vec::new(),
-        description: Some("wedged".to_string()),
-    })
+    plant_on_server(
+        area,
+        pallet,
+        forklift_core::model::parcel::Parcel {
+            tree_hash,
+            parents: vec![head],
+            actions: Vec::new(),
+            description: Some("wedged".to_string()),
+        },
+    )
 }
 
 /// A warehouse "a" lifted to a fresh server, with files in "src", "src/app" and "docs".
@@ -5025,7 +6242,11 @@ fn a_lower_and_a_clone_refuse_a_wedged_head_before_changing_anything() {
     let value = json_of(&lowered);
     assert_eq!(value["error"]["code"], "head_not_materializable", "{}", value);
     assert_eq!(value["error"]["next_step"], "forklift lower --repair", "{}", value);
-    assert!(value["error"]["message"].as_str().unwrap().contains("\"docs/deep/.forklift\""), "{}", value);
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains("\"docs/deep/.forklift\""),
+        "{}",
+        value
+    );
     assert_eq!(user_head(&area, "behind", "main"), before);
     assert_eq!(area.read_file("behind/.forklift/position"), position);
     assert!(!area.path("behind/docs/deep").exists());
@@ -5036,8 +6257,19 @@ fn a_lower_and_a_clone_refuse_a_wedged_head_before_changing_anything() {
     assert_eq!(value["error"]["code"], "clone_incomplete", "{}", value);
     assert_eq!(value["error"]["details"]["cause_code"], "head_not_materializable", "{}", value);
     assert_eq!(value["error"]["details"]["retry"], "change", "{}", value);
-    assert!(value["error"]["next_step"].as_str().unwrap().contains(&format!("\"forklift clone {} fresh --repair\"", server.url)), "{}", value);
-    assert!(value["error"]["message"].as_str().unwrap().contains("\"docs/deep/.forklift\""), "{}", value);
+    assert!(
+        value["error"]["next_step"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("\"forklift clone {} fresh --repair\"", server.url)),
+        "{}",
+        value
+    );
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains("\"docs/deep/.forklift\""),
+        "{}",
+        value
+    );
     assert!(!area.path("fresh/.forklift/pallets/main").exists(), "the head is never written");
     assert!(!area.path("fresh/docs").exists());
 
@@ -5066,10 +6298,17 @@ fn a_diverged_bay_over_a_wedged_remote_is_refused_as_not_materializable() {
     let value = json_of(&lowered);
     assert_eq!(value["error"]["code"], "head_not_materializable", "{}", value);
     assert_eq!(value["error"]["next_step"], "forklift lower --repair", "{}", value);
-    assert!(value["error"]["message"].as_str().unwrap().contains("holds \".forklift\""), "{}", value);
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains("holds \".forklift\""),
+        "{}",
+        value
+    );
     assert_eq!(user_head(&area, "b", "main"), own);
     assert_eq!(area.read_file("b/src/code.txt"), "b's own\n");
-    assert!(std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count() == 1, "no pallet is made for the remote head");
+    assert!(
+        std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count() == 1,
+        "no pallet is made for the remote head"
+    );
 
     // A lift's auto-merge of the remote's head is refused the same way, before it plans the merge.
     let lifted = area.forklift("b", &["--json", "lift"]);
@@ -5100,11 +6339,23 @@ fn a_sparse_warehouse_judges_only_what_its_scope_checks_out() {
     for at in ["src/app", ""] {
         plant_wedged_head(&area, "main", at);
         let lowered = area.forklift("sparse", &["--json", "lower"]);
-        assert_eq!(lowered.status.code(), Some(46), "{}: {}{}", at, stdout(&lowered), stderr(&lowered));
+        assert_eq!(
+            lowered.status.code(),
+            Some(46),
+            "{}: {}{}",
+            at,
+            stdout(&lowered),
+            stderr(&lowered)
+        );
         let value = json_of(&lowered);
         assert_eq!(value["error"]["code"], "head_not_materializable", "{}", value);
-        let path = if at.is_empty() { ".forklift".to_string() } else { format!("{}/.forklift", at) };
-        assert!(value["error"]["message"].as_str().unwrap().contains(&format!("\"{}\"", path)), "{}", value);
+        let path =
+            if at.is_empty() { ".forklift".to_string() } else { format!("{}/.forklift", at) };
+        assert!(
+            value["error"]["message"].as_str().unwrap().contains(&format!("\"{}\"", path)),
+            "{}",
+            value
+        );
         assert_eq!(user_head(&area, "sparse", "main"), outside);
         area.write_file("server-root/.forklift/pallets/main", &format!("{}\n", outside));
     }
@@ -5113,7 +6364,11 @@ fn a_sparse_warehouse_judges_only_what_its_scope_checks_out() {
 /// Run each command of a next step joined by "; then ", in `directory`, requiring each to succeed.
 fn run_next_steps(area: &TestArea, directory: &str, next_step: &str) {
     for step in next_step.split("; then ") {
-        let args: Vec<&str> = step.strip_prefix("forklift ").unwrap_or_else(|| panic!("not a command: {}", step)).split(' ').collect();
+        let args: Vec<&str> = step
+            .strip_prefix("forklift ")
+            .unwrap_or_else(|| panic!("not a command: {}", step))
+            .split(' ')
+            .collect();
         assert_success(&area.forklift(directory, &args));
     }
 }
@@ -5122,7 +6377,8 @@ fn run_next_steps(area: &TestArea, directory: &str, next_step: &str) {
 fn descends_from(area: &TestArea, warehouse: &str, descendant: &str, ancestor: &str) -> bool {
     let root = area.path(warehouse);
     let _scope = forklift_core::globals::StorageRootScope::enter(&root);
-    descendant == ancestor || forklift_core::util::merge_utils::is_ancestor(ancestor, descendant).unwrap()
+    descendant == ancestor
+        || forklift_core::util::merge_utils::is_ancestor(ancestor, descendant).unwrap()
 }
 
 /// The parents of `parcel`, read in `warehouse`'s storage.
@@ -5138,9 +6394,11 @@ fn directories_in(area: &TestArea, warehouse: &str, parcel: &str, directory: &st
 
     let root = area.path(warehouse);
     let _scope = forklift_core::globals::StorageRootScope::enter(&root);
-    let mut tree = object_utils::load_tree(&object_utils::load_parcel(parcel).unwrap().tree_hash).unwrap();
+    let mut tree =
+        object_utils::load_tree(&object_utils::load_parcel(parcel).unwrap().tree_hash).unwrap();
     for name in directory.split('/') {
-        let hash = tree.get_subtrees().find(|(child, _)| child.as_str() == name).unwrap().1.hash.clone();
+        let hash =
+            tree.get_subtrees().find(|(child, _)| child.as_str() == name).unwrap().1.hash.clone();
         tree = object_utils::load_tree(&hash).unwrap();
     }
     tree.get_subtrees().map(|(name, _)| name.clone()).collect()
@@ -5173,7 +6431,12 @@ fn a_lower_repair_fast_forwards_onto_a_parcel_without_the_name() {
     let lowered = area.forklift("b", &["--json", "lower", "--repair"]);
     assert_success(&lowered);
     let status = json_of(&area.forklift("b", &["--json", "stocktake"]));
-    assert_eq!(status["data"]["staged"], serde_json::json!([{"kind": "added", "path": "mine.txt"}]), "{}", status);
+    assert_eq!(
+        status["data"]["staged"],
+        serde_json::json!([{"kind": "added", "path": "mine.txt"}]),
+        "{}",
+        status
+    );
     assert_success(&area.forklift("b", &["unload", "mine.txt"]));
     forklift_core::util::file_utils::remove_file(area.path("b/mine.txt")).unwrap();
     let value = json_of(&lowered)["data"].clone();
@@ -5186,7 +6449,10 @@ fn a_lower_repair_fast_forwards_onto_a_parcel_without_the_name() {
     assert!(area.read_file("b/.forklift/position").contains(&repair));
     assert_eq!(area.read_file("b/docs/readme.txt"), "v1\n");
     assert_eq!(directories_in(&area, "b", &wedged, "docs"), vec!["deep".to_string()]);
-    assert!(directories_in(&area, "b", &repair, "docs").is_empty(), "a directory the removal emptied is dropped");
+    assert!(
+        directories_in(&area, "b", &repair, "docs").is_empty(),
+        "a directory the removal emptied is dropped"
+    );
     assert!(!area.path("b/docs/deep").exists());
     assert_success(&area.forklift("b", &["shift", "main"]));
 
@@ -5258,7 +6524,8 @@ fn a_lower_repair_moves_a_bay_behind_its_ref() {
 #[test]
 fn a_lower_repair_over_a_diverged_ref_merges_the_repair() {
     for stacked_past in [false, true] {
-        let area = TestArea::new(if stacked_past { "repair-stacked-past" } else { "repair-diverged" });
+        let area =
+            TestArea::new(if stacked_past { "repair-stacked-past" } else { "repair-diverged" });
         let server = lifted_with_two_directories(&area);
         assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
 
@@ -5294,7 +6561,11 @@ fn a_lower_repair_over_a_diverged_ref_merges_the_repair() {
         let merged = value["merged"].as_str().unwrap().to_string();
         assert_eq!(user_head(&area, "b", "main"), merged);
         assert_eq!(parents_of(&area, "b", &merged), vec![own.clone(), repair.clone()]);
-        assert_eq!(std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count(), pallets, "no pallet is made");
+        assert_eq!(
+            std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count(),
+            pallets,
+            "no pallet is made"
+        );
         assert!(!area.path("b/docs/deep").exists());
 
         // A rerun finds the pallet ahead of the remote and stacks nothing more.
@@ -5326,11 +6597,21 @@ fn a_named_lower_repair_reaches_a_pallet_the_bay_is_not_on() {
     assert_eq!(user_head(&area, "b", "main"), wedged);
     for command in [vec!["--json", "shift", "main"], vec!["--json", "consolidate", "main"]] {
         let refused = area.forklift("b", &command);
-        assert!(!refused.status.success(), "{:?}: {}{}", command, stdout(&refused), stderr(&refused));
+        assert!(
+            !refused.status.success(),
+            "{:?}: {}{}",
+            command,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json_of(&refused);
         assert_eq!(value["error"]["code"], "head_not_materializable", "{:?}: {}", command, value);
         assert_eq!(value["error"]["next_step"], "forklift lower main --repair", "{}", value);
-        assert!(value["error"]["message"].as_str().unwrap().contains("\".forklift\" in \"docs/deep\""), "{}", value);
+        assert!(
+            value["error"]["message"].as_str().unwrap().contains("\".forklift\" in \"docs/deep\""),
+            "{}",
+            value
+        );
     }
     assert!(area.read_file("b/.forklift/position").contains("other"));
 
@@ -5358,7 +6639,11 @@ fn a_named_lower_repair_reaches_a_pallet_the_bay_is_not_on() {
     let value = json_of(&lowered);
     assert_eq!(value["error"]["code"], "diverged", "{}", value);
     assert_eq!(user_head(&area, "b", "main"), own);
-    assert_eq!(std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count(), pallets, "no pallet is made");
+    assert_eq!(
+        std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count(),
+        pallets,
+        "no pallet is made"
+    );
     let next_step = value["error"]["next_step"].as_str().unwrap().to_string();
     assert_eq!(next_step, "forklift shift main; then forklift lower --repair");
     run_next_steps(&area, "b", &next_step);
@@ -5397,12 +6682,17 @@ fn a_clone_repair_checks_out_a_repair_of_the_head() {
     let refused = area.forklift(".", &["--json", "clone", &server.url, "resumed"]);
     assert!(!refused.status.success());
     let resume = format!("forklift clone {} resumed --repair", server.url);
-    assert!(json_of(&refused)["error"]["next_step"].as_str().unwrap().contains(&resume), "{}", stdout(&refused));
+    assert!(
+        json_of(&refused)["error"]["next_step"].as_str().unwrap().contains(&resume),
+        "{}",
+        stdout(&refused)
+    );
     run_next_steps(&area, ".", &resume);
     assert_eq!(parents_of(&area, "resumed", &user_head(&area, "resumed", "main")), vec![wedged]);
     assert!(!area.path("resumed/docs/deep").exists());
 
-    let combined = area.forklift(".", &["clone", &server.url, "scoped", "--repair", "--only", "src"]);
+    let combined =
+        area.forklift(".", &["clone", &server.url, "scoped", "--repair", "--only", "src"]);
     assert!(!combined.status.success(), "{}{}", stdout(&combined), stderr(&combined));
     assert!(!area.path("scoped").exists());
 
@@ -5463,14 +6753,23 @@ fn a_regenesis_lifted_to_a_fresh_remote_carries_its_adopted_history() {
         }
         assert_success(&area.forklift("a", &["lift"]));
         let anchor = served_trust(&area).0.unwrap();
-        assert!(anchor.contains(&format!("adopts = \"{}\"", adopted)), "{} resets: {}", resets, anchor);
+        assert!(
+            anchor.contains(&format!("adopts = \"{}\"", adopted)),
+            "{} resets: {}",
+            resets,
+            anchor
+        );
 
         assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
         plant_torn_taint(&area, "c");
         let healed = area.forklift("c", &["heal"]);
-        assert!(healed.status.success(),
+        assert!(
+            healed.status.success(),
             "heal must clear on a clone of a remote first lifted after {} re-geneses: {:?}\n{}",
-            resets, healed.status.code(), stderr(&healed));
+            resets,
+            healed.status.code(),
+            stderr(&healed)
+        );
     }
 }
 
@@ -5517,13 +6816,15 @@ fn enrolled_over_a_remote(area: &TestArea, remote: &str) -> Server {
 fn put_local_anchor(area: &TestArea, server: &Server) -> (String, String) {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
     let anchor = forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap();
-    let body = serde_json::to_string(&forklift_core::model::remote::TrustAnchorDto::from(&anchor)).unwrap();
+    let body = serde_json::to_string(&forklift_core::model::remote::TrustAnchorDto::from(&anchor))
+        .unwrap();
     http_send_json_as(&server.url, "PUT", "/v1/trust", &body, Some("root"))
 }
 
 /// What the server holds of trust: its anchor and its office head, `None` where it holds none.
 fn served_trust(area: &TestArea) -> (Option<String>, Option<String>) {
-    let held = |name: &str| std::fs::read_to_string(area.path("server-root/.forklift").join(name)).ok();
+    let held =
+        |name: &str| std::fs::read_to_string(area.path("server-root/.forklift").join(name)).ok();
     (held("trust"), held("meta/office").map(|head| head.trim().to_string()))
 }
 
@@ -5546,21 +6847,40 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
         if remote == "anchor alone" {
             let (status, response) = put_local_anchor(&area, &server);
             assert!(status.contains("422"), "{} {}", status, response);
-            assert!(response.contains("has no office pallet yet") && response.contains("forklift lift"), "{}", response);
+            assert!(
+                response.contains("has no office pallet yet") && response.contains("forklift lift"),
+                "{}",
+                response
+            );
         }
 
         if remote != "empty" {
             let before = served_trust(&area);
             assert_success(&area.forklift("a", &["config", "set", "remote.token", "admin-token"]));
             let refused = area.forklift("a", &["lift"]);
-            assert!(stderr(&refused).contains("must be sanctioned by the server"), "{}: {}{}", remote, stdout(&refused), stderr(&refused));
-            assert_eq!(served_trust(&area), before, "{}: a refused reset leaves the remote as it was", remote);
+            assert!(
+                stderr(&refused).contains("must be sanctioned by the server"),
+                "{}: {}{}",
+                remote,
+                stdout(&refused),
+                stderr(&refused)
+            );
+            assert_eq!(
+                served_trust(&area),
+                before,
+                "{}: a refused reset leaves the remote as it was",
+                remote
+            );
             assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
         }
 
         let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
         assert_eq!(lifted["ok"], true, "{}: {}", remote, lifted);
-        assert_eq!(lifted["data"]["office_new_parcels"], 2, "{}: an old office parcel and the new one: {}", remote, lifted);
+        assert_eq!(
+            lifted["data"]["office_new_parcels"], 2,
+            "{}: an old office parcel and the new one: {}",
+            remote, lifted
+        );
 
         let (anchor, office) = served_trust(&area);
         assert_eq!(office.as_deref(), Some(new_office.as_str()), "{}", remote);
@@ -5581,7 +6901,13 @@ fn stand_bay_at(area: &TestArea, dir: &str, pallet: &str, base: &str) {
     let record = format!("{}/.forklift/position", dir);
     let position = area.read_file(&record);
     let header = position.lines().next().unwrap();
-    std::fs::write(area.path(&record), forklift_core::util::record_utils::with_digest(format!("{}\n{}\n{}\n", header, pallet, base).into_bytes())).unwrap();
+    std::fs::write(
+        area.path(&record),
+        forklift_core::util::record_utils::with_digest(
+            format!("{}\n{}\n{}\n", header, pallet, base).into_bytes(),
+        ),
+    )
+    .unwrap();
 }
 
 /// A lift from a pallet with nothing stacked still sends the anchor and lifts the office, and its
@@ -5613,9 +6939,11 @@ fn a_lift_from_an_unborn_pallet_says_the_reset_and_office_it_lifted() {
         let refused = area.forklift("a", &["--json", "lift"]);
         assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
         let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-        assert_eq!(message,
+        assert_eq!(
+            message,
             "Pallet \"fresh\" has nothing stacked yet, so it was not lifted. This lift still replaced the remote's \
-            trust anchor with this warehouse's re-genesis and lifted the office pallet (1 new parcel(s)).");
+            trust anchor with this warehouse's re-genesis and lifted the office pallet (1 new parcel(s))."
+        );
 
         let (anchor, office) = served_trust(&area);
         assert_eq!(office.as_deref(), Some(new_office.as_str()));
@@ -5623,7 +6951,12 @@ fn a_lift_from_an_unborn_pallet_says_the_reset_and_office_it_lifted() {
 
         let again = area.forklift("a", &["lift"]);
         assert_eq!(again.status.code(), Some(1), "{}", stdout(&again));
-        assert!(stderr(&again).contains("Pallet \"fresh\" has nothing stacked yet; there is nothing to lift."), "{}", stderr(&again));
+        assert!(
+            stderr(&again)
+                .contains("Pallet \"fresh\" has nothing stacked yet; there is nothing to lift."),
+            "{}",
+            stderr(&again)
+        );
         assert!(!stderr(&again).contains("This lift still"), "{}", stderr(&again));
     }
 }
@@ -5642,7 +6975,10 @@ fn a_lift_from_an_unborn_pallet_says_the_first_anchor_it_sent() {
         "Pallet \"fresh\" has nothing stacked yet, so it was not lifted. This lift still sent the remote this \
         warehouse's trust anchor and lifted the office pallet (1 new parcel(s))."
     ), "{}", stderr(&refused));
-    assert_eq!(served_trust(&area).1.as_deref(), Some(area.read_file("a/.forklift/meta/office").trim()));
+    assert_eq!(
+        served_trust(&area).1.as_deref(),
+        Some(area.read_file("a/.forklift/meta/office").trim())
+    );
     drop(server);
 }
 
@@ -5670,7 +7006,11 @@ fn a_refused_lift_names_the_office_it_lifted_first() {
     let diverged = area.forklift("a", &["--json", "lift"]);
     assert_eq!(diverged.status.code(), Some(5), "{}", stdout(&diverged));
     let message = json_of(&diverged)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
+    assert!(
+        message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."),
+        "{}",
+        message
+    );
 
     admit("second@forklift");
     stand_bay_at(&area, "a", "main", &base);
@@ -5678,7 +7018,11 @@ fn a_refused_lift_names_the_office_it_lifted_first() {
     let behind = area.forklift("a", &["--json", "lift"]);
     assert_eq!(behind.status.code(), Some(26), "{}", stdout(&behind));
     let message = json_of(&behind)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
+    assert!(
+        message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."),
+        "{}",
+        message
+    );
 }
 
 /// A lift that auto-merges goes round again, and the second attempt finds the office and the meta
@@ -5735,14 +7079,23 @@ fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
         let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let once = std::sync::Arc::clone(&moved);
         let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
-            (head.starts_with("POST") && path == "/v1/pallets/main"
+            (head.starts_with("POST")
+                && path == "/v1/pallets/main"
                 && !once.swap(true, std::sync::atomic::Ordering::SeqCst))
-                .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+            .then(|| {
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
+            })
         });
         assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
         let refused = area.forklift("a", &["lift"]);
         assert!(!refused.status.success(), "{}", stdout(&refused));
-        assert!(stdout(&refused).contains("Lifted the office pallet: 1 new parcel(s).\nLifted the @tags pallet.\n"), "{}", stdout(&refused));
+        assert!(
+            stdout(&refused)
+                .contains("Lifted the office pallet: 1 new parcel(s).\nLifted the @tags pallet.\n"),
+            "{}",
+            stdout(&refused)
+        );
         assert!(moved.load(std::sync::atomic::Ordering::SeqCst));
         assert_ne!(pallet_head(&area, "a", "main"), stacked);
     }
@@ -5759,14 +7112,21 @@ fn a_lift_whose_office_fails_after_the_anchor_says_the_anchor_landed() {
     let server = enrolled_over_a_remote(&area, "empty");
     let proxy = InterceptingProxy::start_seeing(&server.url, |path, head| {
         (head.starts_with("POST") && path.starts_with("/v1/pallets/") && path.contains("office"))
-            .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+            .then(|| {
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
+            })
     });
     assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
 
     let refused = area.forklift("a", &["--json", "lift"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
     let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.ends_with(" This lift still sent the remote this warehouse's trust anchor."), "{}", message);
+    assert!(
+        message.ends_with(" This lift still sent the remote this warehouse's trust anchor."),
+        "{}",
+        message
+    );
     assert!(served_trust(&area).0.is_some(), "the anchor landed");
     drop(server);
 
@@ -5778,16 +7138,24 @@ fn a_lift_whose_office_fails_after_the_anchor_says_the_anchor_landed() {
     let offers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&offers);
     let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
-        (head.starts_with("PUT") && path == "/v1/trust"
+        (head.starts_with("PUT")
+            && path == "/v1/trust"
             && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1)
-            .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+            .then(|| {
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
+            })
     });
     assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
 
     let refused = area.forklift("a", &["--json", "lift"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
     let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
+    assert!(
+        message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."),
+        "{}",
+        message
+    );
     assert_eq!(offers.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
@@ -5819,11 +7187,14 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
         assert_success(&area.forklift("a", &["heal"]));
         assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
         assert_success(&area.forklift("a", &["lift"]));
-        let local = |name: &str| area.read_file(&format!("a/.forklift/{}", name)).trim().to_string();
+        let local =
+            |name: &str| area.read_file(&format!("a/.forklift/{}", name)).trim().to_string();
         assert!(local("trust").contains("prior_genesis"), "{}", local("trust"));
         assert_eq!(
-            served_trust(&area).0.map(|anchor| anchor.trim().to_string()), Some(local("trust")),
-            "{}: the remote holds the reset", remote
+            served_trust(&area).0.map(|anchor| anchor.trim().to_string()),
+            Some(local("trust")),
+            "{}: the remote holds the reset",
+            remote
         );
         assert_eq!(served_trust(&area).1, Some(local("meta/office")), "{}", remote);
     }
@@ -5847,14 +7218,27 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
 #[test]
 fn a_lift_passes_over_the_resets_a_remote_never_had() {
     for (remote, resets, stopped) in [
-        ("in sync", 2, false), ("behind", 2, false), ("anchor alone", 2, false),
-        ("in sync", 3, false), ("behind", 3, false), ("in sync", 2, true), ("in sync", 1, false),
+        ("in sync", 2, false),
+        ("behind", 2, false),
+        ("anchor alone", 2, false),
+        ("in sync", 3, false),
+        ("behind", 3, false),
+        ("in sync", 2, true),
+        ("in sync", 1, false),
         // The remote took the first reset of three, so the entry that fits is not the oldest.
         ("after a reset", 2, false),
     ] {
         let row = format!("{}, {} resets, stopped {}", remote, resets, stopped);
-        let area = TestArea::new(&format!("resets-passed-{}-{}-{}", remote.replace(' ', "-"), resets, stopped));
-        let server = regenesis_over_a_remote(&area, if remote == "after a reset" { "in sync" } else { remote });
+        let area = TestArea::new(&format!(
+            "resets-passed-{}-{}-{}",
+            remote.replace(' ', "-"),
+            resets,
+            stopped
+        ));
+        let server = regenesis_over_a_remote(
+            &area,
+            if remote == "after a reset" { "in sync" } else { remote },
+        );
         if remote == "after a reset" {
             assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
             assert_success(&area.forklift("a", &["lift"]));
@@ -5887,7 +7271,11 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
         {
             let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
             forklift_core::util::gc_utils::collect_garbage(0).unwrap();
-            assert!(forklift_core::util::file_utils::does_object_exist(&first.1).unwrap(), "{}: gc keeps the first office head", row);
+            assert!(
+                forklift_core::util::file_utils::does_object_exist(&first.1).unwrap(),
+                "{}: gc keeps the first office head",
+                row
+            );
         }
 
         if stopped {
@@ -5896,28 +7284,77 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
             sent.adopts = Some(first.1.clone());
             sent.boundary.retain(|head| *head != skipped[0].1);
             sent.boundary.push(first.1.clone());
-            sent.boundary.push(area.read_file("server-root/.forklift/pallets/main").trim().to_string());
-            let (status, response) = http_send_json_as(&server.url, "PUT", "/v1/trust", &serde_json::to_string(&sent).unwrap(), Some("root"));
+            sent.boundary
+                .push(area.read_file("server-root/.forklift/pallets/main").trim().to_string());
+            let (status, response) = http_send_json_as(
+                &server.url,
+                "PUT",
+                "/v1/trust",
+                &serde_json::to_string(&sent).unwrap(),
+                Some("root"),
+            );
             assert!(status.contains("201"), "{}: {} {}", row, status, response);
         }
 
         // Before the lift, the commands that compare anchors say the remote is behind the reset here and
         // what sends one, never another warehouse, and offer no next step.
         if clonable && !stopped {
-            for command in [&["lower"][..], &["office", "accept-regenesis"], &["office", "accept-regenesis", "--confirm", &first.0]] {
+            for command in [
+                &["lower"][..],
+                &["office", "accept-regenesis"],
+                &["office", "accept-regenesis", "--confirm", &first.0],
+            ] {
                 let refused = json_of(&area.forklift("a", &[&["--json"][..], command].concat()));
-                assert_eq!(refused["error"]["code"], "trust_changed", "{}, {:?}: {}", row, command, refused);
-                assert_eq!(refused["error"]["details"]["what_changed"], "unrelated", "{}, {:?}: {}", row, command, refused);
-                assert_eq!(refused["error"]["details"]["current"], first.0.as_str(), "{}, {:?}: {}", row, command, refused);
-                assert!(refused["error"].get("next_step").is_none(), "{}, {:?}: {}", row, command, refused);
+                assert_eq!(
+                    refused["error"]["code"], "trust_changed",
+                    "{}, {:?}: {}",
+                    row, command, refused
+                );
+                assert_eq!(
+                    refused["error"]["details"]["what_changed"], "unrelated",
+                    "{}, {:?}: {}",
+                    row, command, refused
+                );
+                assert_eq!(
+                    refused["error"]["details"]["current"],
+                    first.0.as_str(),
+                    "{}, {:?}: {}",
+                    row,
+                    command,
+                    refused
+                );
+                assert!(
+                    refused["error"].get("next_step").is_none(),
+                    "{}, {:?}: {}",
+                    row,
+                    command,
+                    refused
+                );
                 let message = refused["error"]["message"].as_str().unwrap();
-                assert!(message.contains("BEHIND") && !message.contains("another warehouse"), "{}, {:?}: {}", row, command, message);
-                assert!(message.contains("\"forklift lift\" is what sends a reset"), "{}, {:?}: {}", row, command, message);
+                assert!(
+                    message.contains("BEHIND") && !message.contains("another warehouse"),
+                    "{}, {:?}: {}",
+                    row,
+                    command,
+                    message
+                );
+                assert!(
+                    message.contains("\"forklift lift\" is what sends a reset"),
+                    "{}, {:?}: {}",
+                    row,
+                    command,
+                    message
+                );
             }
             // The description's header, on stdout; the refusal's message, which says the same, is on stderr.
             let described = area.forklift("a", &["office", "accept-regenesis"]);
-            let header = String::from_utf8_lossy(&described.stdout).lines().next().unwrap_or("").to_string();
-            assert_eq!(header, "The remote's trust anchor is BEHIND this warehouse's:", "{}: {:?}", row, described);
+            let header =
+                String::from_utf8_lossy(&described.stdout).lines().next().unwrap_or("").to_string();
+            assert_eq!(
+                header, "The remote's trust anchor is BEHIND this warehouse's:",
+                "{}: {:?}",
+                row, described
+            );
         }
 
         let trust = area.read_file("a/.forklift/trust");
@@ -5936,7 +7373,12 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
         assert!(served.boundary.contains(&first.1), "{}: {:?}", row, served.boundary);
         let served_text = served_trust(&area).0.unwrap();
         for (genesis, head) in &skipped {
-            assert!(!served_text.contains(genesis) && !served_text.contains(head), "{}: {}", row, served_text);
+            assert!(
+                !served_text.contains(genesis) && !served_text.contains(head),
+                "{}: {}",
+                row,
+                served_text
+            );
         }
         assert_eq!(served_trust(&area).1, Some(office()), "{}", row);
 
@@ -5947,7 +7389,9 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
         assert_success(&area.forklift(".", &["clone", &server.url, "fresh", "--token", "root"]));
         assert_success(&area.forklift("fresh", &["audit"]));
         if clonable {
-            assert_success(&area.forklift("old", &["office", "accept-regenesis", "--confirm", &last.genesis]));
+            assert_success(
+                &area.forklift("old", &["office", "accept-regenesis", "--confirm", &last.genesis]),
+            );
             assert_success(&area.forklift("old", &["lower"]));
             assert_success(&area.forklift("old", &["audit"]));
         }
@@ -5979,7 +7423,12 @@ fn a_lift_finishes_the_office_move_of_a_reset_it_stopped_before() {
         assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
         let (status, response) = put_local_anchor(&area, &server);
         assert!(status.contains("201"), "{}: {} {}", row, status, response);
-        assert_eq!(served_trust(&area).1, Some(first_office.clone()), "{}: the office stays where the reset adopts it", row);
+        assert_eq!(
+            served_trust(&area).1,
+            Some(first_office.clone()),
+            "{}: the office stays where the reset adopts it",
+            row
+        );
         let reset_office = office();
         if moved_on {
             assert_success(&area.forklift("a", &["office", "rotate", "--offline"]));
@@ -6028,10 +7477,12 @@ fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(root));
         forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap()
     };
-    let first = (anchor_of("a").genesis, area.read_file("a/.forklift/meta/office").trim().to_string());
+    let first =
+        (anchor_of("a").genesis, area.read_file("a/.forklift/meta/office").trim().to_string());
 
     assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
-    let middle = (anchor_of("a").genesis, area.read_file("a/.forklift/meta/office").trim().to_string());
+    let middle =
+        (anchor_of("a").genesis, area.read_file("a/.forklift/meta/office").trim().to_string());
     forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
     assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
     assert_success(&area.forklift("a", &["config", "set", "remote.url", &second.url]));
@@ -6044,17 +7495,24 @@ fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
     assert_success(&area.forklift("x", &["lift"]));
     let last = anchor_of("x");
 
-    assert_success(&area.forklift("a", &["office", "accept-regenesis", "--confirm", &last.genesis]));
+    assert_success(
+        &area.forklift("a", &["office", "accept-regenesis", "--confirm", &last.genesis]),
+    );
     let accepted = anchor_of("a");
     assert_eq!(accepted.genesis, last.genesis);
-    let listed: Vec<(String, String)> = accepted.replaced.iter()
+    let listed: Vec<(String, String)> = accepted
+        .replaced
+        .iter()
         .map(|replaced| (replaced.genesis.clone(), replaced.adopted.clone()))
         .collect();
     assert_eq!(listed, [first.clone(), middle], "the accepted anchor lists A, then B");
     {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
         forklift_core::util::gc_utils::collect_garbage(0).unwrap();
-        assert!(forklift_core::util::file_utils::does_object_exist(&first.1).unwrap(), "gc keeps the first office head");
+        assert!(
+            forklift_core::util::file_utils::does_object_exist(&first.1).unwrap(),
+            "gc keeps the first office head"
+        );
     }
 
     assert_success(&area.forklift("a", &["config", "set", "remote.url", &server.url]));
@@ -6065,7 +7523,9 @@ fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
     assert_eq!(served.prior_genesis.as_ref(), Some(&first.0));
     assert_eq!(served.adopts.as_ref(), Some(&first.1));
 
-    assert_success(&area.forklift("old", &["office", "accept-regenesis", "--confirm", &last.genesis]));
+    assert_success(
+        &area.forklift("old", &["office", "accept-regenesis", "--confirm", &last.genesis]),
+    );
     assert_success(&area.forklift("old", &["lower"]));
     assert_success(&area.forklift("old", &["audit"]));
 }
@@ -6089,7 +7549,8 @@ fn a_replaced_anchor_that_does_not_fit_the_remote_is_refused_here() {
         forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
         assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
 
-        let pair = |genesis: &str, office: &str| format!("replaced = [[\"{}\", \"{}\"]]", genesis, office);
+        let pair =
+            |genesis: &str, office: &str| format!("replaced = [[\"{}\", \"{}\"]]", genesis, office);
         let wrong = match spoiled {
             "another genesis" => pair(&"f".repeat(64), &office),
             _ => pair(&genesis, "not-a-hash"),
@@ -6107,7 +7568,11 @@ fn a_replaced_anchor_that_does_not_fit_the_remote_is_refused_here() {
             assert_eq!(refused["error"]["code"], "trust_changed", "{}", refused);
         } else {
             let message = refused["error"]["message"].as_str().unwrap();
-            assert!(message.contains("This warehouse's own trust file cannot be sent to the remote."), "{}", message);
+            assert!(
+                message.contains("This warehouse's own trust file cannot be sent to the remote."),
+                "{}",
+                message
+            );
         }
         assert_eq!(served_trust(&area), before, "{}", spoiled);
     }
@@ -6122,17 +7587,25 @@ fn a_regenesis_lift_goes_on_when_another_lift_caught_the_office_up_first() {
     let area = TestArea::new("regenesis-caught-up");
     let server = regenesis_over_a_remote(&area, "behind");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let client = forklift_core::util::remote_utils::RemoteClient::new(&server.url, Some("root".to_string())).unwrap();
+    let client =
+        forklift_core::util::remote_utils::RemoteClient::new(&server.url, Some("root".to_string()))
+            .unwrap();
     let stale = runtime.block_on(client.fetch_info()).unwrap();
     assert_success(&area.forklift("a", &["lift"]));
     assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
 
     {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
-        runtime.block_on(forklift_core::util::remote_utils::push_local_trust(&client, &stale)).map(|_| ()).expect("the lift goes on");
+        runtime
+            .block_on(forklift_core::util::remote_utils::push_local_trust(&client, &stale))
+            .map(|_| ())
+            .expect("the lift goes on");
     }
 
-    assert_eq!(served_trust(&area).1.as_deref(), Some(area.read_file("a/.forklift/meta/office").trim()));
+    assert_eq!(
+        served_trust(&area).1.as_deref(),
+        Some(area.read_file("a/.forklift/meta/office").trim())
+    );
 }
 
 /// A trust file whose boundary holds something that is no hash still verifies the office, but no
@@ -6152,21 +7625,35 @@ fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
     let before = served_trust(&area);
     let refused = area.forklift("a", &["lift"]);
     let said = stderr(&refused);
-    assert!(said.contains("This warehouse's own trust file cannot be sent to the remote."), "{}", said);
+    assert!(
+        said.contains("This warehouse's own trust file cannot be sent to the remote."),
+        "{}",
+        said
+    );
     assert!(said.contains("its boundary[0] is not an object hash"), "{}", said);
     assert_eq!(served_trust(&area), before);
 }
 
 /// How the warehouse at `dir` stands to each pallet its remote holds, meta pallets included, by
 /// `pallet list --remote --all`. Every pallet of the remote is compared.
-fn relations_to_the_remote(area: &TestArea, dir: &str) -> std::collections::BTreeMap<String, String> {
+fn relations_to_the_remote(
+    area: &TestArea,
+    dir: &str,
+) -> std::collections::BTreeMap<String, String> {
     let listed = area.forklift(dir, &["--json", "pallet", "list", "--remote", "--all"]);
     assert_success(&listed);
     let data = &json_of(&listed)["data"];
     assert!(data["unnamed"].as_array().is_none_or(|unnamed| unnamed.is_empty()), "{}", data);
 
-    ["pallets", "meta"].iter().flat_map(|kind| data[kind].as_array().unwrap())
-        .map(|entry| (entry["name"].as_str().unwrap().to_string(), entry["relation"].as_str().unwrap().to_string()))
+    ["pallets", "meta"]
+        .iter()
+        .flat_map(|kind| data[kind].as_array().unwrap())
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap().to_string(),
+                entry["relation"].as_str().unwrap().to_string(),
+            )
+        })
         .collect()
 }
 
@@ -6184,7 +7671,9 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
     for remote in ["behind", "in sync"] {
         for pallet in ["main", "side", "@kv"] {
             let row = format!("{}, {}", remote, pallet);
-            let area = TestArea::new(&format!("regenesis-outside-{}-{}", remote, pallet).replace([' ', '@'], "-"));
+            let area = TestArea::new(
+                &format!("regenesis-outside-{}-{}", remote, pallet).replace([' ', '@'], "-"),
+            );
             let server = enrolled_over_a_remote(&area, remote);
 
             assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
@@ -6209,7 +7698,12 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
             let said = stderr(&refused);
 
             assert!(!refused.status.success(), "{}", row);
-            assert!(said.contains(&format!("The remote's pallet \"{}\" is at", pallet)), "{}: {}", row, said);
+            assert!(
+                said.contains(&format!("The remote's pallet \"{}\" is at", pallet)),
+                "{}: {}",
+                row,
+                said
+            );
             let head = match pallet {
                 "@kv" => area.read_file("b/.forklift/meta/kv").trim().to_string(),
                 pallet => pallet_head(&area, "b", pallet),
@@ -6218,7 +7712,12 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
             assert_eq!(refused.status.code(), Some(73), "{}: {}", row, stdout(&refused));
             let error = json_of(&refused)["error"].clone();
             assert_eq!(error["code"], "reset_unvouched_head", "{}: {}", row, error);
-            assert_eq!(error["details"], serde_json::json!({ "pallet": pallet, "head": head, "missing_parcel": null }), "{}", row);
+            assert_eq!(
+                error["details"],
+                serde_json::json!({ "pallet": pallet, "head": head, "missing_parcel": null }),
+                "{}",
+                row
+            );
             assert_eq!(error["next_step"], reset_in_a_new_clone_step(&server.url), "{}", row);
             assert_eq!(served_trust(&area), before, "{}", row);
 
@@ -6227,7 +7726,13 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
                 assert_success(&area.forklift("c", &["lower", "side"]));
             }
             let relations = relations_to_the_remote(&area, "c");
-            assert!(relations.contains_key(pallet) && relations.values().all(|relation| relation == "same"), "{}: {:?}", row, relations);
+            assert!(
+                relations.contains_key(pallet)
+                    && relations.values().all(|relation| relation == "same"),
+                "{}: {:?}",
+                row,
+                relations
+            );
             for step in [&["office", "regenesis", "--confirm"][..], &["lift"], &["audit"]] {
                 assert_success(&area.forklift("c", step));
             }
@@ -6299,7 +7804,12 @@ fn a_reset_refusal_names_a_new_clone_exactly_where_one_verifies() {
         assert_eq!(refused.status.code(), Some(73), "{}: {}", office, stdout(&refused));
         let error = json_of(&refused)["error"].clone();
         assert_eq!(error["code"], "reset_unvouched_head", "{}: {}", office, error);
-        assert_eq!(error["details"], serde_json::json!({ "pallet": "side", "head": side, "missing_parcel": null }), "{}", office);
+        assert_eq!(
+            error["details"],
+            serde_json::json!({ "pallet": "side", "head": side, "missing_parcel": null }),
+            "{}",
+            office
+        );
         assert_eq!(served_trust(&area), before, "{}", office);
 
         let clone = area.forklift(".", &["clone", &server.url, "n", "--token", "root"]);
@@ -6413,11 +7923,20 @@ fn an_anchor_made_over_unlifted_parcels_is_taken() {
 
         let served = served_trust(&area).0.unwrap();
         assert!(served.contains(&unlifted) && served.contains(&lifted), "{}: {}", first, served);
-        assert!(relations_to_the_remote(&area, "a").values().all(|relation| relation == "same"), "{}", first);
+        assert!(
+            relations_to_the_remote(&area, "a").values().all(|relation| relation == "same"),
+            "{}",
+            first
+        );
 
         stack_text(&area, "a", "v4\n");
         assert_success(&area.forklift("a", &["lift"]));
-        assert_eq!(served_trust(&area).0.unwrap(), served, "{}: a later lift sends no anchor", first);
+        assert_eq!(
+            served_trust(&area).0.unwrap(),
+            served,
+            "{}: a later lift sends no anchor",
+            first
+        );
 
         assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
         assert_success(&area.forklift("c", &["audit"]));
@@ -6471,7 +7990,8 @@ fn new_clone_step(url: &str) -> String {
         a warehouse that holds its history: clone the remote into a new folder (\"forklift clone {} <folder>\", \
         with \"--token <token>\" where the remote asks for one), run \"forklift office enroll\" there and lift \
         from it. This warehouse's anchor then differs from the remote's, so it can no longer lift or lower \
-        there. If the anchor did reach this remote, it was removed there: report it to whoever runs the remote.", url
+        there. If the anchor did reach this remote, it was removed there: report it to whoever runs the remote.",
+        url
     )
 }
 
@@ -6493,10 +8013,12 @@ fn stack_text(area: &TestArea, dir: &str, text: &str) {
 #[test]
 fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
     for (first, damage) in [false, true].into_iter().flat_map(|first| {
-        ["middle missing", "listed head missing", "middle unreadable", "remote's head missing"].map(|damage| (first, damage))
+        ["middle missing", "listed head missing", "middle unreadable", "remote's head missing"]
+            .map(|damage| (first, damage))
     }) {
         let row = format!("first {}, {}", first, damage);
-        let area = TestArea::new(&format!("anchor-reach-{}-{}", first, damage.replace([' ', '\''], "-")));
+        let area =
+            TestArea::new(&format!("anchor-reach-{}-{}", first, damage.replace([' ', '\''], "-")));
         let (server, [lifted, between, unlifted]) = anchored_over_unlifted_parcels(&area, first);
         let damaged = match damage {
             "listed head missing" => &unlifted,
@@ -6514,7 +8036,13 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
 
         if damage == "remote's head missing" {
             let served = served_trust(&area).0.unwrap();
-            assert!(served.contains(&lifted) && served.contains(&unlifted), "{}: {} {}", row, served, said);
+            assert!(
+                served.contains(&lifted) && served.contains(&unlifted),
+                "{}: {} {}",
+                row,
+                served,
+                said
+            );
             assert_success(&output);
             assert_eq!(pallet_head(&area, "server-root", "main"), unlifted, "{}", row);
             continue;
@@ -6523,7 +8051,13 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
         assert_eq!(served_trust(&area), before, "{}", row);
         assert!(!said.contains("does not find in the history"), "{}: {}", row, said);
         assert_eq!(said.contains("boundary does not hold"), first, "{}: {}", row, said);
-        assert_eq!(said.contains("cannot tell whether its re-genesis vouches"), !first && damage != "middle unreadable", "{}: {}", row, said);
+        assert_eq!(
+            said.contains("cannot tell whether its re-genesis vouches"),
+            !first && damage != "middle unreadable",
+            "{}: {}",
+            row,
+            said
+        );
         assert!(first || said.contains(&damaged[2..]), "{}: {}", row, said);
 
         if !first && damage != "middle unreadable" {
@@ -6531,7 +8065,12 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
             assert_eq!(error["code"], "reset_unvouched_head", "{}: {}", row, error);
             assert_eq!(error["details"]["pallet"], "main", "{}: {}", row, error);
             assert_eq!(error["details"]["head"], lifted.as_str(), "{}: {}", row, error);
-            assert!(error["details"]["missing_parcel"].as_str().unwrap().contains(&damaged[2..]), "{}: {}", row, error);
+            assert!(
+                error["details"]["missing_parcel"].as_str().unwrap().contains(&damaged[2..]),
+                "{}: {}",
+                row,
+                error
+            );
             assert_eq!(error["next_step"], reset_in_a_new_clone_step(&server.url), "{}", row);
         }
     }
@@ -6544,7 +8083,8 @@ fn reset_in_a_new_clone_step(url: &str) -> String {
         (\"forklift clone {} <folder>\", with \"--token <the operator's static token>\" where the remote asks \
         for a token, since a remote takes a reset from no other), run \"forklift lower <pallet>\" there for each \
         pallet \"forklift pallet list --remote --all\" shows as absent, then \"forklift office regenesis \
-        --confirm\" and \"forklift lift\". Parcels stacked here and never lifted are not in the new clone.", url
+        --confirm\" and \"forklift lift\". Parcels stacked here and never lifted are not in the new clone.",
+        url
     )
 }
 
@@ -6588,15 +8128,23 @@ fn a_torn_taint_in_a_sparse_franchise_heals_over_its_sealed_objects() {
     assert_success(&area.forklift("dev", &["office", "enroll"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--token", "root", "--only", "src"]));
+    assert_success(
+        &area.forklift(".", &["clone", &server.url, "sparse", "--token", "root", "--only", "src"]),
+    );
     plant_torn_taint(&area, "sparse");
     let healed = area.forklift("sparse", &["--json", "heal"]);
-    assert!(healed.status.success(),
+    assert!(
+        healed.status.success(),
         "heal must clear over the sealed objects of a sparse clone: {:?}\n{}\n{}",
-        healed.status.code(), stdout(&healed), stderr(&healed));
-    assert!(!area.path("sparse/.forklift/taint").exists()
-        || std::fs::read_dir(area.path("sparse/.forklift/taint")).unwrap().next().is_none(),
-        "the taint must be cleared, not replaced by a remainder");
+        healed.status.code(),
+        stdout(&healed),
+        stderr(&healed)
+    );
+    assert!(
+        !area.path("sparse/.forklift/taint").exists()
+            || std::fs::read_dir(area.path("sparse/.forklift/taint")).unwrap().next().is_none(),
+        "the taint must be cleared, not replaced by a remainder"
+    );
 }
 
 /// FORK-114: the server refuses a first anchor whose `adopts` names history it does not hold —
@@ -6609,7 +8157,8 @@ fn the_server_refuses_a_first_anchor_adopting_history_it_does_not_hold() {
     let missing = "ab".repeat(32);
     let body = serde_json::json!({
         "genesis": "cd".repeat(32), "enabled_at": 0, "boundary": [], "adopts": missing,
-    }).to_string();
+    })
+    .to_string();
     let (status, response) = http_send_json(&server.url, "PUT", "/v1/trust", &body);
     assert!(status.contains("422"), "{} {}", status, response);
     assert!(response.contains(&missing), "the refusal must name the pin: {}", response);
@@ -6620,13 +8169,15 @@ fn the_server_refuses_a_first_anchor_adopting_history_it_does_not_hold() {
     assert_success(&area.forklift("w", &["office", "enroll"]));
     let office_head = std::fs::read_to_string(area.path("w/.forklift/meta/office")).unwrap();
     let office_head = office_head.trim();
-    let relative = std::path::Path::new(".forklift/objects").join(&office_head[..2]).join(&office_head[2..]);
+    let relative =
+        std::path::Path::new(".forklift/objects").join(&office_head[..2]).join(&office_head[2..]);
     let planted = area.path("server-root").join(&relative);
     std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
     std::fs::copy(area.path("w").join(&relative), &planted).unwrap();
     let body = serde_json::json!({
         "genesis": "cd".repeat(32), "enabled_at": 0, "boundary": [], "adopts": office_head,
-    }).to_string();
+    })
+    .to_string();
     let (status, response) = http_send_json(&server.url, "PUT", "/v1/trust", &body);
     assert!(status.contains("422"), "{} {}", status, response);
     assert!(response.contains(office_head), "the refusal must name the pin: {}", response);
@@ -6643,7 +8194,8 @@ fn the_server_refuses_to_store_a_malformed_trust_anchor() {
 
     let hash = "ab".repeat(32);
     for genesis in ["x".to_string(), hash.to_uppercase(), format!("{}\u{1b}", &hash[..63])] {
-        let body = serde_json::json!({ "genesis": genesis, "enabled_at": 0, "boundary": [] }).to_string();
+        let body =
+            serde_json::json!({ "genesis": genesis, "enabled_at": 0, "boundary": [] }).to_string();
         let (status, response) = http_send_json(&server.url, "PUT", "/v1/trust", &body);
         assert!(status.contains("422"), "{:?}: {} {}", genesis, status, response);
     }
@@ -6677,7 +8229,10 @@ fn an_expect_pin_is_checked_before_anything_is_fetched_and_first_contact_is_anno
 
     // The pin is checked first: even a pallet that does not exist refuses as an unexpected
     // anchor, not as a missing pallet — so nothing resolved from it was ever fetched.
-    let first = area.forklift(".", &["--json", "clone", &server.url, "b", "--pallet", "nope", "--expect", "not-it"]);
+    let first = area.forklift(
+        ".",
+        &["--json", "clone", &server.url, "b", "--pallet", "nope", "--expect", "not-it"],
+    );
     assert_eq!(trust_changed_details(&first)["what_changed"], "unexpected");
 
     // The right pin clones, and the first contact is still announced — on stderr, as a
@@ -6686,11 +8241,19 @@ fn an_expect_pin_is_checked_before_anything_is_fetched_and_first_contact_is_anno
     assert_success(&pinned);
     let report: serde_json::Value = serde_json::from_str(&stdout(&pinned)).unwrap();
     assert_eq!(report["data"]["adopted_genesis"], genesis.as_str(), "{}", report);
-    let warning: serde_json::Value = serde_json::from_str(stderr(&pinned).lines()
-        .find(|line| line.contains("trust_adopted")).expect("a trust_adopted warning")).unwrap();
-    assert_eq!(warning["details"], serde_json::json!({
-        "subject": server.url, "current": genesis, "what_changed": "first_contact",
-    }));
+    let warning: serde_json::Value = serde_json::from_str(
+        stderr(&pinned)
+            .lines()
+            .find(|line| line.contains("trust_adopted"))
+            .expect("a trust_adopted warning"),
+    )
+    .unwrap();
+    assert_eq!(
+        warning["details"],
+        serde_json::json!({
+            "subject": server.url, "current": genesis, "what_changed": "first_contact",
+        })
+    );
 
     // Lower checks the pin against the held anchor too, and a held anchor is not re-announced.
     let wrong = area.forklift("b", &["--json", "lower", "--expect", "not-it"]);
@@ -6732,13 +8295,21 @@ fn a_remote_whose_anchor_was_stripped_is_refused_before_anything_is_fetched() {
         assert_eq!(output.status.code(), Some(69), "{}{}", stdout(output), stderr(output));
         let value: serde_json::Value = serde_json::from_str(&stdout(output)).unwrap();
         assert_eq!(value["error"]["code"], "trust_damaged", "{}", value);
-        assert!(value["error"]["next_step"].as_str().is_some_and(|step| step.contains("remote's operator")),
-                "{}", value);
+        assert!(
+            value["error"]["next_step"]
+                .as_str()
+                .is_some_and(|step| step.contains("remote's operator")),
+            "{}",
+            value
+        );
     };
 
     refused_as_remote_damage(&area.forklift("a", &["--json", "lower"]));
-    assert_eq!(std::fs::read_to_string(area.path("a/.forklift/trust")).unwrap(), genesis,
-               "the held anchor is kept");
+    assert_eq!(
+        std::fs::read_to_string(area.path("a/.forklift/trust")).unwrap(),
+        genesis,
+        "the held anchor is kept"
+    );
 
     refused_as_remote_damage(&area.forklift(".", &["--json", "clone", &server.url, "b"]));
     assert!(!area.path("b").exists(), "a refused clone must not create the target");
@@ -6748,7 +8319,8 @@ fn a_remote_whose_anchor_was_stripped_is_refused_before_anything_is_fetched() {
 
     // And the server never stores an anchor over an office it holds without one, whoever sends
     // it: the first client to arrive would otherwise plant its own over a chain it never checked.
-    let foreign = serde_json::json!({ "genesis": "cd".repeat(32), "enabled_at": 0, "boundary": [] });
+    let foreign =
+        serde_json::json!({ "genesis": "cd".repeat(32), "enabled_at": 0, "boundary": [] });
     let (status, response) = http_send_json(&server.url, "PUT", "/v1/trust", &foreign.to_string());
     assert!(status.contains("503"), "{} {}", status, response);
     assert!(response.contains("trust_damaged"), "{}", response);
@@ -6776,7 +8348,9 @@ fn a_compromised_key_cannot_sign_beyond_its_distrust_boundary() {
 
     // The worker lifts legitimate work before the compromise is noticed…
     assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
-    assert_success(&area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]));
+    assert_success(
+        &area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]),
+    );
     area.write_file("b/code.txt", "v2 by worker\n");
     assert_success(&area.forklift("b", &["load", "code.txt"]));
     assert_success(&area.forklift("b", &["stack", "-m", "lifted before revocation"]));
@@ -6791,7 +8365,8 @@ fn a_compromised_key_cannot_sign_beyond_its_distrust_boundary() {
     // current heads — the remote's included, so the lifted v2 stays vouched for.
     assert_success(&area.forklift("a", &["lower"]));
     let list = stdout(&area.forklift("a", &["office", "list"]));
-    let worker_key_id = list.lines()
+    let worker_key_id = list
+        .lines()
         .rev()
         .find(|line| line.trim_start().starts_with("key "))
         .and_then(|line| line.split_whitespace().nth(1))
@@ -6843,7 +8418,9 @@ fn a_revocation_does_not_vouch_for_work_the_remote_keeps_under_a_tombstone() {
     // The worker lifts a side pallet, which is then deleted on the remote: only its tombstone
     // holds the worker's parcel there.
     assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
-    assert_success(&area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]));
+    assert_success(
+        &area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]),
+    );
     assert_success(&area.forklift("b", &["pallet", "create", "feat"]));
     area.write_file("b/code.txt", "v2 by worker\n");
     assert_success(&area.forklift("b", &["load", "code.txt"]));
@@ -6854,7 +8431,8 @@ fn a_revocation_does_not_vouch_for_work_the_remote_keeps_under_a_tombstone() {
     // The admin revokes the worker's key: the boundary is the remote's live heads, not the tombstone.
     assert_success(&area.forklift("a", &["lower"]));
     let list = stdout(&area.forklift("a", &["office", "list"]));
-    let worker_key_id = list.lines()
+    let worker_key_id = list
+        .lines()
         .rev()
         .find(|line| line.trim_start().starts_with("key "))
         .and_then(|line| line.split_whitespace().nth(1))
@@ -6864,7 +8442,11 @@ fn a_revocation_does_not_vouch_for_work_the_remote_keeps_under_a_tombstone() {
     assert_success(&area.forklift("a", &["lift"]));
 
     let restored = area.forklift("a", &["pallet", "restore", "feat", "--remote"]);
-    assert!(!restored.status.success(), "the deleted work is not vouched for: {}", stdout(&restored));
+    assert!(
+        !restored.status.success(),
+        "the deleted work is not vouched for: {}",
+        stdout(&restored)
+    );
     assert!(stderr(&restored).contains("distrust boundary"), "{}", stderr(&restored));
     assert!(!area.path("server-root/.forklift/pallets/feat").exists(), "the pallet stays deleted");
 }
@@ -6883,7 +8465,8 @@ fn keygen_admit_args(area: &TestArea, operator_id: &str) -> Vec<String> {
     assert_success(&output);
     assert_success(&area.forklift("a", &["config", "set", "operator.identifier", &admin_id]));
 
-    stdout(&output).lines()
+    stdout(&output)
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -6900,21 +8483,27 @@ fn healthz_is_open_and_the_config_file_configures_the_server() {
     let root = area.path("server-root");
     std::fs::create_dir_all(&root).unwrap();
 
-    let prepared = server_command()
-        .args(["prepare", "--root", root.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let prepared =
+        server_command().args(["prepare", "--root", root.to_str().unwrap()]).output().unwrap();
     assert!(prepared.status.success());
 
-    area.write_file("server.toml", &format!(
-        "root = '{}'\naddr = \"127.0.0.1:0\"\ntoken_sha256 = \"{}\"\n",
-        root.to_str().unwrap(), token_digest("sesame")
-    ));
+    area.write_file(
+        "server.toml",
+        &format!(
+            "root = '{}'\naddr = \"127.0.0.1:0\"\ntoken_sha256 = \"{}\"\n",
+            root.to_str().unwrap(),
+            token_digest("sesame")
+        ),
+    );
 
-    let server = Server::spawn(vec![
-        "serve".to_string(),
-        "--config".to_string(), area.path("server.toml").to_str().unwrap().to_string(),
-    ], None);
+    let server = Server::spawn(
+        vec![
+            "serve".to_string(),
+            "--config".to_string(),
+            area.path("server.toml").to_str().unwrap().to_string(),
+        ],
+        None,
+    );
 
     // The health endpoint needs no token; the protocol does (both from the file).
     assert_eq!(http_status(&server.url, "GET", "/healthz", None), "HTTP/1.1 200 OK");
@@ -6944,14 +8533,13 @@ fn gc_is_refused_while_serving_then_sweeps_orphans_once_the_server_stops() {
     // gc against the *live* server is refused — it would sweep the server's in-flight objects
     // and make a concurrent lift fail its ref update. It must wait until the server is stopped, and
     // it sweeps nothing when refused.
-    let refused = server_command()
-        .args(["gc", "--root", &root_str])
-        .output()
-        .unwrap();
-    assert!(!refused.status.success(),
-            "gc must be refused while a server serves this root");
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("still running holds the warehouse root"),
-            "the refusal should name the serve lock: {}", String::from_utf8_lossy(&refused.stderr));
+    let refused = server_command().args(["gc", "--root", &root_str]).output().unwrap();
+    assert!(!refused.status.success(), "gc must be refused while a server serves this root");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("still running holds the warehouse root"),
+        "the refusal should name the serve lock: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
     assert!(orphan.exists(), "a refused gc must not have swept anything");
 
     // Stop the server. The harness hard-kills the child (SIGKILL), and the kernel releases its
@@ -6959,23 +8547,24 @@ fn gc_is_refused_while_serving_then_sweeps_orphans_once_the_server_stops() {
     drop(server);
 
     // Within the grace period the orphan is protected...
-    let output = server_command()
-        .args(["gc", "--root", &root_str])
-        .output()
-        .unwrap();
+    let output = server_command().args(["gc", "--root", &root_str]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("deleted 0"),
-            "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("deleted 0"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     assert!(orphan.exists());
 
     // ...with the grace period at zero it is swept, and live history survives.
-    let output = server_command()
-        .args(["gc", "--root", &root_str, "--grace-hours", "0"])
-        .output()
-        .unwrap();
+    let output =
+        server_command().args(["gc", "--root", &root_str, "--grace-hours", "0"]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("deleted 1"),
-            "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("deleted 1"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     assert!(!orphan.exists());
 
     // Live history survives the sweep: re-serve the same root (the lock is free again) and
@@ -7005,20 +8594,19 @@ fn gc_is_refused_while_another_process_writes_the_store() {
     let root_str = area.path("w").to_str().unwrap().to_string();
 
     let writer = hold_store_access(&area.path("w"), false);
-    let refused = server_command()
-        .args(["gc", "--root", &root_str, "--grace-hours", "0"])
-        .output()
-        .unwrap();
+    let refused =
+        server_command().args(["gc", "--root", &root_str, "--grace-hours", "0"]).output().unwrap();
     assert!(!refused.status.success(), "gc must be refused while another process writes the store");
-    assert!(stderr(&refused).contains("using the object store"),
-        "the refusal should say the store is in use: {}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("using the object store"),
+        "the refusal should say the store is in use: {}",
+        stderr(&refused)
+    );
     assert!(orphan.exists(), "a refused gc must not have swept anything");
 
     drop(writer);
-    let swept = server_command()
-        .args(["gc", "--root", &root_str, "--grace-hours", "0"])
-        .output()
-        .unwrap();
+    let swept =
+        server_command().args(["gc", "--root", &root_str, "--grace-hours", "0"]).output().unwrap();
     assert!(swept.status.success(), "{}", stderr(&swept));
     assert!(stdout(&swept).contains("deleted 1"), "{}", stdout(&swept));
     assert!(!orphan.exists(), "with no writer, gc sweeps the orphan");
@@ -7036,8 +8624,14 @@ fn a_warehouse_created_by_put_is_served_under_the_serve_lock() {
     let area = TestArea::new("put-serve-lock");
     let server = Server::start_multi(&area, Some("admin"));
 
-    assert_eq!(http_status(&server.url, "PUT", "/warehouses/w", Some("admin")), "HTTP/1.1 201 Created");
-    assert_eq!(http_status(&server.url, "GET", "/warehouses/w/v1/warehouse", Some("admin")), "HTTP/1.1 200 OK");
+    assert_eq!(
+        http_status(&server.url, "PUT", "/warehouses/w", Some("admin")),
+        "HTTP/1.1 201 Created"
+    );
+    assert_eq!(
+        http_status(&server.url, "GET", "/warehouses/w/v1/warehouse", Some("admin")),
+        "HTTP/1.1 200 OK"
+    );
     // A re-PUT of a warehouse being served stays idempotent.
     assert_eq!(http_status(&server.url, "PUT", "/warehouses/w", Some("admin")), "HTTP/1.1 200 OK");
 
@@ -7052,8 +8646,11 @@ fn a_warehouse_created_by_put_is_served_under_the_serve_lock() {
         .unwrap();
     assert!(!refused.status.success(), "gc must be refused on a warehouse the server serves");
     assert!(orphan.exists(), "a refused gc must not have swept anything");
-    assert_eq!(http_status(&server.url, "GET", "/warehouses/w/v1/warehouse", Some("admin")), "HTTP/1.1 200 OK",
-        "the warehouse is still served");
+    assert_eq!(
+        http_status(&server.url, "GET", "/warehouses/w/v1/warehouse", Some("admin")),
+        "HTTP/1.1 200 OK",
+        "the warehouse is still served"
+    );
 }
 
 #[test]
@@ -7071,17 +8668,15 @@ fn a_second_server_and_gc_are_refused_while_serving_but_bundle_is_allowed() {
         .args(["serve", "--root", &root_str, "--addr", "127.0.0.1:0", "--open"])
         .output()
         .unwrap();
-    assert!(!second.status.success(),
-            "a second server on the same root must be refused");
-    assert!(String::from_utf8_lossy(&second.stderr).contains("still running holds the warehouse root"),
-            "second-server refusal should name the serve lock: {}",
-            String::from_utf8_lossy(&second.stderr));
+    assert!(!second.status.success(), "a second server on the same root must be refused");
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("still running holds the warehouse root"),
+        "second-server refusal should name the serve lock: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
 
     // gc is likewise refused while serving.
-    let gc = server_command()
-        .args(["gc", "--root", &root_str])
-        .output()
-        .unwrap();
+    let gc = server_command().args(["gc", "--root", &root_str]).output().unwrap();
     assert!(!gc.status.success(), "gc must be refused while serving");
     // As a coded refusal, its next step on a line of its own, like the server's other commands.
     let refused = String::from_utf8_lossy(&gc.stderr);
@@ -7090,12 +8685,12 @@ fn a_second_server_and_gc_are_refused_while_serving_but_bundle_is_allowed() {
 
     // bundle, by contrast, is deliberately *allowed* against a live server: it never deletes an
     // object, writes atomically, and a stale bundle is self-healing.
-    let bundle = server_command()
-        .args(["bundle", "--root", &root_str])
-        .output()
-        .unwrap();
-    assert!(bundle.status.success(),
-            "bundle must be allowed while serving: {}", String::from_utf8_lossy(&bundle.stderr));
+    let bundle = server_command().args(["bundle", "--root", &root_str]).output().unwrap();
+    assert!(
+        bundle.status.success(),
+        "bundle must be allowed while serving: {}",
+        String::from_utf8_lossy(&bundle.stderr)
+    );
 
     drop(server);
 }
@@ -7185,17 +8780,24 @@ impl HookServer {
                         }
                     }
                     "/admission" => {
-                        let fetch = String::from_utf8_lossy(&request.body).contains("\"action\":\"fetch\"");
+                        let fetch =
+                            String::from_utf8_lossy(&request.body).contains("\"action\":\"fetch\"");
 
                         if fetch && refusing_fetch.load(std::sync::atomic::Ordering::SeqCst) {
-                            ("200 OK", r#"{"allow":false,"reason":"fetches are paused for this plan"}"#)
+                            (
+                                "200 OK",
+                                r#"{"allow":false,"reason":"fetches are paused for this plan"}"#,
+                            )
                         } else if admitting.load(std::sync::atomic::Ordering::SeqCst) {
                             ("200 OK", r#"{"allow":true}"#)
                         } else {
                             ("200 OK", r#"{"allow":false,"reason":"the quota is exhausted"}"#)
                         }
                     }
-                    "/resolve" => ("200 OK", r#"{"names":{"tester@forklift":"Remote Tester","someone-else":"Someone Else"}}"#),
+                    "/resolve" => (
+                        "200 OK",
+                        r#"{"names":{"tester@forklift":"Remote Tester","someone-else":"Someone Else"}}"#,
+                    ),
                     _ => ("200 OK", r#"{}"#),
                 };
 
@@ -7204,7 +8806,9 @@ impl HookServer {
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.0, body.1.len(), body.1
+                    body.0,
+                    body.1.len(),
+                    body.1
                 );
             }
         });
@@ -7235,7 +8839,8 @@ impl HookServer {
             "no {} request containing {:?} arrived; recorded: {:?}",
             path,
             needle,
-            self.recorded().iter()
+            self.recorded()
+                .iter()
                 .map(|r| format!("{} {}", r.path, String::from_utf8_lossy(&r.body)))
                 .collect::<Vec<String>>()
         );
@@ -7296,10 +8901,8 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> Option<HookRequest> {
 /// Assert a hook request's Blake3 MAC verifies under the shared secret — the mutual
 /// authentication every hook endpoint must run before acting.
 fn assert_signed(request: &HookRequest, secret: &str) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        as i64;
 
     forklift_core::util::hook_utils::verify_hook_request(
         secret,
@@ -7307,9 +8910,10 @@ fn assert_signed(request: &HookRequest, secret: &str) {
         now,
         &request.body,
         &request.signature,
-    ).unwrap_or_else(|reason| panic!(
-        "the {} hook request must be signed: {}", request.hook, reason
-    ));
+    )
+    .unwrap_or_else(|reason| {
+        panic!("the {} hook request must be signed: {}", request.hook, reason)
+    });
 }
 
 /// Start a server whose config wires all three hooks at the mock endpoint.
@@ -7318,28 +8922,37 @@ fn start_hooked_server(area: &TestArea, hooks: &HookServer, secret: &str) -> Ser
 }
 
 /// [`start_hooked_server`], with `extra` appended to the `[hooks]` table.
-fn start_hooked_server_with(area: &TestArea, hooks: &HookServer, secret: &str, extra: &str) -> Server {
+fn start_hooked_server_with(
+    area: &TestArea,
+    hooks: &HookServer,
+    secret: &str,
+    extra: &str,
+) -> Server {
     let root = area.path("server-root");
     let root_str = root.to_str().unwrap().to_string();
 
-    let prepared = server_command()
-        .args(["prepare", "--root", &root_str])
-        .output()
-        .unwrap();
+    let prepared = server_command().args(["prepare", "--root", &root_str]).output().unwrap();
     assert!(prepared.status.success());
 
-    area.write_file("hooks.toml", &format!(
-        "root = '{}'\naddr = \"127.0.0.1:0\"\n\n[hooks]\n\
+    area.write_file(
+        "hooks.toml",
+        &format!(
+            "root = '{}'\naddr = \"127.0.0.1:0\"\n\n[hooks]\n\
         authentication_url = \"{}/auth\"\nauthentication_secret = \"{}\"\n\
         admission_url = \"{}/admission\"\nadmission_secret = \"{}\"\n\
         events_url = \"{}/events\"\nevents_secret = \"{}\"\n{}",
-        root_str, hooks.url, secret, hooks.url, secret, hooks.url, secret, extra
-    ));
+            root_str, hooks.url, secret, hooks.url, secret, hooks.url, secret, extra
+        ),
+    );
 
-    Server::spawn(vec![
-        "serve".to_string(),
-        "--config".to_string(), area.path("hooks.toml").to_str().unwrap().to_string(),
-    ], None)
+    Server::spawn(
+        vec![
+            "serve".to_string(),
+            "--config".to_string(),
+            area.path("hooks.toml").to_str().unwrap().to_string(),
+        ],
+        None,
+    )
 }
 
 #[test]
@@ -7428,7 +9041,9 @@ fn a_tail_naming_no_valid_pallet_never_reaches_the_admission_hook() {
     let update = format!("{{\"old_head\":null,\"new_head\":\"{}\"}}", hash);
 
     let admitted = |action: &str| -> Vec<String> {
-        hooks.recorded().into_iter()
+        hooks
+            .recorded()
+            .into_iter()
             .filter(|request| request.path == "/admission")
             .map(|request| String::from_utf8_lossy(&request.body).to_string())
             .filter(|body| body.contains(&format!("\"action\":\"{}\"", action)))
@@ -7437,39 +9052,79 @@ fn a_tail_naming_no_valid_pallet_never_reaches_the_admission_hook() {
 
     // The control: a valid name reaches the hook on both routes, so the silence below is the
     // parse's doing, not a hook that is never asked.
-    let (status, body) = http_send_json_as(&server.url, "POST", "/v1/pallets/feature/x", &update, token);
+    let (status, body) =
+        http_send_json_as(&server.url, "POST", "/v1/pallets/feature/x", &update, token);
     assert!(!status.starts_with("HTTP/1.1 404"), "{} / {}", status, body);
-    let status = http_status(&server.url, "DELETE", &format!("/v1/pallets/feature/x?old_head={}", hash), token);
+    let status = http_status(
+        &server.url,
+        "DELETE",
+        &format!("/v1/pallets/feature/x?old_head={}", hash),
+        token,
+    );
     assert!(!status.starts_with("HTTP/1.1 404"), "{}", status);
     let updates = admitted("ref_update");
     assert!(updates.len() == 1 && updates[0].contains("\"pallet\":\"feature/x\""), "{:?}", updates);
     let deletes = admitted("ref_delete");
     assert!(deletes.len() == 1 && deletes[0].contains("\"pallet\":\"feature/x\""), "{:?}", deletes);
-    let (status, body) = http_send_json_as(&server.url, "POST", "/v1/holds/feature/x",
-        &format!("{{\"candidates\":[\"{}\"]}}", hash), token);
+    let (status, body) = http_send_json_as(
+        &server.url,
+        "POST",
+        "/v1/holds/feature/x",
+        &format!("{{\"candidates\":[\"{}\"]}}", hash),
+        token,
+    );
     assert!(!status.starts_with("HTTP/1.1 404"), "{} / {}", status, body);
-    let held = |pallet: &str| admitted("read").into_iter().filter(|body| body.contains(pallet)).count();
+    let held =
+        |pallet: &str| admitted("read").into_iter().filter(|body| body.contains(pallet)).count();
     assert_eq!(held("\"pallet\":\"feature/x\""), 1, "{:?}", admitted("read"));
 
-    for tail in ["feature/..", "..%2Fmain", "feature/./x", "feature/X", "feature//x", "feature/x/", "/main"] {
-        let (status, body) =
-            http_send_json_as(&server.url, "POST", &format!("/v1/pallets/{}", tail), &update, token);
+    for tail in
+        ["feature/..", "..%2Fmain", "feature/./x", "feature/X", "feature//x", "feature/x/", "/main"]
+    {
+        let (status, body) = http_send_json_as(
+            &server.url,
+            "POST",
+            &format!("/v1/pallets/{}", tail),
+            &update,
+            token,
+        );
         assert!(status.starts_with("HTTP/1.1 422"), "update {}: {} / {}", tail, status, body);
-        let status = http_status(&server.url, "DELETE", &format!("/v1/pallets/{}?old_head={}", tail, hash), token);
+        let status = http_status(
+            &server.url,
+            "DELETE",
+            &format!("/v1/pallets/{}?old_head={}", tail, hash),
+            token,
+        );
         assert!(status.starts_with("HTTP/1.1 422"), "delete {}: {}", tail, status);
-        let (status, body) = http_send_json_as(&server.url, "POST", &format!("/v1/holds/{}", tail),
-            &format!("{{\"candidates\":[\"{}\"]}}", hash), token);
+        let (status, body) = http_send_json_as(
+            &server.url,
+            "POST",
+            &format!("/v1/holds/{}", tail),
+            &format!("{{\"candidates\":[\"{}\"]}}", hash),
+            token,
+        );
         assert!(status.starts_with("HTTP/1.1 422"), "holds {}: {} / {}", tail, status, body);
     }
-    assert_eq!(admitted("ref_update").len(), 1, "a refused name was put to the hook: {:?}", admitted("ref_update"));
-    assert_eq!(admitted("ref_delete").len(), 1, "a refused name was put to the hook: {:?}", admitted("ref_delete"));
+    assert_eq!(
+        admitted("ref_update").len(),
+        1,
+        "a refused name was put to the hook: {:?}",
+        admitted("ref_update")
+    );
+    assert_eq!(
+        admitted("ref_delete").len(),
+        1,
+        "a refused name was put to the hook: {:?}",
+        admitted("ref_delete")
+    );
     assert_eq!(held("\"pallet\""), 1, "a refused name was put to the hook: {:?}", admitted("read"));
 
     for (method, path) in [("POST", "/v1/pallets/"), ("POST", "/v1/holds/")] {
         let (status, body) = http_send_json_as(&server.url, method, path, &update, token);
         assert!(status.starts_with("HTTP/1.1 404"), "{} {}: {} / {}", method, path, status, body);
     }
-    let status = http_status(&server.url, "DELETE", &format!("/v1/pallets/?old_head={}", hash), token);
+    let status =
+        http_status(&server.url, "DELETE", &format!("/v1/pallets/?old_head={}", hash), token);
     assert!(status.starts_with("HTTP/1.1 404"), "{}", status);
 }
 
@@ -7482,7 +9137,12 @@ fn a_tail_naming_no_valid_pallet_never_reaches_the_admission_hook() {
 fn reads_reach_the_admission_hook_and_a_suspended_caller_cannot_fetch() {
     let area = TestArea::new("hooks-reads");
     let hooks = HookServer::start();
-    let server = start_hooked_server_with(&area, &hooks, "a shared hook secret", "admission_cache_secs = 0\n");
+    let server = start_hooked_server_with(
+        &area,
+        &hooks,
+        "a shared hook secret",
+        "admission_cache_secs = 0\n",
+    );
 
     prepare_warehouse(&area, "a", &server.url);
     assert_success(&area.forklift("a", &["config", "set", "remote.token", "hook-token"]));
@@ -7492,26 +9152,39 @@ fn reads_reach_the_admission_hook_and_a_suspended_caller_cannot_fetch() {
     assert_success(&area.forklift("a", &["lift"]));
 
     let actions = || -> Vec<String> {
-        hooks.recorded().into_iter()
+        hooks
+            .recorded()
+            .into_iter()
             .filter(|request| request.path == "/admission")
             .map(|request| String::from_utf8_lossy(&request.body).to_string())
             .collect()
     };
-    let asked = |action: &str| actions().iter().filter(|body| body.contains(&format!("\"action\":\"{}\"", action))).count();
+    let asked = |action: &str| {
+        actions().iter().filter(|body| body.contains(&format!("\"action\":\"{}\"", action))).count()
+    };
 
     let reads = asked("read");
     for _ in 0..2 {
         let status = http_status(&server.url, "GET", "/v1/warehouse", Some("hook-token"));
         assert!(status.starts_with("HTTP/1.1 200"), "{}", status);
     }
-    assert_eq!(asked("read"), reads + 2, "admission_cache_secs = 0 did not reach the server: {:?}", actions());
+    assert_eq!(
+        asked("read"),
+        reads + 2,
+        "admission_cache_secs = 0 did not reach the server: {:?}",
+        actions()
+    );
 
     assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "hook-token"]));
     assert!(asked("fetch") > 0, "a clone fetched nothing through the hook: {:?}", actions());
 
     hooks.refuse_fetch.store(true, std::sync::atomic::Ordering::SeqCst);
     let status = http_status(&server.url, "GET", "/v1/warehouse", Some("hook-token"));
-    assert!(status.starts_with("HTTP/1.1 200"), "a policy denying fetch alone refused the handshake: {}", status);
+    assert!(
+        status.starts_with("HTTP/1.1 200"),
+        "a policy denying fetch alone refused the handshake: {}",
+        status
+    );
     let paused = area.forklift(".", &["clone", &server.url, "p", "--token", "hook-token"]);
     assert!(!paused.status.success(), "a clone whose fetches the admission hook denies must fail");
     assert!(stderr(&paused).contains("fetches are paused for this plan"), "{}", stderr(&paused));
@@ -7528,24 +9201,29 @@ fn an_unreachable_authentication_hook_fails_closed() {
     let area = TestArea::new("hooks-closed");
 
     let root = area.path("server-root");
-    let prepared = server_command()
-        .args(["prepare", "--root", root.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let prepared =
+        server_command().args(["prepare", "--root", root.to_str().unwrap()]).output().unwrap();
     assert!(prepared.status.success());
 
     // A hook URL nothing listens on: every authentication must be refused — an
     // unreachable authorizer is a closed door, never an open one.
-    area.write_file("hooks.toml", &format!(
-        "root = '{}'\naddr = \"127.0.0.1:0\"\n\n[hooks]\n\
+    area.write_file(
+        "hooks.toml",
+        &format!(
+            "root = '{}'\naddr = \"127.0.0.1:0\"\n\n[hooks]\n\
         authentication_url = \"http://127.0.0.1:9/auth\"\nauthentication_secret = \"s\"\n",
-        root.to_str().unwrap()
-    ));
+            root.to_str().unwrap()
+        ),
+    );
 
-    let server = Server::spawn(vec![
-        "serve".to_string(),
-        "--config".to_string(), area.path("hooks.toml").to_str().unwrap().to_string(),
-    ], None);
+    let server = Server::spawn(
+        vec![
+            "serve".to_string(),
+            "--config".to_string(),
+            area.path("hooks.toml").to_str().unwrap().to_string(),
+        ],
+        None,
+    );
 
     prepare_warehouse(&area, "a", &server.url);
     assert_success(&area.forklift("a", &["config", "set", "remote.token", "any-token"]));
@@ -7557,7 +9235,8 @@ fn an_unreachable_authentication_hook_fails_closed() {
     assert!(!refused.status.success(), "an unreachable authentication hook must fail closed");
     assert!(
         stderr(&refused).contains("authentication service is unavailable"),
-        "{}", stderr(&refused)
+        "{}",
+        stderr(&refused)
     );
 }
 
@@ -7571,22 +9250,29 @@ fn resolution_is_server_mediated_and_degrades_to_pseudonyms() {
     // client never talks to it directly; it asks the server, which asks the directory
     // (§8.12: server-mediated so the resolution policy is enforced, not advisory).
     let root = area.path("server-root");
-    let prepared = server_command()
-        .args(["prepare", "--root", root.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let prepared =
+        server_command().args(["prepare", "--root", root.to_str().unwrap()]).output().unwrap();
     assert!(prepared.status.success());
 
-    area.write_file("resolve.toml", &format!(
-        "root = '{}'\naddr = \"127.0.0.1:0\"\n\n[hooks]\n\
+    area.write_file(
+        "resolve.toml",
+        &format!(
+            "root = '{}'\naddr = \"127.0.0.1:0\"\n\n[hooks]\n\
         resolution_url = \"{}/resolve\"\nresolution_secret = \"{}\"\n",
-        root.to_str().unwrap(), hooks.url, secret
-    ));
+            root.to_str().unwrap(),
+            hooks.url,
+            secret
+        ),
+    );
 
-    let server = Server::spawn(vec![
-        "serve".to_string(),
-        "--config".to_string(), area.path("resolve.toml").to_str().unwrap().to_string(),
-    ], None);
+    let server = Server::spawn(
+        vec![
+            "serve".to_string(),
+            "--config".to_string(),
+            area.path("resolve.toml").to_str().unwrap().to_string(),
+        ],
+        None,
+    );
 
     // A warehouse with a local office and this server as its remote.
     prepare_warehouse(&area, "a", &server.url);
@@ -7599,17 +9285,11 @@ fn resolution_is_server_mediated_and_degrades_to_pseudonyms() {
     // reached through the server.
     let history = area.forklift("a", &["history"]);
     assert_success(&history);
-    assert!(
-        stdout(&history).contains("Remote Tester <tester@forklift>"),
-        "{}", stdout(&history)
-    );
+    assert!(stdout(&history).contains("Remote Tester <tester@forklift>"), "{}", stdout(&history));
 
     let listed = area.forklift("a", &["office", "list"]);
     assert_success(&listed);
-    assert!(
-        stdout(&listed).contains("tester@forklift (Remote Tester)"),
-        "{}", stdout(&listed)
-    );
+    assert!(stdout(&listed).contains("tester@forklift (Remote Tester)"), "{}", stdout(&listed));
 
     // What reached the directory was a signed *resolution* hook request from the
     // server (not the client), naming the ids to resolve.
@@ -7620,16 +9300,28 @@ fn resolution_is_server_mediated_and_degrades_to_pseudonyms() {
     // The hook's answer cap scales with the identifiers asked for, so the server bounds that
     // count — distinct identifiers, since a repeated one is asked about once.
     let many: Vec<String> = (0..=forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS)
-        .map(|i| format!("op-{}", i)).collect();
+        .map(|i| format!("op-{}", i))
+        .collect();
     let (status, body) = http_post_json(
-        &server.url, "/v1/resolve", &serde_json::json!({ "identifiers": many }).to_string()
+        &server.url,
+        "/v1/resolve",
+        &serde_json::json!({ "identifiers": many }).to_string(),
     );
     assert!(status.contains("422"), "{} {}", status, body);
-    assert!(body.contains(&format!("names {} distinct identifiers", forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS + 1)), "{}", body);
+    assert!(
+        body.contains(&format!(
+            "names {} distinct identifiers",
+            forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS + 1
+        )),
+        "{}",
+        body
+    );
 
     let repeated = vec!["tester@forklift"; 20_000];
     let (status, body) = http_post_json(
-        &server.url, "/v1/resolve", &serde_json::json!({ "identifiers": repeated }).to_string()
+        &server.url,
+        "/v1/resolve",
+        &serde_json::json!({ "identifiers": repeated }).to_string(),
     );
     assert!(status.contains("200"), "a repeated identifier counts once: {} {}", status, body);
     assert!(body.contains("Remote Tester"), "{}", body);
@@ -7637,11 +9329,17 @@ fn resolution_is_server_mediated_and_degrades_to_pseudonyms() {
     // This directory names tester@forklift whatever it is asked; a request that did not ask about
     // that identifier gets the name it did ask about (so the answer was read) and not that one.
     let (status, body) = http_post_json(
-        &server.url, "/v1/resolve", &serde_json::json!({ "identifiers": ["someone-else"] }).to_string()
+        &server.url,
+        "/v1/resolve",
+        &serde_json::json!({ "identifiers": ["someone-else"] }).to_string(),
     );
     assert!(status.contains("200"), "{} {}", status, body);
     assert!(body.contains("Someone Else"), "the directory's answer was read: {}", body);
-    assert!(!body.contains("Remote Tester"), "a name nobody asked about reaches the client: {}", body);
+    assert!(
+        !body.contains("Remote Tester"),
+        "a name nobody asked about reaches the client: {}",
+        body
+    );
 
     // Resolution never fails a command: point the remote at a dead port and history
     // degrades to the pseudonymous id instead of erroring.
@@ -7660,14 +9358,19 @@ fn a_server_without_a_resolution_hook_still_bounds_resolve_identifiers() {
     let server = Server::start(&area, None);
 
     let many: Vec<String> = (0..=forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS)
-        .map(|i| format!("op-{}", i)).collect();
+        .map(|i| format!("op-{}", i))
+        .collect();
     let (status, body) = http_post_json(
-        &server.url, "/v1/resolve", &serde_json::json!({ "identifiers": many }).to_string()
+        &server.url,
+        "/v1/resolve",
+        &serde_json::json!({ "identifiers": many }).to_string(),
     );
     assert!(status.contains("422"), "{} {}", status, body);
 
     let (status, body) = http_post_json(
-        &server.url, "/v1/resolve", &serde_json::json!({ "identifiers": ["op-1"] }).to_string()
+        &server.url,
+        "/v1/resolve",
+        &serde_json::json!({ "identifiers": ["op-1"] }).to_string(),
     );
     assert!(status.contains("200") && body.contains("\"names\":{}"), "{} {}", status, body);
 }
@@ -7683,10 +9386,12 @@ fn delta_bundle_reconstructs_a_files_many_versions() {
     // for: the bundle should move each change, not re-ship the whole file every version.
     let version = |v: usize| -> String {
         (0..400)
-            .map(|i| if i == 0 {
-                format!("VERSION {}\n", v)
-            } else {
-                format!("line {} lorem ipsum dolor sit amet consectetur\n", i)
+            .map(|i| {
+                if i == 0 {
+                    format!("VERSION {}\n", v)
+                } else {
+                    format!("line {} lorem ipsum dolor sit amet consectetur\n", i)
+                }
             })
             .collect::<String>()
     };
@@ -7706,8 +9411,11 @@ fn delta_bundle_reconstructs_a_files_many_versions() {
     // The bundle build reports deltas — the successive versions were stored as differences.
     let bundle = server.rebuild_bundle(&area);
     let out = stdout(&bundle);
-    assert!(out.contains("delta(s)") && !out.contains("0 delta(s)"),
-            "the bundle should contain deltas: {}", out);
+    assert!(
+        out.contains("delta(s)") && !out.contains("0 delta(s)"),
+        "the bundle should contain deltas: {}",
+        out
+    );
 
     // Clone: the client imports the *delta* bundle, reconstructs every version against
     // its base, and lands the latest content — proof the delta round-trip is correct. Every
@@ -7715,7 +9423,11 @@ fn delta_bundle_reconstructs_a_files_many_versions() {
     // fetch); "0 object(s) fetched loose" confirms the whole closure came from the bundle.
     let franchised = area.forklift(".", &["clone", &server.url, "b"]);
     assert_success(&franchised);
-    assert!(stdout(&franchised).contains("Imported the remote's bundle"), "{}", stdout(&franchised));
+    assert!(
+        stdout(&franchised).contains("Imported the remote's bundle"),
+        "{}",
+        stdout(&franchised)
+    );
     assert!(stdout(&franchised).contains("0 object(s) fetched loose"), "{}", stdout(&franchised));
 
     assert_eq!(area.read_file("b/big.txt"), version(8));
@@ -7774,10 +9486,15 @@ fn a_sync_walks_the_gap_between_the_heads_not_the_history() {
         // scope is a thread-local, so the tasks must stay on this thread.
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("b"));
-        let client = forklift_core::util::remote_utils::RemoteClient::new(&server.url, None).unwrap();
+        let client =
+            forklift_core::util::remote_utils::RemoteClient::new(&server.url, None).unwrap();
 
         runtime
-            .block_on(forklift_core::util::remote_utils::fetch_history(&client, head, &Progress::NONE))
+            .block_on(forklift_core::util::remote_utils::fetch_history(
+                &client,
+                head,
+                &Progress::NONE,
+            ))
             .expect("fetch")
     };
 
@@ -7787,11 +9504,8 @@ fn a_sync_walks_the_gap_between_the_heads_not_the_history() {
     // An interrupted sync is still healed. B's ref has not moved, so the parcel the fetch
     // above stored sits *above* the bound: deleting it leaves a gap the next sync re-walks
     // and re-fetches, exactly as the unbounded walk did.
-    let stored = area.path(&format!(
-        "b/.forklift/objects/{}/{}",
-        &remote_head[0..2],
-        &remote_head[2..]
-    ));
+    let stored =
+        area.path(&format!("b/.forklift/objects/{}/{}", &remote_head[0..2], &remote_head[2..]));
     assert!(stored.exists(), "the earlier fetch stored the new parcel");
     forklift_core::util::file_utils::remove_file(&stored).unwrap();
 
@@ -7860,11 +9574,23 @@ fn a_sparse_franchise_fetches_only_the_scoped_subtree() {
     assert!(!area.path("sparse/top.txt").exists(), "out-of-scope file must not materialize");
 
     // The in-scope objects are present; the out-of-scope objects were never fetched.
-    assert!(object_present(&area, "sparse", &api_tree), "the in-scope subtree object must be present");
+    assert!(
+        object_present(&area, "sparse", &api_tree),
+        "the in-scope subtree object must be present"
+    );
     assert!(object_present(&area, "sparse", &api_blob), "the in-scope blob must be present");
-    assert!(!object_present(&area, "sparse", &web_tree), "the out-of-scope subtree object must be sealed, not fetched");
-    assert!(!object_present(&area, "sparse", &web_blob), "the out-of-scope blob must be sealed, not fetched");
-    assert!(!object_present(&area, "sparse", &top_blob), "the out-of-scope top-level file must be sealed, not fetched");
+    assert!(
+        !object_present(&area, "sparse", &web_tree),
+        "the out-of-scope subtree object must be sealed, not fetched"
+    );
+    assert!(
+        !object_present(&area, "sparse", &web_blob),
+        "the out-of-scope blob must be sealed, not fetched"
+    );
+    assert!(
+        !object_present(&area, "sparse", &top_blob),
+        "the out-of-scope top-level file must be sealed, not fetched"
+    );
 
     // The full signed history is present regardless of content scope.
     let history = area.forklift("sparse", &["history"]);
@@ -7875,8 +9601,18 @@ fn a_sparse_franchise_fetches_only_the_scoped_subtree() {
     let scope = area.forklift("sparse", &["--json", "scope"]);
     assert_success(&scope);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src/api"]), "{}", stdout(&scope));
-    assert_eq!(scope_json["data"]["checkout_scope"], serde_json::json!(["src/api"]), "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api"]),
+        "{}",
+        stdout(&scope)
+    );
+    assert_eq!(
+        scope_json["data"]["checkout_scope"],
+        serde_json::json!(["src/api"]),
+        "{}",
+        stdout(&scope)
+    );
 
     let stocktake = area.forklift("sparse", &["stocktake"]);
     assert_success(&stocktake);
@@ -7898,7 +9634,11 @@ fn a_sparse_franchise_fetches_only_the_scoped_subtree() {
     // The origin now serves the in-scope edit to a full clone.
     assert_success(&area.forklift(".", &["clone", &server.url, "full"]));
     assert_eq!(area.read_file("full/src/api/a.txt"), "api v2 from sparse\n");
-    assert_eq!(area.read_file("full/src/web/w.txt"), "web v1\n", "the sealed sibling is intact on the origin");
+    assert_eq!(
+        area.read_file("full/src/web/w.txt"),
+        "web v1\n",
+        "the sealed sibling is intact on the origin"
+    );
 }
 
 #[test]
@@ -7948,7 +9688,9 @@ fn a_sparse_franchise_degrades_touches_to_unknown_out_of_scope() {
     let report: serde_json::Value = serde_json::from_str(&stdout(&touches_docs)).unwrap();
     assert_eq!(report["ok"], true);
     let matched: std::collections::HashSet<String> = report["data"]["matches"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|entry| entry["parcel"].as_str().unwrap().to_string())
         .collect();
     assert!(
@@ -7972,7 +9714,9 @@ fn a_sparse_franchise_degrades_touches_to_unknown_out_of_scope() {
     assert_success(&touches_src);
     let report: serde_json::Value = serde_json::from_str(&stdout(&touches_src)).unwrap();
     let matched: std::collections::HashSet<String> = report["data"]["matches"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|entry| entry["parcel"].as_str().unwrap().to_string())
         .collect();
     assert!(
@@ -7983,7 +9727,8 @@ fn a_sparse_franchise_degrades_touches_to_unknown_out_of_scope() {
 }
 
 #[test]
-fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the_parcel_as_vouched() {
+fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the_parcel_as_vouched()
+{
     // The presence guard, end to end: a distrust boundary can name a head this store never has
     // at all, and that absent head must never turn a parcel a *present* boundary head already
     // vouches for into "unresolved" — let alone "suspect" — nor make `audit` refuse it, even
@@ -8021,7 +9766,9 @@ fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the
     assert_success(&area.forklift("dev", &["office", "enroll"]));
 
     // Admit an agent.
-    assert_success(&area.forklift("dev", &["config", "set", "operator.identifier", "agent@forklift"]));
+    assert_success(
+        &area.forklift("dev", &["config", "set", "operator.identifier", "agent@forklift"]),
+    );
     let keygen = area.forklift("dev", &["profile", "keygen"]);
     assert_success(&keygen);
     let admit_args: Vec<String> = stdout(&keygen)
@@ -8032,15 +9779,28 @@ fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the
         .skip(2)
         .map(str::to_string)
         .collect();
-    assert_success(&area.forklift("dev", &["config", "set", "operator.identifier", "tester@forklift"]));
-    assert_success(&area.forklift("dev", &[
-        "office", "admit", &admit_args[0], &admit_args[1], &admit_args[2],
-        "--agent", "--supervisor", "tester@forklift",
-    ]));
+    assert_success(
+        &area.forklift("dev", &["config", "set", "operator.identifier", "tester@forklift"]),
+    );
+    assert_success(&area.forklift(
+        "dev",
+        &[
+            "office",
+            "admit",
+            &admit_args[0],
+            &admit_args[1],
+            &admit_args[2],
+            "--agent",
+            "--supervisor",
+            "tester@forklift",
+        ],
+    ));
 
     // The agent's main-line parcel — this is the one whose boundary classification and audit
     // the test checks. It stays reachable from `main` throughout.
-    assert_success(&area.forklift("dev", &["config", "set", "operator.identifier", "agent@forklift"]));
+    assert_success(
+        &area.forklift("dev", &["config", "set", "operator.identifier", "agent@forklift"]),
+    );
     area.write_file("dev/agent-main.txt", "agent main work\n");
     assert_success(&area.forklift("dev", &["load", "agent-main.txt"]));
     let agent_stack = area.forklift("dev", &["--json", "stack", "-m", "agent main work"]);
@@ -8061,18 +9821,23 @@ fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the
 
     // Retire the agent's key: the distrust boundary snapshots every current pallet head —
     // main's and side's alike, published or not.
-    assert_success(&area.forklift("dev", &["config", "set", "operator.identifier", "tester@forklift"]));
+    assert_success(
+        &area.forklift("dev", &["config", "set", "operator.identifier", "tester@forklift"]),
+    );
     // `office list` does not print users in enrollment order (it groups/sorts by
     // identifier), so the agent's key is found by identifier, not by line position.
     let listing = area.forklift("dev", &["--json", "office", "list"]);
     assert_success(&listing);
     let listing: serde_json::Value = serde_json::from_str(&stdout(&listing)).unwrap();
     let agent_key_id = listing["data"]["users"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|user| user["identifier"] == "agent@forklift")
-        .expect("the agent is enrolled")
-        ["keys"][0]["key_id"]
-        .as_str().unwrap().to_string();
+        .expect("the agent is enrolled")["keys"][0]["key_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&area.forklift("dev", &["office", "retire", &agent_key_id, "--offline"]));
 
     // Back to `main` (only it ever gets lifted; `side` and its head stay purely local).
@@ -8085,9 +9850,13 @@ fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the
     assert_success(&on_origin);
     let origin_report: serde_json::Value = serde_json::from_str(&stdout(&on_origin)).unwrap();
     let origin_entry = origin_report["data"]["matches"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["parcel"] == agent_parcel)
-        .unwrap_or_else(|| panic!("no match for the agent parcel on the origin: {}", origin_report));
+        .unwrap_or_else(|| {
+            panic!("no match for the agent parcel on the origin: {}", origin_report)
+        });
     assert_eq!(origin_entry["author"]["trust"], "signed-revoked");
     assert_eq!(
         origin_entry["signer"]["boundary"], "vouched",
@@ -8135,7 +9904,9 @@ fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the
     assert_success(&on_clone);
     let clone_report: serde_json::Value = serde_json::from_str(&stdout(&on_clone)).unwrap();
     let clone_entry = clone_report["data"]["matches"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["parcel"] == agent_parcel)
         .unwrap_or_else(|| panic!("no match for the agent parcel on the clone: {}", clone_report));
     assert_eq!(clone_entry["author"]["trust"], "signed-revoked");
@@ -8155,21 +9926,24 @@ fn a_partial_clone_missing_an_unrelated_boundary_head_still_audits_and_reads_the
     // the point of the fixture. The Unknown arm is covered by the distrust construction
     // further down, whose parcel is genuinely unvouched behind an absent boundary head.
     for (value, must_match) in [("suspect", false), ("vouched", true)] {
-        let where_clause = format!(
-            r#"{{"field":"signer.boundary","op":"eq","value":"{}"}}"#,
-            value
-        );
+        let where_clause =
+            format!(r#"{{"field":"signer.boundary","op":"eq","value":"{}"}}"#, value);
         let report = area.forklift("clone", &["--json", "query", "main", "--where", &where_clause]);
         assert_success(&report);
         let report: serde_json::Value = serde_json::from_str(&stdout(&report)).unwrap();
         let matches: std::collections::HashSet<String> = report["data"]["matches"]
-            .as_array().unwrap().iter()
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|entry| entry["parcel"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(
-            matches.contains(&agent_parcel), must_match,
+            matches.contains(&agent_parcel),
+            must_match,
             "signer.boundary eq {}: expected match = {}: {}",
-            value, must_match, report
+            value,
+            must_match,
+            report
         );
     }
 }
@@ -8184,7 +9958,12 @@ fn a_lift_over_a_damaged_office_signature_on_the_server_names_its_operator() {
     let server = Server::start(&area, None);
     std::fs::create_dir_all(area.path("w")).unwrap();
     assert_success(&area.forklift("w", &["prepare"]));
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "tester@forklift"]));
+    assert_success(
+        &area.forklift(
+            "w",
+            &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+        ),
+    );
     area.write_file("w/app.txt", "v1\n");
     assert_success(&area.forklift("w", &["load", "."]));
     assert_success(&area.forklift("w", &["stack", "-m", "first"]));
@@ -8195,14 +9974,23 @@ fn a_lift_over_a_damaged_office_signature_on_the_server_names_its_operator() {
 
     let office = std::fs::read_to_string(area.path("server-root/.forklift/meta/office")).unwrap();
     let office = office.trim();
-    let sidecar = area.path("server-root/.forklift/objects").join(&office[0..2]).join(format!("{}.sig", &office[2..]));
+    let sidecar = area
+        .path("server-root/.forklift/objects")
+        .join(&office[0..2])
+        .join(format!("{}.sig", &office[2..]));
     assert!(sidecar.exists(), "the server holds the office head's sidecar: {}", sidecar.display());
     std::fs::write(&sidecar, b"xx").unwrap();
     let root = area.path("server-root");
-    let server = Server::spawn(vec![
-        "serve".to_string(), "--root".to_string(), root.to_str().unwrap().to_string(),
-        "--addr".to_string(), "127.0.0.1:0".to_string(),
-    ], None);
+    let server = Server::spawn(
+        vec![
+            "serve".to_string(),
+            "--root".to_string(),
+            root.to_str().unwrap().to_string(),
+            "--addr".to_string(),
+            "127.0.0.1:0".to_string(),
+        ],
+        None,
+    );
     assert_success(&area.forklift("w", &["config", "set", "remote.url", &server.url]));
     area.write_file("w/app.txt", "v2\n");
     assert_success(&area.forklift("w", &["load", "."]));
@@ -8216,7 +10004,11 @@ fn a_lift_over_a_damaged_office_signature_on_the_server_names_its_operator() {
     let said = value.to_string();
     assert!(said.contains("operator"), "{}", value);
     assert!(said.contains("(503)"), "the server answers its own damage as a 503: {}", value);
-    assert!(!said.contains("server-root") && !said.contains("Restore the warehouse's objects"), "the server's fixed text, not its reader's: {}", value);
+    assert!(
+        !said.contains("server-root") && !said.contains("Restore the warehouse's objects"),
+        "the server's fixed text, not its reader's: {}",
+        value
+    );
 }
 
 /// A lower over a metadata pallet whose ref is lost while its copy stands refuses as ref_damaged,
@@ -8228,7 +10020,12 @@ fn a_lower_over_a_lost_meta_ref_refuses_and_adopts_nothing() {
     let server = Server::start(&area, None);
     std::fs::create_dir_all(area.path("w")).unwrap();
     assert_success(&area.forklift("w", &["prepare"]));
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "tester@forklift"]));
+    assert_success(
+        &area.forklift(
+            "w",
+            &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+        ),
+    );
     area.write_file("w/app.txt", "v1\n");
     assert_success(&area.forklift("w", &["load", "."]));
     assert_success(&area.forklift("w", &["stack", "-m", "first"]));
@@ -8268,7 +10065,10 @@ fn a_lift_over_a_lost_office_ref_refuses_before_uploading_the_anchor() {
         if lifted_first == "x" {
             std::fs::create_dir_all(area.path("x")).unwrap();
             assert_success(&area.forklift("x", &["prepare"]));
-            assert_success(&area.forklift("x", &["config", "set", "--global", "operator.identifier", "tester@forklift"]));
+            assert_success(&area.forklift(
+                "x",
+                &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+            ));
             area.write_file("x/other.txt", "x\n");
             assert_success(&area.forklift("x", &["load", "."]));
             assert_success(&area.forklift("x", &["stack", "-m", "other"]));
@@ -8278,7 +10078,10 @@ fn a_lift_over_a_lost_office_ref_refuses_before_uploading_the_anchor() {
         }
         std::fs::create_dir_all(area.path("w")).unwrap();
         assert_success(&area.forklift("w", &["prepare"]));
-        assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "tester@forklift"]));
+        assert_success(&area.forklift(
+            "w",
+            &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+        ));
         area.write_file("w/app.txt", "v1\n");
         assert_success(&area.forklift("w", &["load", "."]));
         assert_success(&area.forklift("w", &["stack", "-m", "first"]));
@@ -8289,22 +10092,40 @@ fn a_lift_over_a_lost_office_ref_refuses_before_uploading_the_anchor() {
         }
         forklift_core::util::file_utils::remove_file(area.path("w/.forklift/meta/office")).unwrap();
         if !copy_stands {
-            forklift_core::util::file_utils::remove_file(area.path("w/.forklift/meta-copy/office")).unwrap();
+            forklift_core::util::file_utils::remove_file(area.path("w/.forklift/meta-copy/office"))
+                .unwrap();
         }
 
         let lifted = area.forklift("w", &["--json", "lift"]);
 
-        assert_eq!(lifted.status.code(), Some(53), "{}: {}{}", name, stdout(&lifted), stderr(&lifted));
+        assert_eq!(
+            lifted.status.code(),
+            Some(53),
+            "{}: {}{}",
+            name,
+            stdout(&lifted),
+            stderr(&lifted)
+        );
         let value = json_of(&lifted);
         assert_eq!(value["error"]["code"], "ref_damaged", "{}: {}", name, value);
         assert_eq!(value["error"]["next_step"].as_str().unwrap_or(""), step, "{}: {}", name, value);
         let message = value["error"]["message"].as_str().unwrap();
         match copy_stands {
-            true => assert!(message.contains("is lost: its file is missing, and its copy"), "{}: {}", name, value),
+            true => assert!(
+                message.contains("is lost: its file is missing, and its copy"),
+                "{}: {}",
+                name,
+                value
+            ),
             false => assert!(message.contains("Nothing was lifted."), "{}: {}", name, value),
         }
         assert_eq!(message.contains("by hand"), step.is_empty(), "{}: {}", name, value);
-        assert_eq!(area.path("server-root/.forklift/trust").exists(), !lifted_first.is_empty(), "{}: no anchor reaches a fresh remote", name);
+        assert_eq!(
+            area.path("server-root/.forklift/trust").exists(),
+            !lifted_first.is_empty(),
+            "{}: no anchor reaches a fresh remote",
+            name
+        );
     }
 }
 
@@ -8337,7 +10158,8 @@ fn a_lift_over_a_lost_office_ref_refuses_before_uploading_the_anchor() {
 /// just refused — and a fresh clone cloned from the server afterwards audits `main` as
 /// fully legacy: the definitive, resolved answer.
 #[test]
-fn enrolling_then_lifting_to_a_fresh_remote_with_an_unlifted_other_pallet_refuses_instead_of_accusing() {
+fn enrolling_then_lifting_to_a_fresh_remote_with_an_unlifted_other_pallet_refuses_instead_of_accusing()
+ {
     let area = TestArea::new("construction-t");
     let server = Server::start(&area, None);
 
@@ -8345,7 +10167,12 @@ fn enrolling_then_lifting_to_a_fresh_remote_with_an_unlifted_other_pallet_refuse
     // remote and skip the remote-heads union entirely, so the boundary is exactly `[U3]`.
     std::fs::create_dir_all(area.path("w")).unwrap();
     assert_success(&area.forklift("w", &["prepare"]));
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "tester@forklift"]));
+    assert_success(
+        &area.forklift(
+            "w",
+            &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+        ),
+    );
 
     // U1, U2, U3: three unsigned, pre-office stacks on `main`.
     area.write_file("w/app.txt", "v1\n");
@@ -8459,7 +10286,10 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
     let server = Server::start(&area, None);
 
     prepare_warehouse(&area, "w", &server.url);
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "admin@forklift"]));
+    assert_success(
+        &area
+            .forklift("w", &["config", "set", "--global", "operator.identifier", "admin@forklift"]),
+    );
 
     area.write_file("w/base.txt", "base\n");
     assert_success(&area.forklift("w", &["load", "."]));
@@ -8469,7 +10299,10 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
     let m1 = pallet_head(&area, "w", "main");
 
     // Admit the agent.
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "agent@forklift"]));
+    assert_success(
+        &area
+            .forklift("w", &["config", "set", "--global", "operator.identifier", "agent@forklift"]),
+    );
     let keygen = area.forklift("w", &["profile", "keygen"]);
     assert_success(&keygen);
     let admit_args: Vec<String> = stdout(&keygen)
@@ -8480,15 +10313,30 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
         .skip(2)
         .map(str::to_string)
         .collect();
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "admin@forklift"]));
-    assert_success(&area.forklift("w", &[
-        "office", "admit", &admit_args[0], &admit_args[1], &admit_args[2],
-        "--agent", "--supervisor", "admin@forklift",
-    ]));
+    assert_success(
+        &area
+            .forklift("w", &["config", "set", "--global", "operator.identifier", "admin@forklift"]),
+    );
+    assert_success(&area.forklift(
+        "w",
+        &[
+            "office",
+            "admit",
+            &admit_args[0],
+            &admit_args[1],
+            &admit_args[2],
+            "--agent",
+            "--supervisor",
+            "admin@forklift",
+        ],
+    ));
 
     // "side" starts at M1 (main's current head). As the agent, stack A0 then A1 on it.
     assert_success(&area.forklift("w", &["pallet", "create", "side"]));
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "agent@forklift"]));
+    assert_success(
+        &area
+            .forklift("w", &["config", "set", "--global", "operator.identifier", "agent@forklift"]),
+    );
     area.write_file("w/side.txt", "a0\n");
     assert_success(&area.forklift("w", &["load", "."]));
     assert_success(&area.forklift("w", &["stack", "-m", "A0"]));
@@ -8502,7 +10350,10 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
     // Back on `main` (still exactly M1 — untouched since it was lifted above), retire the
     // agent's key: the distrust boundary snapshots every LOCAL pallet head right now, main's
     // and side's alike.
-    assert_success(&area.forklift("w", &["config", "set", "--global", "operator.identifier", "admin@forklift"]));
+    assert_success(
+        &area
+            .forklift("w", &["config", "set", "--global", "operator.identifier", "admin@forklift"]),
+    );
     assert_success(&area.forklift("w", &["shift", "main"]));
     assert_eq!(pallet_head(&area, "w", "main"), m1, "main must be untouched since its own lift");
 
@@ -8510,11 +10361,14 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
     assert_success(&listing);
     let listing: serde_json::Value = serde_json::from_str(&stdout(&listing)).unwrap();
     let agent_key_id = listing["data"]["users"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|user| user["identifier"] == "agent@forklift")
-        .expect("the agent is enrolled")
-        ["keys"][0]["key_id"]
-        .as_str().unwrap().to_string();
+        .expect("the agent is enrolled")["keys"][0]["key_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&area.forklift("w", &["office", "retire", &agent_key_id, "--offline"]));
 
     // "tmp" starts at A0 — `side`'s own earlier parcel, never its current head — and is lifted.
@@ -8562,12 +10416,16 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
     let franchised = area.forklift(".", &["clone", &server.url, "tmp-clone", "--pallet", "tmp"]);
     assert_success(&franchised);
     assert!(object_present(&area, "tmp-clone", &a1), "the clone fetches the distrust boundary A1");
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "tmp-clone", &a1)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "tmp-clone", &a1))
+        .unwrap();
 
     let query_before = area.forklift("tmp-clone", &["--json", "query", "tmp"]);
     assert_success(&query_before);
     let report: serde_json::Value = serde_json::from_str(&stdout(&query_before)).unwrap();
-    let a0_entry = report["data"]["matches"].as_array().unwrap().iter()
+    let a0_entry = report["data"]["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["parcel"] == a0)
         .unwrap_or_else(|| panic!("no match for A0 on the tmp-only clone: {}", report));
     assert_eq!(
@@ -8581,18 +10439,23 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
     // parcel must match NEITHER literal a `--where` predicate can even ask for ("unresolved"
     // itself is refused at parse time, so this is the only way to reach that arm at all).
     for value in ["vouched", "suspect"] {
-        let where_clause = format!(r#"{{"field":"signer.boundary","op":"eq","value":"{}"}}"#, value);
-        let filtered = area.forklift("tmp-clone", &["--json", "query", "tmp", "--where", &where_clause]);
+        let where_clause =
+            format!(r#"{{"field":"signer.boundary","op":"eq","value":"{}"}}"#, value);
+        let filtered =
+            area.forklift("tmp-clone", &["--json", "query", "tmp", "--where", &where_clause]);
         assert_success(&filtered);
         let filtered: serde_json::Value = serde_json::from_str(&stdout(&filtered)).unwrap();
         let matched: std::collections::HashSet<String> = filtered["data"]["matches"]
-            .as_array().unwrap().iter()
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|entry| entry["parcel"].as_str().unwrap().to_string())
             .collect();
         assert!(
             !matched.contains(&a0),
             "an unresolved boundary must match neither \"eq {}\" (Unknown, not True): {}",
-            value, filtered
+            value,
+            filtered
         );
     }
 
@@ -8603,16 +10466,24 @@ fn retiring_a_signer_then_lifting_only_a_replacement_pallet_refuses_instead_of_a
     {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("tmp-clone"));
-        let client = forklift_core::util::remote_utils::RemoteClient::new(&server.url, None).unwrap();
+        let client =
+            forklift_core::util::remote_utils::RemoteClient::new(&server.url, None).unwrap();
         runtime
-            .block_on(forklift_core::util::remote_utils::fetch_history(&client, &a1, &Progress::NONE))
+            .block_on(forklift_core::util::remote_utils::fetch_history(
+                &client,
+                &a1,
+                &Progress::NONE,
+            ))
             .expect("fetch A1's ancestry");
     }
 
     let query_after = area.forklift("tmp-clone", &["--json", "query", "tmp"]);
     assert_success(&query_after);
     let report: serde_json::Value = serde_json::from_str(&stdout(&query_after)).unwrap();
-    let a0_entry = report["data"]["matches"].as_array().unwrap().iter()
+    let a0_entry = report["data"]["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["parcel"] == a0)
         .unwrap_or_else(|| panic!("no match for A0 after fetching A1: {}", report));
     assert_eq!(
@@ -8656,8 +10527,10 @@ fn lower_into_a_sparse_store_stays_pruned() {
 
     assert_eq!(area.read_file("sparse/src/api/a.txt"), "api v2 from up\n");
     assert!(!area.path("sparse/src/web").exists(), "out-of-scope subtree still not materialized");
-    assert!(!object_present(&area, "sparse", &new_web_tree),
-        "the upstream out-of-scope change must stay sealed, not fetched");
+    assert!(
+        !object_present(&area, "sparse", &new_web_tree),
+        "the upstream out-of-scope change must stay sealed, not fetched"
+    );
 }
 
 #[test]
@@ -8679,23 +10552,39 @@ fn expand_fetches_the_widened_subtree_and_a_bay_can_scope_to_it() {
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/w.txt");
 
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
-    assert!(!object_present(&area, "sparse", &web_tree), "src/web is sealed after the sparse clone");
+    assert!(
+        !object_present(&area, "sparse", &web_tree),
+        "src/web is sealed after the sparse clone"
+    );
 
     // Expand fetches the newly in-scope subtree.
     let expanded = area.forklift("sparse", &["scope", "fetch", "src/web"]);
     assert_success(&expanded);
     assert!(stdout(&expanded).contains("Widened the fetch scope"), "{}", stdout(&expanded));
-    assert!(object_present(&area, "sparse", &web_tree), "scope fetch must fetch the widened subtree object");
-    assert!(object_present(&area, "sparse", &web_blob), "scope fetch must fetch the widened subtree's blob");
+    assert!(
+        object_present(&area, "sparse", &web_tree),
+        "scope fetch must fetch the widened subtree object"
+    );
+    assert!(
+        object_present(&area, "sparse", &web_blob),
+        "scope fetch must fetch the widened subtree's blob"
+    );
 
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src/api", "src/web"]), "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api", "src/web"]),
+        "{}",
+        stdout(&scope)
+    );
 
     // A bay can now be scoped to the newly fetched path, and it materializes it.
     let bay_dir = area.path("sparse-web");
-    assert_success(&area.forklift("sparse",
-        &["bay", "add", "web", bay_dir.to_str().unwrap(), "--scope", "src/web"]));
+    assert_success(&area.forklift(
+        "sparse",
+        &["bay", "add", "web", bay_dir.to_str().unwrap(), "--scope", "src/web"],
+    ));
     assert_eq!(std::fs::read_to_string(bay_dir.join("src/web/w.txt")).unwrap(), "web v1\n");
 }
 
@@ -8747,9 +10636,15 @@ fn expand_fetches_the_widened_content_of_a_head_a_refused_lower_fetched() {
     let (up_head, web_blob) = sparse_after_a_diverged_lower(&area, &server);
 
     assert_success(&area.forklift("sparse", &["scope", "fetch", "src/web"]));
-    assert_success(&area.forklift("sparse", &["pallet", "create", &format!("main-remote-{}", &up_head[..12]), &up_head]));
+    assert_success(&area.forklift(
+        "sparse",
+        &["pallet", "create", &format!("main-remote-{}", &up_head[..12]), &up_head],
+    ));
 
-    assert!(object_present(&area, "sparse", &web_blob), "the new pallet's head's widened content is present");
+    assert!(
+        object_present(&area, "sparse", &web_blob),
+        "the new pallet's head's widened content is present"
+    );
 }
 
 // Revert: let the ref compare-and-set skip the closure check → the pallet create lands on a head
@@ -8760,7 +10655,12 @@ fn expand_leaves_a_fetched_head_the_remote_can_no_longer_serve_unable_to_become_
     let server = Server::start(&area, None);
     let (up_head, web_blob) = sparse_after_a_diverged_lower(&area, &server);
 
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &web_blob)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(
+        &area,
+        "server-root",
+        &web_blob,
+    ))
+    .unwrap();
 
     let expanded = area.forklift("sparse", &["scope", "fetch", "src/web"]);
     assert_success(&expanded);
@@ -8781,7 +10681,12 @@ fn expand_checks_its_paths_before_walking_other_histories() {
 
     assert_success(&area.forklift("sparse", &["pallet", "create", "x", &up_head]));
     assert_success(&area.forklift("sparse", &["shift", "main"]));
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &web_blob)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(
+        &area,
+        "server-root",
+        &web_blob,
+    ))
+    .unwrap();
 
     let refused = area.forklift("sparse", &["scope", "fetch", "src/web", "src/wbe"]);
     assert!(!refused.status.success());
@@ -8842,8 +10747,16 @@ fn a_refused_scope_fetch_of_a_file_stores_nothing() {
     for file in ["docs/guide.md", "docs/guide.md/below"] {
         let refused = area.forklift("sparse", &["scope", "fetch", file]);
         assert!(!refused.status.success(), "{}", stdout(&refused));
-        assert!(stderr(&refused).contains(&format!("\"{}\" is not a directory", file)), "{}", stderr(&refused));
-        assert!(forklift_files(&area, "sparse") == before, "scope fetch {} changed the warehouse", file);
+        assert!(
+            stderr(&refused).contains(&format!("\"{}\" is not a directory", file)),
+            "{}",
+            stderr(&refused)
+        );
+        assert!(
+            forklift_files(&area, "sparse") == before,
+            "scope fetch {} changed the warehouse",
+            file
+        );
     }
 
     let shown = area.forklift("sparse", &["--json", "show", "main:docs/guide.md"]);
@@ -8866,7 +10779,8 @@ fn a_scope_fetch_over_a_lost_spine_tree_fails_naming_it() {
     let src_tree = path_object_hash(&area, "dev", &head, "src");
 
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &src_tree)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &src_tree))
+        .unwrap();
 
     let failed = area.forklift("sparse", &["scope", "fetch", "src/web"]);
     assert!(!failed.status.success(), "{}", stdout(&failed));
@@ -8891,10 +10805,15 @@ fn a_lost_spine_tree_is_found_though_a_sealed_directory_holds_the_same_tree() {
 
     let head = pallet_head(&area, "dev", "main");
     let src_tree = path_object_hash(&area, "dev", &head, "src");
-    assert_eq!(path_object_hash(&area, "dev", &head, "docs"), src_tree, "the two directories share a tree");
+    assert_eq!(
+        path_object_hash(&area, "dev", &head, "docs"),
+        src_tree,
+        "the two directories share a tree"
+    );
 
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &src_tree)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &src_tree))
+        .unwrap();
 
     let failed = area.forklift("sparse", &["scope", "fetch", "docs/web", "src/web"]);
     assert!(!failed.status.success(), "{}", stdout(&failed));
@@ -8909,8 +10828,14 @@ fn a_refused_clone_of_a_file_keeps_none_of_it() {
     let server = Server::start(&area, None);
     let (_, guide_blob) = remote_with_a_guide(&area, &server);
 
-    let refused = area.forklift(".", &["--json", "clone", &server.url, "sparse", "--only", "docs/guide.md"]);
-    assert_eq!(json_of(&refused)["error"]["details"]["cause_code"], "only_prefix_not_found", "{}", stdout(&refused));
+    let refused =
+        area.forklift(".", &["--json", "clone", &server.url, "sparse", "--only", "docs/guide.md"]);
+    assert_eq!(
+        json_of(&refused)["error"]["details"]["cause_code"],
+        "only_prefix_not_found",
+        "{}",
+        stdout(&refused)
+    );
     let objects = area.path("sparse/.forklift/objects");
     assert!(!objects.exists() || walk(&objects).is_empty(), "the refused clone stored objects");
 
@@ -8972,9 +10897,15 @@ fn a_sparse_franchise_seals_an_out_of_scope_chunked_file_and_expand_fetches_it()
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
 
     // Out of scope: neither the recipe nor its chunks were fetched.
-    assert!(!object_present(&area, "sparse", &recipe), "the out-of-scope recipe is sealed, not fetched");
+    assert!(
+        !object_present(&area, "sparse", &recipe),
+        "the out-of-scope recipe is sealed, not fetched"
+    );
     assert!(!object_present(&area, "sparse", &chunk), "an out-of-scope chunk is never fetched");
-    assert!(!area.path("sparse/big/giant.bin").exists(), "the out-of-scope giant is not materialized");
+    assert!(
+        !area.path("sparse/big/giant.bin").exists(),
+        "the out-of-scope giant is not materialized"
+    );
 
     // Expand into the chunked file's scope: the recipe AND its chunks arrive.
     let expanded = area.forklift("sparse", &["scope", "fetch", "big"]);
@@ -8984,8 +10915,12 @@ fn a_sparse_franchise_seals_an_out_of_scope_chunked_file_and_expand_fetches_it()
 
     // A bay scoped to the newly-fetched path materializes the giant byte-for-byte.
     let bay_dir = area.path("sparse-big");
-    assert_success(&area.forklift("sparse",
-        &["bay", "add", "big", bay_dir.to_str().unwrap(), "--scope", "big"]));
+    assert_success(
+        &area.forklift(
+            "sparse",
+            &["bay", "add", "big", bay_dir.to_str().unwrap(), "--scope", "big"],
+        ),
+    );
     let original = std::fs::read(area.path("dev/big/giant.bin")).unwrap();
     let restored = std::fs::read(bay_dir.join("big/giant.bin")).unwrap();
     assert_eq!(restored, original, "the expanded chunked file materializes byte-for-byte");
@@ -9010,8 +10945,12 @@ fn narrow_shrinks_the_scope_and_frees_nothing() {
     let docs_tree = path_object_hash(&area, "dev", &head, "docs");
     let docs_blob = path_object_hash(&area, "dev", &head, "docs/guide.md");
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area.forklift(
+            ".",
+            &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"],
+        ),
+    );
     assert_eq!(area.read_file("sparse/docs/guide.md"), "guide v1\n");
 
     // Narrow away docs.
@@ -9022,14 +10961,22 @@ fn narrow_shrinks_the_scope_and_frees_nothing() {
     // The files are de-materialized, the in-scope ones stay, and nothing is freed.
     assert!(!area.path("sparse/docs").exists(), "narrow de-materializes the dropped subtree");
     assert_eq!(area.read_file("sparse/src/api/a.txt"), "api v1\n");
-    assert!(object_present(&area, "sparse", &docs_tree), "narrow frees nothing: the subtree object stays");
+    assert!(
+        object_present(&area, "sparse", &docs_tree),
+        "narrow frees nothing: the subtree object stays"
+    );
     assert!(object_present(&area, "sparse", &docs_blob), "narrow frees nothing: the blob stays");
 
     // The checkout scope shrank; a clean stocktake proves the dropped subtree is not
     // reported as a removal.
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["checkout_scope"], serde_json::json!(["src/api"]), "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["checkout_scope"],
+        serde_json::json!(["src/api"]),
+        "{}",
+        stdout(&scope)
+    );
 
     let stocktake = area.forklift("sparse", &["stocktake"]);
     assert_success(&stocktake);
@@ -9062,12 +11009,19 @@ fn a_sparse_workspace_refuses_to_lift_to_a_non_origin_remote() {
     assert_eq!(refused.status.code(), Some(11), "non-origin lift exits 11: {}", stderr(&refused));
     let json: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     assert_eq!(json["error"]["code"], "non_origin_remote", "{}", stdout(&refused));
-    assert!(json["error"]["message"].as_str().unwrap().contains(&server1.url),
-        "the refusal names the origin: {}", stdout(&refused));
+    assert!(
+        json["error"]["message"].as_str().unwrap().contains(&server1.url),
+        "the refusal names the origin: {}",
+        stdout(&refused)
+    );
 
     // The origin is not configuration: `config` cannot change it to agree with the remote.
     let set = origin.forklift("sparse", &["config", "set", "remote.origin", &server2.url]);
-    assert!(!set.status.success() && stderr(&set).contains("Unknown configuration key"), "{}", stderr(&set));
+    assert!(
+        !set.status.success() && stderr(&set).contains("Unknown configuration key"),
+        "{}",
+        stderr(&set)
+    );
 
     // A missing origin record is refused at the client the same way, never read as the configured
     // remote, rather than left to the remote's closure check.
@@ -9077,12 +11031,23 @@ fn a_sparse_workspace_refuses_to_lift_to_a_non_origin_remote() {
     forklift_core::util::file_utils::remove_file(origin.path("sparse/.forklift/origin")).unwrap();
     assert_success(&origin.forklift("sparse", &["config", "set", "remote.url", &server1.url]));
     let forced = origin.forklift("sparse", &["--json", "lift"]);
-    assert_eq!(forced.status.code(), Some(11), "an originless sparse lift exits 11: {}", stderr(&forced));
+    assert_eq!(
+        forced.status.code(),
+        Some(11),
+        "an originless sparse lift exits 11: {}",
+        stderr(&forced)
+    );
     let json: serde_json::Value = serde_json::from_str(&stdout(&forced)).unwrap();
     assert_eq!(json["error"]["code"], "non_origin_remote", "{}", stdout(&forced));
-    assert!(json["error"]["message"].as_str().unwrap().contains("origin record")
-            && json["error"]["next_step"].as_str().unwrap().contains(&format!("remote move {}", server1.url.trim_end_matches('/'))),
-        "the refusal names the missing record and the way out: {}", json);
+    assert!(
+        json["error"]["message"].as_str().unwrap().contains("origin record")
+            && json["error"]["next_step"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("remote move {}", server1.url.trim_end_matches('/'))),
+        "the refusal names the missing record and the way out: {}",
+        json
+    );
 }
 
 /// Every command that talks to a remote from a partial warehouse talks only to its origin: pointed
@@ -9110,7 +11075,12 @@ fn a_partial_warehouse_talks_to_no_remote_but_its_origin() {
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".", &["clone", &server1.url, "sparse", "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area.forklift(
+            ".",
+            &["clone", &server1.url, "sparse", "--only", "src/api", "--only", "docs"],
+        ),
+    );
     assert_success(&area.forklift(".", &["clone", &server1.url, "full"]));
 
     // The other remote holds the same history, a newer head and another pallet.
@@ -9149,11 +11119,23 @@ fn a_partial_warehouse_talks_to_no_remote_but_its_origin() {
         let mut args = vec!["--json"];
         args.extend_from_slice(command);
         let refused = area.forklift("sparse", &args);
-        assert_eq!(refused.status.code(), Some(11), "{:?}: {}{}", command, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(11),
+            "{:?}: {}{}",
+            command,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let json = json_of(&refused);
         assert_eq!(json["error"]["code"], "non_origin_remote", "{:?}: {}", command, json);
         let message = json["error"]["message"].as_str().unwrap();
-        assert!(message.contains(&server1.url) && message.contains(&server2.url), "{:?}: {}", command, message);
+        assert!(
+            message.contains(&server1.url) && message.contains(&server2.url),
+            "{:?}: {}",
+            command,
+            message
+        );
         assert!(forklift_dir_snapshot(&area, "sparse") == before, "{:?} changes nothing", command);
     }
 
@@ -9186,23 +11168,36 @@ fn a_sparse_warehouse_whose_fetch_scope_is_gone_is_refused() {
     assert_success(&area.forklift("dev", &["lift"]));
 
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
-    assert_eq!(area.read_file("sparse/.forklift/warehouse").into_bytes(), forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nsparse\n"));
+    assert_eq!(
+        area.read_file("sparse/.forklift/warehouse").into_bytes(),
+        forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nsparse\n")
+    );
     area.write_file("sparse/src/api/a.txt", "api v2\n");
     assert_success(&area.forklift("sparse", &["load", "."]));
     assert_success(&area.forklift("sparse", &["stack", "-m", "second"]));
 
-    forklift_core::util::file_utils::remove_file(area.path("sparse/.forklift/config/fetch-scope")).unwrap();
+    forklift_core::util::file_utils::remove_file(area.path("sparse/.forklift/config/fetch-scope"))
+        .unwrap();
 
     for args in [&["lift"][..], &["scope", "fetch", "docs"], &["lower"]] {
         let refused = area.forklift("sparse", &[&["--json"][..], args].concat());
         assert!(!refused.status.success(), "{:?} must refuse: {}", args, stdout(&refused));
         let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-        assert!(message.contains("recorded as sparse but its fetch scope"), "{:?}: {}", args, message);
+        assert!(
+            message.contains("recorded as sparse but its fetch scope"),
+            "{:?}: {}",
+            args,
+            message
+        );
         assert!(message.contains("is missing"), "{:?}: {}", args, message);
     }
     assert!(!area.path("sparse/docs").exists(), "scope fetch fetched nothing");
     assert_success(&area.forklift("dev", &["lower"]));
-    assert_eq!(area.read_file("dev/src/api/a.txt"), "api v1\n", "the refused lift reached the remote");
+    assert_eq!(
+        area.read_file("dev/src/api/a.txt"),
+        "api v1\n",
+        "the refused lift reached the remote"
+    );
 }
 
 /// A sparse warehouse's main tree records its scope when it is cloned, so deleting that file
@@ -9236,7 +11231,12 @@ fn a_sparse_main_tree_whose_scope_is_gone_is_refused() {
         let refused = area.forklift("sparse", &[&["--json"][..], args].concat());
         assert!(!refused.status.success(), "{:?} must refuse: {}", args, stdout(&refused));
         let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-        assert!(message.contains("main tree's scope file") && message.contains("recorded as sparse"), "{:?}: {}", args, message);
+        assert!(
+            message.contains("main tree's scope file") && message.contains("recorded as sparse"),
+            "{:?}: {}",
+            args,
+            message
+        );
         assert!(message.contains("is missing"), "{:?}: {}", args, message);
         assert_eq!(refused.status.code(), Some(67), "{:?}: {}", args, stdout(&refused));
         let error = &json_of(&refused)["error"];
@@ -9281,11 +11281,17 @@ fn an_unscoped_bay_in_a_sparse_warehouse_is_refused_up_front() {
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
 
     let bay_dir = area.path("bay-plain");
-    let refused = area.forklift("sparse", &["--json", "bay", "add", "plain", bay_dir.to_str().unwrap()]);
+    let refused =
+        area.forklift("sparse", &["--json", "bay", "add", "plain", bay_dir.to_str().unwrap()]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
     let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.contains("sparse, so a bay cannot check out every path") && message.contains("--scope")
-        && message.contains("src/api"), "{}", message);
+    assert!(
+        message.contains("sparse, so a bay cannot check out every path")
+            && message.contains("--scope")
+            && message.contains("src/api"),
+        "{}",
+        message
+    );
     assert!(!bay_dir.exists(), "no bay directory is left behind");
     assert!(!area.path("sparse/.forklift/bays/plain").exists(), "no bay state is left behind");
     let pallets = area.forklift("sparse", &["pallet", "list"]);
@@ -9293,12 +11299,26 @@ fn an_unscoped_bay_in_a_sparse_warehouse_is_refused_up_front() {
 
     // A root scope names the whole tree too; the refusal points at the fetch scope, not at the plain
     // bay refused above.
-    let root = area.forklift("sparse", &["--json", "bay", "add", "plain", bay_dir.to_str().unwrap(), "--scope", "."]);
+    let root = area.forklift(
+        "sparse",
+        &["--json", "bay", "add", "plain", bay_dir.to_str().unwrap(), "--scope", "."],
+    );
     let message = json_of(&root)["error"]["message"].as_str().unwrap().to_string();
-    assert!(message.contains("Name paths within the fetch scope (src/api)") && !message.contains("plain bay"), "{}", message);
+    assert!(
+        message.contains("Name paths within the fetch scope (src/api)")
+            && !message.contains("plain bay"),
+        "{}",
+        message
+    );
 
-    assert_success(&area.forklift("sparse", &["bay", "add", "plain", bay_dir.to_str().unwrap(), "--scope", "src/api"]));
-    assert_eq!(area.read_file("sparse/.forklift/bays/plain/scope").lines().take(2).collect::<Vec<_>>(), ["/forklift-scope 5", "src/api"]);
+    assert_success(&area.forklift(
+        "sparse",
+        &["bay", "add", "plain", bay_dir.to_str().unwrap(), "--scope", "src/api"],
+    ));
+    assert_eq!(
+        area.read_file("sparse/.forklift/bays/plain/scope").lines().take(2).collect::<Vec<_>>(),
+        ["/forklift-scope 5", "src/api"]
+    );
 }
 
 /// A `--cache` clone is a partial warehouse, as a sparse one is: it skips the bundle, writes
@@ -9324,14 +11344,31 @@ fn a_cache_franchise_is_a_partial_warehouse() {
     let full = area.forklift(".", &["--json", "clone", &server.url, "full"]);
     assert_success(&full);
     assert!(json_of(&full)["data"].get("bundle_objects").is_some(), "{}", stdout(&full));
-    assert_eq!(area.read_file("full/.forklift/warehouse").into_bytes(), forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n"));
+    assert_eq!(
+        area.read_file("full/.forklift/warehouse").into_bytes(),
+        forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n")
+    );
 
     let cached = area.forklift(".", &["--json", "clone", &server.url, "cached", "--cache"]);
     assert_success(&cached);
-    assert!(json_of(&cached)["data"].get("bundle_objects").is_none(), "no bundle: {}", stdout(&cached));
-    assert_eq!(area.read_file("cached/.forklift/warehouse").into_bytes(), forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\ncache\n"));
-    assert!(!area.path("cached/.forklift/config/fetch-scope").exists(), "a cache records no fetch scope");
-    assert_eq!(origin_of(&area, "cached").as_deref(), Some(server.url.as_str()), "a cache records its origin");
+    assert!(
+        json_of(&cached)["data"].get("bundle_objects").is_none(),
+        "no bundle: {}",
+        stdout(&cached)
+    );
+    assert_eq!(
+        area.read_file("cached/.forklift/warehouse").into_bytes(),
+        forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\ncache\n")
+    );
+    assert!(
+        !area.path("cached/.forklift/config/fetch-scope").exists(),
+        "a cache records no fetch scope"
+    );
+    assert_eq!(
+        origin_of(&area, "cached").as_deref(),
+        Some(server.url.as_str()),
+        "a cache records its origin"
+    );
     assert_eq!(origin_of(&area, "full"), None, "a full warehouse records no origin");
     assert_eq!(area.read_file("cached/one.txt"), "one signed\n");
 
@@ -9346,8 +11383,12 @@ fn a_cache_franchise_is_a_partial_warehouse() {
 
     let expand = area.forklift("cached", &["scope", "fetch", "docs"]);
     assert!(!expand.status.success(), "{}", stdout(&expand));
-    assert!(stderr(&expand).contains("--cache") || stdout(&expand).contains("--cache"),
-        "{}{}", stdout(&expand), stderr(&expand));
+    assert!(
+        stderr(&expand).contains("--cache") || stdout(&expand).contains("--cache"),
+        "{}{}",
+        stdout(&expand),
+        stderr(&expand)
+    );
 
     let other = Server::start_at(&area, "server-root-2", None);
     assert_success(&area.forklift("cached", &["config", "set", "remote.url", &other.url]));
@@ -9472,7 +11513,8 @@ fn a_fetch_tables_the_signatures_of_its_walk_and_a_dead_one_stores_none() {
     assert_success(&area.forklift("a", &["stack", "-m", "five"]));
     assert_success(&area.forklift("a", &["lift"]));
     let new_head = pallet_head(&area, "server-root", "main");
-    let new_parcels: Vec<String> = history_with_roots(&area, "a", &new_head).into_iter()
+    let new_parcels: Vec<String> = history_with_roots(&area, "a", &new_head)
+        .into_iter()
         .map(|(parcel, _)| parcel)
         .filter(|parcel| !history.iter().any(|(old, _)| old == parcel))
         .collect();
@@ -9481,23 +11523,37 @@ fn a_fetch_tables_the_signatures_of_its_walk_and_a_dead_one_stores_none() {
     let lost = {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
         let root = forklift_core::util::object_utils::load_parcel(&new_head).unwrap().tree_hash;
-        let file = forklift_core::util::object_utils::load_tree(&root).unwrap().get_files()
-            .find(|(name, _)| name.as_str() == "lost.txt").map(|(_, file)| file.hash.clone());
+        let file = forklift_core::util::object_utils::load_tree(&root)
+            .unwrap()
+            .get_files()
+            .find(|(name, _)| name.as_str() == "lost.txt")
+            .map(|(_, file)| file.hash.clone());
         file.expect("the fixture's file")
     };
     let held = object_store_path(&area, "server-root", &lost);
     let aside = area.path("lost-aside");
-    forklift_core::util::file_utils::rename(&held, &aside).expect("the server holds the file loose");
+    forklift_core::util::file_utils::rename(&held, &aside)
+        .expect("the server holds the file loose");
 
     let died = area.forklift("b", &["lower"]);
     assert!(!died.status.success(), "the fetch dies: {}", stdout(&died));
     assert_eq!(pallet_head(&area, "b", "main"), head, "no ref moved");
-    assert!(new_parcels.iter().any(|parcel| object_held(&area, "b", parcel)),
-            "sanity: the fetch stored a parcel before it died");
+    assert!(
+        new_parcels.iter().any(|parcel| object_held(&area, "b", parcel)),
+        "sanity: the fetch stored a parcel before it died"
+    );
     for parcel in &new_parcels {
-        assert!(!signature_held(&area, "b", parcel), "a dead fetch stores no signature: {}", parcel);
+        assert!(
+            !signature_held(&area, "b", parcel),
+            "a dead fetch stores no signature: {}",
+            parcel
+        );
     }
-    assert_eq!(signature_files(&area, "b"), (tables.clone(), 0), "a dead fetch writes no signature file");
+    assert_eq!(
+        signature_files(&area, "b"),
+        (tables.clone(), 0),
+        "a dead fetch writes no signature file"
+    );
 
     forklift_core::util::file_utils::rename(&aside, &held).unwrap();
     assert_success(&area.forklift("b", &["lower"]));
@@ -9506,7 +11562,12 @@ fn a_fetch_tables_the_signatures_of_its_walk_and_a_dead_one_stores_none() {
         assert!(signature_held(&area, "b", parcel), "the re-walk stores the signature: {}", parcel);
     }
     let (after, sidecars) = signature_files(&area, "b");
-    assert_eq!((after.len(), sidecars), (tables.len() + 1, 0), "the re-walk's signatures land in one new table: {:?}", after);
+    assert_eq!(
+        (after.len(), sidecars),
+        (tables.len() + 1, 0),
+        "the re-walk's signatures land in one new table: {:?}",
+        after
+    );
 }
 
 /// `directory`'s sealed record, compared against exactly `hashes`.
@@ -9519,8 +11580,12 @@ fn assert_record_is(area: &TestArea, directory: &str, hashes: &[&str]) {
         expected.extend(sealed_utils::encode_frame(sealed_utils::SealOp::Record, hash).unwrap());
     }
 
-    assert_eq!(sealed_utils::read_sealed().unwrap(), sealed_utils::parse(&expected).unwrap().set,
-        "the record must name exactly {:?}", hashes);
+    assert_eq!(
+        sealed_utils::read_sealed().unwrap(),
+        sealed_utils::parse(&expected).unwrap().set,
+        "the record must name exactly {:?}",
+        hashes
+    );
 }
 
 /// A remote whose `main` holds three signed parcels with three different trees, each with a
@@ -9563,7 +11628,11 @@ fn a_cache_franchise_holds_the_parcels_and_its_tip_and_records_the_rest() {
 
     let history = history_with_roots(&area, "full", &head);
     let tip_root = history[0].1.clone();
-    let older: Vec<&str> = history[1..].iter().map(|(_, root)| root.as_str()).filter(|root| *root != tip_root).collect();
+    let older: Vec<&str> = history[1..]
+        .iter()
+        .map(|(_, root)| root.as_str())
+        .filter(|root| *root != tip_root)
+        .collect();
     assert!(older.len() >= 2, "the fixture's older parcels have roots of their own: {:?}", history);
 
     let mut signed = 0;
@@ -9592,15 +11661,23 @@ fn a_cache_franchise_holds_the_parcels_and_its_tip_and_records_the_rest() {
 
     // The meta pallets are fetched whole, whatever the mode.
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("cached"));
-    let meta: Vec<String> = forklift_core::util::pallet_utils::all_pallet_refs().unwrap().into_iter()
-        .filter(|(pallet, _)| pallet.namespace != forklift_core::util::pallet_utils::PalletNamespace::User)
+    let meta: Vec<String> = forklift_core::util::pallet_utils::all_pallet_refs()
+        .unwrap()
+        .into_iter()
+        .filter(|(pallet, _)| {
+            pallet.namespace != forklift_core::util::pallet_utils::PalletNamespace::User
+        })
         .map(|(_, head)| head)
         .collect();
     drop(_scope);
     assert!(!meta.is_empty(), "the signed remote has an office pallet");
     for meta_head in &meta {
         for (parcel, root) in history_with_roots(&area, "cached", meta_head) {
-            assert!(closure_present(&area, "cached", &root), "a meta parcel's content is held whole: {}", parcel);
+            assert!(
+                closure_present(&area, "cached", &root),
+                "a meta parcel's content is held whole: {}",
+                parcel
+            );
         }
     }
 }
@@ -9608,7 +11685,10 @@ fn a_cache_franchise_holds_the_parcels_and_its_tip_and_records_the_rest() {
 /// Every file under `directory`'s `.forklift`, with its bytes: the store, the sealed record and
 /// everything else a command could write there. A lock sidecar is left out: taking a lock creates
 /// it empty, and it holds nothing.
-fn forklift_dir_snapshot(area: &TestArea, directory: &str) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+fn forklift_dir_snapshot(
+    area: &TestArea,
+    directory: &str,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
     let root = area.path(&format!("{}/.forklift", directory));
     let mut snapshot = std::collections::BTreeMap::new();
     let mut frontier = vec![root.clone()];
@@ -9619,7 +11699,10 @@ fn forklift_dir_snapshot(area: &TestArea, directory: &str) -> std::collections::
             if path.is_dir() {
                 frontier.push(path);
             } else if path.extension().is_none_or(|extension| extension != "lock") {
-                snapshot.insert(path.strip_prefix(&root).unwrap().to_path_buf(), std::fs::read(&path).unwrap());
+                snapshot.insert(
+                    path.strip_prefix(&root).unwrap().to_path_buf(),
+                    std::fs::read(&path).unwrap(),
+                );
             }
         }
     }
@@ -9637,7 +11720,10 @@ fn origin_of(area: &TestArea, directory: &str) -> Option<String> {
 fn subtree_of(area: &TestArea, directory: &str, tree: &str, name: &str) -> String {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(directory));
     let tree = forklift_core::util::object_utils::load_tree(tree).unwrap();
-    tree.get_subtrees().find(|(subtree, _)| subtree.as_str() == name).map(|(_, subtree)| subtree.hash.clone()).unwrap()
+    tree.get_subtrees()
+        .find(|(subtree, _)| subtree.as_str() == name)
+        .map(|(_, subtree)| subtree.hash.clone())
+        .unwrap()
 }
 
 /// Reading an older parcel's content in a cache fetches each object the read meets absent from the
@@ -9661,7 +11747,9 @@ fn a_cache_read_of_an_older_parcel_fetches_what_it_reads() {
     let (oldest, oldest_root) = history[2].clone();
     let (middle, middle_root) = history[1].clone();
     let oldest_docs = subtree_of(&area, "full", &oldest_root, "docs");
-    assert!(!object_held(&area, "cached", &oldest_root) && !object_held(&area, "cached", &oldest_docs));
+    assert!(
+        !object_held(&area, "cached", &oldest_root) && !object_held(&area, "cached", &oldest_docs)
+    );
 
     let listed = area.forklift("cached", &["history", &oldest]);
     assert_success(&listed);
@@ -9670,18 +11758,33 @@ fn a_cache_read_of_an_older_parcel_fetches_what_it_reads() {
     assert_success(&shown);
     assert_eq!(stdout(&shown), "one\n");
     assert!(object_held(&area, "cached", &oldest_root), "the read fetched the root it met absent");
-    assert!(!object_held(&area, "cached", &oldest_docs), "nothing the read did not reach is fetched");
+    assert!(
+        !object_held(&area, "cached", &oldest_docs),
+        "nothing the read did not reach is fetched"
+    );
     assert_record_is(&area, "cached", &[&middle_root, &oldest_docs]);
 
     let other = Server::start_at(&area, "server-root-2", None);
     assert_success(&area.forklift("cached", &["config", "set", "remote.url", &other.url]));
     let elsewhere = area.forklift("cached", &["show", &format!("{}:docs/two.txt", middle)]);
     assert!(!elsewhere.status.success(), "{}", stdout(&elsewhere));
-    assert_eq!(elsewhere.status.code(), Some(11), "a remote that is not the origin is refused, not a cache miss");
-    assert!(stderr(&elsewhere).contains(&server.url) && stderr(&elsewhere).contains(&other.url), "the refusal names both: {}", stderr(&elsewhere));
+    assert_eq!(
+        elsewhere.status.code(),
+        Some(11),
+        "a remote that is not the origin is refused, not a cache miss"
+    );
+    assert!(
+        stderr(&elsewhere).contains(&server.url) && stderr(&elsewhere).contains(&other.url),
+        "the refusal names both: {}",
+        stderr(&elsewhere)
+    );
     let as_json = area.forklift("cached", &["--json", "show", &format!("{}:docs/two.txt", middle)]);
     assert!(stdout(&as_json).contains("\"non_origin_remote\""), "{}", stdout(&as_json));
-    assert!(stdout(&as_json).contains("not in this cache warehouse"), "the refusal names the read's miss: {}", stdout(&as_json));
+    assert!(
+        stdout(&as_json).contains("not in this cache warehouse"),
+        "the refusal names the read's miss: {}",
+        stdout(&as_json)
+    );
     assert!(!object_held(&area, "cached", &middle_root));
     assert_success(&area.forklift("cached", &["config", "set", "remote.url", &server.url]));
 
@@ -9713,15 +11816,28 @@ fn a_cache_read_with_its_origin_unreachable_refuses_as_a_cache_miss() {
 
     assert_success(&area.forklift("cached", &["history", &oldest]));
     let target = format!("{}:src/code.txt", oldest);
-    for args in [vec!["--json", "show", target.as_str()], vec!["--json", "diff", oldest.as_str(), middle.as_str()]] {
+    for args in [
+        vec!["--json", "show", target.as_str()],
+        vec!["--json", "diff", oldest.as_str(), middle.as_str()],
+    ] {
         let refused = area.forklift("cached", &args);
-        assert_eq!(refused.status.code(), Some(36), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(36),
+            "{:?}: {}{}",
+            args,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let json = json_of(&refused);
         assert_eq!(json["error"]["code"], "cache_miss", "{}", json);
         assert!(json["error"]["next_step"].as_str().unwrap().contains(&server.url), "{}", json);
     }
 
-    assert!(forklift_dir_snapshot(&area, "cached") == before, "a read refused before it fetched anything changes nothing");
+    assert!(
+        forklift_dir_snapshot(&area, "cached") == before,
+        "a read refused before it fetched anything changes nothing"
+    );
 
     server.restart(&area);
     let shown = area.forklift("cached", &["show", &target]);
@@ -9759,7 +11875,10 @@ fn a_cache_shift_to_a_pallet_lowered_elsewhere_fetches_its_head() {
 
 /// Every file under `directory`, its `.forklift` included, with its bytes. A lock sidecar is left
 /// out, as in [`forklift_dir_snapshot`].
-fn bay_snapshot(area: &TestArea, directory: &str) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+fn bay_snapshot(
+    area: &TestArea,
+    directory: &str,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
     let root = area.path(directory);
     let mut snapshot = std::collections::BTreeMap::new();
     let mut frontier = vec![root.clone()];
@@ -9770,7 +11889,10 @@ fn bay_snapshot(area: &TestArea, directory: &str) -> std::collections::BTreeMap<
             if path.is_dir() {
                 frontier.push(path);
             } else if path.extension().is_none_or(|extension| extension != "lock") {
-                snapshot.insert(path.strip_prefix(&root).unwrap().to_path_buf(), std::fs::read(&path).unwrap());
+                snapshot.insert(
+                    path.strip_prefix(&root).unwrap().to_path_buf(),
+                    std::fs::read(&path).unwrap(),
+                );
             }
         }
     }
@@ -9782,7 +11904,10 @@ fn bay_snapshot(area: &TestArea, directory: &str) -> std::collections::BTreeMap<
 fn file_of(area: &TestArea, directory: &str, tree: &str, name: &str) -> String {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(directory));
     let tree = forklift_core::util::object_utils::load_tree(tree).unwrap();
-    tree.get_files().find(|(file, _)| file.as_str() == name).map(|(_, file)| file.hash.clone()).unwrap()
+    tree.get_files()
+        .find(|(file, _)| file.as_str() == name)
+        .map(|(_, file)| file.hash.clone())
+        .unwrap()
 }
 
 /// On the fixture of [`three_signed_parcels`], a `feature` pallet lifted from `a` that adds two
@@ -9830,7 +11955,9 @@ fn a_cache_shift_with_its_origin_unreachable_refuses_before_it_changes_anything(
     for file in ["src/code.txt", "docs/two.txt"] {
         assert_success(&area.forklift("cached", &["show", &format!("{}:{}", feature, file)]));
     }
-    for tree in [root.clone(), subtree_of(&area, "a", &root, "src"), subtree_of(&area, "a", &root, "docs")] {
+    for tree in
+        [root.clone(), subtree_of(&area, "a", &root, "src"), subtree_of(&area, "a", &root, "docs")]
+    {
         assert!(object_held(&area, "cached", &tree), "the target's trees are held: {}", tree);
     }
     for blob in &blobs {
@@ -9842,10 +11969,22 @@ fn a_cache_shift_with_its_origin_unreachable_refuses_before_it_changes_anything(
     let refuses_unchanged = |args: &[&str]| {
         let before = bay_snapshot(&area, "cached");
         let refused = area.forklift("cached", &[&["--json"][..], args].concat());
-        assert_eq!(refused.status.code(), Some(36), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(36),
+            "{:?}: {}{}",
+            args,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let json = json_of(&refused);
         assert_eq!(json["error"]["code"], "cache_miss", "{:?}: {}", args, json);
-        assert!(json["error"]["next_step"].as_str().unwrap().contains(&server.url), "{:?}: {}", args, json);
+        assert!(
+            json["error"]["next_step"].as_str().unwrap().contains(&server.url),
+            "{:?}: {}",
+            args,
+            json
+        );
         assert!(bay_snapshot(&area, "cached") == before, "{:?} refused changes nothing", args);
     };
 
@@ -9893,7 +12032,12 @@ impl Seen {
     fn object_requests(&self, batched: &[String]) -> usize {
         let paths = self.paths.lock().unwrap().clone();
         for hash in batched {
-            assert!(!paths.iter().any(|path| path.ends_with(hash.as_str())), "{} was fetched on its own: {:?}", hash, paths);
+            assert!(
+                !paths.iter().any(|path| path.ends_with(hash.as_str())),
+                "{} was fetched on its own: {:?}",
+                hash,
+                paths
+            );
         }
         paths.iter().filter(|path| path.starts_with("/v1/objects/")).count()
     }
@@ -9910,7 +12054,8 @@ fn a_cache_shift_fetches_the_trees_it_plans_over_one_batch_per_level() {
     let area = TestArea::new("cache-phase-levels");
     let (server, _) = three_signed_parcels(&area);
     let (_, root, blobs) = lift_feature(&area);
-    let trees = [root.clone(), subtree_of(&area, "a", &root, "src"), subtree_of(&area, "a", &root, "docs")];
+    let trees =
+        [root.clone(), subtree_of(&area, "a", &root, "src"), subtree_of(&area, "a", &root, "docs")];
 
     let seen = Seen::franchise(&area, &server);
     assert_success(&area.forklift("cached", &["lower", "feature"]));
@@ -9922,7 +12067,12 @@ fn a_cache_shift_fetches_the_trees_it_plans_over_one_batch_per_level() {
     assert_success(&area.forklift("cached", &["shift", "feature"]));
     assert_eq!(area.read_file("cached/src/more.txt"), "more\n");
 
-    assert_eq!(seen.object_requests(&[&trees[1..], &blobs[..]].concat()), 3, "{:?}", seen.paths.lock().unwrap());
+    assert_eq!(
+        seen.object_requests(&[&trees[1..], &blobs[..]].concat()),
+        3,
+        "{:?}",
+        seen.paths.lock().unwrap()
+    );
     assert_success(&area.forklift("cached", &["audit"]));
 }
 
@@ -9937,7 +12087,11 @@ fn a_cache_merge_fetches_its_trees_by_level_and_its_blobs_in_one_batch() {
     let area = TestArea::new("cache-merge-levels");
     let (server, _) = three_signed_parcels(&area);
     assert_success(&area.forklift("a", &["pallet", "create", "feature"]));
-    for (file, content) in [("src/code.txt", "feature\n"), ("docs/two.txt", "feature two\n"), ("docs/three.txt", "feature three\n")] {
+    for (file, content) in [
+        ("src/code.txt", "feature\n"),
+        ("docs/two.txt", "feature two\n"),
+        ("docs/three.txt", "feature three\n"),
+    ] {
         area.write_file(&format!("a/{}", file), content);
     }
     assert_success(&area.forklift("a", &["load", "."]));
@@ -9947,8 +12101,12 @@ fn a_cache_merge_fetches_its_trees_by_level_and_its_blobs_in_one_batch() {
     let root = history_with_roots(&area, "a", &feature)[0].1.clone();
     let (src, docs) = (subtree_of(&area, "a", &root, "src"), subtree_of(&area, "a", &root, "docs"));
     let theirs = vec![
-        root.clone(), src.clone(), docs.clone(),
-        file_of(&area, "a", &src, "code.txt"), file_of(&area, "a", &docs, "two.txt"), file_of(&area, "a", &docs, "three.txt"),
+        root.clone(),
+        src.clone(),
+        docs.clone(),
+        file_of(&area, "a", &src, "code.txt"),
+        file_of(&area, "a", &docs, "two.txt"),
+        file_of(&area, "a", &docs, "three.txt"),
     ];
 
     let seen = Seen::franchise(&area, &server);
@@ -9964,15 +12122,30 @@ fn a_cache_merge_fetches_its_trees_by_level_and_its_blobs_in_one_batch() {
     seen.clear();
 
     assert_success(&area.forklift("cached", &["consolidate", "feature"]));
-    assert_eq!(area.read_file("cached/docs/three.txt"), "feature three\n", "the file the bay deleted is put back");
-    for (file, ours, theirs) in [("src/code.txt", "local\n", "feature\n"), ("docs/two.txt", "local two\n", "feature two\n")] {
+    assert_eq!(
+        area.read_file("cached/docs/three.txt"),
+        "feature three\n",
+        "the file the bay deleted is put back"
+    );
+    for (file, ours, theirs) in
+        [("src/code.txt", "local\n", "feature\n"), ("docs/two.txt", "local two\n", "feature two\n")]
+    {
         let content = area.read_file(&format!("cached/{}", file));
-        assert!(content.contains("<<<<<<<") && content.contains(ours) && content.contains(theirs), "{}: {}", file, content);
+        assert!(
+            content.contains("<<<<<<<") && content.contains(ours) && content.contains(theirs),
+            "{}: {}",
+            file,
+            content
+        );
     }
     let conflicts = area.forklift("cached", &["--json", "conflicts"]);
     assert_success(&conflicts);
-    let mut paths: Vec<String> = json_of(&conflicts)["data"]["conflicts"].as_array().unwrap().iter()
-        .map(|conflict| conflict["path"].as_str().unwrap().to_string()).collect();
+    let mut paths: Vec<String> = json_of(&conflicts)["data"]["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|conflict| conflict["path"].as_str().unwrap().to_string())
+        .collect();
     paths.sort();
     assert_eq!(paths, ["docs/three.txt", "docs/two.txt", "src/code.txt"]);
 
@@ -9995,7 +12168,9 @@ fn a_cache_shift_over_absent_trees_with_its_origin_unreachable_refuses_unchanged
     let (_, root, _) = lift_feature(&area);
     assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
     assert_success(&area.forklift("cached", &["lower", "feature"]));
-    for tree in [root.clone(), subtree_of(&area, "a", &root, "src"), subtree_of(&area, "a", &root, "docs")] {
+    for tree in
+        [root.clone(), subtree_of(&area, "a", &root, "src"), subtree_of(&area, "a", &root, "docs")]
+    {
         assert!(!object_held(&area, "cached", &tree), "the target's tree is absent: {}", tree);
     }
 
@@ -10004,10 +12179,22 @@ fn a_cache_shift_over_absent_trees_with_its_origin_unreachable_refuses_unchanged
     let refuses_unchanged = |args: &[&str]| {
         let before = bay_snapshot(&area, "cached");
         let refused = area.forklift("cached", &[&["--json"][..], args].concat());
-        assert_eq!(refused.status.code(), Some(36), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(36),
+            "{:?}: {}{}",
+            args,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let json = json_of(&refused);
         assert_eq!(json["error"]["code"], "cache_miss", "{:?}: {}", args, json);
-        assert!(json["error"]["next_step"].as_str().unwrap().contains(&server.url), "{:?}: {}", args, json);
+        assert!(
+            json["error"]["next_step"].as_str().unwrap().contains(&server.url),
+            "{:?}: {}",
+            args,
+            json
+        );
         assert!(bay_snapshot(&area, "cached") == before, "{:?} refused changes nothing", args);
     };
 
@@ -10035,8 +12222,11 @@ fn a_cache_lower_fetches_the_new_tip_and_records_what_it_skips() {
     let (server, old_head) = three_signed_parcels(&area);
     assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
     let old_root = history_with_roots(&area, "cached", &old_head)[0].1.clone();
-    let recorded_before: Vec<String> = history_with_roots(&area, "cached", &old_head)[1..].iter()
-        .map(|(_, root)| root.clone()).filter(|root| *root != old_root).collect();
+    let recorded_before: Vec<String> = history_with_roots(&area, "cached", &old_head)[1..]
+        .iter()
+        .map(|(_, root)| root.clone())
+        .filter(|root| *root != old_root)
+        .collect();
 
     for version in ["four", "five"] {
         area.write_file("a/src/code.txt", &format!("{}\n", version));
@@ -10053,7 +12243,10 @@ fn a_cache_lower_fetches_the_new_tip_and_records_what_it_skips() {
     let history = history_with_roots(&area, "cached", &new_head);
     let (new_root, between_root) = (history[0].1.clone(), history[1].1.clone());
     assert!(closure_present(&area, "cached", &new_root), "the new tip's closure is held");
-    assert!(!object_held(&area, "cached", &between_root), "the parcel between is recorded, not fetched");
+    assert!(
+        !object_held(&area, "cached", &between_root),
+        "the parcel between is recorded, not fetched"
+    );
     assert!(closure_present(&area, "cached", &old_root), "the tip lowered from stays held");
 
     let mut expected: Vec<&str> = recorded_before.iter().map(String::as_str).collect();
@@ -10083,9 +12276,14 @@ fn a_cache_fetch_records_before_it_returns() {
 
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("cached"));
     let new_root = forklift_core::util::object_utils::load_parcel(&new_head).unwrap().tree_hash;
-    assert!(!forklift_core::util::file_utils::does_object_exist(&new_root).unwrap(), "a recorded head's root is not fetched");
-    assert!(forklift_core::util::sealed_utils::read_sealed().unwrap().contains(&new_root),
-        "the root is recorded when the fetch returns");
+    assert!(
+        !forklift_core::util::file_utils::does_object_exist(&new_root).unwrap(),
+        "a recorded head's root is not fetched"
+    );
+    assert!(
+        forklift_core::util::sealed_utils::read_sealed().unwrap().contains(&new_root),
+        "the root is recorded when the fetch returns"
+    );
     drop(_scope);
 
     assert_eq!(pallet_head(&area, "cached", "main"), old_head, "the fetch moves no ref");
@@ -10139,7 +12337,9 @@ fn a_new_pallets_first_lift_stops_at_the_history_the_remote_holds() {
     assert_record_is(&area, "cached", &[&middle_root, &oldest_root]);
 
     for warehouse in ["a", "cached"] {
-        assert_success(&area.forklift(warehouse, &["pallet", "create", &format!("feature-{}", warehouse)]));
+        assert_success(
+            &area.forklift(warehouse, &["pallet", "create", &format!("feature-{}", warehouse)]),
+        );
         area.write_file(&format!("{}/src/feature.txt", warehouse), &format!("{}\n", warehouse));
         assert_success(&area.forklift(warehouse, &["load", "."]));
         assert_success(&area.forklift(warehouse, &["stack", "-m", "the feature"]));
@@ -10150,11 +12350,19 @@ fn a_new_pallets_first_lift_stops_at_the_history_the_remote_holds() {
         assert_eq!(value["data"]["new_parcels"], 1, "{}: {}", warehouse, value);
     }
 
-    assert!(!object_held(&area, "cached", &oldest_root), "the lift fetched a root it holds by record");
-    assert!(!object_held(&area, "cached", &middle_root), "the lift fetched a root it holds by record");
+    assert!(
+        !object_held(&area, "cached", &oldest_root),
+        "the lift fetched a root it holds by record"
+    );
+    assert!(
+        !object_held(&area, "cached", &middle_root),
+        "the lift fetched a root it holds by record"
+    );
     assert_success(&area.forklift("cached", &["audit"]));
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "full", "--pallet", "feature-cached"]));
+    assert_success(
+        &area.forklift(".", &["clone", &server.url, "full", "--pallet", "feature-cached"]),
+    );
     assert_eq!(area.read_file("full/src/feature.txt"), "cached\n");
     assert_success(&area.forklift("full", &["audit"]));
 }
@@ -10167,7 +12375,13 @@ fn cache_fetch_in_process(area: &TestArea, directory: &str, url: &str, head: &st
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(directory));
     let client = forklift_core::util::remote_utils::RemoteClient::new(url, None).unwrap();
 
-    runtime.block_on(forklift_core::util::remote_utils::fetch_history_scoped(&client, head, "main", &Progress::NONE))
+    runtime
+        .block_on(forklift_core::util::remote_utils::fetch_history_scoped(
+            &client,
+            head,
+            "main",
+            &Progress::NONE,
+        ))
         .expect("fetch");
 }
 
@@ -10191,7 +12405,10 @@ fn a_cache_auto_merge_fetches_a_held_parcels_content() {
 
     cache_fetch_in_process(&area, "cached", &server.url, &theirs);
     let their_root = history_with_roots(&area, "cached", &theirs)[0].1.clone();
-    assert!(!object_held(&area, "cached", &their_root), "the fixture holds their parcel without its root");
+    assert!(
+        !object_held(&area, "cached", &their_root),
+        "the fixture holds their parcel without its root"
+    );
 
     area.write_file("cached/from_cache.txt", "cache\n");
     assert_success(&area.forklift("cached", &["load", "."]));
@@ -10279,15 +12496,22 @@ fn a_failed_cache_fill_records_what_it_left_absent() {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
         let mut tree = forklift_core::util::object_utils::load_parcel(&new_head).unwrap().tree_hash;
         for directory in ["docs", "deep"] {
-            let next = forklift_core::util::object_utils::load_tree(&tree).unwrap().get_subtrees()
-                .find(|(name, _)| name.as_str() == directory).map(|(_, subtree)| subtree.hash.clone());
+            let next = forklift_core::util::object_utils::load_tree(&tree)
+                .unwrap()
+                .get_subtrees()
+                .find(|(name, _)| name.as_str() == directory)
+                .map(|(_, subtree)| subtree.hash.clone());
             tree = next.expect("the fixture's directory");
         }
-        let file = forklift_core::util::object_utils::load_tree(&tree).unwrap().get_files()
-            .find(|(name, _)| name.as_str() == "lost.txt").map(|(_, file)| file.hash.clone());
+        let file = forklift_core::util::object_utils::load_tree(&tree)
+            .unwrap()
+            .get_files()
+            .find(|(name, _)| name.as_str() == "lost.txt")
+            .map(|(_, file)| file.hash.clone());
         file.expect("the fixture's file")
     };
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &lost)).expect("the server holds the file loose");
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &lost))
+        .expect("the server holds the file loose");
 
     let lowered = area.forklift("cached", &["lower"]);
     assert!(!lowered.status.success(), "the fill fails: {}", stdout(&lowered));
@@ -10296,7 +12520,10 @@ fn a_failed_cache_fill_records_what_it_left_absent() {
     let new_root = history_with_roots(&area, "cached", &new_head)[0].1.clone();
     assert!(object_held(&area, "cached", &new_root), "the fill stored the root before failing");
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("cached"));
-    assert!(forklift_core::util::sealed_utils::read_sealed().unwrap().contains(&lost), "the missing file is recorded");
+    assert!(
+        forklift_core::util::sealed_utils::read_sealed().unwrap().contains(&lost),
+        "the missing file is recorded"
+    );
     drop(_scope);
     assert_success(&area.forklift("cached", &["audit"]));
 }
@@ -10313,15 +12540,21 @@ fn recording_a_present_root_records_what_is_absent_beneath_it() {
 
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("cached"));
     let root = forklift_core::util::object_utils::load_parcel(&head).unwrap().tree_hash;
-    let subtree = forklift_core::util::object_utils::load_tree(&root).unwrap().get_subtrees()
-        .map(|(_, subtree)| subtree.hash.clone()).next().expect("the fixture's root has a subdirectory");
+    let subtree = forklift_core::util::object_utils::load_tree(&root)
+        .unwrap()
+        .get_subtrees()
+        .map(|(_, subtree)| subtree.hash.clone())
+        .next()
+        .expect("the fixture's root has a subdirectory");
 
-    let loose = area.path(&format!("cached/.forklift/objects/{}/{}", &subtree[0..2], &subtree[2..]));
+    let loose =
+        area.path(&format!("cached/.forklift/objects/{}/{}", &subtree[0..2], &subtree[2..]));
     forklift_core::util::file_utils::remove_file(&loose).expect("the subtree is loose");
     assert!(!forklift_core::util::file_utils::does_object_exist(&subtree).unwrap());
     assert!(!forklift_core::util::sealed_utils::read_sealed().unwrap().contains(&subtree));
 
-    forklift_core::util::sealed_utils::record_absences_under(&[root.clone(), root.clone()]).unwrap();
+    forklift_core::util::sealed_utils::record_absences_under(&[root.clone(), root.clone()])
+        .unwrap();
     let after = forklift_core::util::sealed_utils::read_sealed().unwrap();
     assert!(after.contains(&subtree), "the absent subtree is recorded");
     assert!(!after.contains(&root), "the present root is not");
@@ -10330,7 +12563,11 @@ fn recording_a_present_root_records_what_is_absent_beneath_it() {
 /// The heads `server-root` holds, as the origin would answer for them: every pallet head.
 fn origin_heads(area: &TestArea) -> Vec<String> {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("server-root"));
-    forklift_core::util::pallet_utils::all_pallet_refs().unwrap().into_iter().map(|(_, head)| head).collect()
+    forklift_core::util::pallet_utils::all_pallet_refs()
+        .unwrap()
+        .into_iter()
+        .map(|(_, head)| head)
+        .collect()
 }
 
 /// Whether `directory`'s sealed record holds `hash`.
@@ -10341,27 +12578,51 @@ fn recorded(area: &TestArea, directory: &str, hash: &str) -> bool {
 
 /// Record a move of the origin in `directory` as standing in `phase`, as the move command's first
 /// step would, through the core API.
-fn record_move_intent(area: &TestArea, directory: &str, phase: forklift_core::util::origin_move::Phase) {
+fn record_move_intent(
+    area: &TestArea,
+    directory: &str,
+    phase: forklift_core::util::origin_move::Phase,
+) {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(directory));
     forklift_core::util::origin_move::begin_for_tests(phase);
 }
 
 /// Assert that `args`, run in `directory`, refuses as `origin_move_pending` (exit 37) in `phase`,
 /// naming the way out, and leaves every file under `.forklift` as it was.
-fn assert_move_pending(area: &TestArea,
-                       directory: &str,
-                       args: &[&str],
-                       phase: forklift_core::util::origin_move::Phase) {
+fn assert_move_pending(
+    area: &TestArea,
+    directory: &str,
+    args: &[&str],
+    phase: forklift_core::util::origin_move::Phase,
+) {
     let before = forklift_dir_snapshot(area, directory);
     let refused = area.forklift(directory, &[&["--json"][..], args].concat());
-    assert_eq!(refused.status.code(), Some(37), "{:?} ({:?}): {}{}", args, phase, stdout(&refused), stderr(&refused));
+    assert_eq!(
+        refused.status.code(),
+        Some(37),
+        "{:?} ({:?}): {}{}",
+        args,
+        phase,
+        stdout(&refused),
+        stderr(&refused)
+    );
     let json = json_of(&refused);
     assert_eq!(json["error"]["code"], "origin_move_pending", "{:?}: {}", args, json);
     let next_step = json["error"]["next_step"].as_str().unwrap();
     assert!(next_step.contains("remote move http://new-origin.example"), "{:?}: {}", args, json);
-    assert_eq!(next_step.contains("remote abort"), phase == forklift_core::util::origin_move::Phase::Checking,
-        "{:?}: only a checking move can be abandoned: {}", args, json);
-    assert!(forklift_dir_snapshot(area, directory) == before, "{:?} ({:?}) changes nothing", args, phase);
+    assert_eq!(
+        next_step.contains("remote abort"),
+        phase == forklift_core::util::origin_move::Phase::Checking,
+        "{:?}: only a checking move can be abandoned: {}",
+        args,
+        json
+    );
+    assert!(
+        forklift_dir_snapshot(area, directory) == before,
+        "{:?} ({:?}) changes nothing",
+        args,
+        phase
+    );
 }
 
 /// While a move of a partial warehouse's origin stands, in either phase, nothing talks to a
@@ -10394,7 +12655,9 @@ fn a_pending_move_of_the_origin_refuses_every_remote_client_and_every_writer_it_
     assert_success(&area.forklift("a", &["pallet", "create", "extra"]));
     assert_success(&area.forklift("a", &["lift"]));
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src", "--only", "docs"]));
+    assert_success(
+        &area.forklift(".", &["clone", &server.url, "sparse", "--only", "src", "--only", "docs"]),
+    );
     assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
     let oldest = history_with_roots(&area, "cached", &head)[2].0.clone();
 
@@ -10454,7 +12717,10 @@ fn a_pending_move_of_the_origin_refuses_every_remote_client_and_every_writer_it_
             if phase == Phase::Checking {
                 assert_success(&area.forklift(directory, &["remote", "abort"]));
             } else {
-                forklift_core::util::file_utils::remove_file(area.path(&format!("{}/.forklift/origin-move", directory))).unwrap();
+                forklift_core::util::file_utils::remove_file(
+                    area.path(&format!("{}/.forklift/origin-move", directory)),
+                )
+                .unwrap();
             }
         }
     }
@@ -10497,11 +12763,16 @@ fn serve_copy_with(area: &TestArea, from: &str, to: &str, token: Option<&str>) -
     let _ = forklift_core::util::file_utils::remove_dir_all(area.path(to));
     copy_dir(&area.path(from), &area.path(to));
 
-    Server::spawn(vec![
-        "serve".to_string(),
-        "--root".to_string(), area.path(to).to_str().unwrap().to_string(),
-        "--addr".to_string(), "127.0.0.1:0".to_string(),
-    ], token)
+    Server::spawn(
+        vec![
+            "serve".to_string(),
+            "--root".to_string(),
+            area.path(to).to_str().unwrap().to_string(),
+            "--addr".to_string(),
+            "127.0.0.1:0".to_string(),
+        ],
+        token,
+    )
 }
 
 /// The `remote.url` `directory` dials.
@@ -10550,26 +12821,41 @@ fn a_partial_warehouse_moves_its_origin_to_a_copy_and_works_against_it() {
     assert_success(&area.forklift("a", &["lift"]));
     assert_success(&area.forklift("cached", &["lower"]));
     assert_success(&area.forklift("cached", &["store", "evict"]));
-    let three_docs = subtree_of(&area, "server-root", &history_with_roots(&area, "server-root", &head)[0].1, "docs");
+    let three_docs = subtree_of(
+        &area,
+        "server-root",
+        &history_with_roots(&area, "server-root", &head)[0].1,
+        "docs",
+    );
     assert!(recorded(&area, "cached", &three_docs), "the eviction freed three's docs subtree");
 
     let copy = serve_copy(&area, "server-root", "copy-root");
     server.stop();
 
     for directory in ["cached", "sparse"] {
-        let moved = area.forklift(directory, &["--json", "remote", "move", &format!("{}/", copy.url)]);
+        let moved =
+            area.forklift(directory, &["--json", "remote", "move", &format!("{}/", copy.url)]);
         assert_success(&moved);
         let json = json_of(&moved);
         assert_eq!(json["data"]["origin"], copy.url.as_str(), "{}", json);
         assert_eq!(json["data"]["previous_origin"], server.url.as_str(), "{}", json);
         assert_eq!(json["data"]["finished_stopped_move"], false, "{}", json);
         assert!(json["data"]["absent_objects"].as_u64().unwrap() > 0, "{}", json);
-        assert_eq!(origin_of(&area, directory).as_deref(), Some(copy.url.as_str()), "{}", directory);
+        assert_eq!(
+            origin_of(&area, directory).as_deref(),
+            Some(copy.url.as_str()),
+            "{}",
+            directory
+        );
         assert_eq!(configured_remote(&area, directory), copy.url, "{}", directory);
         assert!(!move_stands(&area, directory), "{}", directory);
 
         if directory == "cached" {
-            assert!(json["data"]["read_objects"].as_u64().unwrap() > 0, "three's root was read from the copy: {}", json);
+            assert!(
+                json["data"]["read_objects"].as_u64().unwrap() > 0,
+                "three's root was read from the copy: {}",
+                json
+            );
         }
     }
 
@@ -10577,9 +12863,15 @@ fn a_partial_warehouse_moves_its_origin_to_a_copy_and_works_against_it() {
     assert_success(&read);
     assert_eq!(stdout(&read), "one\n");
 
-    assert!(!object_present(&area, "sparse", &three_docs), "docs is out of the sparse warehouse's scope");
+    assert!(
+        !object_present(&area, "sparse", &three_docs),
+        "docs is out of the sparse warehouse's scope"
+    );
     assert_success(&area.forklift("sparse", &["scope", "fetch", "docs"]));
-    assert!(object_present(&area, "sparse", &three_docs), "scope fetch fetches docs from the new origin");
+    assert!(
+        object_present(&area, "sparse", &three_docs),
+        "scope fetch fetches docs from the new origin"
+    );
 
     assert_success(&area.forklift("cached", &["shift", "local"]));
     assert_success(&area.forklift("cached", &["lift"]));
@@ -10620,8 +12912,18 @@ fn a_move_to_a_server_lacking_content_refuses_and_leaves_the_origin() {
     assert_eq!(refused.status.code(), Some(38), "{}{}", stdout(&refused), stderr(&refused));
     let json = json_of(&refused);
     assert_eq!(json["error"]["code"], "origin_move_incomplete", "{}", json);
-    assert!(json["error"]["details"]["missing"].as_array().unwrap().contains(&serde_json::json!(four_root)), "{}", json);
-    assert_eq!(json["error"]["details"]["missing_count"], json["error"]["details"]["missing"].as_array().unwrap().len());
+    assert!(
+        json["error"]["details"]["missing"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(four_root)),
+        "{}",
+        json
+    );
+    assert_eq!(
+        json["error"]["details"]["missing_count"],
+        json["error"]["details"]["missing"].as_array().unwrap().len()
+    );
     let message = json["error"]["message"].as_str().unwrap();
     assert!(message.contains(&four_root), "{}", message);
     assert!(json["error"]["next_step"].as_str().unwrap().contains("server's side"), "{}", json);
@@ -10650,7 +12952,14 @@ fn a_move_to_a_server_lacking_content_refuses_and_leaves_the_origin() {
     assert_eq!(resumed.status.code(), Some(38), "{}{}", stdout(&resumed), stderr(&resumed));
     let json = json_of(&resumed);
     assert_eq!(json["error"]["code"], "origin_move_incomplete", "{}", json);
-    assert!(json["error"]["details"]["missing"].as_array().unwrap().contains(&serde_json::json!(four_root)), "{}", json);
+    assert!(
+        json["error"]["details"]["missing"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(four_root)),
+        "{}",
+        json
+    );
     assert!(json["error"]["message"].as_str().unwrap().contains("before this run"), "{}", json);
     assert!(move_stands(&area, "cached"));
     assert_eq!(origin_of(&area, "cached").as_deref(), Some(server.url.as_str()));
@@ -10666,7 +12975,11 @@ fn a_move_to_a_server_lacking_content_refuses_and_leaves_the_origin() {
     // A full warehouse has no origin.
     assert_success(&area.forklift(".", &["clone", &server.url, "full"]));
     let full = area.forklift("full", &["remote", "move", &fresh.url]);
-    assert!(!full.status.success() && stderr(&full).contains("forklift config set remote.url"), "{}", stderr(&full));
+    assert!(
+        !full.status.success() && stderr(&full).contains("forklift config set remote.url"),
+        "{}",
+        stderr(&full)
+    );
     assert_eq!(configured_remote(&area, "full"), server.url);
 }
 
@@ -10713,16 +13026,24 @@ fn bare_remote_shows_the_remote_the_origin_and_what_stops_it() {
     assert_eq!(cached["partial"], true, "{}", cached);
     assert_eq!(cached["origin"], server.url.as_str(), "{}", cached);
     assert_eq!(cached["blocked"], serde_json::Value::Null, "{}", cached);
-    assert!(stdout(&area.forklift("cached", &["remote"])).contains(&format!("Origin: {}", server.url)));
+    assert!(
+        stdout(&area.forklift("cached", &["remote"])).contains(&format!("Origin: {}", server.url))
+    );
 
     // Another remote than the origin is what every command dialing it would refuse.
     let before = forklift_dir_snapshot(&area, "cached");
-    assert_success(&area.forklift("cached", &["config", "set", "remote.url", "http://elsewhere.example"]));
+    assert_success(
+        &area.forklift("cached", &["config", "set", "remote.url", "http://elsewhere.example"]),
+    );
     let other = show("cached");
     assert_eq!(other["remote"], "http://elsewhere.example", "{}", other);
     assert_eq!(other["origin"], server.url.as_str(), "{}", other);
     assert_eq!(other["blocked"]["code"], "non_origin_remote", "{}", other);
-    assert!(other["blocked"]["next_step"].as_str().unwrap().contains(server.url.as_str()), "{}", other);
+    assert!(
+        other["blocked"]["next_step"].as_str().unwrap().contains(server.url.as_str()),
+        "{}",
+        other
+    );
     assert!(stdout(&area.forklift("cached", &["remote"])).contains("Only the origin was proved"));
     assert_success(&area.forklift("cached", &["config", "set", "remote.url", &server.url]));
     assert_eq!(forklift_dir_snapshot(&area, "cached"), before, "showing changes nothing");
@@ -10825,15 +13146,36 @@ fn a_stopped_move_is_abandoned_only_while_checking_and_finished_by_the_next() {
 
         for args in [&["remote", "move", server.url.as_str()][..], &["remote", "abort"]] {
             let refused = area.forklift("cached", &[&["--json"][..], args].concat());
-            assert_eq!(refused.status.code(), Some(37), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
-            assert!(json_of(&refused)["error"]["message"].as_str().unwrap().contains("Another move"), "{:?}", args);
+            assert_eq!(
+                refused.status.code(),
+                Some(37),
+                "{:?}: {}{}",
+                args,
+                stdout(&refused),
+                stderr(&refused)
+            );
+            assert!(
+                json_of(&refused)["error"]["message"].as_str().unwrap().contains("Another move"),
+                "{:?}",
+                args
+            );
         }
-        assert!(forklift_dir_snapshot(&area, "cached") == before, "a held move lock leaves everything as it was");
+        assert!(
+            forklift_dir_snapshot(&area, "cached") == before,
+            "a held move lock leaves everything as it was"
+        );
     }
 
     forklift_core::util::file_utils::remove_file(area.path("cached/.forklift/origin")).unwrap();
     let missing = area.forklift("cached", &["--json", "lower"]);
-    assert!(json_of(&missing)["error"]["next_step"].as_str().unwrap().contains(&format!("remote move {}", copy.url.trim_end_matches('/'))), "{}", stdout(&missing));
+    assert!(
+        json_of(&missing)["error"]["next_step"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("remote move {}", copy.url.trim_end_matches('/'))),
+        "{}",
+        stdout(&missing)
+    );
     assert_success(&area.forklift("cached", &["remote", "move", &copy.url]));
     assert_eq!(origin_of(&area, "cached").as_deref(), Some(copy.url.as_str()));
     assert_success(&area.forklift("cached", &["lower"]));
@@ -10922,15 +13264,21 @@ fn evict_frees_what_the_origin_holds_and_a_read_fetches_it_again() {
     assert_success(&area.forklift("cached", &["load", "."]));
     assert_success(&area.forklift("cached", &["stack", "-m", "four"]));
     let four = pallet_head(&area, "cached", "main");
-    let four_src = subtree_of(&area, "cached", &history_with_roots(&area, "cached", &four)[0].1, "src");
+    let four_src =
+        subtree_of(&area, "cached", &history_with_roots(&area, "cached", &four)[0].1, "src");
     let mine = file_of(&area, "cached", &four_src, "mine.txt");
-    assert_eq!(file_of(&area, "cached", &four_src, "code.txt"), one, "the unlifted parcel shares the blob");
+    assert_eq!(
+        file_of(&area, "cached", &four_src, "code.txt"),
+        one,
+        "the unlifted parcel shares the blob"
+    );
 
     area.write_file("cached/src/code.txt", "five\n");
     area.write_file("cached/src/mine.txt", "mine, five\n");
     assert_success(&area.forklift("cached", &["load", "."]));
     assert_success(&area.forklift("cached", &["stack", "-m", "five"]));
-    let base_root = history_with_roots(&area, "cached", &pallet_head(&area, "cached", "main"))[0].1.clone();
+    let base_root =
+        history_with_roots(&area, "cached", &pallet_head(&area, "cached", "main"))[0].1.clone();
 
     let evicted = area.forklift("cached", &["--json", "store", "evict"]);
     assert_success(&evicted);
@@ -10942,7 +13290,11 @@ fn evict_frees_what_the_origin_holds_and_a_read_fetches_it_again() {
     assert_eq!(report["record_bound_skipped"], serde_json::Value::Null, "{}", report);
 
     for hash in [&oldest_root, &one] {
-        assert!(!object_held(&area, "cached", hash) && recorded(&area, "cached", hash), "{} is evicted and recorded", hash);
+        assert!(
+            !object_held(&area, "cached", hash) && recorded(&area, "cached", hash),
+            "{} is evicted and recorded",
+            hash
+        );
     }
     assert!(
         !object_held(&area, "cached", &oldest_src) && !recorded(&area, "cached", &oldest_src),
@@ -10950,7 +13302,10 @@ fn evict_frees_what_the_origin_holds_and_a_read_fetches_it_again() {
     );
     assert!(object_held(&area, "cached", &mine), "content only unlifted history reaches stays");
     assert!(closure_present(&area, "cached", &base_root), "the checkout's base stays whole");
-    assert!(object_held(&area, "cached", &oldest) && object_held(&area, "cached", &four), "parcels stay");
+    assert!(
+        object_held(&area, "cached", &oldest) && object_held(&area, "cached", &four),
+        "parcels stay"
+    );
 
     let shown = area.forklift("cached", &["show", &format!("{}:src/code.txt", oldest)]);
     assert_success(&shown);
@@ -10978,7 +13333,8 @@ fn evict_keeps_a_staged_blob_that_history_shares() {
     assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
     let (oldest, oldest_root) = history_with_roots(&area, "cached", &head)[2].clone();
     assert_success(&area.forklift("cached", &["show", &format!("{}:src/code.txt", oldest)]));
-    let one = file_of(&area, "cached", &subtree_of(&area, "cached", &oldest_root, "src"), "code.txt");
+    let one =
+        file_of(&area, "cached", &subtree_of(&area, "cached", &oldest_root, "src"), "code.txt");
 
     area.write_file("cached/staged.txt", "one\n");
     assert_success(&area.forklift("cached", &["load", "staged.txt"]));
@@ -11015,8 +13371,17 @@ fn evict_keeps_an_in_progress_consolidation_and_it_finishes() {
     assert_success(&area.forklift("cached", &["load", "."]));
     assert_success(&area.forklift("cached", &["stack", "-m", "mine"]));
     let consolidated = area.forklift("cached", &["consolidate", "feature"]);
-    assert!(stdout(&consolidated).contains("conflict: src/code.txt"), "the consolidation stops on the conflict: {}", stdout(&consolidated));
-    assert!(area.path("cached/.forklift/consolidation").exists(), "a consolidation is in progress: {}{}", stdout(&consolidated), stderr(&consolidated));
+    assert!(
+        stdout(&consolidated).contains("conflict: src/code.txt"),
+        "the consolidation stops on the conflict: {}",
+        stdout(&consolidated)
+    );
+    assert!(
+        area.path("cached/.forklift/consolidation").exists(),
+        "a consolidation is in progress: {}{}",
+        stdout(&consolidated),
+        stderr(&consolidated)
+    );
     let feature_root = history_with_roots(&area, "cached", &feature)[0].1.clone();
     assert!(object_held(&area, "cached", &feature_root));
 
@@ -11046,7 +13411,8 @@ fn evict_refuses_an_unrecorded_absence_until_heal_records_it() {
 
     let target = object_store_path(&area, "cached", &oldest_root);
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-    std::fs::copy(object_store_path(&area, "full", &oldest_root), &target).expect("the full clone holds the root loose");
+    std::fs::copy(object_store_path(&area, "full", &oldest_root), &target)
+        .expect("the full clone holds the root loose");
     let before = forklift_dir_snapshot(&area, "cached");
 
     let refused = area.forklift("cached", &["store", "evict"]);
@@ -11069,8 +13435,8 @@ fn evict_refuses_an_unrecorded_absence_until_heal_records_it() {
 #[cfg(unix)]
 #[test]
 fn an_interrupted_evict_leaves_a_readable_warehouse_and_a_rerun_finishes() {
-    use std::os::unix::fs::PermissionsExt;
     use forklift_core::util::evict_utils;
+    use std::os::unix::fs::PermissionsExt;
 
     let area = TestArea::new("evict-interrupted");
     let (server, head) = three_signed_parcels(&area);
@@ -11084,7 +13450,8 @@ fn an_interrupted_evict_leaves_a_readable_warehouse_and_a_rerun_finishes() {
         let store_lock = forklift_core::util::lock_utils::StoreLock::acquire().unwrap();
         let serve_lock = forklift_core::util::lock_utils::ServeLock::acquire().unwrap();
         let hold = forklift_core::util::lock_utils::StoreAccessLock::try_exclusive().unwrap();
-        let plan = evict_utils::plan_evict(&held, &std::collections::HashSet::new(), &hold).unwrap();
+        let plan =
+            evict_utils::plan_evict(&held, &std::collections::HashSet::new(), &hold).unwrap();
         assert!(plan.to_free.len() >= 3, "the oldest parcel's content is planned");
 
         // The last object goes last; make its folder refuse the delete, so the run stops there.
@@ -11098,7 +13465,10 @@ fn an_interrupted_evict_leaves_a_readable_warehouse_and_a_rerun_finishes() {
         (plan, stuck)
     };
     assert!(object_held(&area, "cached", &stuck), "the run stopped before {}", stuck);
-    assert!(plan.to_free.iter().all(|hash| recorded(&area, "cached", hash)), "everything planned is recorded");
+    assert!(
+        plan.to_free.iter().all(|hash| recorded(&area, "cached", hash)),
+        "everything planned is recorded"
+    );
 
     assert_success(&area.forklift("cached", &["audit"]));
     let shown = area.forklift("cached", &["show", &format!("{}:src/code.txt", oldest)]);
@@ -11126,7 +13496,10 @@ fn evict_frees_packed_content_and_a_read_fetches_it_again() {
     let oldest_src = subtree_of(&area, "cached", &oldest_root, "src");
     let one = file_of(&area, "cached", &oldest_src, "code.txt");
     assert_success(&area.forklift("cached", &["store", "compact"]));
-    assert!(!object_store_path(&area, "cached", &oldest_root).exists(), "sanity: the root is packed");
+    assert!(
+        !object_store_path(&area, "cached", &oldest_root).exists(),
+        "sanity: the root is packed"
+    );
 
     let dry = area.forklift("cached", &["--json", "store", "evict", "--dry-run"]);
     assert_success(&dry);
@@ -11140,12 +13513,23 @@ fn evict_frees_packed_content_and_a_read_fetches_it_again() {
     assert_eq!(report["still_packed"], 0, "{}", report);
     assert!(report["record_dropped"].as_u64().unwrap() >= 2, "{}", report);
 
-    assert!(!object_held(&area, "cached", &oldest_root) && recorded(&area, "cached", &oldest_root), "the root is evicted and recorded");
+    assert!(
+        !object_held(&area, "cached", &oldest_root) && recorded(&area, "cached", &oldest_root),
+        "the root is evicted and recorded"
+    );
     for hash in [&oldest_src, &one] {
-        assert!(!object_held(&area, "cached", hash) && !recorded(&area, "cached", hash), "{} is evicted, and only the root names it", hash);
+        assert!(
+            !object_held(&area, "cached", hash) && !recorded(&area, "cached", hash),
+            "{} is evicted, and only the root names it",
+            hash
+        );
     }
     for (parcel, _) in &history {
-        assert!(object_held(&area, "cached", parcel) && signature_held(&area, "cached", parcel), "{} and its signature stay", parcel);
+        assert!(
+            object_held(&area, "cached", parcel) && signature_held(&area, "cached", parcel),
+            "{} and its signature stay",
+            parcel
+        );
     }
 
     let shown = area.forklift("cached", &["show", &format!("{}:src/code.txt", oldest)]);
@@ -11209,8 +13593,11 @@ fn lift_and_franchise_round_trip_a_chunked_file() {
 
     let lifted_giant = area.forklift("dev", &["lift"]);
     assert_success(&lifted_giant);
-    assert!(stdout(&lifted_giant).contains("Lifted pallet"),
-        "a chunked file lifts to a chunk-aware remote: {}", stdout(&lifted_giant));
+    assert!(
+        stdout(&lifted_giant).contains("Lifted pallet"),
+        "a chunked file lifts to a chunk-aware remote: {}",
+        stdout(&lifted_giant)
+    );
 
     // A fresh clone re-materializes the chunked file byte-for-byte (chunks fetched per object).
     let franchised = area.forklift(".", &["clone", &server.url, "check"]);
@@ -11258,7 +13645,12 @@ fn a_merge_second_parent_below_the_remote_head_lifts_from_a_sparse_store() {
     assert_success(&area.forklift("sparse", &["stack", "-m", "sparse edits api (1)"]));
 
     let lowered = area.forklift("sparse", &["--json", "lower"]);
-    assert_eq!(json_of(&lowered)["data"]["outcome"], "merged", "the first divergence merges: {}", stdout(&lowered));
+    assert_eq!(
+        json_of(&lowered)["data"]["outcome"],
+        "merged",
+        "the first divergence merges: {}",
+        stdout(&lowered)
+    );
     assert_eq!(parents_of(&area, "sparse", &pallet_head(&area, "sparse", "main"))[1], p2);
 
     // The remote moves forward again, on top of p2 — so p2 becomes an interior ancestor of the
@@ -11272,19 +13664,29 @@ fn a_merge_second_parent_below_the_remote_head_lifts_from_a_sparse_store() {
 
     // The sparse workspace merges p3 too — building the second merge whose ancestry re-reaches p2.
     let lowered = area.forklift("sparse", &["--json", "lower"]);
-    assert_eq!(json_of(&lowered)["data"]["outcome"], "merged", "the second divergence merges: {}", stdout(&lowered));
+    assert_eq!(
+        json_of(&lowered)["data"]["outcome"],
+        "merged",
+        "the second divergence merges: {}",
+        stdout(&lowered)
+    );
     assert_eq!(parents_of(&area, "sparse", &pallet_head(&area, "sparse", "main"))[1], p3);
 
     // p2's out-of-scope subtree was never fetched into the sparse store.
-    assert!(!object_present(&area, "sparse", &sealed_web),
-        "the interior merge parent's out-of-scope object must be sealed, not fetched");
+    assert!(
+        !object_present(&area, "sparse", &sealed_web),
+        "the interior merge parent's out-of-scope object must be sealed, not fetched"
+    );
 
     // The lift must succeed: the parcel walk prunes p2 (and everything the remote already has),
     // never loading the sealed object; the remote holds p2's whole closure.
     let lifted = area.forklift("sparse", &["lift"]);
     assert_success(&lifted);
-    assert!(stdout(&lifted).contains("Lifted") || stdout(&lifted).contains("up to date"),
-        "the two-merge sparse lift must go through: {}", stdout(&lifted));
+    assert!(
+        stdout(&lifted).contains("Lifted") || stdout(&lifted).contains("up to date"),
+        "the two-merge sparse lift must go through: {}",
+        stdout(&lifted)
+    );
 }
 
 #[test]
@@ -11303,8 +13705,12 @@ fn narrow_refuses_to_delete_dirty_tracked_changes() {
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area.forklift(
+            ".",
+            &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"],
+        ),
+    );
 
     // An unstaged edit blocks narrowing "docs".
     std::fs::write(area.path("sparse/docs/guide.md"), "guide v2 (unsaved)\n").unwrap();
@@ -11313,8 +13719,11 @@ fn narrow_refuses_to_delete_dirty_tracked_changes() {
     assert_eq!(refused.status.code(), Some(12), "narrow_unclean exits 12: {}", stderr(&refused));
     let json: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     assert_eq!(json["error"]["code"], "narrow_unclean", "{}", stdout(&refused));
-    assert_eq!(area.read_file("sparse/docs/guide.md"), "guide v2 (unsaved)\n",
-        "the unstaged edit must survive a refused narrow");
+    assert_eq!(
+        area.read_file("sparse/docs/guide.md"),
+        "guide v2 (unsaved)\n",
+        "the unstaged edit must survive a refused narrow"
+    );
 
     // A staged (loaded) edit blocks narrowing "src/api" too.
     std::fs::write(area.path("sparse/src/api/a.txt"), "api v2 staged\n").unwrap();
@@ -11322,14 +13731,21 @@ fn narrow_refuses_to_delete_dirty_tracked_changes() {
 
     let refused2 = area.forklift("sparse", &["--json", "scope", "narrow", "src/api"]);
     assert_eq!(refused2.status.code(), Some(12), "narrow_unclean exits 12: {}", stderr(&refused2));
-    assert_eq!(area.read_file("sparse/src/api/a.txt"), "api v2 staged\n",
-        "the staged edit must survive a refused narrow");
+    assert_eq!(
+        area.read_file("sparse/src/api/a.txt"),
+        "api v2 staged\n",
+        "the staged edit must survive a refused narrow"
+    );
 
     // Neither prefix was dropped: the checkout scope is unchanged.
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["checkout_scope"], serde_json::json!(["docs", "src/api"]),
-        "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["checkout_scope"],
+        serde_json::json!(["docs", "src/api"]),
+        "{}",
+        stdout(&scope)
+    );
 }
 
 #[test]
@@ -11346,16 +13762,23 @@ fn narrow_refuses_to_delete_an_edited_tracked_file_a_rule_covers() {
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area.forklift(
+            ".",
+            &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"],
+        ),
+    );
 
     std::fs::write(area.path("sparse/.forkliftignore"), "/docs/gen.txt\n").unwrap();
     std::fs::write(area.path("sparse/docs/gen.txt"), "gen v2 (unsaved)\n").unwrap();
 
     let refused = area.forklift("sparse", &["--json", "scope", "narrow", "docs"]);
     assert_eq!(refused.status.code(), Some(12), "narrow_unclean exits 12: {}", stderr(&refused));
-    assert_eq!(area.read_file("sparse/docs/gen.txt"), "gen v2 (unsaved)\n",
-        "the edit must survive a refused narrow");
+    assert_eq!(
+        area.read_file("sparse/docs/gen.txt"),
+        "gen v2 (unsaved)\n",
+        "the edit must survive a refused narrow"
+    );
 }
 
 #[test]
@@ -11372,8 +13795,12 @@ fn narrow_refuses_to_delete_untracked_files() {
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area.forklift(
+            ".",
+            &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"],
+        ),
+    );
 
     area.write_file("sparse/docs/scratch.md", "not tracked\n");
 
@@ -11381,11 +13808,17 @@ fn narrow_refuses_to_delete_untracked_files() {
     assert_eq!(refused.status.code(), Some(12), "narrow_unclean exits 12: {}", stderr(&refused));
     let json: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     assert_eq!(json["error"]["code"], "narrow_unclean", "{}", stdout(&refused));
-    assert!(json["error"]["message"].as_str().unwrap().contains("scratch.md"),
-        "the refusal names the untracked file: {}", stdout(&refused));
+    assert!(
+        json["error"]["message"].as_str().unwrap().contains("scratch.md"),
+        "the refusal names the untracked file: {}",
+        stdout(&refused)
+    );
 
-    assert_eq!(area.read_file("sparse/docs/scratch.md"), "not tracked\n",
-        "the untracked file must survive a refused narrow");
+    assert_eq!(
+        area.read_file("sparse/docs/scratch.md"),
+        "not tracked\n",
+        "the untracked file must survive a refused narrow"
+    );
     assert!(area.path("sparse/docs/guide.md").exists(), "tracked content must survive too");
 }
 
@@ -11408,19 +13841,29 @@ fn bay_add_scope_refuses_a_spine_ancestor_outside_the_fetch_scope() {
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
 
     let bay_dir = area.path("sparse-src");
-    let refused = area.forklift("sparse",
-        &["bay", "add", "work", bay_dir.to_str().unwrap(), "--scope", "src"]);
+    let refused = area
+        .forklift("sparse", &["bay", "add", "work", bay_dir.to_str().unwrap(), "--scope", "src"]);
     assert!(!refused.status.success(), "a bay scope wider than the fetch scope must be refused");
     assert!(stderr(&refused).contains("fetch scope"), "{}", stderr(&refused));
-    assert!(stderr(&refused).contains("scope fetch"), "the refusal names scope fetch: {}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("scope fetch"),
+        "the refusal names scope fetch: {}",
+        stderr(&refused)
+    );
 
     // Nothing was left behind: no working directory, no bay registered, no pallet ref.
     assert!(!bay_dir.exists(), "a refused bay add must not create the working directory");
     let list = area.forklift("sparse", &["bay"]);
     assert_success(&list);
-    assert!(!stdout(&list).contains("work"), "a refused bay add must not register the bay: {}", stdout(&list));
-    assert!(!area.path("sparse/.forklift/pallets/work").exists(),
-        "a refused bay add must not create a pallet ref");
+    assert!(
+        !stdout(&list).contains("work"),
+        "a refused bay add must not register the bay: {}",
+        stdout(&list)
+    );
+    assert!(
+        !area.path("sparse/.forklift/pallets/work").exists(),
+        "a refused bay add must not create a pallet ref"
+    );
 }
 
 #[test]
@@ -11441,11 +13884,21 @@ fn bay_add_scope_refuses_a_sealed_sibling_outside_the_fetch_scope() {
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
 
     let bay_dir = area.path("sparse-web");
-    let refused = area.forklift("sparse",
-        &["bay", "add", "work", bay_dir.to_str().unwrap(), "--scope", "src/web"]);
+    let refused = area.forklift(
+        "sparse",
+        &["bay", "add", "work", bay_dir.to_str().unwrap(), "--scope", "src/web"],
+    );
     assert!(!refused.status.success(), "a bay scope outside the fetch scope must be refused");
-    assert!(stderr(&refused).contains("fetch scope"), "a clean scope refusal, not a raw object error: {}", stderr(&refused));
-    assert!(stderr(&refused).contains("scope fetch"), "the refusal names scope fetch: {}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("fetch scope"),
+        "a clean scope refusal, not a raw object error: {}",
+        stderr(&refused)
+    );
+    assert!(
+        stderr(&refused).contains("scope fetch"),
+        "the refusal names scope fetch: {}",
+        stderr(&refused)
+    );
 
     assert!(!bay_dir.exists(), "a refused bay add must not create the working directory");
 }
@@ -11473,7 +13926,9 @@ fn expand_recovers_after_an_unreachable_remote_leaves_the_scope_unchanged() {
     assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]));
 
     // Point at an unreachable remote and attempt to expand.
-    assert_success(&area.forklift("sparse", &["config", "set", "remote.url", "http://127.0.0.1:9"]));
+    assert_success(
+        &area.forklift("sparse", &["config", "set", "remote.url", "http://127.0.0.1:9"]),
+    );
     let failed = area.forklift("sparse", &["scope", "fetch", "src/web"]);
     assert!(!failed.status.success(), "scope fetch against an unreachable remote must fail");
 
@@ -11482,9 +13937,16 @@ fn expand_recovers_after_an_unreachable_remote_leaves_the_scope_unchanged() {
     // no-op, defeating self-heal).
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src/api"]),
-        "a failed scope fetch must not persist the widened scope: {}", stdout(&scope));
-    assert!(!object_present(&area, "sparse", &web_tree), "nothing was fetched by the failed attempt");
+    assert_eq!(
+        scope_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api"]),
+        "a failed scope fetch must not persist the widened scope: {}",
+        stdout(&scope)
+    );
+    assert!(
+        !object_present(&area, "sparse", &web_tree),
+        "nothing was fetched by the failed attempt"
+    );
 
     // Point back at the real remote: a plain re-run completes the fetch.
     assert_success(&area.forklift("sparse", &["config", "set", "remote.url", &server.url]));
@@ -11495,8 +13957,12 @@ fn expand_recovers_after_an_unreachable_remote_leaves_the_scope_unchanged() {
 
     let scope2 = area.forklift("sparse", &["--json", "scope"]);
     let scope2_json: serde_json::Value = serde_json::from_str(&stdout(&scope2)).unwrap();
-    assert_eq!(scope2_json["data"]["fetch_scope"], serde_json::json!(["src/api", "src/web"]),
-        "{}", stdout(&scope2));
+    assert_eq!(
+        scope2_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api", "src/web"]),
+        "{}",
+        stdout(&scope2)
+    );
 }
 
 #[test]
@@ -11519,12 +13985,25 @@ fn lift_from_a_sparse_workspace_with_no_remote_configured_reports_the_plain_erro
 
     let failed = area.forklift("sparse", &["--json", "lift"]);
     assert!(!failed.status.success(), "lift with no remote configured must fail");
-    assert_ne!(failed.status.code(), Some(11), "must not be misclassified as non_origin_remote: {}", stdout(&failed));
+    assert_ne!(
+        failed.status.code(),
+        Some(11),
+        "must not be misclassified as non_origin_remote: {}",
+        stdout(&failed)
+    );
 
     let json: serde_json::Value = serde_json::from_str(&stdout(&failed)).unwrap();
-    assert_ne!(json["error"]["code"], serde_json::json!("non_origin_remote"), "{}", stdout(&failed));
-    assert!(json["error"]["message"].as_str().unwrap().contains("No remote is configured"),
-        "{}", stdout(&failed));
+    assert_ne!(
+        json["error"]["code"],
+        serde_json::json!("non_origin_remote"),
+        "{}",
+        stdout(&failed)
+    );
+    assert!(
+        json["error"]["message"].as_str().unwrap().contains("No remote is configured"),
+        "{}",
+        stdout(&failed)
+    );
 }
 
 /// One trusted warehouse, cloned sparse and in full, and everything an audit says about each.
@@ -11555,7 +14034,11 @@ fn a_sparse_audit_states_its_boundary_and_re_verifies_in_scope_content() {
 
     let franchised = area.forklift(".", &["clone", &server.url, "sparse", "--only", "src/api"]);
     assert_success(&franchised);
-    assert!(stdout(&franchised).contains("Adopted the remote's trust anchor"), "{}", stdout(&franchised));
+    assert!(
+        stdout(&franchised).contains("Adopted the remote's trust anchor"),
+        "{}",
+        stdout(&franchised)
+    );
     assert_success(&area.forklift(".", &["clone", &server.url, "full"]));
 
     // The referee: a full (unscoped) store's audit is byte-for-byte what it always was — no
@@ -11564,18 +14047,27 @@ fn a_sparse_audit_states_its_boundary_and_re_verifies_in_scope_content() {
     assert_success(&audit);
     let report = stdout(&audit);
     assert!(report.contains("Office chain verified"), "{}", report);
-    assert!(!report.contains("sparse"), "a full-store audit must not print the sparse boundary: {}", report);
+    assert!(
+        !report.contains("sparse"),
+        "a full-store audit must not print the sparse boundary: {}",
+        report
+    );
     assert!(!report.contains("sealed by hash"), "{}", report);
 
     let audit_json = area.forklift("full", &["--json", "audit"]);
     assert_success(&audit_json);
     let json: serde_json::Value = serde_json::from_str(&stdout(&audit_json)).unwrap();
-    assert!(json["data"]["scope"].is_null(),
-        "a full-store audit --json carries no scope field: {}", stdout(&audit_json));
+    assert!(
+        json["data"]["scope"].is_null(),
+        "a full-store audit --json carries no scope field: {}",
+        stdout(&audit_json)
+    );
 
     // The out-of-scope subtree was sealed, not fetched — yet the audit passes over it.
-    assert!(!object_present(&area, "sparse", &web_tree),
-        "the out-of-scope subtree must be sealed, not fetched");
+    assert!(
+        !object_present(&area, "sparse", &web_tree),
+        "the out-of-scope subtree must be sealed, not fetched"
+    );
 
     // The meta/office carve-out: a sparse clone fetches office and every meta pallet at full
     // scope, so the office chain is verified with full content, exactly as a full clone would.
@@ -11585,7 +14077,11 @@ fn a_sparse_audit_states_its_boundary_and_re_verifies_in_scope_content() {
     let audit = area.forklift("sparse", &["audit"]);
     assert_success(&audit);
     let report = stdout(&audit);
-    assert!(report.contains("Office chain verified"), "the office chain is verified in full: {}", report);
+    assert!(
+        report.contains("Office chain verified"),
+        "the office chain is verified in full: {}",
+        report
+    );
     assert!(report.contains("sparse"), "the boundary names the store as sparse: {}", report);
     assert!(report.contains("src/api"), "the boundary names the fetched scope: {}", report);
     assert!(report.contains("sealed by hash"), "out-of-scope content is stated sealed: {}", report);
@@ -11599,7 +14095,12 @@ fn a_sparse_audit_states_its_boundary_and_re_verifies_in_scope_content() {
     assert_eq!(scope["fetch_scope"], serde_json::json!(["src/api"]), "{}", stdout(&audit_json));
     assert_eq!(scope["signatures"], serde_json::json!("verified"), "{}", stdout(&audit_json));
     assert_eq!(scope["in_scope_content"], serde_json::json!("verified"), "{}", stdout(&audit_json));
-    assert_eq!(scope["out_of_scope_content"], serde_json::json!("sealed"), "{}", stdout(&audit_json));
+    assert_eq!(
+        scope["out_of_scope_content"],
+        serde_json::json!("sealed"),
+        "{}",
+        stdout(&audit_json)
+    );
     assert_eq!(scope["enforcement"], serde_json::json!("advisory"), "{}", stdout(&audit_json));
 
     // The limitation, stated honestly: audit presence-checks blobs, it does not re-read their
@@ -11615,12 +14116,22 @@ fn a_sparse_audit_states_its_boundary_and_re_verifies_in_scope_content() {
         let fetch_scope = forklift_core::util::scope_utils::read_fetch_scope().unwrap();
 
         // Closure passes: the blob is present, and a normal audit only presence-checks blobs.
-        forklift_core::util::audit_utils::verify_parcel_closure_scoped(&sparse_head, None, &fetch_scope, false, None)
-            .expect("a present (if content-corrupted) in-scope blob passes the presence-only closure check");
+        forklift_core::util::audit_utils::verify_parcel_closure_scoped(
+            &sparse_head,
+            None,
+            &fetch_scope,
+            false,
+            None,
+        )
+        .expect(
+            "a present (if content-corrupted) in-scope blob passes the presence-only closure check",
+        );
 
         // Reading it does catch the corruption — the content-addressed read re-hashes.
-        assert!(forklift_core::util::object_utils::load_blob(&api_blob).is_err(),
-            "the corrupted blob must fail when it is actually read");
+        assert!(
+            forklift_core::util::object_utils::load_blob(&api_blob).is_err(),
+            "the corrupted blob must fail when it is actually read"
+        );
     }
     std::fs::write(&blob_path, &blob_bytes).unwrap();
     assert_success(&area.forklift("sparse", &["audit"]));
@@ -11633,10 +14144,16 @@ fn a_sparse_audit_states_its_boundary_and_re_verifies_in_scope_content() {
     std::fs::write(object_store_path(&area, "sparse", &api_tree), &blob_bytes).unwrap();
 
     let tampered = area.forklift("sparse", &["audit"]);
-    assert!(!tampered.status.success(),
-        "a corrupted in-scope tree must fail the sparse audit: {}", stdout(&tampered));
-    assert!(stderr(&tampered).contains(&api_tree),
-        "the refusal must name the tampered tree, not some other damage: {}", stderr(&tampered));
+    assert!(
+        !tampered.status.success(),
+        "a corrupted in-scope tree must fail the sparse audit: {}",
+        stdout(&tampered)
+    );
+    assert!(
+        stderr(&tampered).contains(&api_tree),
+        "the refusal must name the tampered tree, not some other damage: {}",
+        stderr(&tampered)
+    );
 }
 
 #[test]
@@ -11662,22 +14179,34 @@ fn a_sparse_audit_checks_each_path_of_a_shared_spine_tree() {
     assert_success(&area.forklift("dev", &["lift"]));
 
     let head = pallet_head(&area, "dev", "main");
-    assert_eq!(path_object_hash(&area, "dev", &head, "a"), path_object_hash(&area, "dev", &head, "b"),
-        "the fixture needs `a` and `b` to be one tree object");
+    assert_eq!(
+        path_object_hash(&area, "dev", &head, "a"),
+        path_object_hash(&area, "dev", &head, "b"),
+        "the fixture needs `a` and `b` to be one tree object"
+    );
     let y_blob = path_object_hash(&area, "dev", &head, "b/y/y.txt");
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--only", "a/x", "--only", "b/y"]));
+    assert_success(
+        &area.forklift(".", &["clone", &server.url, "sparse", "--only", "a/x", "--only", "b/y"]),
+    );
     assert_success(&area.forklift("sparse", &["audit"]));
 
     // The blob under `b/y` is the only object in scope at `b` and nowhere else.
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &y_blob)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &y_blob))
+        .unwrap();
 
     let audit = area.forklift("sparse", &["audit"]);
-    assert!(!audit.status.success(),
+    assert!(
+        !audit.status.success(),
         "a missing in-scope blob under the second path of a shared spine tree must fail the audit: {}",
-        stdout(&audit));
-    assert!(format!("{}{}", stdout(&audit), stderr(&audit)).contains(&y_blob),
-        "the failure names the missing blob: {}{}", stdout(&audit), stderr(&audit));
+        stdout(&audit)
+    );
+    assert!(
+        format!("{}{}", stdout(&audit), stderr(&audit)).contains(&y_blob),
+        "the failure names the missing blob: {}{}",
+        stdout(&audit),
+        stderr(&audit)
+    );
 }
 
 #[test]
@@ -11710,7 +14239,10 @@ fn path_maybe_changed_absorbs_an_absent_out_of_scope_object() {
     let sparse_head = pallet_head(&area, "sparse", "main");
 
     // The changed out-of-scope subtree the filter computation must descend into was never fetched.
-    assert!(!object_present(&area, "sparse", &web_tree), "the changed out-of-scope subtree must be sealed");
+    assert!(
+        !object_present(&area, "sparse", &web_tree),
+        "the changed out-of-scope subtree must be sealed"
+    );
 
     // Force the cold path: drop any precomputed filter so the head parcel's filter is recomputed.
     let _ = forklift_core::util::file_utils::remove_dir_all(area.path("sparse/.forklift/graph"));
@@ -11718,9 +14250,13 @@ fn path_maybe_changed_absorbs_an_absent_out_of_scope_object() {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("sparse"));
     // Called directly — no `.unwrap_or(true)` — the function itself must degrade to Ok(true)
     // rather than propagate the absent-object read error out of a total query.
-    let answer = forklift_core::util::graph_utils::path_maybe_changed(&sparse_head, "src/api/a.txt");
-    assert_eq!(answer, Ok(true),
-        "the cold path must absorb the absent out-of-scope object into a total \"maybe\", not an Err");
+    let answer =
+        forklift_core::util::graph_utils::path_maybe_changed(&sparse_head, "src/api/a.txt");
+    assert_eq!(
+        answer,
+        Ok(true),
+        "the cold path must absorb the absent out-of-scope object into a total \"maybe\", not an Err"
+    );
 
     // The uncomputable filter stays unknown, and storing unknown over unknown changes nothing, so
     // asking again must not rewrite the shard: a shard is replaced by renaming a new file over
@@ -11730,9 +14266,15 @@ fn path_maybe_changed_absorbs_an_absent_out_of_scope_object() {
         use std::os::unix::fs::MetadataExt;
         let shard = area.path("sparse/.forklift/graph").join(&sparse_head[..2]);
         let inode = std::fs::metadata(&shard).expect("the first query recorded the parcel").ino();
-        assert_eq!(forklift_core::util::graph_utils::path_maybe_changed(&sparse_head, "src/api/a.txt"), Ok(true));
-        assert_eq!(std::fs::metadata(&shard).unwrap().ino(), inode,
-            "a filter that stays unknown must not rewrite its shard on every query");
+        assert_eq!(
+            forklift_core::util::graph_utils::path_maybe_changed(&sparse_head, "src/api/a.txt"),
+            Ok(true)
+        );
+        assert_eq!(
+            std::fs::metadata(&shard).unwrap().ino(),
+            inode,
+            "a filter that stays unknown must not rewrite its shard on every query"
+        );
     }
 }
 
@@ -11768,20 +14310,40 @@ fn scope_prune_frees_a_path_no_checkout_needs_and_leaves_the_rest_intact() {
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/w.txt");
 
     // A sparse clone of all three paths, then two bays of different scopes on the one store.
-    assert_success(&area.forklift(".", &["clone", &server.url, "sparse",
-        "--only", "src/api", "--only", "src/web", "--only", "docs"]));
+    assert_success(&area.forklift(
+        ".",
+        &[
+            "clone",
+            &server.url,
+            "sparse",
+            "--only",
+            "src/api",
+            "--only",
+            "src/web",
+            "--only",
+            "docs",
+        ],
+    ));
 
     let apibay = area.path("bay-api");
-    assert_success(&area.forklift("sparse",
-        &["bay", "add", "apibay", apibay.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&area.forklift(
+        "sparse",
+        &["bay", "add", "apibay", apibay.to_str().unwrap(), "--scope", "src/api"],
+    ));
     let webbay = area.path("bay-web");
-    assert_success(&area.forklift("sparse",
-        &["bay", "add", "webbay", webbay.to_str().unwrap(), "--scope", "src/web"]));
+    assert_success(&area.forklift(
+        "sparse",
+        &["bay", "add", "webbay", webbay.to_str().unwrap(), "--scope", "src/web"],
+    ));
 
     // The main checkout still materializes docs, so a prune of docs refuses until it narrows.
     let blocked = area.forklift("sparse", &["--json", "scope", "prune", "--confirm", "docs"]);
-    assert_eq!(blocked.status.code(), Some(13),
-        "a materialized path blocks the prune: {}", stderr(&blocked));
+    assert_eq!(
+        blocked.status.code(),
+        Some(13),
+        "a materialized path blocks the prune: {}",
+        stderr(&blocked)
+    );
 
     // Narrow docs away (the main checkout is the only one that had it), then prune it.
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
@@ -11789,8 +14351,11 @@ fn scope_prune_frees_a_path_no_checkout_needs_and_leaves_the_rest_intact() {
     let pruned = area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]);
     assert_success(&pruned);
     assert!(stdout(&pruned).contains("Pruned docs"), "{}", stdout(&pruned));
-    assert!(stdout(&pruned).contains("freed 2"),
-        "docs' subtree object and blob are freed: {}", stdout(&pruned));
+    assert!(
+        stdout(&pruned).contains("freed 2"),
+        "docs' subtree object and blob are freed: {}",
+        stdout(&pruned)
+    );
 
     // docs' content is gone; every other scope's content — and the office/meta chain — survives.
     assert!(!object_present(&area, "sparse", &docs_tree), "the pruned subtree object is freed");
@@ -11802,8 +14367,12 @@ fn scope_prune_frees_a_path_no_checkout_needs_and_leaves_the_rest_intact() {
     // The fetch scope was narrowed — docs is sealed, not missing — so the store still audits...
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src/api", "src/web"]),
-        "{}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api", "src/web"]),
+        "{}",
+        stdout(&scope)
+    );
 
     let audit = area.forklift("sparse", &["audit"]);
     assert_success(&audit);
@@ -11822,7 +14391,10 @@ fn scope_prune_frees_a_path_no_checkout_needs_and_leaves_the_rest_intact() {
     // ...and the pruned path is re-fetchable from the origin, proving it was only sealed.
     let expanded = area.forklift("sparse", &["scope", "fetch", "docs"]);
     assert_success(&expanded);
-    assert!(object_present(&area, "sparse", &docs_tree), "scope fetch re-fetches the pruned subtree object");
+    assert!(
+        object_present(&area, "sparse", &docs_tree),
+        "scope fetch re-fetches the pruned subtree object"
+    );
     assert!(object_present(&area, "sparse", &docs_blob), "scope fetch re-fetches the pruned blob");
 }
 
@@ -11838,8 +14410,12 @@ fn sparse_with_docs(area: &TestArea) -> Server {
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "sparse",
-        "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area.forklift(
+            ".",
+            &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"],
+        ),
+    );
 
     server
 }
@@ -11855,18 +14431,34 @@ fn flip_a_scope_byte(area: &TestArea, path: &str) {
     let mut bytes = std::fs::read(area.path(path)).unwrap();
     let (from, at) = match bytes.windows(12).position(|window| window == b"docs\nsrc/api") {
         Some(index) => (b'\n', index + 4),
-        None => (b'i', bytes.windows(7).position(|window| window == b"src/api").expect("a scope naming src/api") + 6),
+        None => (
+            b'i',
+            bytes
+                .windows(7)
+                .position(|window| window == b"src/api")
+                .expect("a scope naming src/api")
+                + 6,
+        ),
     };
     assert_eq!(bytes[at], from);
     bytes[at] = if from == b'\n' { b'/' } else { b'j' };
 
     let body = record_utils::without_digest_line(&bytes).to_vec();
     assert_ne!(body.len(), bytes.len(), "the stale digest line is kept");
-    let header = String::from_utf8_lossy(body.split(|byte| *byte == b'\n').next().unwrap()).into_owned();
-    let version: u32 = header.strip_prefix("/forklift-scope ").and_then(|version| version.parse().ok()).expect("a scope header");
-    let prefixes = record_utils::from_bytes(&record_utils::with_digest(body), "scope", version).expect("the flipped body is a record");
+    let header =
+        String::from_utf8_lossy(body.split(|byte| *byte == b'\n').next().unwrap()).into_owned();
+    let version: u32 = header
+        .strip_prefix("/forklift-scope ")
+        .and_then(|version| version.parse().ok())
+        .expect("a scope header");
+    let prefixes = record_utils::from_bytes(&record_utils::with_digest(body), "scope", version)
+        .expect("the flipped body is a record");
     let scope = forklift_core::util::scope_utils::PathScope::from_prefixes(prefixes);
-    assert!(!scope.is_full() && !scope.prefixes().iter().any(|prefix| prefix.as_str() == "src/api"), "{:?}", scope.prefixes());
+    assert!(
+        !scope.is_full() && !scope.prefixes().iter().any(|prefix| prefix.as_str() == "src/api"),
+        "{:?}",
+        scope.prefixes()
+    );
 
     std::fs::write(area.path(path), bytes).unwrap();
 }
@@ -11956,7 +14548,11 @@ fn a_read_outside_the_fetch_scope_names_the_fetch_that_reaches_it() {
     assert!(stderr(&typo).contains("was not found"), "{}", stderr(&typo));
 
     let error = refused(&["show", "main:top.txt"]);
-    assert_eq!(error["next_step"], "Clone the remote again without --only, into a new directory.", "{}", error);
+    assert_eq!(
+        error["next_step"], "Clone the remote again without --only, into a new directory.",
+        "{}",
+        error
+    );
 
     let error = refused(&["show", &format!("{}:old/gone.txt", first)]);
     let step = error["next_step"].as_str().unwrap();
@@ -11973,13 +14569,15 @@ fn a_read_outside_the_fetch_scope_names_the_fetch_that_reaches_it() {
     // An in-scope object that is gone is still damage heal acts on.
     let head = pallet_head(&area, "sparse", "main");
     let blob = path_object_hash(&area, "sparse", &head, "src/api/a.txt");
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &blob)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &blob))
+        .unwrap();
     let output = area.forklift("sparse", &["--json", "show", "main:src/api/a.txt"]);
     assert_eq!(json_of(&output)["error"]["code"], "object_unreadable", "{}", stdout(&output));
 
     // Redacting needs only the entry, which the fetched root tree holds, never the content: redact
     // refuses for its own reason, a head still naming the file.
-    let output = area.forklift("sparse", &["--json", "redact", "record", "main:top.txt", "-m", "x"]);
+    let output =
+        area.forklift("sparse", &["--json", "redact", "record", "main:top.txt", "-m", "x"]);
     let message = json_of(&output)["error"]["message"].as_str().unwrap().to_string();
     assert!(message.contains("is in the head of pallet"), "{}", message);
 
@@ -12024,20 +14622,36 @@ fn scope_prune_keeps_work_never_lifted_and_frees_it_once_lifted() {
     let report: serde_json::Value = serde_json::from_str(&stdout(&pruned)).unwrap();
     assert_eq!(report["data"]["freed"], 1, "{}", stdout(&pruned));
     assert_eq!(report["data"]["kept_unlifted"], 3, "{}", stdout(&pruned));
-    assert_eq!(report["data"]["unlifted_pallets"], serde_json::json!(["main"]), "{}", stdout(&pruned));
+    assert_eq!(
+        report["data"]["unlifted_pallets"],
+        serde_json::json!(["main"]),
+        "{}",
+        stdout(&pruned)
+    );
 
     for kept in [&v1_tree, &v2_tree, &v2_blob] {
         assert!(object_present(&area, "sparse", kept), "unlifted work is kept: {}", kept);
     }
-    assert!(!object_present(&area, "sparse", &v1_blob), "the parent's blob is not read by the lift");
+    assert!(
+        !object_present(&area, "sparse", &v1_blob),
+        "the parent's blob is not read by the lift"
+    );
 
     // The fetch scope did narrow: docs is pruned, only its content stays until it is lifted.
     // With nothing left to free until the work is lifted, it runs without --confirm.
     let rerun = area.forklift("sparse", &["scope", "prune", "docs"]);
     assert_success(&rerun);
-    assert!(stdout(&rerun).contains("kept because lifting history the remote does not hold"), "{}", stdout(&rerun));
+    assert!(
+        stdout(&rerun).contains("kept because lifting history the remote does not hold"),
+        "{}",
+        stdout(&rerun)
+    );
     assert!(stdout(&rerun).contains("\"main\""), "the pallet to lift is named: {}", stdout(&rerun));
-    assert!(stdout(&rerun).contains("scope prune --confirm docs\" again"), "the rerun is named: {}", stdout(&rerun));
+    assert!(
+        stdout(&rerun).contains("scope prune --confirm docs\" again"),
+        "the rerun is named: {}",
+        stdout(&rerun)
+    );
 
     assert_success(&area.forklift("sparse", &["lift"]));
 
@@ -12050,7 +14664,10 @@ fn scope_prune_keeps_work_never_lifted_and_frees_it_once_lifted() {
     }
 
     assert_success(&area.forklift("sparse", &["scope", "fetch", "docs"]));
-    assert!(object_present(&area, "sparse", &v2_blob), "scope fetch fetches the lifted change back");
+    assert!(
+        object_present(&area, "sparse", &v2_blob),
+        "scope fetch fetches the lifted change back"
+    );
 }
 
 #[test]
@@ -12064,7 +14681,11 @@ fn scope_prune_frees_history_the_remote_confirms_it_still_holds() {
 
     let base = pallet_head(&area, "sparse", "main");
     let docs_blob = path_object_hash(&area, "sparse", &base, "docs/guide.md");
-    assert_eq!(held_heads(&area, "sparse"), vec![format!("{} main", base)], "clone records its head");
+    assert_eq!(
+        held_heads(&area, "sparse"),
+        vec![format!("{} main", base)],
+        "clone records its head"
+    );
 
     area.write_file("dev/src/api/a.txt", "api v2\n");
     assert_success(&area.forklift("dev", &["load", "."]));
@@ -12103,7 +14724,10 @@ fn scope_prune_frees_work_the_remote_keeps_under_a_tombstone() {
     assert_success(&pruned);
     let report = json_of(&pruned);
     assert_eq!(report["data"]["kept_unlifted"], 0, "{}", report);
-    assert!(!object_present(&area, "sparse", &side_blob), "the remote keeps the deleted pallet's history");
+    assert!(
+        !object_present(&area, "sparse", &side_blob),
+        "the remote keeps the deleted pallet's history"
+    );
 }
 
 #[test]
@@ -12135,13 +14759,23 @@ fn scope_prune_asks_and_lifts_a_pallet_named_with_a_slash() {
     // holds answer.
     let record = area.path("sparse/.forklift/held-heads");
     let header = std::fs::read_to_string(&record).unwrap().lines().next().unwrap().to_string();
-    std::fs::write(&record, forklift_core::util::record_utils::with_digest(format!("{}\n{} feature/x\n", header, base).into_bytes())).unwrap();
+    std::fs::write(
+        &record,
+        forklift_core::util::record_utils::with_digest(
+            format!("{}\n{} feature/x\n", header, base).into_bytes(),
+        ),
+    )
+    .unwrap();
     assert_eq!(held_heads(&area, "sparse"), vec![format!("{} feature/x", base)]);
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
 
     let pruned = area.forklift("sparse", &["--json", "scope", "prune", "--confirm", "docs"]);
     assert_success(&pruned);
-    assert!(!stderr(&pruned).contains("holds_unanswered"), "the holds check was answered: {}", stderr(&pruned));
+    assert!(
+        !stderr(&pruned).contains("holds_unanswered"),
+        "the holds check was answered: {}",
+        stderr(&pruned)
+    );
     assert!(!object_present(&area, "sparse", &docs_blob), "history the remote confirms is freed");
 }
 
@@ -12168,7 +14802,8 @@ fn a_slash_named_pallet_crosses(proxy: SlashProxy, name: &str) {
         }),
         SlashProxy::Refusing => InterceptingProxy::start(&server.url, |path| {
             path.to_ascii_uppercase().contains("%2F").then(|| {
-                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
             })
         }),
     };
@@ -12179,7 +14814,10 @@ fn a_slash_named_pallet_crosses(proxy: SlashProxy, name: &str) {
     assert_success(&area.forklift("dev", &["load", "."]));
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
-    assert_success(&area.forklift(".", &["clone", &proxy.url, "sparse", "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area
+            .forklift(".", &["clone", &proxy.url, "sparse", "--only", "src/api", "--only", "docs"]),
+    );
     let base = pallet_head(&area, "sparse", "main");
     let docs_blob = path_object_hash(&area, "sparse", &base, "docs/guide.md");
 
@@ -12201,17 +14839,30 @@ fn a_slash_named_pallet_crosses(proxy: SlashProxy, name: &str) {
     // holds answer.
     let record = area.path("sparse/.forklift/held-heads");
     let header = std::fs::read_to_string(&record).unwrap().lines().next().unwrap().to_string();
-    std::fs::write(&record, forklift_core::util::record_utils::with_digest(format!("{}\n{} feature/x\n", header, base).into_bytes())).unwrap();
+    std::fs::write(
+        &record,
+        forklift_core::util::record_utils::with_digest(
+            format!("{}\n{} feature/x\n", header, base).into_bytes(),
+        ),
+    )
+    .unwrap();
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
     let pruned = area.forklift("sparse", &["--json", "scope", "prune", "--confirm", "docs"]);
     assert_success(&pruned);
-    assert!(!stderr(&pruned).contains("holds_unanswered"), "the holds check was answered: {}", stderr(&pruned));
+    assert!(
+        !stderr(&pruned).contains("holds_unanswered"),
+        "the holds check was answered: {}",
+        stderr(&pruned)
+    );
     assert!(!object_present(&area, "sparse", &docs_blob), "history the remote confirms is freed");
 
     assert_success(&area.forklift("dev", &["shift", "main"]));
     assert_success(&area.forklift("dev", &["pallet", "delete", "feature/x", "--remote"]));
     assert_eq!(remote_pallet_head(&server, "feature/x"), None, "the delete removed feature/x");
-    assert_eq!(remote_pallet_head(&server, "main").as_deref(), Some(pallet_head(&area, "dev", "main").as_str()));
+    assert_eq!(
+        remote_pallet_head(&server, "main").as_deref(),
+        Some(pallet_head(&area, "dev", "main").as_str())
+    );
 }
 
 #[test]
@@ -12245,9 +14896,12 @@ fn scope_prune_frees_nothing_on_a_forged_held_head() {
 
     let record = area.path("sparse/.forklift/held-heads");
     let bytes = std::fs::read(&record).unwrap();
-    let mut text = String::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes).to_vec()).unwrap();
+    let mut text =
+        String::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes).to_vec())
+            .unwrap();
     text.push_str(&format!("{} main\n", head));
-    std::fs::write(&record, forklift_core::util::record_utils::with_digest(text.into_bytes())).unwrap();
+    std::fs::write(&record, forklift_core::util::record_utils::with_digest(text.into_bytes()))
+        .unwrap();
     assert_eq!(held_heads(&area, "sparse").last(), Some(&format!("{} main", head)));
 
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
@@ -12303,7 +14957,10 @@ fn scope_prune_frees_nothing_the_remote_moved_back_past_or_started_over() {
     }
 
     assert_success(&area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]));
-    assert!(object_present(&area, "sparse", &v2_blob), "history the remote no longer holds is kept");
+    assert!(
+        object_present(&area, "sparse", &v2_blob),
+        "history the remote no longer holds is kept"
+    );
 }
 
 #[test]
@@ -12322,8 +14979,11 @@ fn scope_prune_refuses_and_changes_nothing_on_a_held_heads_record_that_does_not_
 
     let refused = area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]);
     assert!(!refused.status.success(), "a corrupt record refuses the prune");
-    assert!(stderr(&refused).contains("held-heads") && stderr(&refused).contains("removing it is safe"),
-            "the refusal names the record and the way out: {}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("held-heads") && stderr(&refused).contains("removing it is safe"),
+        "the refusal names the record and the way out: {}",
+        stderr(&refused)
+    );
     assert!(object_present(&area, "sparse", &docs_blob), "nothing is freed");
     assert_eq!(std::fs::read(&scope_file).unwrap(), scope_before, "the fetch scope is unchanged");
 }
@@ -12349,8 +15009,10 @@ fn scope_prune_frees_nothing_beyond_the_current_heads_when_the_remote_cannot_ans
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
         })
     });
-    assert_success(&area.forklift(".", &["clone", &proxy.url, "sparse",
-        "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area
+            .forklift(".", &["clone", &proxy.url, "sparse", "--only", "src/api", "--only", "docs"]),
+    );
     let base = pallet_head(&area, "sparse", "main");
     let docs_blob = path_object_hash(&area, "sparse", &base, "docs/guide.md");
 
@@ -12365,9 +15027,15 @@ fn scope_prune_frees_nothing_beyond_the_current_heads_when_the_remote_cannot_ans
     assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0, "the prune asked the remote");
     let report: serde_json::Value = serde_json::from_str(&stdout(&pruned)).unwrap();
     assert_eq!(report["data"]["freed"], 0, "{}", stdout(&pruned));
-    assert!(object_present(&area, "sparse", &docs_blob), "an unanswered holds check confirms nothing");
-    assert!(stderr(&pruned).contains("\"warning\":\"holds_unanswered\""), "the pallet left unconfirmed is named: {}",
-            stderr(&pruned));
+    assert!(
+        object_present(&area, "sparse", &docs_blob),
+        "an unanswered holds check confirms nothing"
+    );
+    assert!(
+        stderr(&pruned).contains("\"warning\":\"holds_unanswered\""),
+        "the pallet left unconfirmed is named: {}",
+        stderr(&pruned)
+    );
 
     // The way out the warning names: after a lower the remote's current head is here and reaches it.
     assert_success(&area.forklift("sparse", &["lower"]));
@@ -12379,7 +15047,12 @@ fn scope_prune_frees_nothing_beyond_the_current_heads_when_the_remote_cannot_ans
 /// and the digest line skipped); none when the record is absent.
 fn held_heads(area: &TestArea, name: &str) -> Vec<String> {
     match std::fs::read_to_string(area.path(&format!("{}/.forklift/held-heads", name))) {
-        Ok(text) => text.lines().skip(1).filter(|line| !line.starts_with("digest ")).map(str::to_string).collect(),
+        Ok(text) => text
+            .lines()
+            .skip(1)
+            .filter(|line| !line.starts_with("digest "))
+            .map(str::to_string)
+            .collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => panic!("the held-heads record could not be read: {}", e),
     }
@@ -12403,26 +15076,45 @@ fn a_landed_lift_lower_or_franchise_records_its_head_and_a_refused_lift_records_
     assert_success(&area.forklift("dev", &["lift"]));
     let ahead = pallet_head(&area, "dev", "main");
     assert_ne!(ahead, base);
-    assert_eq!(held_heads(&area, "dev"), vec![format!("{} main", ahead)], "the new head replaces its ancestor");
+    assert_eq!(
+        held_heads(&area, "dev"),
+        vec![format!("{} main", ahead)],
+        "the new head replaces its ancestor"
+    );
 
     // The same file as dev's change, so the lift cannot auto-merge past the remote's head.
     area.write_file("sparse/src/api/a.txt", "api local\n");
     assert_success(&area.forklift("sparse", &["load", "."]));
     assert_success(&area.forklift("sparse", &["stack", "-m", "local"]));
     let refused = area.forklift("sparse", &["lift"]);
-    assert!(!refused.status.success(), "the remote diverged, so the lift is refused: {}", stdout(&refused));
-    assert_eq!(held_heads(&area, "sparse"), vec![format!("{} main", base)],
-               "the clone recorded its head, and a refused lift records nothing");
+    assert!(
+        !refused.status.success(),
+        "the remote diverged, so the lift is refused: {}",
+        stdout(&refused)
+    );
+    assert_eq!(
+        held_heads(&area, "sparse"),
+        vec![format!("{} main", base)],
+        "the clone recorded its head, and a refused lift records nothing"
+    );
 
     assert_success(&area.forklift("clone", &["lower"]));
     assert_eq!(pallet_head(&area, "clone", "main"), ahead);
-    assert_eq!(held_heads(&area, "clone"), vec![format!("{} main", ahead)], "lower records the head it adopted");
+    assert_eq!(
+        held_heads(&area, "clone"),
+        vec![format!("{} main", ahead)],
+        "lower records the head it adopted"
+    );
 
     // The record only names heads to ask about, so removing it is a way out of one that does not
     // parse; an up-to-date lower writes it again.
     forklift_core::util::file_utils::remove_file(area.path("clone/.forklift/held-heads")).unwrap();
     assert_success(&area.forklift("clone", &["lower"]));
-    assert_eq!(held_heads(&area, "clone"), vec![format!("{} main", ahead)], "an up-to-date lower records the head too");
+    assert_eq!(
+        held_heads(&area, "clone"),
+        vec![format!("{} main", ahead)],
+        "an up-to-date lower records the head too"
+    );
 }
 
 #[test]
@@ -12443,10 +15135,17 @@ fn scope_prune_refuses_and_changes_nothing_when_the_remote_is_unreachable() {
 
     let refused = area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]);
     assert!(!refused.status.success(), "an unreachable remote refuses the prune");
-    assert!(stderr(&refused).contains("never frees work that exists only here; nothing was changed"),
-        "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("never frees work that exists only here; nothing was changed"),
+        "{}",
+        stderr(&refused)
+    );
     assert!(object_present(&area, "sparse", &docs_blob), "nothing is freed");
-    assert_eq!(std::fs::read(&scope_file).unwrap(), scope_before, "the fetch scope is not narrowed");
+    assert_eq!(
+        std::fs::read(&scope_file).unwrap(),
+        scope_before,
+        "the fetch scope is not narrowed"
+    );
 }
 
 #[test]
@@ -12460,8 +15159,10 @@ fn scope_prune_refuses_and_changes_nothing_when_the_remote_trust_changed() {
         assert_success(&area.forklift("a", &["load", "."]));
         assert_success(&area.forklift("a", &["stack", "-m", "paths"]));
         assert_success(&area.forklift("a", &["lift"]));
-        assert_success(&area.forklift(".", &["clone", &server.url, "sparse", "--token", "root",
-            "--only", "docs", "--only", "src"]));
+        assert_success(&area.forklift(
+            ".",
+            &["clone", &server.url, "sparse", "--token", "root", "--only", "docs", "--only", "src"],
+        ));
     });
 
     let head = pallet_head(&area, "sparse", "main");
@@ -12495,13 +15196,17 @@ fn scope_prune_refuses_while_a_bay_still_materializes_the_path() {
     let web_tree = path_object_hash(&area, "dev", &head, "src/web");
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/w.txt");
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"],
+    ));
 
     // A bay scopes src/web; the main checkout narrows it away — so only the bay still needs it.
     let webbay = area.path("bay-web");
-    assert_success(&area.forklift("sparse",
-        &["bay", "add", "webbay", webbay.to_str().unwrap(), "--scope", "src/web"]));
+    assert_success(&area.forklift(
+        "sparse",
+        &["bay", "add", "webbay", webbay.to_str().unwrap(), "--scope", "src/web"],
+    ));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/web"]));
 
     // The prune refuses: the bay still materializes src/web. Exit 13, stable code, names the bay.
@@ -12509,30 +15214,52 @@ fn scope_prune_refuses_while_a_bay_still_materializes_the_path() {
     assert_eq!(refused.status.code(), Some(13), "the bay blocks the prune: {}", stderr(&refused));
     let json: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     assert_eq!(json["error"]["code"], "scope_prune_blocked", "{}", stdout(&refused));
-    assert!(json["error"]["message"].as_str().unwrap().contains("webbay"),
-        "the refusal names the blocking bay: {}", stdout(&refused));
+    assert!(
+        json["error"]["message"].as_str().unwrap().contains("webbay"),
+        "the refusal names the blocking bay: {}",
+        stdout(&refused)
+    );
 
     // The bay's objects — and the fetch scope — are untouched: the refusal protected them.
-    assert!(object_present(&area, "sparse", &web_tree), "the bay's subtree object survives the refused prune");
-    assert!(object_present(&area, "sparse", &web_blob), "the bay's blob survives the refused prune");
+    assert!(
+        object_present(&area, "sparse", &web_tree),
+        "the bay's subtree object survives the refused prune"
+    );
+    assert!(
+        object_present(&area, "sparse", &web_blob),
+        "the bay's blob survives the refused prune"
+    );
 
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src/api", "src/web"]),
-        "the refused prune left the fetch scope unchanged: {}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api", "src/web"]),
+        "the refused prune left the fetch scope unchanged: {}",
+        stdout(&scope)
+    );
 
     // The named way out, run from the refused state. src/web is the bay's whole scope, so
     // narrowing it there refuses (a checkout keeps at least one path); removing the bay is the
     // step the refusal names for that case, and the prune then goes through.
     let next_step = json["error"]["next_step"].as_str().unwrap();
-    assert!(next_step.contains("scope narrow") && next_step.contains("remove a bay"),
-        "the next step names both ways out: {}", next_step);
+    assert!(
+        next_step.contains("scope narrow") && next_step.contains("remove a bay"),
+        "the next step names both ways out: {}",
+        next_step
+    );
     let last = area.forklift("bay-web", &["scope", "narrow", "src/web"]);
-    assert!(stderr(&last).contains("must keep at least one in-scope path"),
-        "narrowing away the bay's last path refuses: {}", stderr(&last));
+    assert!(
+        stderr(&last).contains("must keep at least one in-scope path"),
+        "narrowing away the bay's last path refuses: {}",
+        stderr(&last)
+    );
     assert_success(&area.forklift("sparse", &["bay", "remove", "webbay"]));
     assert_success(&area.forklift("sparse", &["scope", "prune", "--confirm", "src/web"]));
-    assert!(!object_present(&area, "sparse", &web_blob), "the prune freed src/web once the bay was gone");
+    assert!(
+        !object_present(&area, "sparse", &web_blob),
+        "the prune freed src/web once the bay was gone"
+    );
 }
 
 #[test]
@@ -12549,16 +15276,28 @@ fn scope_prune_blocked_by_the_main_trees_whole_scope_says_there_is_no_way_out() 
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"]));
+    assert_success(
+        &area.forklift(
+            ".",
+            &["clone", &server.url, "sparse", "--only", "src/api", "--only", "docs"],
+        ),
+    );
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/api"]));
 
     let refused = area.forklift("sparse", &["--json", "scope", "prune", "--confirm", "docs"]);
-    assert_eq!(refused.status.code(), Some(13), "the main tree blocks the prune: {}", stderr(&refused));
+    assert_eq!(
+        refused.status.code(),
+        Some(13),
+        "the main tree blocks the prune: {}",
+        stderr(&refused)
+    );
     let json: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     let next_step = json["error"]["next_step"].as_str().unwrap();
-    assert!(next_step.contains("the main tree") && next_step.contains("cannot be pruned"),
-        "the refusal says the main tree's last path has no way out: {}", next_step);
+    assert!(
+        next_step.contains("the main tree") && next_step.contains("cannot be pruned"),
+        "the refusal says the main tree's last path has no way out: {}",
+        next_step
+    );
 
     // The named limit holds: narrowing the main tree's last path refuses.
     let last = area.forklift("sparse", &["scope", "narrow", "docs"]);
@@ -12583,10 +15322,17 @@ fn scope_prune_refuses_on_a_full_warehouse() {
     let web_tree = path_object_hash(&area, "full", &head, "src/web");
 
     let refused = area.forklift("full", &["--json", "scope", "prune", "--confirm", "src/web"]);
-    assert!(!refused.status.success(), "a full warehouse has nothing to prune: {}", stdout(&refused));
+    assert!(
+        !refused.status.success(),
+        "a full warehouse has nothing to prune: {}",
+        stdout(&refused)
+    );
     let json: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
-    assert!(json["error"]["message"].as_str().unwrap().contains("full tree"),
-        "the refusal explains the warehouse is full: {}", stdout(&refused));
+    assert!(
+        json["error"]["message"].as_str().unwrap().contains("full tree"),
+        "the refusal explains the warehouse is full: {}",
+        stdout(&refused)
+    );
 
     assert!(object_present(&area, "full", &web_tree), "nothing is freed on a full warehouse");
 }
@@ -12611,8 +15357,10 @@ fn scope_prune_previews_without_confirm_and_frees_nothing() {
     let web_tree = path_object_hash(&area, "dev", &head, "src/web");
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/w.txt");
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"],
+    ));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/web"]));
 
     let preview = area.forklift("sparse/src", &["--json", "scope", "prune", "web"]);
@@ -12620,7 +15368,12 @@ fn scope_prune_previews_without_confirm_and_frees_nothing() {
     let json: serde_json::Value = serde_json::from_str(&stdout(&preview)).unwrap();
     assert_eq!(json["error"]["code"], "confirmation_required", "{}", json);
     let details = &json["error"]["details"];
-    assert_eq!(details["would_free"], serde_json::json!(2), "the preview counts the freeable objects: {}", json);
+    assert_eq!(
+        details["would_free"],
+        serde_json::json!(2),
+        "the preview counts the freeable objects: {}",
+        json
+    );
     assert_eq!(details["freed"], serde_json::json!(0), "the preview frees nothing: {}", json);
     assert_eq!(details["pruned"], serde_json::json!(["src/web"]), "{}", json);
     assert!(details.get("dry_run").is_none(), "{}", json);
@@ -12635,8 +15388,12 @@ fn scope_prune_previews_without_confirm_and_frees_nothing() {
     assert!(object_present(&area, "sparse", &web_blob), "a preview frees no object");
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src/api", "src/web"]),
-        "a preview leaves the fetch scope unchanged: {}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api", "src/web"]),
+        "a preview leaves the fetch scope unchanged: {}",
+        stdout(&scope)
+    );
 
     // The command the next step names, run as written, frees them.
     let quoted = next_step.split('"').nth(1).expect("the next step quotes a command");
@@ -12671,30 +15428,50 @@ fn scope_prune_is_refused_while_another_process_writes_the_store() {
     let web_tree = path_object_hash(&area, "dev", &head, "src/web");
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/w.txt");
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"],
+    ));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/web"]));
 
     let writer = hold_store_access(&area.path("sparse"), false);
 
-    for args in [&["--json", "scope", "prune", "src/web"][..], &["--json", "scope", "prune", "--confirm", "src/web"][..]] {
+    for args in [
+        &["--json", "scope", "prune", "src/web"][..],
+        &["--json", "scope", "prune", "--confirm", "src/web"][..],
+    ] {
         let refused = area.forklift("sparse", args);
-        assert!(!refused.status.success(), "{:?} must be refused while another process writes the store", args);
+        assert!(
+            !refused.status.success(),
+            "{:?} must be refused while another process writes the store",
+            args
+        );
         let said = format!("{}{}", stdout(&refused), stderr(&refused));
-        assert!(said.contains("using the object store"), "the refusal should say the store is in use: {}", said);
+        assert!(
+            said.contains("using the object store"),
+            "the refusal should say the store is in use: {}",
+            said
+        );
     }
 
     assert!(object_present(&area, "sparse", &web_tree), "a refused prune frees no object");
     assert!(object_present(&area, "sparse", &web_blob), "a refused prune frees no object");
     let scope = area.forklift("sparse", &["--json", "scope"]);
     let scope_json: serde_json::Value = serde_json::from_str(&stdout(&scope)).unwrap();
-    assert_eq!(scope_json["data"]["fetch_scope"], serde_json::json!(["src/api", "src/web"]),
-        "a refused prune leaves the fetch scope unchanged: {}", stdout(&scope));
+    assert_eq!(
+        scope_json["data"]["fetch_scope"],
+        serde_json::json!(["src/api", "src/web"]),
+        "a refused prune leaves the fetch scope unchanged: {}",
+        stdout(&scope)
+    );
 
     // Once the writer is done, the same prune runs and frees them.
     drop(writer);
     assert_success(&area.forklift("sparse", &["scope", "prune", "--confirm", "src/web"]));
-    assert!(!object_present(&area, "sparse", &web_blob), "with no writer, the prune frees the object");
+    assert!(
+        !object_present(&area, "sparse", &web_blob),
+        "with no writer, the prune frees the object"
+    );
 }
 
 #[test]
@@ -12724,8 +15501,10 @@ fn scope_prune_resumes_after_an_interrupted_free_and_completes() {
     let web_tree = path_object_hash(&area, "dev", &head, "src/web");
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/w.txt");
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"],
+    ));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/web"]));
 
     // Simulate an interrupted prune by hand: narrow the shared fetch scope directly (step one of
@@ -12736,20 +15515,30 @@ fn scope_prune_resumes_after_an_interrupted_free_and_completes() {
         let narrowed = forklift_core::util::scope_utils::PathScope::from_prefixes(["src/api"]);
         forklift_core::util::scope_utils::set_fetch_scope(&narrowed).unwrap();
     }
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &web_blob)).unwrap();
-    assert!(object_present(&area, "sparse", &web_tree),
-        "the simulated interruption leaves the parent tree behind");
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &web_blob))
+        .unwrap();
+    assert!(
+        object_present(&area, "sparse", &web_tree),
+        "the simulated interruption leaves the parent tree behind"
+    );
 
     // A bare re-run of "src/web" — no longer a fetch-scope prefix — resumes instead of refusing.
     let resumed = area.forklift("sparse", &["--json", "scope", "prune", "--confirm", "src/web"]);
     assert_success(&resumed);
     let json: serde_json::Value = serde_json::from_str(&stdout(&resumed)).unwrap();
     assert!(json["ok"].as_bool().unwrap(), "a resumed prune must not error: {}", stdout(&resumed));
-    assert_eq!(json["data"]["freed"], serde_json::json!(1),
-        "the resumed prune frees exactly what the interruption left: {}", stdout(&resumed));
+    assert_eq!(
+        json["data"]["freed"],
+        serde_json::json!(1),
+        "the resumed prune frees exactly what the interruption left: {}",
+        stdout(&resumed)
+    );
 
     // The rest of the plan is now gone, and the store is still healthy.
-    assert!(!object_present(&area, "sparse", &web_tree), "the resumed prune frees the rest of the plan");
+    assert!(
+        !object_present(&area, "sparse", &web_tree),
+        "the resumed prune frees the rest of the plan"
+    );
     assert_success(&area.forklift("sparse", &["audit"]));
     let stocktake = area.forklift("sparse", &["stocktake"]);
     assert_success(&stocktake);
@@ -12760,8 +15549,12 @@ fn scope_prune_resumes_after_an_interrupted_free_and_completes() {
     let again = area.forklift("sparse", &["--json", "scope", "prune", "src/web"]);
     assert_success(&again);
     let again_json: serde_json::Value = serde_json::from_str(&stdout(&again)).unwrap();
-    assert_eq!(again_json["data"]["freed"], serde_json::json!(0),
-        "a second resume finds nothing left to free: {}", stdout(&again));
+    assert_eq!(
+        again_json["data"]["freed"],
+        serde_json::json!(0),
+        "a second resume finds nothing left to free: {}",
+        stdout(&again)
+    );
 }
 
 #[test]
@@ -12791,8 +15584,10 @@ fn scope_prune_reports_zero_freed_as_retained_not_already_pruned() {
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/same.txt");
     assert_eq!(web_tree, api_tree, "the fixture's subtrees must collide by content-addressing");
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"],
+    ));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/web"]));
 
     // A fresh prune (src/web was a live fetch-scope prefix until this call) that frees nothing:
@@ -12800,17 +15595,26 @@ fn scope_prune_reports_zero_freed_as_retained_not_already_pruned() {
     let pruned = area.forklift("sparse", &["scope", "prune", "--confirm", "src/web"]);
     assert_success(&pruned);
     let report = stdout(&pruned);
-    assert!(report.contains("retained by other scopes"),
+    assert!(
+        report.contains("retained by other scopes"),
         "a fresh zero-freed prune must explain the content is retained, not call it already pruned: {}",
-        report);
-    assert!(!report.contains("already pruned"),
-        "a fresh prune must never claim to be a resume: {}", report);
+        report
+    );
+    assert!(
+        !report.contains("already pruned"),
+        "a fresh prune must never claim to be a resume: {}",
+        report
+    );
 
     // The shared content really did survive, proving the message is not just optimistic wording.
-    assert!(object_present(&area, "sparse", &web_tree),
-        "the tree shared with src/api must survive the prune of src/web");
-    assert!(object_present(&area, "sparse", &web_blob),
-        "the blob shared with src/api must survive the prune of src/web");
+    assert!(
+        object_present(&area, "sparse", &web_tree),
+        "the tree shared with src/api must survive the prune of src/web"
+    );
+    assert!(
+        object_present(&area, "sparse", &web_blob),
+        "the blob shared with src/api must survive the prune of src/web"
+    );
 }
 
 #[test]
@@ -12839,10 +15643,15 @@ fn scope_prune_retains_a_user_blob_that_collides_with_an_office_blob() {
     let listing = area.forklift("dev", &["--json", "store", "peek", &keys_tree]);
     assert_success(&listing);
     let listing_json: serde_json::Value = serde_json::from_str(&stdout(&listing)).unwrap();
-    let key_blob_hash = listing_json["data"]["entries"].as_array().unwrap().iter()
+    let key_blob_hash = listing_json["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["item_type"].as_str().unwrap().trim() != "tree")
-        .expect("the office keys tree has at least one record")
-        ["hash"].as_str().unwrap().to_string();
+        .expect("the office keys tree has at least one record")["hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let blob_peek = area.forklift("dev", &["--json", "store", "peek", &key_blob_hash]);
     assert_success(&blob_peek);
@@ -12853,15 +15662,19 @@ fn scope_prune_retains_a_user_blob_that_collides_with_an_office_blob() {
     // collides with the office's — proving retention is keyed by hash, not by pallet or path.
     area.write_file("dev/src/web/w.txt", &key_blob_content);
     assert_success(&area.forklift("dev", &["load", "."]));
-    assert_success(&area.forklift("dev", &["stack", "-m", "web collides with an office key record"]));
+    assert_success(
+        &area.forklift("dev", &["stack", "-m", "web collides with an office key record"]),
+    );
     assert_success(&area.forklift("dev", &["lift"]));
 
     let head = pallet_head(&area, "dev", "main");
     let web_blob = path_object_hash(&area, "dev", &head, "src/web/w.txt");
     assert_eq!(web_blob, key_blob_hash, "the forced collision landed on the same hash");
 
-    assert_success(&area.forklift(".",
-        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"]));
+    assert_success(&area.forklift(
+        ".",
+        &["clone", &server.url, "sparse", "--only", "src/api", "--only", "src/web"],
+    ));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "src/web"]));
 
     let pruned = area.forklift("sparse", &["scope", "prune", "--confirm", "src/web"]);
@@ -12869,8 +15682,10 @@ fn scope_prune_retains_a_user_blob_that_collides_with_an_office_blob() {
 
     // The colliding object SURVIVES the prune: the office's full-closure retention protects it,
     // even though the only *user-pallet* path that named it was just pruned.
-    assert!(object_present(&area, "sparse", &web_blob),
-        "a user blob colliding with an office record must survive a prune of its user path");
+    assert!(
+        object_present(&area, "sparse", &web_blob),
+        "a user blob colliding with an office record must survive a prune of its user path"
+    );
 
     // The office chain still verifies — proving the survival is real, not a coincidence: had the
     // object actually been freed, the office audit (which needs this exact blob's content) would
@@ -12903,7 +15718,11 @@ fn taint_dir_path(area: &TestArea, dir: &str) -> PathBuf {
 fn plant_taint(area: &TestArea, dir: &str, paths: &[&str]) {
     let dir_path = taint_dir_path(area, dir);
     std::fs::create_dir_all(&dir_path).unwrap();
-    std::fs::write(dir_path.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(paths)).unwrap();
+    std::fs::write(
+        dir_path.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes(paths),
+    )
+    .unwrap();
 }
 
 /// Every regular taint file's recorded lines, unioned (dropping the header and the digest line)
@@ -12922,9 +15741,14 @@ fn recorded_taint_paths(area: &TestArea, dir: &str) -> Vec<String> {
             continue;
         }
         let content = std::fs::read_to_string(entry.path()).unwrap();
-        paths.extend(content.lines()
-            .filter(|line| !line.starts_with("digest ") && !line.starts_with("/forklift-taint "))
-            .map(|line| line.to_string()));
+        paths.extend(
+            content
+                .lines()
+                .filter(|line| {
+                    !line.starts_with("digest ") && !line.starts_with("/forklift-taint ")
+                })
+                .map(|line| line.to_string()),
+        );
     }
     paths
 }
@@ -12973,7 +15797,8 @@ fn heal_driven_refetch_recovers_a_dangling_object_the_remote_has() {
     assert_eq!(value["data"]["was_tainted"], true);
     assert!(
         value["data"]["resolved"].as_array().unwrap().iter().any(|entry| entry == &blob),
-        "the recovered hash must be reported resolved: {}", value
+        "the recovered hash must be reported resolved: {}",
+        value
     );
 
     assert!(recorded_taint_paths(&area, "dev").is_empty(), "the taint must be fully cleared");
@@ -13007,7 +15832,8 @@ fn heal_driven_refetch_clears_only_the_hash_the_remote_actually_has() {
     let blob_b = path_object_hash(&area, "dev", &head, "b.txt");
 
     // The remote's own copy of b is gone too — genuinely unrecoverable, unlike a.
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &blob_b)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &blob_b))
+        .unwrap();
 
     forklift_core::util::file_utils::remove_file(object_store_path(&area, "dev", &blob_a)).unwrap();
     forklift_core::util::file_utils::remove_file(object_store_path(&area, "dev", &blob_b)).unwrap();
@@ -13022,15 +15848,22 @@ fn heal_driven_refetch_clears_only_the_hash_the_remote_actually_has() {
     assert_eq!(value["error"]["code"], "durability_taint");
     assert!(
         value["error"]["message"].as_str().unwrap().contains(&blob_b),
-        "the still-dangling hash must be named: {}", value
+        "the still-dangling hash must be named: {}",
+        value
     );
 
     // Exactly b's path remains recorded; a's is gone — no more, no less.
-    assert_eq!(recorded_taint_paths(&area, "dev"), vec![relative_b.clone()],
-        "the remainder must be exactly the one unrecovered hash");
+    assert_eq!(
+        recorded_taint_paths(&area, "dev"),
+        vec![relative_b.clone()],
+        "the remainder must be exactly the one unrecovered hash"
+    );
 
     assert!(object_present(&area, "dev", &blob_a), "the recoverable object must actually be back");
-    assert!(!object_present(&area, "dev", &blob_b), "the genuinely-unrecoverable object stays gone");
+    assert!(
+        !object_present(&area, "dev", &blob_b),
+        "the genuinely-unrecoverable object stays gone"
+    );
 }
 
 // Heal's own refetch stores go through the ordinary write path, which self-trips
@@ -13084,14 +15917,26 @@ fn heal_driven_refetch_recovers_every_object_when_more_than_one_is_missing() {
     assert_success(&status);
     let value: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
     let resolved = value["data"]["resolved"].as_array().unwrap();
-    assert!(resolved.iter().any(|entry| entry == &blob_a),
-        "the first recoverable hash must be reported resolved: {}", value);
-    assert!(resolved.iter().any(|entry| entry == &blob_b),
-        "the second recoverable hash must be reported resolved too, not just the first: {}", value);
+    assert!(
+        resolved.iter().any(|entry| entry == &blob_a),
+        "the first recoverable hash must be reported resolved: {}",
+        value
+    );
+    assert!(
+        resolved.iter().any(|entry| entry == &blob_b),
+        "the second recoverable hash must be reported resolved too, not just the first: {}",
+        value
+    );
 
     assert!(recorded_taint_paths(&area, "dev").is_empty(), "the taint must be fully cleared");
-    assert!(object_present(&area, "dev", &blob_a), "the first object must actually be back on disk");
-    assert!(object_present(&area, "dev", &blob_b), "the second object must actually be back on disk");
+    assert!(
+        object_present(&area, "dev", &blob_a),
+        "the first object must actually be back on disk"
+    );
+    assert!(
+        object_present(&area, "dev", &blob_b),
+        "the second object must actually be back on disk"
+    );
 
     // The warehouse is fully usable again, including the write path the taint exists to protect.
     assert_success(&area.forklift("dev", &["stocktake"]));
@@ -13108,7 +15953,8 @@ fn heal_driven_refetch_recovers_every_object_when_more_than_one_is_missing() {
 // leaf referenced *only* through that ancestor's tree is misclassified unreferenced and cleared
 // even though it is still genuinely dangling.
 #[test]
-fn heal_pass_one_restoring_a_missing_ancestor_keeps_the_closure_walk_from_falsely_clearing_a_still_referenced_leaf() {
+fn heal_pass_one_restoring_a_missing_ancestor_keeps_the_closure_walk_from_falsely_clearing_a_still_referenced_leaf()
+ {
     // Deterministic fixture, one pallet ("main"), two lifts:
     //   H1 (parent: none)  — tree has a.txt -> the leaf hash under test.
     //   H2 (parent: H1)    — a.txt is gone from the tree; c.txt (unrelated) takes its place.
@@ -13172,7 +16018,8 @@ fn heal_pass_one_restoring_a_missing_ancestor_keeps_the_closure_walk_from_falsel
 
     // The leaf: unrecoverable from either side, on purpose (see the doc comment above).
     forklift_core::util::file_utils::remove_file(object_store_path(&area, "dev", &leaf)).unwrap();
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &leaf)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &leaf))
+        .unwrap();
 
     let relative_leaf = loose_object_relative_path(&leaf);
     // Planted on disk via the durable-taint helper, not through the in-process gate — same
@@ -13180,17 +16027,27 @@ fn heal_pass_one_restoring_a_missing_ancestor_keeps_the_closure_walk_from_falsel
     plant_taint(&area, "dev", &[&relative_leaf]);
 
     let status = area.forklift("dev", &["--json", "heal"]);
-    assert_eq!(status.status.code(), Some(21),
+    assert_eq!(
+        status.status.code(),
+        Some(21),
         "the leaf is genuinely unrecoverable and still referenced through H1's restored \
-        ancestry — heal must report it dangling, never clear it: {}", stdout(&status));
+        ancestry — heal must report it dangling, never clear it: {}",
+        stdout(&status)
+    );
     let value: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
     assert_eq!(value["error"]["code"], "durability_taint");
-    assert!(value["error"]["message"].as_str().unwrap().contains(&leaf),
-        "the still-dangling leaf must be named: {}", value);
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains(&leaf),
+        "the still-dangling leaf must be named: {}",
+        value
+    );
 
     // Not falsely cleared: the leaf's own taint is still standing, exactly as recorded.
-    assert_eq!(recorded_taint_paths(&area, "dev"), vec![relative_leaf],
-        "the leaf's taint must still stand — a false clear would leave this empty");
+    assert_eq!(
+        recorded_taint_paths(&area, "dev"),
+        vec![relative_leaf],
+        "the leaf's taint must still stand — a false clear would leave this empty"
+    );
 
     // The ancestor pass 1 needed to restore for the closure walk to see the leaf's reference at
     // all: confirm it actually landed, proving this is pass 1's own doing, not luck.
@@ -13232,7 +16089,9 @@ fn a_lost_ref_waits_for_the_refetch_that_completes_a_bay_ahead() {
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
 
-    assert_success(&area.forklift("dev", &["bay", "add", "feature", area.path("bay").to_str().unwrap()]));
+    assert_success(
+        &area.forklift("dev", &["bay", "add", "feature", area.path("bay").to_str().unwrap()]),
+    );
     assert_success(&area.forklift("bay", &["shift", "main"]));
     area.write_file("bay/y.txt", "ahead\n");
     assert_success(&area.forklift("bay", &["load", "."]));
@@ -13246,7 +16105,11 @@ fn a_lost_ref_waits_for_the_refetch_that_completes_a_bay_ahead() {
     let healed = area.forklift("dev", &["--json", "heal"]);
     assert_success(&healed);
     assert_eq!(pallet_head(&area, "dev", "main"), ahead, "{}", stdout(&healed));
-    assert!(recorded_taint_paths(&area, "dev").is_empty(), "the taint must be cleared: {}", stdout(&healed));
+    assert!(
+        recorded_taint_paths(&area, "dev").is_empty(),
+        "the taint must be cleared: {}",
+        stdout(&healed)
+    );
 }
 
 /// `dev` with pallet `side` one lifted parcel ahead of `main`, which the working tree stands on.
@@ -13283,7 +16146,11 @@ fn a_truncated_ref_is_salvaged_once_the_refetch_completes_its_head() {
     assert_success(&healed);
     assert_eq!(pallet_head(&area, "dev", "side"), side, "{}", stdout(&healed));
     assert_ne!(side, base);
-    assert!(recorded_taint_paths(&area, "dev").is_empty(), "the taint must be cleared: {}", stdout(&healed));
+    assert!(
+        recorded_taint_paths(&area, "dev").is_empty(),
+        "the taint must be cleared: {}",
+        stdout(&healed)
+    );
 }
 
 #[test]
@@ -13301,7 +16168,9 @@ fn a_truncated_ref_whose_own_parcel_was_lost_waits_for_its_refetch() {
     assert_success(&area.forklift("dev", &["load", "."]));
     assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
     assert_success(&area.forklift("dev", &["lift"]));
-    assert_success(&area.forklift("dev", &["bay", "add", "side", area.path("bay").to_str().unwrap()]));
+    assert_success(
+        &area.forklift("dev", &["bay", "add", "side", area.path("bay").to_str().unwrap()]),
+    );
     assert_success(&area.forklift("dev", &["shift", "side"]));
     let behind = pallet_head(&area, "dev", "side");
     area.write_file("dev/s.txt", "side\n");
@@ -13320,7 +16189,11 @@ fn a_truncated_ref_whose_own_parcel_was_lost_waits_for_its_refetch() {
     assert_success(&healed);
     assert_eq!(pallet_head(&area, "dev", "side"), side, "{}", stdout(&healed));
     assert!(object_present(&area, "dev", &side), "the parcel must be refetched");
-    assert!(recorded_taint_paths(&area, "dev").is_empty(), "a refetched object clears under a degraded walk: {}", stdout(&healed));
+    assert!(
+        recorded_taint_paths(&area, "dev").is_empty(),
+        "a refetched object clears under a degraded walk: {}",
+        stdout(&healed)
+    );
 }
 
 #[test]
@@ -13352,8 +16225,10 @@ fn heal_driven_refetch_treats_a_locally_repacked_object_as_recovered() {
 
     // Repack while nothing is tainted yet — `compact` needs a clean existence check.
     assert_success(&area.forklift("dev", &["store", "compact"]));
-    assert!(!object_store_path(&area, "dev", &blob).exists(),
-        "sanity: the loose copy is gone after compact");
+    assert!(
+        !object_store_path(&area, "dev", &blob).exists(),
+        "sanity: the loose copy is gone after compact"
+    );
 
     plant_taint(&area, "dev", &[&relative]);
 
@@ -13371,7 +16246,8 @@ fn heal_driven_refetch_treats_a_locally_repacked_object_as_recovered() {
     // remote configured and the new refetch machinery wired in around it.
     assert!(
         value["data"]["resolved"].as_array().unwrap().iter().any(|entry| entry == &relative),
-        "the pack-recovered path must be reported resolved: {}", value
+        "the pack-recovered path must be reported resolved: {}",
+        value
     );
     assert!(recorded_taint_paths(&area, "dev").is_empty(), "the taint must be fully cleared");
 }
@@ -13409,10 +16285,15 @@ fn heal_driven_refetch_leaves_the_taint_intact_on_a_failed_fetch() {
     let status = area.forklift("dev", &["--json", "heal"]);
     assert_eq!(status.status.code(), Some(21));
 
-    assert_eq!(recorded_taint_paths(&area, "dev"), vec![relative],
-        "the remainder must be exactly unchanged — nothing was actually recovered");
-    assert!(!object_store_path(&area, "dev", &blob).exists(),
-        "nothing was actually fetched by the failed attempt");
+    assert_eq!(
+        recorded_taint_paths(&area, "dev"),
+        vec![relative],
+        "the remainder must be exactly unchanged — nothing was actually recovered"
+    );
+    assert!(
+        !object_store_path(&area, "dev", &blob).exists(),
+        "nothing was actually fetched by the failed attempt"
+    );
 }
 
 #[test]
@@ -13450,13 +16331,20 @@ fn heal_names_an_unreadable_fetch_scope_instead_of_blaming_connectivity() {
     assert_eq!(status.status.code(), Some(21));
 
     let output = format!("{}{}", stdout(&status), stderr(&status));
-    assert!(output.contains("fetch-scope") && output.contains("recorded as full but holds a fetch scope"),
-        "the remedy must name the unreadable scope file: {}", output);
-    assert!(output.contains("Delete that file"),
-        "the remedy must name the way out: {}", output);
-    assert!(output.contains("did not ask the configured remote") && !output.contains("connectivity")
-        && output.contains("\"forklift load\" then \"forklift stack\""),
-        "the remote was not asked, and reproducing it is still a way out: {}", output);
+    assert!(
+        output.contains("fetch-scope")
+            && output.contains("recorded as full but holds a fetch scope"),
+        "the remedy must name the unreadable scope file: {}",
+        output
+    );
+    assert!(output.contains("Delete that file"), "the remedy must name the way out: {}", output);
+    assert!(
+        output.contains("did not ask the configured remote")
+            && !output.contains("connectivity")
+            && output.contains("\"forklift load\" then \"forklift stack\""),
+        "the remote was not asked, and reproducing it is still a way out: {}",
+        output
+    );
 }
 
 #[test]
@@ -13496,7 +16384,8 @@ fn heal_driven_refetch_recovers_a_hash_referenced_only_by_a_non_current_pallet()
     // Back to `main` before the object vanishes — `heal` runs from here, not from `other`.
     assert_success(&area.forklift("dev", &["shift", "main"]));
 
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "dev", &other_blob)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "dev", &other_blob))
+        .unwrap();
     plant_taint(&area, "dev", &[&relative]);
 
     let status = area.forklift("dev", &["--json", "heal"]);
@@ -13504,7 +16393,8 @@ fn heal_driven_refetch_recovers_a_hash_referenced_only_by_a_non_current_pallet()
     let value: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
     assert!(
         value["data"]["resolved"].as_array().unwrap().iter().any(|entry| entry == &other_blob),
-        "a hash referenced only by a non-current pallet must still be recovered: {}", value
+        "a hash referenced only by a non-current pallet must still be recovered: {}",
+        value
     );
     assert!(recorded_taint_paths(&area, "dev").is_empty());
 }
@@ -13549,14 +16439,17 @@ fn heal_driven_refetch_force_fetches_a_corrupt_present_object() {
     // vanished-and-unreferenced one).
     assert!(
         value["data"]["resolved"].as_array().unwrap().iter().any(|entry| entry == &relative),
-        "the force-fetched path must be reported resolved: {}", value
+        "the force-fetched path must be reported resolved: {}",
+        value
     );
     assert!(recorded_taint_paths(&area, "dev").is_empty(), "the taint must be fully cleared");
 
     // The good content is actually back — not merely "present", but correct.
     let content = {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("dev"));
-        forklift_core::util::object_utils::load_blob(&blob).expect("the restored object must load").content
+        forklift_core::util::object_utils::load_blob(&blob)
+            .expect("the restored object must load")
+            .content
     };
     assert_eq!(content, genuine_content.as_bytes());
 }
@@ -13574,14 +16467,15 @@ fn a_failed_handshake_leaves_no_target_directory_behind() {
     let dir = area.path("attempt1");
     assert!(!dir.exists());
 
-    let failed = area.forklift(".", &[
-        "clone", &server.url, "attempt1", "--token", "wrong-token",
-    ]);
+    let failed = area.forklift(".", &["clone", &server.url, "attempt1", "--token", "wrong-token"]);
     assert!(!failed.status.success(), "a bad token must fail the clone");
     assert!(stderr(&failed).contains("401"), "{}", stderr(&failed));
 
-    assert!(!dir.exists(),
-        "a clone whose handshake failed must not create the target directory at all: {:?}", dir);
+    assert!(
+        !dir.exists(),
+        "a clone whose handshake failed must not create the target directory at all: {:?}",
+        dir
+    );
 }
 
 #[test]
@@ -13604,16 +16498,12 @@ fn a_retry_after_a_failed_handshake_succeeds_into_the_same_directory() {
     assert!(!dir.exists());
 
     // First attempt: wrong token, the handshake fails.
-    let failed = area.forklift(".", &[
-        "clone", &server.url, "attempt1", "--token", "wrong-token",
-    ]);
+    let failed = area.forklift(".", &["clone", &server.url, "attempt1", "--token", "wrong-token"]);
     assert!(!failed.status.success());
     assert!(stderr(&failed).contains("401"), "{}", stderr(&failed));
 
     // Immediate retry, same directory, correct token: must succeed, not "is not empty".
-    let retried = area.forklift(".", &[
-        "clone", &server.url, "attempt1", "--token", "right-token",
-    ]);
+    let retried = area.forklift(".", &["clone", &server.url, "attempt1", "--token", "right-token"]);
     assert_success(&retried);
     assert_eq!(area.read_file("attempt1/code.txt"), "v1\n");
 }
@@ -13644,18 +16534,30 @@ fn a_failed_franchise_keeps_its_directory_and_a_corrected_resume_finishes() {
     assert_eq!(value["error"]["details"]["retry"], "change", "{}", value);
     assert_eq!(value["error"]["details"]["directory"], "typo", "{}", value);
     assert_eq!(value["error"]["details"]["remote"], server.url.as_str(), "{}", value);
-    assert!(value["error"]["message"].as_str().unwrap().contains("\"src/ap\" is not a directory"), "{}", value);
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains("\"src/ap\" is not a directory"),
+        "{}",
+        value
+    );
 
-    assert!(area.path("typo/.forklift/franchise").is_file(), "the record must stand until the clone finishes");
+    assert!(
+        area.path("typo/.forklift/franchise").is_file(),
+        "the record must stand until the clone finishes"
+    );
     assert!(area.path("typo/.forklift/objects").is_dir(), "what was fetched must be kept");
 
     // The corrected resume needs no other options and finishes in place.
-    let resumed = area.forklift(".", &["--json", "clone", &server.url, "typo", "--only", "src/api"]);
+    let resumed =
+        area.forklift(".", &["--json", "clone", &server.url, "typo", "--only", "src/api"]);
     assert_success(&resumed);
     assert_eq!(area.read_file("typo/src/api/a.txt"), "api v1\n");
     assert!(!area.path("typo/src/web").exists(), "the resume clones at its own scope");
     assert!(!area.path("typo/.forklift/franchise").exists(), "a finished clone clears its record");
-    assert_eq!(origin_of(&area, "typo").as_deref(), Some(server.url.as_str()), "the resume records the origin again");
+    assert_eq!(
+        origin_of(&area, "typo").as_deref(),
+        Some(server.url.as_str()),
+        "the resume records the origin again"
+    );
     assert_success(&area.forklift("typo", &["status"]));
 }
 
@@ -13680,18 +16582,30 @@ fn a_resume_keeps_the_objects_an_earlier_attempt_fetched() {
 
     let failed = area.forklift(".", &["clone", &server.url, "kept", "--only", "src"]);
     assert_eq!(failed.status.code(), Some(30), "{}{}", stdout(&failed), stderr(&failed));
-    assert_eq!(origin_of(&area, "kept").as_deref(), Some(server.url.as_str()), "the origin is recorded before the fetch");
+    assert_eq!(
+        origin_of(&area, "kept").as_deref(),
+        Some(server.url.as_str()),
+        "the origin is recorded before the fetch"
+    );
     forklift_core::util::file_utils::rename(&aside, &served).unwrap();
 
     let resumed = area.forklift(".", &["--json", "clone", &server.url, "kept"]);
     assert_success(&resumed);
     let resumed_fetched = json_of(&resumed)["data"]["fetched_objects"].as_u64().unwrap();
 
-    assert!(resumed_fetched < fresh_fetched,
-        "the resume must not refetch what the first attempt stored: {} vs {}", resumed_fetched, fresh_fetched);
+    assert!(
+        resumed_fetched < fresh_fetched,
+        "the resume must not refetch what the first attempt stored: {} vs {}",
+        resumed_fetched,
+        fresh_fetched
+    );
     assert_eq!(area.read_file("kept/src/api/a.txt"), "api v1\n");
     assert_eq!(area.read_file("kept/src/web/b.txt"), "web v1\n");
-    assert_eq!(origin_of(&area, "kept"), None, "a full resume of a sparse attempt leaves no origin behind");
+    assert_eq!(
+        origin_of(&area, "kept"),
+        None,
+        "a full resume of a sparse attempt leaves no origin behind"
+    );
     assert_success(&area.forklift("kept", &["status"]));
 }
 
@@ -13704,13 +16618,34 @@ fn every_other_command_refuses_inside_an_unfinished_franchise() {
     let failed = area.forklift(".", &["clone", &server.url, "half", "--only", "src/ap"]);
     assert_eq!(failed.status.code(), Some(30), "{}{}", stdout(&failed), stderr(&failed));
 
-    for args in [&["--json", "status"][..], &["--json", "heal"], &["--json", "prepare"], &["--json", "audit"]] {
+    for args in [
+        &["--json", "status"][..],
+        &["--json", "heal"],
+        &["--json", "prepare"],
+        &["--json", "audit"],
+    ] {
         let refused = area.forklift("half", args);
-        assert_eq!(refused.status.code(), Some(30), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(30),
+            "{:?}: {}{}",
+            args,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json_of(&refused);
         assert_eq!(value["error"]["code"], "clone_incomplete", "{:?}: {}", args, value);
-        assert_eq!(value["error"]["details"]["cause_code"], "only_prefix_not_found", "{:?}: {}", args, value);
-        assert!(value["error"]["next_step"].as_str().unwrap().contains("--only src/ap"), "{:?}: {}", args, value);
+        assert_eq!(
+            value["error"]["details"]["cause_code"], "only_prefix_not_found",
+            "{:?}: {}",
+            args, value
+        );
+        assert!(
+            value["error"]["next_step"].as_str().unwrap().contains("--only src/ap"),
+            "{:?}: {}",
+            args,
+            value
+        );
     }
 
     // From a folder inside the working directory too.
@@ -13730,7 +16665,10 @@ fn an_unfinished_franchise_without_a_warehouse_marker_is_still_franchise_incompl
     let failed = area.forklift(".", &["clone", &server.url, "half", "--only", "src/ap"]);
     assert_eq!(failed.status.code(), Some(30), "{}{}", stdout(&failed), stderr(&failed));
     let _ = forklift_core::util::file_utils::remove_file(area.path("half/.forklift/warehouse"));
-    assert!(!area.path("half/.forklift/warehouse").exists() && area.path("half/.forklift/franchise").is_file());
+    assert!(
+        !area.path("half/.forklift/warehouse").exists()
+            && area.path("half/.forklift/franchise").is_file()
+    );
 
     for args in [&["--json", "status"][..], &["--json", "prepare"]] {
         let refused = area.forklift("half", args);
@@ -13753,8 +16691,16 @@ fn a_resume_of_another_remote_is_refused_before_it_connects() {
     let refused = area.forklift(".", &["--json", "clone", "http://127.0.0.1:9", "half"]);
     assert_eq!(refused.status.code(), Some(30), "{}{}", stdout(&refused), stderr(&refused));
     let value = json_of(&refused);
-    assert!(value["error"]["message"].as_str().unwrap().contains("not of http://127.0.0.1:9"), "{}", value);
-    assert_eq!(std::fs::read(area.path("half/.forklift/franchise")).unwrap(), record, "the record is untouched");
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains("not of http://127.0.0.1:9"),
+        "{}",
+        value
+    );
+    assert_eq!(
+        std::fs::read(area.path("half/.forklift/franchise")).unwrap(),
+        record,
+        "the record is untouched"
+    );
 
     // A trailing slash is the same remote.
     let resumed = area.forklift(".", &["clone", &format!("{}/", server.url), "half"]);
@@ -13819,14 +16765,16 @@ fn a_pallet_typo_is_refused_before_anything_is_created() {
     let dir = area.path("typo-pallet");
     assert!(!dir.exists());
 
-    let failed = area.forklift(".", &[
-        "clone", &server.url, "typo-pallet", "--pallet", "does-not-exist",
-    ]);
+    let failed =
+        area.forklift(".", &["clone", &server.url, "typo-pallet", "--pallet", "does-not-exist"]);
     assert!(!failed.status.success(), "a --pallet typo must be refused");
     assert!(stderr(&failed).contains("no pallet \"does-not-exist\""), "{}", stderr(&failed));
 
-    assert!(!dir.exists(),
-        "a --pallet typo must be refused before the target directory is ever created: {:?}", dir);
+    assert!(
+        !dir.exists(),
+        "a --pallet typo must be refused before the target directory is ever created: {:?}",
+        dir
+    );
 }
 
 #[test]
@@ -13854,19 +16802,27 @@ fn a_pallet_typo_is_refused_before_a_broken_bundle_would_otherwise_fail_first() 
     // garbage payload with no digest (so import refuses it outright: a hard failure, not
     // "nothing to import").
     let bundle_path = area.path("server-root/.forklift/bundles/latest");
-    std::fs::write(&bundle_path, format!(
-        "{}\nthis is not a valid pack section table",
-        forklift_core::util::bundle_utils::BUNDLE_HEADER
-    )).unwrap();
+    std::fs::write(
+        &bundle_path,
+        format!(
+            "{}\nthis is not a valid pack section table",
+            forklift_core::util::bundle_utils::BUNDLE_HEADER
+        ),
+    )
+    .unwrap();
 
     let dir = area.path("typo-vs-broken-bundle");
 
-    let failed = area.forklift(".", &[
-        "clone", &server.url, "typo-vs-broken-bundle", "--pallet", "does-not-exist",
-    ]);
+    let failed = area.forklift(
+        ".",
+        &["clone", &server.url, "typo-vs-broken-bundle", "--pallet", "does-not-exist"],
+    );
     assert!(!failed.status.success());
-    assert!(stderr(&failed).contains("no pallet \"does-not-exist\""),
-        "the pallet typo must be reported, not the (also broken) bundle: {}", stderr(&failed));
+    assert!(
+        stderr(&failed).contains("no pallet \"does-not-exist\""),
+        "the pallet typo must be reported, not the (also broken) bundle: {}",
+        stderr(&failed)
+    );
     assert!(!dir.exists());
 }
 
@@ -13893,7 +16849,9 @@ fn franchise_ignores_an_unrelated_ambient_warehouses_tor_setting() {
     std::fs::create_dir_all(area.path("outer")).unwrap();
     assert_success(&area.forklift("outer", &["prepare"]));
     assert_success(&area.forklift("outer", &["config", "set", "remote.tor", "on"]));
-    assert_success(&area.forklift("outer", &["config", "set", "remote.torProxy", "socks5h://127.0.0.1:9"]));
+    assert_success(
+        &area.forklift("outer", &["config", "set", "remote.torProxy", "socks5h://127.0.0.1:9"]),
+    );
 
     // Run from inside "outer": the plain http:// test server must still be reached directly.
     let franchised = area.forklift("outer", &["clone", &server.url, "sub"]);
@@ -13932,13 +16890,21 @@ fn a_failure_after_the_bundle_install_keeps_it_and_the_resume_skips_the_download
 
     // The remote's own copy is now genuinely gone: whatever the incremental walk retries, it
     // cannot recover an object the far end no longer has.
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &blob_b)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &blob_b))
+        .unwrap();
 
     let failed = area.forklift(".", &["clone", &server.url, "packed"]);
-    assert_eq!(failed.status.code(), Some(30),
-        "clone must fail when a required object has vanished from the remote: {}", stderr(&failed));
-    assert!(area.read_file("packed/.forklift/franchise").contains("bundle=imported"),
-        "{}", area.read_file("packed/.forklift/franchise"));
+    assert_eq!(
+        failed.status.code(),
+        Some(30),
+        "clone must fail when a required object has vanished from the remote: {}",
+        stderr(&failed)
+    );
+    assert!(
+        area.read_file("packed/.forklift/franchise").contains("bundle=imported"),
+        "{}",
+        area.read_file("packed/.forklift/franchise")
+    );
 
     let blob = object_store_path(&area, "dev", &blob_b);
     std::fs::copy(&blob, object_store_path(&area, "server-root", &blob_b)).unwrap();
@@ -13946,7 +16912,11 @@ fn a_failure_after_the_bundle_install_keeps_it_and_the_resume_skips_the_download
     let resumed = area.forklift(".", &["--json", "clone", &server.url, "packed"]);
     assert_success(&resumed);
     let value = json_of(&resumed);
-    assert!(value["data"].get("bundle_objects").is_none(), "the imported bundle is kept, not fetched again: {}", value);
+    assert!(
+        value["data"].get("bundle_objects").is_none(),
+        "the imported bundle is kept, not fetched again: {}",
+        value
+    );
     assert_eq!(area.read_file("packed/b.txt"), "second parcel, not in the bundle\n");
 }
 
@@ -13985,9 +16955,7 @@ fn franchise_into_an_absolute_target_path_succeeds() {
     let absolute_target = area.path("cloned-absolute");
     assert!(absolute_target.is_absolute(), "the test itself must exercise an absolute path");
 
-    let franchised = area.forklift(".", &[
-        "clone", &server.url, absolute_target.to_str().unwrap(),
-    ]);
+    let franchised = area.forklift(".", &["clone", &server.url, absolute_target.to_str().unwrap()]);
     assert_success(&franchised);
     assert_eq!(std::fs::read_to_string(absolute_target.join("code.txt")).unwrap(), "v1\n");
 }
@@ -14012,15 +16980,21 @@ mod progress_events {
 
     /// Run the CLI in `relative_dir` with a fresh pipe as its channel, returning the output and
     /// the status lines read from it.
-    fn forklift_with_events(area: &TestArea, relative_dir: &str, args: &[&str]) -> (Output, Vec<String>) {
+    fn forklift_with_events(
+        area: &TestArea,
+        relative_dir: &str,
+        args: &[&str],
+    ) -> (Output, Vec<String>) {
         let mut command = forklift_command();
-        command.args(args)
+        command
+            .args(args)
             .current_dir(area.path(relative_dir))
             .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
             .env("FORKLIFT_KEYS_DIR", area.path("shared-keys"));
 
         let (output, text) = channel::run_and_collect(&mut command);
-        let statuses = text.lines()
+        let statuses = text
+            .lines()
             .filter_map(|line| line.strip_prefix("status ").map(str::to_string))
             .collect();
 
@@ -14042,7 +17016,12 @@ mod progress_events {
         let (lifted, statuses) = forklift_with_events(&area, "a", &["lift"]);
         assert_success(&lifted);
         for phase in ["Uploading objects", "Updating the remote"] {
-            assert!(statuses.iter().any(|status| status == phase), "missing {:?} in {:?}", phase, statuses);
+            assert!(
+                statuses.iter().any(|status| status == phase),
+                "missing {:?} in {:?}",
+                phase,
+                statuses
+            );
         }
 
         assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
@@ -14058,7 +17037,12 @@ mod progress_events {
         let (lowered, statuses) = forklift_with_events(&area, "b", &["lower"]);
         assert_success(&lowered);
         for phase in ["Writing files", "Rebuilding the inventory"] {
-            assert!(statuses.iter().any(|status| status == phase), "missing {:?} in {:?}", phase, statuses);
+            assert!(
+                statuses.iter().any(|status| status == phase),
+                "missing {:?} in {:?}",
+                phase,
+                statuses
+            );
         }
         assert_eq!(area.read_file("b/new.txt"), "new\n");
     }
@@ -14086,10 +17070,15 @@ fn a_lower_across_a_case_only_rename_keeps_the_file() {
     assert_success(&area.forklift("a", &["lift"]));
 
     assert_success(&area.forklift("b", &["lower"]));
-    let names: Vec<String> = std::fs::read_dir(area.path("b")).unwrap()
+    let names: Vec<String> = std::fs::read_dir(area.path("b"))
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert!(names.contains(&"Foo".to_string()) && !names.contains(&"foo".to_string()), "b holds {:?}", names);
+    assert!(
+        names.contains(&"Foo".to_string()) && !names.contains(&"foo".to_string()),
+        "b holds {:?}",
+        names
+    );
     assert_eq!(area.read_file("b/Foo"), "upper\n");
 
     let status = area.forklift("b", &["stocktake"]);
@@ -14123,13 +17112,19 @@ fn unsigned_metadata_lifts_and_lowers_through_a_server_that_never_enrolled() {
     assert_success(&lifted);
     assert!(stdout(&lifted).contains("Lifted the @tags pallet"), "{}", stdout(&lifted));
     assert!(stdout(&lifted).contains("Lifted the @kv pallet"), "{}", stdout(&lifted));
-    assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("a/.forklift/meta/tags").trim().to_string()));
+    assert_eq!(
+        remote_pallet_head(&server, "@tags"),
+        Some(area.read_file("a/.forklift/meta/tags").trim().to_string())
+    );
 
     // A clone adopts them, still unsigned and by the declared operator.
     let cloned = area.forklift(".", &["clone", &server.url, "b"]);
     assert_success(&cloned);
     assert!(stdout(&cloned).contains("Adopted the @tags pallet"), "{}", stdout(&cloned));
-    assert!(stdout(&area.forklift("b", &["tag", "show", "v1.0"])).contains("tester@forklift (unsigned)"));
+    assert!(
+        stdout(&area.forklift("b", &["tag", "show", "v1.0"]))
+            .contains("tester@forklift (unsigned)")
+    );
 
     // A change made on the clone travels back the same way.
     assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "red"]));
@@ -14151,16 +17146,32 @@ fn unsigned_metadata_lifts_and_lowers_through_a_server_that_never_enrolled() {
     assert_success(&area.forklift(".", &["clone", &server.url, "d"]));
     for pallet in ["@tags", "@kv"] {
         let audit = area.forklift("d", &["audit", pallet]);
-        assert_eq!(audit.status.code(), Some(0), "{}: {}{}", pallet, stdout(&audit), stderr(&audit));
+        assert_eq!(
+            audit.status.code(),
+            Some(0),
+            "{}: {}{}",
+            pallet,
+            stdout(&audit),
+            stderr(&audit)
+        );
     }
-    assert!(stdout(&area.forklift("d", &["tag", "show", "v1.0"])).contains("tester@forklift (unsigned)"));
+    assert!(
+        stdout(&area.forklift("d", &["tag", "show", "v1.0"]))
+            .contains("tester@forklift (unsigned)")
+    );
 
     // The clone's change was not part of what the anchor vouches for: taking the anchor names
     // it and keeps it.
     let lowered = area.forklift("b", &["--json", "lower"]);
     assert_success(&lowered);
     let warning = stderr(&lowered);
-    assert!(warning.contains("\"meta_unvouched\"") && warning.contains("\"@kv\"") && !warning.contains("\"@tags\""), "{}", warning);
+    assert!(
+        warning.contains("\"meta_unvouched\"")
+            && warning.contains("\"@kv\"")
+            && !warning.contains("\"@tags\""),
+        "{}",
+        warning
+    );
     assert!(!warning.contains("\"pallets_unvouched\""), "{}", warning);
     assert_eq!(stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(), "blue");
 
@@ -14171,7 +17182,11 @@ fn unsigned_metadata_lifts_and_lowers_through_a_server_that_never_enrolled() {
     assert!(!keyless.status.success(), "{}", stdout(&keyless));
     let said = stderr(&keyless);
     assert!(said.contains("\"forklift profile keygen\""), "{}", said);
-    assert!(said.contains("\"forklift lower --keep @kv:") && said.contains("/ci=theirs --confirm\""), "{}", said);
+    assert!(
+        said.contains("\"forklift lower --keep @kv:") && said.contains("/ci=theirs --confirm\""),
+        "{}",
+        said
+    );
     assert_success(&area.forklift("b", &["config", "unset", "operator.identifier"]));
 
     // Its operator holds a key now, so the lift re-signs the change and lands it as one signed
@@ -14179,7 +17194,12 @@ fn unsigned_metadata_lifts_and_lowers_through_a_server_that_never_enrolled() {
     let remote_kv = remote_pallet_head(&server, "@kv").expect("the remote holds @kv");
     let lifted = area.forklift("b", &["lift"]);
     assert_success(&lifted);
-    assert!(stdout(&lifted).contains("Lifted the @kv pallet") && stdout(&lifted).contains("Re-signed @kv "), "{}", stdout(&lifted));
+    assert!(
+        stdout(&lifted).contains("Lifted the @kv pallet")
+            && stdout(&lifted).contains("Re-signed @kv "),
+        "{}",
+        stdout(&lifted)
+    );
     let kv = area.read_file("b/.forklift/meta/kv").trim().to_string();
     assert_eq!(remote_pallet_head(&server, "@kv"), Some(kv.clone()));
     assert_ne!(kv, remote_kv);
@@ -14187,7 +17207,11 @@ fn unsigned_metadata_lifts_and_lowers_through_a_server_that_never_enrolled() {
     // Once landed, there is nothing left to lift or lower.
     let again = area.forklift("b", &["lift"]);
     assert_success(&again);
-    assert!(!stdout(&again).contains("@kv") && !stdout(&again).contains("Re-signed"), "{}", stdout(&again));
+    assert!(
+        !stdout(&again).contains("@kv") && !stdout(&again).contains("Re-signed"),
+        "{}",
+        stdout(&again)
+    );
     assert_success(&area.forklift("b", &["lower"]));
     assert_eq!(area.read_file("b/.forklift/meta/kv").trim(), kv);
 
@@ -14225,14 +17249,25 @@ fn a_keyless_drop_repeats_the_resolutions_of_its_run() {
     assert!(!keyless.status.success(), "{}", stdout(&keyless));
     let said = stderr(&keyless);
     assert!(said.contains("\"forklift profile keygen\""), "{}", said);
-    let printed = format!("forklift lower --keep @kv:{}/env=theirs --keep {} --confirm", subject, resolution);
+    let printed =
+        format!("forklift lower --keep @kv:{}/env=theirs --keep {} --confirm", subject, resolution);
     assert!(said.contains(&format!("drop the local changes with \"{}\"", printed)), "{}", said);
 
     let command: Vec<&str> = printed.split(' ').skip(1).collect();
     assert_success(&area.forklift("b", &command));
-    assert_eq!(stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(), "blue", "the remote's side is kept");
-    assert!(!area.forklift("b", &["manifest", "get", "main", "env"]).status.success(), "the local change is dropped");
-    assert_eq!(remote_pallet_head(&server, "@kv"), Some(area.read_file("b/.forklift/meta/kv").trim().to_string()));
+    assert_eq!(
+        stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(),
+        "blue",
+        "the remote's side is kept"
+    );
+    assert!(
+        !area.forklift("b", &["manifest", "get", "main", "env"]).status.success(),
+        "the local change is dropped"
+    );
+    assert_eq!(
+        remote_pallet_head(&server, "@kv"),
+        Some(area.read_file("b/.forklift/meta/kv").trim().to_string())
+    );
 }
 
 /// A lift that holds one meta pallet in its re-signing replay (a @kv change written before trust,
@@ -14276,16 +17311,38 @@ fn a_lift_holding_a_replay_and_a_tag_names_one_drop_for_both() {
          once a pallet of the remote holds the parcel: lift a pallet whose history holds it here, if one does, and \
          it goes with that lift.", &side[..12]
     )), "the tag is held: {}", why);
-    assert!(!why.contains("drop the local changes with") && !why.contains("or drop the tag"), "no pallet's own drop: {}", why);
-    let printed = format!("forklift lower --keep @kv:{}/ci=theirs --keep @tags:v1=theirs --confirm", subject);
-    assert!(why.contains(&format!("Or drop the local changes of @kv and the tag of @tags at once with \"{}\".", printed)), "{}", why);
+    assert!(
+        !why.contains("drop the local changes with") && !why.contains("or drop the tag"),
+        "no pallet's own drop: {}",
+        why
+    );
+    let printed =
+        format!("forklift lower --keep @kv:{}/ci=theirs --keep @tags:v1=theirs --confirm", subject);
+    assert!(
+        why.contains(&format!(
+            "Or drop the local changes of @kv and the tag of @tags at once with \"{}\".",
+            printed
+        )),
+        "{}",
+        why
+    );
 
     let command: Vec<&str> = printed.split(' ').skip(1).collect();
     assert_success(&area.forklift("b", &command));
     assert!(!area.forklift("b", &["tag", "show", "v1"]).status.success(), "v1 was dropped");
-    assert_eq!(stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(), "green", "the remote's side is kept");
-    assert_eq!(remote_pallet_head(&server, "@kv"), Some(area.read_file("b/.forklift/meta/kv").trim().to_string()));
-    assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("b/.forklift/meta/tags").trim().to_string()));
+    assert_eq!(
+        stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(),
+        "green",
+        "the remote's side is kept"
+    );
+    assert_eq!(
+        remote_pallet_head(&server, "@kv"),
+        Some(area.read_file("b/.forklift/meta/kv").trim().to_string())
+    );
+    assert_eq!(
+        remote_pallet_head(&server, "@tags"),
+        Some(area.read_file("b/.forklift/meta/tags").trim().to_string())
+    );
 }
 
 /// A lift that re-signed a cell and landed it on the remote, but could not move the local head
@@ -14402,8 +17459,20 @@ fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
         assert!(!failed.status.success(), "{}{}", stdout(&failed), stderr(&failed));
         if json {
             let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
-            assert!(message.contains("Also: the remote now holds @kv ") && message.contains("re-signed under your current key"), "{}: {}", command, message);
-            assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}: {}", command, message);
+            assert!(
+                message.contains("Also: the remote now holds @kv ")
+                    && message.contains("re-signed under your current key"),
+                "{}: {}",
+                command,
+                message
+            );
+            assert_eq!(
+                message.matches("re-signed under your current key").count(),
+                1,
+                "{}: {}",
+                command,
+                message
+            );
             let pallet = match command {
                 "lift" => "lifted the @kv pallet",
                 _ => "Also: the local @kv changes were replayed onto the remote's and lifted.",
@@ -14415,8 +17484,21 @@ fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
                 "lift" => "Lifted the @kv pallet.",
                 _ => "Replayed the local @kv changes onto the remote's and lifted them.",
             };
-            assert_eq!(printed.matches(pallet).count(), 1, "{}: {}{}", command, printed, stderr(&failed));
-            assert!(printed.contains("Re-signed @kv "), "{}: {}{}", command, printed, stderr(&failed));
+            assert_eq!(
+                printed.matches(pallet).count(),
+                1,
+                "{}: {}{}",
+                command,
+                printed,
+                stderr(&failed)
+            );
+            assert!(
+                printed.contains("Re-signed @kv "),
+                "{}: {}{}",
+                command,
+                printed,
+                stderr(&failed)
+            );
         }
         if command == "lift" {
             // Only an auto-merge moves the local head in a lift.
@@ -14468,7 +17550,11 @@ fn a_lower_that_stops_after_a_replay_names_what_the_replay_landed() {
         if pallet_fails {
             assert_ne!(stopped.status.code(), Some(24), "{}{}", stdout(&stopped), stderr(&stopped));
             if !json {
-                assert!(stderr(&stopped).contains("The remote has no pallet \"fresh\""), "{}", stderr(&stopped));
+                assert!(
+                    stderr(&stopped).contains("The remote has no pallet \"fresh\""),
+                    "{}",
+                    stderr(&stopped)
+                );
             }
         } else {
             assert_eq!(stopped.status.code(), Some(24), "{}{}", stdout(&stopped), stderr(&stopped));
@@ -14482,17 +17568,41 @@ fn a_lower_that_stops_after_a_replay_names_what_the_replay_landed() {
             }
             let message = value["error"]["message"].as_str().unwrap();
             assert!(message.contains("Also: the remote now holds @tags "), "{}", message);
-            assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}", message);
-            let replayed = "Also: the local @tags changes were replayed onto the remote's and lifted.";
+            assert_eq!(
+                message.matches("re-signed under your current key").count(),
+                1,
+                "{}",
+                message
+            );
+            let replayed =
+                "Also: the local @tags changes were replayed onto the remote's and lifted.";
             assert_eq!(message.matches(replayed).count(), 1, "{}", message);
         } else {
             let printed = stdout(&stopped);
             assert!(printed.contains("Re-signed @tags "), "{}{}", printed, stderr(&stopped));
-            assert!(printed.contains("Replayed the local @tags changes onto the remote's and lifted them."), "{}{}", printed, stderr(&stopped));
-            assert!(!stderr(&stopped).contains("re-signed under your current key"), "{}", stderr(&stopped));
-            assert!(!stderr(&stopped).contains("were replayed onto the remote's"), "{}", stderr(&stopped));
+            assert!(
+                printed.contains(
+                    "Replayed the local @tags changes onto the remote's and lifted them."
+                ),
+                "{}{}",
+                printed,
+                stderr(&stopped)
+            );
+            assert!(
+                !stderr(&stopped).contains("re-signed under your current key"),
+                "{}",
+                stderr(&stopped)
+            );
+            assert!(
+                !stderr(&stopped).contains("were replayed onto the remote's"),
+                "{}",
+                stderr(&stopped)
+            );
         }
-        assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("b/.forklift/meta/tags").trim().to_string()));
+        assert_eq!(
+            remote_pallet_head(&server, "@tags"),
+            Some(area.read_file("b/.forklift/meta/tags").trim().to_string())
+        );
     }
 }
 
@@ -14538,11 +17648,24 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
         let failed = area.forklift("b", args);
         assert!(!failed.status.success(), "{}", stdout(&failed));
         let said = format!("{}{}", stdout(&failed), stderr(&failed));
-        assert!(said.contains(if diverged { "diverged" } else { "has nothing stacked yet" }), "{}", said);
-        let named = said.contains("the remote now holds @kv ") && said.contains("re-signed under your current key");
+        assert!(
+            said.contains(if diverged { "diverged" } else { "has nothing stacked yet" }),
+            "{}",
+            said
+        );
+        let named = said.contains("the remote now holds @kv ")
+            && said.contains("re-signed under your current key");
         let printed = stdout(&failed).contains("Re-signed @kv ");
-        assert!(if json || !diverged { named && !printed } else { printed && !named }, "{}: {}", diverged, said);
-        assert_eq!(remote_pallet_head(&server, "@kv"), Some(area.read_file("b/.forklift/meta/kv").trim().to_string()));
+        assert!(
+            if json || !diverged { named && !printed } else { printed && !named },
+            "{}: {}",
+            diverged,
+            said
+        );
+        assert_eq!(
+            remote_pallet_head(&server, "@kv"),
+            Some(area.read_file("b/.forklift/meta/kv").trim().to_string())
+        );
     }
 }
 
@@ -14556,7 +17679,8 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
 #[test]
 fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed() {
     for (json, refused) in [(true, "tags"), (false, "tags"), (true, "kv"), (false, "kv")] {
-        let area = TestArea::new(&format!("unsigned-meta-resign-then-meta-fails-{}-{}", json, refused));
+        let area =
+            TestArea::new(&format!("unsigned-meta-resign-then-meta-fails-{}-{}", json, refused));
         let server = Server::start(&area, None);
 
         prepare_warehouse(&area, "a", &server.url);
@@ -14577,8 +17701,10 @@ fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed()
 
         let refused_path = format!("/v1/pallets/%40{}", refused);
         let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
-            (head.starts_with("POST") && path == refused_path)
-                .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+            (head.starts_with("POST") && path == refused_path).then(|| {
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec()
+            })
         });
         assert_success(&area.forklift("b", &["config", "set", "remote.url", &proxy.url]));
         let kv_before = remote_pallet_head(&server, "@kv");
@@ -14587,10 +17713,16 @@ fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed()
         let failed = area.forklift("b", args);
         assert!(!failed.status.success(), "{}", stdout(&failed));
         let said = format!("{}{}", stdout(&failed), stderr(&failed));
-        assert!(said.contains(&format!("Could not sync 1 meta pallet(s). @{}: ", refused)), "{}", said);
-        let named = said.contains("Also: the remote now holds @kv ") && said.contains("re-signed under your current key");
+        assert!(
+            said.contains(&format!("Could not sync 1 meta pallet(s). @{}: ", refused)),
+            "{}",
+            said
+        );
+        let named = said.contains("Also: the remote now holds @kv ")
+            && said.contains("re-signed under your current key");
         let printed = stdout(&failed).contains("Re-signed @kv ");
-        let lifted = said.contains(if json { "lifted the @kv pallet" } else { "Lifted the @kv pallet." });
+        let lifted =
+            said.contains(if json { "lifted the @kv pallet" } else { "Lifted the @kv pallet." });
         if refused == "kv" {
             assert!(!lifted, "the refused @kv is named as lifted: {}", said);
             assert!(!named && !printed, "the refused @kv's cells are named: {}", said);
@@ -14632,14 +17764,22 @@ fn another_operators_pre_trust_change_drops_to_an_empty_signed_root() {
     let keyless = area.forklift("b", &["lift"]);
     assert!(!keyless.status.success(), "{}", stdout(&keyless));
     let said = stderr(&keyless);
-    assert!(said.contains("\"forklift profile keygen\"") && said.contains("\"forklift office admit\""), "{}", said);
+    assert!(
+        said.contains("\"forklift profile keygen\"") && said.contains("\"forklift office admit\""),
+        "{}",
+        said
+    );
     assert!(!said.contains("--keep"), "{}", said);
     assert_success(&area.forklift("b", &["config", "unset", "operator.identifier"]));
 
     let refused = area.forklift("b", &["lift"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
     let said = stderr(&refused);
-    assert!(said.contains("The cell v1.0 ") && said.contains("another operator (bob@forklift)"), "{}", said);
+    assert!(
+        said.contains("The cell v1.0 ") && said.contains("another operator (bob@forklift)"),
+        "{}",
+        said
+    );
     assert_eq!(remote_pallet_head(&server, "@tags"), None);
 
     let dropped = area.forklift("b", &["lower", "--keep", "@tags:v1.0=theirs", "--confirm"]);
@@ -14700,12 +17840,15 @@ fn kv_refuses_readers_under_an_office() {
 
     // A reader may not write, though reading stays open to it.
     let reader = keygen_admit_args(&area, "reader@forklift");
-    assert_success(&area.forklift("a", &[
-        "office", "admit", &reader[0], &reader[1], &reader[2], "--role", "reader",
-    ]));
+    assert_success(&area.forklift(
+        "a",
+        &["office", "admit", &reader[0], &reader[1], &reader[2], "--role", "reader"],
+    ));
     assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
 
-    assert_success(&area.forklift("a", &["config", "set", "operator.identifier", "reader@forklift"]));
+    assert_success(
+        &area.forklift("a", &["config", "set", "operator.identifier", "reader@forklift"]),
+    );
     let refused = area.forklift("a", &["manifest", "set", "main", "ci", "red"]);
     assert!(!refused.status.success(), "a reader's kv write must be refused");
     assert!(stderr(&refused).contains("reader"), "{}", stderr(&refused));
@@ -14721,7 +17864,9 @@ fn kv_refuses_readers_under_an_office() {
     assert_success(&area.forklift("a", &["stack", "-m", "draft work"]));
     let main_head = pallet_head(&area, "a", "main");
 
-    assert_success(&area.forklift("a", &["config", "set", "operator.identifier", "reader@forklift"]));
+    assert_success(
+        &area.forklift("a", &["config", "set", "operator.identifier", "reader@forklift"]),
+    );
     let refused = area.forklift("a", &["deliver", "main"]);
     assert!(!refused.status.success(), "a reader's deliver must be refused");
     assert!(stderr(&refused).contains("reader cannot deliver"), "{}", stderr(&refused));
@@ -14756,9 +17901,18 @@ fn lower_needs_confirm_only_to_take_theirs() {
     assert_eq!(refused.status.code(), Some(39), "{}", stdout(&refused));
     let value: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     assert_eq!(value["error"]["code"], "confirmation_required", "{}", value);
-    assert_eq!(value["error"]["details"]["theirs"], serde_json::json!([format!("@kv:{}/ci", subject)]), "{}", value);
+    assert_eq!(
+        value["error"]["details"]["theirs"],
+        serde_json::json!([format!("@kv:{}/ci", subject)]),
+        "{}",
+        value
+    );
     assert!(value["error"]["next_step"].as_str().unwrap().contains("--confirm"), "{}", value);
-    assert_eq!(stdout(&area.forklift("a", &["manifest", "get", "main", "ci"])).trim(), "violet", "nothing was dropped");
+    assert_eq!(
+        stdout(&area.forklift("a", &["manifest", "get", "main", "ci"])).trim(),
+        "violet",
+        "nothing was dropped"
+    );
 
     let human = area.forklift("a", &["lower", "--keep", &theirs]);
     assert_eq!(human.status.code(), Some(39));
@@ -14816,7 +17970,11 @@ fn kv_syncs_replays_disjoint_changes_and_resolves_conflicts_with_keep() {
     assert!(!refused.status.success(), "a diverged @kv lift must be refused");
     assert!(stderr(&refused).contains("lower"), "{}", stderr(&refused));
     // A refusal frame reaching the joined error would print its code as a word of the message.
-    assert!(!stderr(&refused).contains("remote_ahead"), "a meta failure carries no refusal frame: {}", stderr(&refused));
+    assert!(
+        !stderr(&refused).contains("remote_ahead"),
+        "a meta failure carries no refusal frame: {}",
+        stderr(&refused)
+    );
 
     let lowered = area.forklift("a", &["lower"]);
     assert_success(&lowered);
@@ -14825,8 +17983,14 @@ fn kv_syncs_replays_disjoint_changes_and_resolves_conflicts_with_keep() {
     assert_success(&area.forklift("b", &["lower"]));
     for dir in ["a", "b"] {
         let listing = stdout(&area.forklift(dir, &["manifest", "keys", "main"]));
-        assert!(listing.contains("from-a = a") && listing.contains("from-b = b") && listing.contains("ci = green"),
-                "{}: {}", dir, listing);
+        assert!(
+            listing.contains("from-a = a")
+                && listing.contains("from-b = b")
+                && listing.contains("ci = green"),
+            "{}: {}",
+            dir,
+            listing
+        );
     }
 
     // A conflict: both change the same key. Lowering lifts nothing for @kv and exits 24,
@@ -14844,8 +18008,11 @@ fn kv_syncs_replays_disjoint_changes_and_resolves_conflicts_with_keep() {
     assert_eq!(pallets[0]["conflicts"][0]["path"], format!("{}/ci", subject));
     assert_eq!(pallets[0]["conflicts"][0]["ours"]["value"], "amber");
     assert_eq!(pallets[0]["conflicts"][0]["theirs"]["value"], "red");
-    assert_eq!(stdout(&area.forklift("a", &["manifest", "get", "main", "ci"])).trim(), "amber",
-               "a conflicted lower leaves the local @kv as it was");
+    assert_eq!(
+        stdout(&area.forklift("a", &["manifest", "get", "main", "ci"])).trim(),
+        "amber",
+        "a conflicted lower leaves the local @kv as it was"
+    );
 
     // Keeps that cannot apply are refused: a pallet without resolutions, a malformed side.
     let refused = area.forklift("a", &["lower", "--keep", "@office:main=ours"]);
@@ -14858,9 +18025,16 @@ fn kv_syncs_replays_disjoint_changes_and_resolves_conflicts_with_keep() {
     // the refusal names the spelling that works, though this keep would otherwise resolve.
     let bare = area.forklift("a", &["lower", "--keep", &format!("kv:{}/ci=ours", subject)]);
     assert!(!bare.status.success(), "a keep naming the pallet without its @ must be refused");
-    assert!(stderr(&bare).contains(&format!("--keep @kv:{}/ci=ours", subject)), "{}", stderr(&bare));
-    assert_eq!(stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(), "red",
-               "nothing was lifted for the refused keep");
+    assert!(
+        stderr(&bare).contains(&format!("--keep @kv:{}/ci=ours", subject)),
+        "{}",
+        stderr(&bare)
+    );
+    assert_eq!(
+        stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(),
+        "red",
+        "nothing was lifted for the refused keep"
+    );
 
     // Keeping ours lifts the local value over the remote's.
     let kept = area.forklift("a", &["lower", "--keep", &format!("@kv:{}/ci=ours", subject)]);
@@ -14873,24 +18047,33 @@ fn kv_syncs_replays_disjoint_changes_and_resolves_conflicts_with_keep() {
     assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "blue"]));
     assert_success(&area.forklift("b", &["lift"]));
     assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "violet"]));
-    let kept = area.forklift("a", &["lower", "--keep", &format!("@kv:{}/ci=theirs", subject), "--confirm"]);
+    let kept = area
+        .forklift("a", &["lower", "--keep", &format!("@kv:{}/ci=theirs", subject), "--confirm"]);
     assert_success(&kept);
     assert_eq!(stdout(&area.forklift("a", &["manifest", "get", "main", "ci"])).trim(), "blue");
 
     // A keep for a pallet that did not diverge is refused rather than silently ignored.
-    let stale = area.forklift("a", &["lower", "--keep", &format!("@kv:{}/ci=theirs", subject), "--confirm"]);
+    let stale = area
+        .forklift("a", &["lower", "--keep", &format!("@kv:{}/ci=theirs", subject), "--confirm"]);
     assert!(!stale.status.success(), "a keep with nothing to resolve must be refused");
 
     // On a pallet only this side moved, theirs drops the change it names and replays the rest.
     assert_success(&area.forklift("a", &["manifest", "set", "main", "drop", "x"]));
     assert_success(&area.forklift("a", &["manifest", "set", "main", "stay", "y"]));
-    let kept = area.forklift("a", &["lower", "--keep", &format!("@kv:{}/drop=theirs", subject), "--confirm"]);
+    let kept = area
+        .forklift("a", &["lower", "--keep", &format!("@kv:{}/drop=theirs", subject), "--confirm"]);
     assert_success(&kept);
     assert!(stdout(&kept).contains("Replayed"), "{}", stdout(&kept));
-    assert!(!area.forklift("a", &["manifest", "get", "main", "drop"]).status.success(), "the named change is dropped");
+    assert!(
+        !area.forklift("a", &["manifest", "get", "main", "drop"]).status.success(),
+        "the named change is dropped"
+    );
     assert_success(&area.forklift("b", &["lower"]));
-    assert_eq!(stdout(&area.forklift("b", &["manifest", "get", "main", "stay"])).trim(), "y",
-               "the rest is replayed onto the remote");
+    assert_eq!(
+        stdout(&area.forklift("b", &["manifest", "get", "main", "stay"])).trim(),
+        "y",
+        "the rest is replayed onto the remote"
+    );
     assert!(!area.forklift("b", &["manifest", "get", "main", "drop"]).status.success());
 
     // Unset removes the key; the log shows every change, newest first.
@@ -14937,14 +18120,26 @@ fn a_conflicted_kv_pallet_does_not_hold_back_the_working_pallet() {
 
     let again = area.forklift("a", &["lower"]);
     assert_eq!(again.status.code(), Some(24));
-    assert!(stdout(&again).contains("ours") && stdout(&again).contains("theirs"), "{}", stdout(&again));
+    assert!(
+        stdout(&again).contains("ours") && stdout(&again).contains("theirs"),
+        "{}",
+        stdout(&again)
+    );
 
     // When the working pallet itself fails, its error leads and still names the conflict.
     assert_success(&area.forklift("a", &["pallet", "create", "side"]));
     let failed = area.forklift("a", &["lower"]);
     assert!(!failed.status.success());
-    assert_ne!(failed.status.code(), Some(24), "the working pallet's failure outranks the conflict");
-    assert!(stderr(&failed).contains("no pallet") && stderr(&failed).contains("@kv conflicted"), "{}", stderr(&failed));
+    assert_ne!(
+        failed.status.code(),
+        Some(24),
+        "the working pallet's failure outranks the conflict"
+    );
+    assert!(
+        stderr(&failed).contains("no pallet") && stderr(&failed).contains("@kv conflicted"),
+        "{}",
+        stderr(&failed)
+    );
 }
 
 /// A bay's working directory holds a `.forklift` folder too, but `forklift-server` neither
@@ -14960,13 +18155,21 @@ fn the_server_neither_prepares_nor_serves_a_bay() {
     let bay_str = bay.to_str().unwrap();
 
     let prepared = server_command().args(["prepare", "--root", bay_str]).output().unwrap();
-    assert_eq!(std::fs::read_dir(&forklift).unwrap().count(), 1, "prepare must create nothing in the bay's folder");
+    assert_eq!(
+        std::fs::read_dir(&forklift).unwrap().count(),
+        1,
+        "prepare must create nothing in the bay's folder"
+    );
     assert!(stderr(&prepared).contains("belongs to a bay"), "{}", stderr(&prepared));
     assert!(!prepared.status.success());
 
     // Waited on with a deadline: a server that took the bay for a warehouse would serve it forever.
-    let mut serving = server_command().args(["serve", "--root", bay_str, "--addr", "127.0.0.1:0", "--open"])
-        .stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut serving = server_command()
+        .args(["serve", "--root", bay_str, "--addr", "127.0.0.1:0", "--open"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while serving.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > deadline {
@@ -15009,7 +18212,8 @@ fn advance_remote(area: &TestArea, pallet: &str, path: &str, content: &str) {
 }
 
 fn json_of(output: &Output) -> serde_json::Value {
-    serde_json::from_str(&stdout(output)).unwrap_or_else(|_| panic!("{}{}", stdout(output), stderr(output)))
+    serde_json::from_str(&stdout(output))
+        .unwrap_or_else(|_| panic!("{}{}", stdout(output), stderr(output)))
 }
 
 // Revert: route a named lower through the working pallet's path → the bay moves onto feat.
@@ -15070,7 +18274,11 @@ fn lowering_another_pallet_fast_forwards_keeps_ahead_and_refuses_diverged() {
     assert_eq!(diverged.status.code(), Some(5), "{}{}", stdout(&diverged), stderr(&diverged));
     let value = json_of(&diverged);
     assert_eq!(value["error"]["code"], "diverged");
-    assert_eq!(value["error"]["next_step"], "forklift shift feat; then forklift lower", "{}", value);
+    assert_eq!(
+        value["error"]["next_step"], "forklift shift feat; then forklift lower",
+        "{}",
+        value
+    );
     assert_eq!(pallet_head(&area, "b", "feat"), ahead_head, "a diverged lower moves nothing");
 }
 
@@ -15082,11 +18290,15 @@ fn a_named_lower_whose_fetch_fails_leaves_no_ref() {
     let feat = remote_with_a_side_pallet(&area, &server);
 
     let blob = path_object_hash(&area, "a", &feat, "feat.txt");
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &blob)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &blob))
+        .unwrap();
 
     let failed = area.forklift("b", &["lower", "feat"]);
     assert!(!failed.status.success(), "{}", stdout(&failed));
-    assert!(!area.path("b/.forklift/pallets/feat").exists(), "no ref before the closure is complete");
+    assert!(
+        !area.path("b/.forklift/pallets/feat").exists(),
+        "no ref before the closure is complete"
+    );
 }
 
 // Revert: report every local head as same → feat/side relations collapse.
@@ -15115,22 +18327,44 @@ fn pallet_list_remote_lists_the_remotes_pallets_against_this_warehouse() {
     let listed = area.forklift("b", &["--json", "pallet", "list", "--remote"]);
     assert_success(&listed);
     let value = json_of(&listed);
-    let relation = |name: &str| value["data"]["pallets"].as_array().unwrap().iter()
-        .find(|entry| entry["name"] == name)
-        .unwrap_or_else(|| panic!("no {} in {}", name, value))["relation"].clone();
+    let relation = |name: &str| {
+        value["data"]["pallets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("no {} in {}", name, value))["relation"]
+            .clone()
+    };
 
     assert_eq!(relation("main"), "local_ahead", "{}", value);
     assert_eq!(relation("feat"), "same", "{}", value);
     assert_eq!(relation("side"), "differs", "{}", value);
     assert_eq!(relation("fresh"), "absent", "{}", value);
     assert!(value["data"].get("meta").is_none(), "meta pallets only with --all: {}", value);
-    assert!(value["data"]["pallets"].as_array().unwrap().iter().all(|e| !e["name"].as_str().unwrap().starts_with('@')));
+    assert!(
+        value["data"]["pallets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| !e["name"].as_str().unwrap().starts_with('@'))
+    );
 
     let all = json_of(&area.forklift("b", &["--json", "pallet", "list", "--remote", "--all"]));
-    assert!(all["data"]["meta"].as_array().unwrap().iter().any(|e| e["name"] == "@office"), "{}", all);
+    assert!(
+        all["data"]["meta"].as_array().unwrap().iter().any(|e| e["name"] == "@office"),
+        "{}",
+        all
+    );
 
-    assert_eq!(std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count(), pallets_before);
-    assert_eq!(std::fs::read_dir(area.path("b/.forklift/objects")).unwrap().count(), objects_before);
+    assert_eq!(
+        std::fs::read_dir(area.path("b/.forklift/pallets")).unwrap().count(),
+        pallets_before
+    );
+    assert_eq!(
+        std::fs::read_dir(area.path("b/.forklift/objects")).unwrap().count(),
+        objects_before
+    );
     assert!(!area.path("b/.forklift/pallets/fresh").exists(), "listing creates no ref");
 }
 
@@ -15143,7 +18377,9 @@ fn refusal_of(output: &Output, exit: i32) -> serde_json::Value {
 /// The remote's head of meta pallet `name`, if it has one, read through `dir`'s remote listing.
 fn remote_meta_head(area: &TestArea, dir: &str, name: &str) -> Option<String> {
     let listed = json_of(&area.forklift(dir, &["--json", "pallet", "list", "--remote", "--all"]));
-    listed["data"]["meta"].as_array()?.iter()
+    listed["data"]["meta"]
+        .as_array()?
+        .iter()
         .find(|entry| entry["name"] == name)
         .map(|entry| entry["remote_head"].as_str().unwrap().to_string())
 }
@@ -15162,7 +18398,12 @@ fn a_pallet_deleted_on_the_remote_is_listed_and_lifts_back_only_acknowledged() {
     assert_success(&deleted);
     let value = json_of(&deleted);
     assert_eq!(value["data"]["head"], feat.as_str(), "{}", value);
-    assert_eq!(value["data"]["local_head"], feat.as_str(), "the local pallet is untouched: {}", value);
+    assert_eq!(
+        value["data"]["local_head"],
+        feat.as_str(),
+        "the local pallet is untouched: {}",
+        value
+    );
     assert!(!area.path("server-root/.forklift/pallets/feat").exists(), "the remote's ref is gone");
     assert_eq!(pallet_head(&area, "a", "feat"), feat, "and the local one stays");
     assert_eq!(value["data"]["already"], false, "{}", value);
@@ -15175,7 +18416,11 @@ fn a_pallet_deleted_on_the_remote_is_listed_and_lifts_back_only_acknowledged() {
     assert_eq!(value["data"]["head"], feat.as_str(), "{}", value);
 
     let listed = json_of(&area.forklift("b", &["--json", "pallet", "list", "--remote"]));
-    assert!(listed["data"]["pallets"].as_array().unwrap().iter().all(|entry| entry["name"] != "feat"), "{}", listed);
+    assert!(
+        listed["data"]["pallets"].as_array().unwrap().iter().all(|entry| entry["name"] != "feat"),
+        "{}",
+        listed
+    );
     assert_eq!(listed["data"]["deleted"][0]["name"], "feat", "{}", listed);
     assert_eq!(listed["data"]["deleted"][0]["head"], feat.as_str(), "{}", listed);
     assert_eq!(listed["data"]["deleted"][0]["local_head"], feat.as_str(), "{}", listed);
@@ -15199,7 +18444,11 @@ fn a_pallet_deleted_on_the_remote_is_listed_and_lifts_back_only_acknowledged() {
     assert_success(&area.forklift("b", &["lift", "--recreate"]));
     assert_eq!(pallet_head(&area, "server-root", "feat"), pallet_head(&area, "b", "feat"));
     let listed = json_of(&area.forklift("b", &["--json", "pallet", "list", "--remote"]));
-    assert!(listed["data"].get("deleted").is_none(), "the re-creation cleared the tombstone: {}", listed);
+    assert!(
+        listed["data"].get("deleted").is_none(),
+        "the re-creation cleared the tombstone: {}",
+        listed
+    );
 }
 
 // Revert: drop the `--at` check on the live head → the stale pin deletes the newer head; drop it on
@@ -15216,40 +18465,80 @@ fn a_remote_delete_pinned_with_at_deletes_only_that_head() {
 
     let listed = area.forklift("b", &["pallet", "list", "--remote"]);
     assert_success(&listed);
-    assert!(stdout(&listed).contains(&format!("  feat at {} (not here;", now)), "{}", stdout(&listed));
+    assert!(
+        stdout(&listed).contains(&format!("  feat at {} (not here;", now)),
+        "{}",
+        stdout(&listed)
+    );
 
     // Pinned to the head read before someone lifted: refused, nothing sent.
-    let refused = refusal_of(&area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &read]), 28);
+    let refused = refusal_of(
+        &area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &read]),
+        28,
+    );
     assert_eq!(refused["code"], "remote_ahead", "{}", refused);
     assert_eq!(refused["next_step"], "forklift pallet list --remote", "{}", refused);
     let message = refused["message"].as_str().unwrap();
     assert!(message.contains(&format!("is at {}, not at {}", now, read)), "{}", message);
-    assert!(message.contains("\"forklift pallet delete feat --remote --at <head>\""), "{}", message);
-    assert!(!message.contains(&format!("--at {}", now)), "no ready-made delete of a head nobody looked at: {}", message);
+    assert!(
+        message.contains("\"forklift pallet delete feat --remote --at <head>\""),
+        "{}",
+        message
+    );
+    assert!(
+        !message.contains(&format!("--at {}", now)),
+        "no ready-made delete of a head nobody looked at: {}",
+        message
+    );
     assert_eq!(pallet_head(&area, "server-root", "feat"), now, "the remote's pallet is untouched");
 
-    let deleted = area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &now]);
+    let deleted =
+        area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &now]);
     assert_success(&deleted);
     assert_eq!(json_of(&deleted)["data"]["head"], now.as_str());
     assert_eq!(json_of(&deleted)["data"]["already"], false);
     assert!(!area.path("server-root/.forklift/pallets/feat").exists());
 
     // A pinned rerun, as after a lost answer, finds it deleted at that head: done.
-    let again = area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &now]);
+    let again =
+        area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &now]);
     assert_success(&again);
     assert_eq!(json_of(&again)["data"]["already"], true);
 
     // Pinned to a head the deletion did not keep: refused, whoever deleted it.
-    let other = refusal_of(&area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &read]), 35);
+    let other = refusal_of(
+        &area.forklift("b", &["--json", "pallet", "delete", "feat", "--remote", "--at", &read]),
+        35,
+    );
     assert_eq!(other["code"], "pallet_deleted_on_remote", "{}", other);
     assert_eq!(other["next_step"], "forklift pallet list --remote", "{}", other);
-    assert!(other["message"].as_str().unwrap().contains(&format!("is deleted at {}, not at {}", now, read)), "{}", other);
+    assert!(
+        other["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("is deleted at {}, not at {}", now, read)),
+        "{}",
+        other
+    );
 
-    let malformed = area.forklift("b", &["pallet", "delete", "feat", "--remote", "--at", &now[..12]]);
-    assert!(!malformed.status.success() && stderr(&malformed).contains("takes a pallet's full head"), "{}", stderr(&malformed));
+    let malformed =
+        area.forklift("b", &["pallet", "delete", "feat", "--remote", "--at", &now[..12]]);
+    assert!(
+        !malformed.status.success() && stderr(&malformed).contains("takes a pallet's full head"),
+        "{}",
+        stderr(&malformed)
+    );
     let local = area.forklift("a", &["pallet", "delete", "feat", "--at", &now]);
-    assert!(!local.status.success() && stderr(&local).contains("so it takes \"--remote\""), "{}", stderr(&local));
-    assert_eq!(pallet_head(&area, "a", "feat"), now, "\"--at\" without \"--remote\" deletes nothing here");
+    assert!(
+        !local.status.success() && stderr(&local).contains("so it takes \"--remote\""),
+        "{}",
+        stderr(&local)
+    );
+    assert_eq!(
+        pallet_head(&area, "a", "feat"),
+        now,
+        "\"--at\" without \"--remote\" deletes nothing here"
+    );
 }
 
 // Revert: pass an unframed delete error on as it is → it names neither the head nor the pinned
@@ -15274,7 +18563,11 @@ fn a_remote_delete_of_unknown_fate_names_its_head_and_the_pinned_rerun() {
     let said = stderr(&failed);
     assert!(said.contains(&format!("The delete was for \"feat\" at {}.", feat)), "{}", said);
     assert!(said.contains(&format!("\"forklift pallet delete feat --remote --at {}\" runs this delete again at that head only", feat)), "{}", said);
-    assert_eq!(pallet_head(&area, "server-root", "feat"), feat, "the proxy answered for the remote");
+    assert_eq!(
+        pallet_head(&area, "server-root", "feat"),
+        feat,
+        "the proxy answered for the remote"
+    );
 }
 
 // Revert: send no tombstone with the remote restore → the remote refuses it; offer "--recreate" to
@@ -15291,17 +18584,30 @@ fn a_stale_clone_restores_a_pallet_deleted_on_the_remote_rather_than_re_creating
     stack_file(&area, "b", "other.txt", "other\n");
     for args in [&["--json", "lift"][..], &["--json", "lift", "--recreate"]] {
         let refused = refusal_of(&area.forklift("b", args), 35);
-        assert_eq!(refused["next_step"], "forklift pallet restore feat --remote", "{:?}: {}", args, refused);
+        assert_eq!(
+            refused["next_step"], "forklift pallet restore feat --remote",
+            "{:?}: {}",
+            args, refused
+        );
         assert!(refused["message"].as_str().unwrap().contains("does not descend"), "{}", refused);
     }
 
     let restored = area.forklift("b", &["--json", "pallet", "restore", "feat", "--remote"]);
     assert_success(&restored);
     assert_eq!(json_of(&restored)["data"]["head"], feat.as_str());
-    assert_eq!(pallet_head(&area, "server-root", "feat"), feat, "the remote has it back at the deleted head");
+    assert_eq!(
+        pallet_head(&area, "server-root", "feat"),
+        feat,
+        "the remote has it back at the deleted head"
+    );
 
     let again = area.forklift("b", &["pallet", "restore", "feat", "--remote"]);
-    assert!(!again.status.success() && stderr(&again).contains("is not deleted"), "{}{}", stdout(&again), stderr(&again));
+    assert!(
+        !again.status.success() && stderr(&again).contains("is not deleted"),
+        "{}{}",
+        stdout(&again),
+        stderr(&again)
+    );
     let named = area.forklift("b", &["pallet", "create", "feat", "--remote"]);
     assert_eq!(named.status.code(), Some(2), "a usage error: {}", stderr(&named));
     assert!(stderr(&named).contains("unexpected argument '--remote'"), "{}", stderr(&named));
@@ -15323,15 +18629,31 @@ fn a_lift_to_a_remote_whose_tombstones_are_damaged_names_its_operator_and_does_n
     let started = std::time::Instant::now();
     let refused = refusal_of(&area.forklift("a", &["--json", "lift"]), 55);
 
-    assert!(started.elapsed() < std::time::Duration::from_secs(8), "no retry: {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "no retry: {:?}",
+        started.elapsed()
+    );
     assert_eq!(refused["code"], "tombstones_damaged", "{}", refused);
     let next_step = refused["next_step"].as_str().unwrap();
     assert!(next_step.starts_with("Ask the remote's operator"), "{}", refused);
-    assert!(next_step.contains("forklift-server tombstone repair --root <warehouse>"), "{}", refused);
-    assert!(!next_step.contains(&*area.path("server-root").to_string_lossy()), "no server path: {}", refused);
+    assert!(
+        next_step.contains("forklift-server tombstone repair --root <warehouse>"),
+        "{}",
+        refused
+    );
+    assert!(
+        !next_step.contains(&*area.path("server-root").to_string_lossy()),
+        "no server path: {}",
+        refused
+    );
     let message = refused["message"].as_str().unwrap();
     assert!(message.contains("list of deleted pallets"), "{}", refused);
-    assert!(!message.contains(&*area.path("server-root").to_string_lossy()), "no server path: {}", refused);
+    assert!(
+        !message.contains(&*area.path("server-root").to_string_lossy()),
+        "no server path: {}",
+        refused
+    );
 }
 
 // Revert: drop the capability check → the delete is sent, and reaches the server behind the proxy.
@@ -15348,7 +18670,8 @@ fn a_remote_whose_handshake_lists_no_tombstones_is_never_sent_a_delete() {
         "default_pallet": "main",
         "pallets": { "main": main, "feat": feat },
         "trust": null,
-    }).to_string();
+    })
+    .to_string();
     let deletes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&deletes);
     let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
@@ -15366,7 +18689,11 @@ fn a_remote_whose_handshake_lists_no_tombstones_is_never_sent_a_delete() {
     for verb in ["delete", "restore"] {
         let refused = area.forklift("a", &["pallet", verb, "feat", "--remote"]);
         assert!(!refused.status.success(), "{}", stdout(&refused));
-        assert!(stderr(&refused).contains("does not support deleting pallets"), "{}", stderr(&refused));
+        assert!(
+            stderr(&refused).contains("does not support deleting pallets"),
+            "{}",
+            stderr(&refused)
+        );
     }
     assert_eq!(deletes.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was sent");
     assert!(area.path("server-root/.forklift/pallets/feat").exists());
@@ -15397,13 +18724,24 @@ fn a_missing_pallet_is_a_coded_refusal_naming_lower_only_with_a_remote() {
     assert_success(&area.forklift("a", &["lift"]));
     assert_success(&area.forklift("b", &["lower"]));
 
-    for args in [&["shift", "nope"][..], &["consolidate", "nope"], &["audit", "nope"],
-                 &["haul", "open", "--target", "nope", "--source", "main", "--title", "t"],
-                 &["haul", "open", "--target", "main", "--source", "nope", "--title", "t"]] {
+    for args in [
+        &["shift", "nope"][..],
+        &["consolidate", "nope"],
+        &["audit", "nope"],
+        &["haul", "open", "--target", "nope", "--source", "main", "--title", "t"],
+        &["haul", "open", "--target", "main", "--source", "nope", "--title", "t"],
+    ] {
         let mut json = vec!["--json"];
         json.extend_from_slice(args);
         let refused = area.forklift("b", &json);
-        assert_eq!(refused.status.code(), Some(29), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(29),
+            "{:?}: {}{}",
+            args,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json_of(&refused);
         assert_eq!(value["error"]["code"], "pallet_not_found", "{:?}: {}", args, value);
         assert_eq!(value["error"]["next_step"], "forklift lower nope", "{:?}: {}", args, value);
@@ -15411,7 +18749,11 @@ fn a_missing_pallet_is_a_coded_refusal_naming_lower_only_with_a_remote() {
 
     let refused = area.forklift("b", &["--json", "audit", "@haul"]);
     assert_eq!(refused.status.code(), Some(29), "{}{}", stdout(&refused), stderr(&refused));
-    assert_eq!(json_of(&refused)["error"]["next_step"], "forklift lower", "a bare lower syncs meta pallets");
+    assert_eq!(
+        json_of(&refused)["error"]["next_step"],
+        "forklift lower",
+        "a bare lower syncs meta pallets"
+    );
 
     std::fs::create_dir_all(area.path("solo")).unwrap();
     assert_success(&area.forklift("solo", &["prepare"]));
@@ -15437,13 +18779,21 @@ fn lowering_a_pallet_the_remote_lacks_names_only_user_pallets() {
     let message = stderr(&refused);
     assert!(message.contains("feat") && message.contains("pallet list --remote"), "{}", message);
     assert!(!message.contains('@'), "{}", message);
-    assert!(!message.contains("FIRST CONTACT"), "refused before the remote's trust is adopted: {}", message);
+    assert!(
+        !message.contains("FIRST CONTACT"),
+        "refused before the remote's trust is adopted: {}",
+        message
+    );
 
     let refused = area.forklift("b", &["--json", "lower", "nope"]);
     assert_eq!(refused.status.code(), Some(29), "{}{}", stdout(&refused), stderr(&refused));
     let value = json_of(&refused);
-    assert_eq!((value["error"]["code"].as_str(), value["error"]["next_step"].as_str()),
-        (Some("pallet_not_found"), Some("forklift pallet list --remote")), "{}", value);
+    assert_eq!(
+        (value["error"]["code"].as_str(), value["error"]["next_step"].as_str()),
+        (Some("pallet_not_found"), Some("forklift pallet list --remote")),
+        "{}",
+        value
+    );
 
     // A pin the remote fails is refused as such, not as the remote's missing pallet.
     let pinned = area.forklift("b", &["--json", "lower", "nope", "--expect", &"0".repeat(64)]);
@@ -15487,11 +18837,21 @@ fn a_named_lower_does_not_create_a_pallet_a_bay_stands_on_unborn() {
     // position is written by hand.
     let position = area.read_file("b/.forklift/bays/w/position");
     let header = position.lines().next().unwrap();
-    std::fs::write(area.path("b/.forklift/bays/w/position"), forklift_core::util::record_utils::with_digest(format!("{}\nfeat\n\n", header).into_bytes())).unwrap();
+    std::fs::write(
+        area.path("b/.forklift/bays/w/position"),
+        forklift_core::util::record_utils::with_digest(
+            format!("{}\nfeat\n\n", header).into_bytes(),
+        ),
+    )
+    .unwrap();
 
     let refused = area.forklift("b", &["lower", "feat"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
-    assert!(stderr(&refused).contains("Bay \"w\" stands on pallet \"feat\""), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("Bay \"w\" stands on pallet \"feat\""),
+        "{}",
+        stderr(&refused)
+    );
     assert!(!area.path("b/.forklift/pallets/feat").exists());
 }
 
@@ -15564,7 +18924,10 @@ fn a_sparse_warehouse_lowers_another_pallet_within_scope_and_expand_widens_it() 
     assert!(!object_present(&area, "sparse", &web_blob), "the out-of-scope change stays sealed");
 
     assert_success(&area.forklift("sparse", &["scope", "fetch", "src/web"]));
-    assert!(object_present(&area, "sparse", &web_blob), "scope fetch widens the lowered pallet's history too");
+    assert!(
+        object_present(&area, "sparse", &web_blob),
+        "scope fetch widens the lowered pallet's history too"
+    );
 }
 
 // Revert: skip the remote ask in the delete's containment → the lowered pallet refuses without
@@ -15634,7 +18997,8 @@ fn scope_prune_keeps_the_unlifted_history_a_lost_refs_copy_names_and_points_at_h
     let blob = path_object_hash(&area, "sparse", &head, "docs/guide.md");
     assert_success(&area.forklift("sparse", &["shift", "main"]));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
-    forklift_core::util::file_utils::remove_file(area.path("sparse/.forklift/pallets/side")).unwrap();
+    forklift_core::util::file_utils::remove_file(area.path("sparse/.forklift/pallets/side"))
+        .unwrap();
     assert!(area.path("sparse/.forklift/pallets-copy/side").is_file(), "the copy stands");
 
     let pruned = area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]);
@@ -15727,13 +19091,15 @@ impl StrippedRemote {
 
         let trust = area.path("server-root/.forklift/trust");
         // The office ref and its copy.
-        let office: Vec<PathBuf> = walk(&area.path("server-root/.forklift")).into_iter()
+        let office: Vec<PathBuf> = walk(&area.path("server-root/.forklift"))
+            .into_iter()
             .filter(|entry| entry.file_name().is_some_and(|name| name == "office"))
             .collect();
         assert_eq!(office.len(), 2, "{:?}", office);
 
         let mut stripped = Vec::new();
-        for path in [trust, area.path("server-root/.forklift/trust-copy")].into_iter().chain(office) {
+        for path in [trust, area.path("server-root/.forklift/trust-copy")].into_iter().chain(office)
+        {
             stripped.push((path.clone(), std::fs::read(&path).unwrap()));
             forklift_core::util::file_utils::remove_file(&path).unwrap();
         }
@@ -15779,7 +19145,11 @@ fn a_lower_refuses_history_a_stripped_remote_serves_and_takes_nothing() {
     let message = history_unverified_message(&refused);
     assert!(message.contains("carries no signature"), "{}", message);
     let value: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
-    assert_eq!(value["error"]["next_step"], new_clone_step(&remote.server.url).as_str(), "the step says a removed anchor is reported");
+    assert_eq!(
+        value["error"]["next_step"],
+        new_clone_step(&remote.server.url).as_str(),
+        "the step says a removed anchor is reported"
+    );
     let lifted = area.forklift("b", &["lift"]);
     assert!(stderr(&lifted).contains(&new_clone_step(&remote.server.url)), "{}", stderr(&lifted));
     assert!(!area.path("server-root/.forklift/trust").exists(), "the lift sent no anchor");
@@ -15812,7 +19182,10 @@ fn a_take_by_hash_or_by_auto_merge_refuses_unverified_history() {
     let remote = StrippedRemote::new(&area);
 
     history_unverified_message(&area.forklift("b", &["--json", "lower"]));
-    assert!(object_present(&area, "b", &remote.forged), "the refused lower fetched the forged parcel");
+    assert!(
+        object_present(&area, "b", &remote.forged),
+        "the refused lower fetched the forged parcel"
+    );
 
     let created = area.forklift("b", &["--json", "pallet", "create", "forged", &remote.forged]);
     let message = history_unverified_message(&created);
@@ -15826,8 +19199,11 @@ fn a_take_by_hash_or_by_auto_merge_refuses_unverified_history() {
     let lifted = area.forklift("b", &["--json", "lift"]);
     history_unverified_message(&lifted);
     let value: serde_json::Value = serde_json::from_str(&stdout(&lifted)).unwrap();
-    assert_eq!(value["error"]["next_step"], "Run \"forklift audit\" where this history came from, and take it only once that passes.",
-               "a remote serving an anchor is not sent to a new clone");
+    assert_eq!(
+        value["error"]["next_step"],
+        "Run \"forklift audit\" where this history came from, and take it only once that passes.",
+        "a remote serving an anchor is not sent to a new clone"
+    );
     assert_eq!(pallet_head(&area, "b", "main"), local);
     assert_eq!(area.read_file("b/code.txt"), "v2\n");
     assert_eq!(remote_pallet_head(&remote.server, "main"), Some(remote.forged.clone()));
@@ -15849,8 +19225,12 @@ fn first_contact_refuses_history_that_does_not_verify_against_the_served_anchor(
     assert!(message.contains("the trust anchor the remote serves"), "{}", message);
     assert!(!area.path("d/.forklift/trust").exists(), "no anchor installed");
     assert!(!area.path("d/.forklift/pallets/main").exists(), "no pallet adopted");
-    assert!(!walk(&area.path("d/.forklift")).iter().any(|entry| entry.starts_with(area.path("d/.forklift/meta"))),
-            "no office or other meta pallet adopted");
+    assert!(
+        !walk(&area.path("d/.forklift"))
+            .iter()
+            .any(|entry| entry.starts_with(area.path("d/.forklift/meta"))),
+        "no office or other meta pallet adopted"
+    );
 
     let sparse = area.forklift(".", &["--json", "clone", &remote.server.url, "s", "--only", "lib"]);
     franchise_history_unverified_message(&sparse);
@@ -15861,8 +19241,12 @@ fn first_contact_refuses_history_that_does_not_verify_against_the_served_anchor(
     let lowered = area.forklift("e", &["--json", "lower"]);
     history_unverified_message(&lowered);
     assert!(!area.path("e/.forklift/trust").exists(), "no anchor installed");
-    assert!(!walk(&area.path("e/.forklift")).iter().any(|entry| entry.file_name().is_some_and(|name| name == "office")),
-            "no office installed");
+    assert!(
+        !walk(&area.path("e/.forklift"))
+            .iter()
+            .any(|entry| entry.file_name().is_some_and(|name| name == "office")),
+        "no office installed"
+    );
 }
 
 /// A partial client lowering a post-enrollment pallet whose unsigned pre-enrollment ancestry is
@@ -15903,7 +19287,8 @@ fn a_partial_client_fetches_the_trust_boundary_it_lacks() {
 
     // A remote that no longer holds the boundary head cannot vouch for y.
     assert_success(&area.forklift(".", &["clone", &server.url, "c"]));
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &s2)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &s2))
+        .unwrap();
     let refused = area.forklift("c", &["--json", "lower", "y"]);
     let message = history_unverified_message(&refused);
     assert!(message.contains(&s2), "{}", message);
@@ -15935,8 +19320,13 @@ fn an_anchor_taken_from_a_remote_does_not_vouch_for_local_work_it_never_saw() {
 
     let lowered = area.forklift("w", &["lower"]);
     assert_success(&lowered);
-    assert!(stderr(&lowered).contains("Adopted the remote's trust anchor") || stdout(&lowered).contains("Adopted the remote's trust anchor"),
-            "{}{}", stdout(&lowered), stderr(&lowered));
+    assert!(
+        stderr(&lowered).contains("Adopted the remote's trust anchor")
+            || stdout(&lowered).contains("Adopted the remote's trust anchor"),
+        "{}{}",
+        stdout(&lowered),
+        stderr(&lowered)
+    );
     // The command says which pallet it could not vouch for, and only that one.
     let warning = stderr(&lowered);
     assert!(warning.contains("pallet(s) \"feature\""), "{}", warning);
@@ -15957,9 +19347,9 @@ fn an_anchor_taken_from_a_remote_does_not_vouch_for_local_work_it_never_saw() {
 /// files and before it wrote the ref, so b holds `to`'s files with the ref and position at `from` —
 /// recording the office its take was verified against: the one b holds, or another.
 fn interrupt_lower(area: &TestArea, from: &str, to: &str, office_moved: bool) {
-    use forklift_core::util::{audit_utils, object_utils, operation_utils, pallet_utils};
     use forklift_core::util::operation_utils::{Operation, OperationKind};
     use forklift_core::util::pallet_utils::{BayPosition, OfficePrecondition, RefPreconditions};
+    use forklift_core::util::{audit_utils, object_utils, operation_utils, pallet_utils};
 
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("b"));
     let (_, office) = audit_utils::verified_local_trust().unwrap().expect("b holds an anchor");
@@ -16012,7 +19402,13 @@ fn heal_finishes_an_interrupted_lower_only_under_the_office_it_was_verified_agai
         let healed = area.forklift("b", &["heal"]);
         assert_success(&healed);
         assert!(!operation_standing(&area, "b"));
-        assert_eq!(&pallet_head(&area, "b", "main"), head, "office moved: {}; {}", office_moved, stdout(&healed));
+        assert_eq!(
+            &pallet_head(&area, "b", "main"),
+            head,
+            "office moved: {}; {}",
+            office_moved,
+            stdout(&healed)
+        );
         assert_eq!(area.read_file("b/code.txt"), content, "office moved: {}", office_moved);
     }
 }
@@ -16032,7 +19428,9 @@ fn worker_feat(area: &TestArea) -> (Server, String, String) {
     assert_success(&area.forklift("a", &["lift"]));
 
     assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
-    assert_success(&area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]));
+    assert_success(
+        &area.forklift("b", &["config", "set", "operator.identifier", "worker@forklift"]),
+    );
     assert_success(&area.forklift("b", &["pallet", "create", "feat"]));
     stack_file(area, "b", "code.txt", "worker\n");
     assert_success(&area.forklift("b", &["lift"]));
@@ -16056,12 +19454,16 @@ fn retire_worker_beyond_feat(area: &TestArea, id: &str) {
     assert_success(&area.forklift("a", &["pallet", "delete", "feat"]));
 
     let list = stdout(&area.forklift("a", &["office", "list"]));
-    let worker_key_id = list.lines().rev()
+    let worker_key_id = list
+        .lines()
+        .rev()
         .find(|line| line.trim_start().starts_with("key "))
         .and_then(|line| line.split_whitespace().nth(1))
         .expect("office list shows the worker's key")
         .to_string();
-    assert_success(&area.forklift("a", &["office", "retire", &worker_key_id, "--compromised", "--offline"]));
+    assert_success(
+        &area.forklift("a", &["office", "retire", &worker_key_id, "--compromised", "--offline"]),
+    );
 }
 
 /// A merge signed here makes the merged history this warehouse's, so the stack completing a
@@ -16124,14 +19526,19 @@ fn first_contact_refuses_an_office_its_served_anchor_does_not_root() {
     prepare_warehouse(&area, "x", "http://127.0.0.1:1");
     stack_file(&area, "x", "code.txt", "x\n");
     assert_success(&area.forklift("x", &["office", "enroll", "--offline"]));
-    std::fs::copy(area.path("x/.forklift/trust"), area.path("server-root/.forklift/trust")).unwrap();
+    std::fs::copy(area.path("x/.forklift/trust"), area.path("server-root/.forklift/trust"))
+        .unwrap();
 
     let franchised = area.forklift(".", &["--json", "clone", &server.url, "d"]);
     let message = franchise_history_unverified_message(&franchised);
     assert!(message.contains("The office history"), "{}", message);
     assert!(!area.path("d/.forklift/trust").exists(), "no anchor installed");
-    assert!(!walk(&area.path("d/.forklift")).iter().any(|entry| entry.starts_with(area.path("d/.forklift/meta"))),
-            "no office installed");
+    assert!(
+        !walk(&area.path("d/.forklift"))
+            .iter()
+            .any(|entry| entry.starts_with(area.path("d/.forklift/meta"))),
+        "no office installed"
+    );
 }
 
 /// An anchored remote whose default pallet is unborn still clones: there is no history to
@@ -16159,7 +19566,11 @@ fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() { out.extend(walk(&path)); } else { out.push(path); }
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
     }
     out
 }
@@ -16183,7 +19594,10 @@ fn damage_origin(area: &TestArea, directory: &str, damage: &str) {
 
 /// Delete `directory`'s sealed record, as a lost file would.
 fn lose_sealed_record(area: &TestArea, directory: &str) {
-    forklift_core::util::file_utils::remove_file(area.path(&format!("{}/.forklift/sealed", directory))).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        area.path(&format!("{}/.forklift/sealed", directory)),
+    )
+    .unwrap();
 }
 
 /// Delete `hash`'s loose file from `directory`'s store.
@@ -16195,18 +19609,20 @@ fn lose_object_in(area: &TestArea, directory: &str, hash: &str) {
 fn resealed_of(output: &Output) -> Vec<String> {
     let json = json_of(output);
     let report = if json["ok"] == true { &json["data"] } else { &json["error"]["details"] };
-    report["resealed"].as_array().map(|hashes| {
-        hashes.iter().map(|hash| hash.as_str().unwrap().to_string()).collect()
-    }).unwrap_or_default()
+    report["resealed"]
+        .as_array()
+        .map(|hashes| hashes.iter().map(|hash| hash.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
 }
 
 /// The notes of a `heal --json` run, from a success or from a refusal's details.
 fn heal_notes(output: &Output) -> Vec<String> {
     let json = json_of(output);
     let report = if json["ok"] == true { &json["data"] } else { &json["error"]["details"] };
-    report["notes"].as_array().map(|notes| {
-        notes.iter().map(|note| note.as_str().unwrap().to_string()).collect()
-    }).unwrap_or_default()
+    report["notes"]
+        .as_array()
+        .map(|notes| notes.iter().map(|note| note.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
 }
 
 /// The older parcels' roots of a cache clone of [`three_signed_parcels`], which the clone holds
@@ -16214,11 +19630,19 @@ fn heal_notes(output: &Output) -> Vec<String> {
 fn sealed_older_roots(area: &TestArea, directory: &str, head: &str) -> Vec<String> {
     let history = history_with_roots(area, "a", head);
     let tip_root = history[0].1.clone();
-    let mut older: Vec<String> = history[1..].iter().map(|(_, root)| root.clone()).filter(|root| *root != tip_root).collect();
+    let mut older: Vec<String> = history[1..]
+        .iter()
+        .map(|(_, root)| root.clone())
+        .filter(|root| *root != tip_root)
+        .collect();
     older.sort();
     older.dedup();
     for root in &older {
-        assert!(!object_held(area, directory, root) && recorded(area, directory, root), "{} is held by hash", root);
+        assert!(
+            !object_held(area, directory, root) && recorded(area, directory, root),
+            "{} is held by hash",
+            root
+        );
     }
     older
 }
@@ -16244,8 +19668,18 @@ fn a_cache_whose_origin_record_is_lost_names_a_move_that_lets_a_lift_through() {
 
         let refused = refusal_of(&area.forklift("cached", &["--json", "lift"]), 11);
         assert_eq!(refused["code"], "non_origin_remote", "{}: {}", damage, refused);
-        assert!(refused["next_step"].as_str().unwrap().contains(&format!("\"{}\"", step)), "{}: {}", damage, refused);
-        assert_eq!(refused["message"].as_str().unwrap().contains("cannot be read"), damage == "damaged", "{}", refused);
+        assert!(
+            refused["next_step"].as_str().unwrap().contains(&format!("\"{}\"", step)),
+            "{}: {}",
+            damage,
+            refused
+        );
+        assert_eq!(
+            refused["message"].as_str().unwrap().contains("cannot be read"),
+            damage == "damaged",
+            "{}",
+            refused
+        );
 
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         assert_success(&area.forklift("cached", &args));
@@ -16255,7 +19689,14 @@ fn a_cache_whose_origin_record_is_lost_names_a_move_that_lets_a_lift_through() {
     assert_success(&area.forklift("cached", &["config", "unset", "remote.url"]));
     let refused = refusal_of(&area.forklift("cached", &["--json", "lift"]), 1);
     let message = refused["message"].as_str().unwrap();
-    assert!(message.contains(&format!("\"forklift config set remote.url {}\"", server.url.trim_end_matches('/'))), "{}", refused);
+    assert!(
+        message.contains(&format!(
+            "\"forklift config set remote.url {}\"",
+            server.url.trim_end_matches('/')
+        )),
+        "{}",
+        refused
+    );
 }
 
 /// Bare `remote` reports a missing or damaged origin record of a cache as the block a dialling
@@ -16280,7 +19721,12 @@ fn remote_and_heal_report_a_lost_origin_record_of_a_cache() {
         let report = &json_of(&shown)["data"];
         assert_eq!(report["origin"], serde_json::Value::Null, "{}: {}", damage, report);
         assert_eq!(report["blocked"]["code"], "non_origin_remote", "{}: {}", damage, report);
-        assert!(report["blocked"]["next_step"].as_str().unwrap().contains(&step), "{}: {}", damage, report);
+        assert!(
+            report["blocked"]["next_step"].as_str().unwrap().contains(&step),
+            "{}: {}",
+            damage,
+            report
+        );
 
         let healed = refusal_of(&area.forklift("cached", &["--json", "heal"]), 11);
         assert_eq!(healed["code"], "non_origin_remote", "{}: {}", damage, healed);
@@ -16312,7 +19758,11 @@ fn heal_names_the_move_when_the_origin_and_sealed_records_are_both_lost() {
     let refused = refusal_of(&output, 58);
     assert_eq!(refused["code"], "objects_lost", "{}", refused);
     assert!(resealed_of(&output).is_empty(), "{}", refused);
-    assert!(heal_notes(&output).iter().any(|note| note.contains(&format!("\"{}\"", step))), "{}", refused);
+    assert!(
+        heal_notes(&output).iter().any(|note| note.contains(&format!("\"{}\"", step))),
+        "{}",
+        refused
+    );
 
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     assert_success(&area.forklift("cached", &args));
@@ -16377,7 +19827,11 @@ fn a_sealed_record_cut_on_a_frame_boundary_reads_as_lost_and_heal_reseals_the_cu
     }
     let refused = refusal_of(&area.forklift("cached", &["--json", "audit"]), 1);
     let message = refused["message"].as_str().unwrap();
-    assert!(message.contains(&format!("{} is missing", last)), "the cut reads as lost: {}", refused);
+    assert!(
+        message.contains(&format!("{} is missing", last)),
+        "the cut reads as lost: {}",
+        refused
+    );
     assert!(message.contains("forklift heal"), "{}", refused);
 
     let healed = area.forklift("cached", &["--json", "heal"]);
@@ -16386,7 +19840,8 @@ fn a_sealed_record_cut_on_a_frame_boundary_reads_as_lost_and_heal_reseals_the_cu
     for root in &older {
         assert!(recorded(&area, "cached", root), "{} is recorded again", root);
     }
-    let cut_parcel = history_with_roots(&area, "a", &head).into_iter().find(|(_, root)| root == last).unwrap().0;
+    let cut_parcel =
+        history_with_roots(&area, "a", &head).into_iter().find(|(_, root)| root == last).unwrap().0;
     assert_success(&area.forklift("cached", &["show", &format!("{}:src/code.txt", cut_parcel)]));
     assert_success(&area.forklift("cached", &["audit"]));
 }
@@ -16436,8 +19891,10 @@ fn heal_leaves_lost_what_only_unlifted_work_reaches_and_reads_no_object_for_it()
     area.write_file("cached/src/local.txt", "local\n");
     assert_success(&area.forklift("cached", &["load", "."]));
     assert_success(&area.forklift("cached", &["stack", "-m", "local"]));
-    let local_root = history_with_roots(&area, "cached", &pallet_head(&area, "cached", "main"))[0].1.clone();
-    let local = file_of(&area, "cached", &subtree_of(&area, "cached", &local_root, "src"), "local.txt");
+    let local_root =
+        history_with_roots(&area, "cached", &pallet_head(&area, "cached", "main"))[0].1.clone();
+    let local =
+        file_of(&area, "cached", &subtree_of(&area, "cached", &local_root, "src"), "local.txt");
 
     let on_server = object_store_path(&area, "server-root", &local);
     std::fs::create_dir_all(on_server.parent().unwrap()).unwrap();
@@ -16453,13 +19910,18 @@ fn heal_leaves_lost_what_only_unlifted_work_reaches_and_reads_no_object_for_it()
     assert!(refused["message"].as_str().unwrap().contains(&local), "{}", refused);
     assert!(resealed_of(&output).is_empty(), "{}", refused);
     assert!(!recorded(&area, "cached", &local));
-    assert!(!heal_notes(&output).iter().any(|note| note.contains("could not finish")), "{:?}", heal_notes(&output));
+    assert!(
+        !heal_notes(&output).iter().any(|note| note.contains("could not finish")),
+        "{:?}",
+        heal_notes(&output)
+    );
 
     let paths = seen.paths.lock().unwrap().clone();
     assert!(paths.iter().any(|path| path.ends_with("/v1/warehouse")), "{:?}", paths);
     assert!(
         paths.iter().all(|path| path.ends_with("/v1/warehouse") || path.starts_with("/v1/holds")),
-        "only the handshake and the holds are asked: {:?}", paths
+        "only the handshake and the holds are asked: {:?}",
+        paths
     );
 }
 
@@ -16476,11 +19938,21 @@ fn heal_never_reseals_content_the_origin_withholds() {
     assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
     let (oldest, oldest_root) = history_with_roots(&area, "a", &head)[2].clone();
     assert_success(&area.forklift("cached", &["show", &format!("{}:src/code.txt", oldest)]));
-    let one = file_of(&area, "cached", &subtree_of(&area, "cached", &oldest_root, "src"), "code.txt");
+    let one =
+        file_of(&area, "cached", &subtree_of(&area, "cached", &oldest_root, "src"), "code.txt");
 
     let withheld = server_command()
-        .args(["withhold", "add", "--root", area.path("server-root").to_str().unwrap(), &one, "--statement", "Removed on request"])
-        .output().unwrap();
+        .args([
+            "withhold",
+            "add",
+            "--root",
+            area.path("server-root").to_str().unwrap(),
+            &one,
+            "--statement",
+            "Removed on request",
+        ])
+        .output()
+        .unwrap();
     assert_success(&withheld);
     lose_object_in(&area, "cached", &one);
 
@@ -16517,8 +19989,17 @@ fn heal_never_reseals_a_chunk_only_a_withheld_recipe_names() {
     assert!(object_held(&area, "cached", &recipe) && object_held(&area, "cached", &chunk));
 
     let withheld = server_command()
-        .args(["withhold", "add", "--root", area.path("server-root").to_str().unwrap(), &recipe, "--statement", "Removed on request"])
-        .output().unwrap();
+        .args([
+            "withhold",
+            "add",
+            "--root",
+            area.path("server-root").to_str().unwrap(),
+            &recipe,
+            "--statement",
+            "Removed on request",
+        ])
+        .output()
+        .unwrap();
     assert_success(&withheld);
     lose_object_in(&area, "cached", &chunk);
     // The working file no longer holds it, so heal cannot store it again from there.
@@ -16548,9 +20029,14 @@ fn heal_never_reseals_lost_office_content() {
 
     let earlier_root = {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("cached"));
-        let office = forklift_core::util::pallet_utils::all_pallet_refs().unwrap().into_iter()
-            .find(|(pallet, _)| pallet.namespace != forklift_core::util::pallet_utils::PalletNamespace::User)
-            .map(|(_, head)| head).unwrap();
+        let office = forklift_core::util::pallet_utils::all_pallet_refs()
+            .unwrap()
+            .into_iter()
+            .find(|(pallet, _)| {
+                pallet.namespace != forklift_core::util::pallet_utils::PalletNamespace::User
+            })
+            .map(|(_, head)| head)
+            .unwrap();
         let head = forklift_core::util::object_utils::load_parcel(&office).unwrap();
         let earlier = forklift_core::util::object_utils::load_parcel(&head.parents[0]).unwrap();
         assert_ne!(earlier.tree_hash, head.tree_hash);
@@ -16561,7 +20047,12 @@ fn heal_never_reseals_lost_office_content() {
     let output = area.forklift("cached", &["--json", "heal"]);
     let refused = refusal_of(&output, 58);
     assert!(refused["message"].as_str().unwrap().contains(&earlier_root), "{}", refused);
-    assert_eq!(refused["details"]["objects_lost"]["degraded_sources"], serde_json::Value::Null, "{}", refused);
+    assert_eq!(
+        refused["details"]["objects_lost"]["degraded_sources"],
+        serde_json::Value::Null,
+        "{}",
+        refused
+    );
     assert!(!resealed_of(&output).contains(&earlier_root), "{}", refused);
     assert!(!recorded(&area, "cached", &earlier_root));
 }
@@ -16610,7 +20101,8 @@ fn heal_returns_an_answered_handshake_failure_as_it_is() {
     let answering = std::sync::Arc::clone(&mode);
     let other_protocol = serde_json::json!({
         "protocol": "1999-01-01", "default_pallet": "main", "pallets": {}, "trust": null,
-    }).to_string();
+    })
+    .to_string();
     let proxy = InterceptingProxy::start(&server.url, move |path| {
         if !path.ends_with("/v1/warehouse") {
             return None;
@@ -16639,8 +20131,13 @@ fn heal_returns_an_answered_handshake_failure_as_it_is() {
         let output = area.forklift("cached", &["--json", "heal"]);
         let error = refusal_of(&output, 58);
         assert_ne!(error["next_step"], "forklift heal", "{}: {}", answer, error);
-        assert!(heal_notes(&output).iter().any(|note| note.starts_with("No absent object was re-sealed from the origin: The remote")),
-            "{}: the failure is reported as it is: {}", answer, error);
+        assert!(
+            heal_notes(&output).iter().any(|note| note
+                .starts_with("No absent object was re-sealed from the origin: The remote")),
+            "{}: the failure is reported as it is: {}",
+            answer,
+            error
+        );
         for root in &older {
             assert!(!recorded(&area, "cached", root), "{}: nothing is sealed: {}", answer, root);
         }
@@ -16659,12 +20156,23 @@ fn heal_reseals_nothing_over_a_check_that_could_not_read_every_source() {
     let older = sealed_older_roots(&area, "cached", &head);
     lose_sealed_record(&area, "cached");
     // A record the walk reads its roots from and heal does not repair: the walk reads past it.
-    std::fs::write(area.path(&format!("cached/.forklift/{}", forklift_core::util::mirror_utils::FILE_NAME_MIRROR_ROOTS)), "not a record\n").unwrap();
+    std::fs::write(
+        area.path(&format!(
+            "cached/.forklift/{}",
+            forklift_core::util::mirror_utils::FILE_NAME_MIRROR_ROOTS
+        )),
+        "not a record\n",
+    )
+    .unwrap();
 
     let output = area.forklift("cached", &["--json", "heal"]);
     assert!(!output.status.success(), "{}", stdout(&output));
     assert!(resealed_of(&output).is_empty(), "{}", stdout(&output));
-    assert!(heal_notes(&output).iter().any(|note| note.contains("could not read every source")), "{}", stdout(&output));
+    assert!(
+        heal_notes(&output).iter().any(|note| note.contains("could not read every source")),
+        "{}",
+        stdout(&output)
+    );
     for root in &older {
         assert!(!recorded(&area, "cached", root), "nothing is sealed: {}", root);
     }
@@ -16712,9 +20220,17 @@ fn heal_refuses_an_origin_whose_trust_changed_and_seals_nothing() {
 
     let output = area.forklift("cached", &["--json", "heal"]);
     let details = trust_changed_details(&output);
-    assert!(details["objects_lost"]["absent"].as_u64().unwrap() >= 1, "the report stands beside the refusal's own details: {}", details);
+    assert!(
+        details["objects_lost"]["absent"].as_u64().unwrap() >= 1,
+        "the report stands beside the refusal's own details: {}",
+        details
+    );
     let refused: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
-    assert!(refused["error"]["message"].as_str().unwrap().contains("absent"), "the refusal still names what is lost: {}", refused);
+    assert!(
+        refused["error"]["message"].as_str().unwrap().contains("absent"),
+        "the refusal still names what is lost: {}",
+        refused
+    );
     for root in &older {
         assert!(!recorded(&area, "cached", root), "nothing is sealed: {}", root);
     }
@@ -16738,13 +20254,21 @@ fn heal_keeps_its_report_when_the_reseal_may_not_dial() {
     let refused = refusal_of(&area.forklift("cached", &["--json", "heal"]), 11);
     assert_eq!(refused["code"], "non_origin_remote", "{}", refused);
     assert!(refused["details"]["objects_lost"]["absent"].as_u64().unwrap() >= 1, "{}", refused);
-    assert!(refused["message"].as_str().unwrap().contains("cannot be read from this store"), "{}", refused);
+    assert!(
+        refused["message"].as_str().unwrap().contains("cannot be read from this store"),
+        "{}",
+        refused
+    );
 
     assert_success(&area.forklift("cached", &["config", "unset", "remote.url"]));
     let output = area.forklift("cached", &["--json", "heal"]);
     let refused = refusal_of(&output, 58);
     assert_eq!(refused["code"], "objects_lost", "{}", refused);
-    assert!(heal_notes(&output).iter().any(|note| note.contains("No remote is configured")), "{}", refused);
+    assert!(
+        heal_notes(&output).iter().any(|note| note.contains("No remote is configured")),
+        "{}",
+        refused
+    );
 }
 
 /// A first trust anchor made here that the remote's history has gone past: another warehouse lifted
@@ -16761,7 +20285,12 @@ fn heal_keeps_its_report_when_the_reseal_may_not_dial() {
 // Revert: name the clone for a take past a gap too → the last row's lower names the clone.
 #[test]
 fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
-    for row in ["lifted after enroll", "enrolled offline", "another remote", "another remote, a parcel lost here"] {
+    for row in [
+        "lifted after enroll",
+        "enrolled offline",
+        "another remote",
+        "another remote, a parcel lost here",
+    ] {
         let area = TestArea::new(&format!("first-anchor-passed-{}", row.replace(' ', "-")));
         let other = TestArea::new(&format!("first-anchor-passed-{}-other", row.replace(' ', "-")));
         let server = Server::start(&area, Some("root"));
@@ -16785,7 +20314,9 @@ fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
                 (Some(second), url)
             }
             _ => {
-                assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+                assert_success(
+                    &area.forklift(".", &["clone", &server.url, "c", "--token", "root"]),
+                );
                 if row == "lifted after enroll" {
                     assert_success(&area.forklift("a", &["office", "enroll"]));
                 }
@@ -16808,12 +20339,29 @@ fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
             lose_object_in(&area, "a", &lost);
 
             let said = stderr(&area.forklift("a", &["lift"]));
-            assert!(said.contains("The remote refused the trust anchor (409)") && !said.contains("forklift clone"), "{}: {}", row, said);
+            assert!(
+                said.contains("The remote refused the trust anchor (409)")
+                    && !said.contains("forklift clone"),
+                "{}: {}",
+                row,
+                said
+            );
             let lowered = area.forklift("a", &["--json", "lower"]);
             let value: serde_json::Value = serde_json::from_str(&stdout(&lowered)).unwrap();
             assert_eq!(value["error"]["code"], "history_unverified", "{}: {}", row, value);
-            assert!(value["error"]["message"].as_str().unwrap().contains(&lost), "{}: {}", row, value);
-            assert_eq!(value["error"]["next_step"], "Run \"forklift audit\" where this history came from, and take it only once that passes.", "{}: {}", row, value);
+            assert!(
+                value["error"]["message"].as_str().unwrap().contains(&lost),
+                "{}: {}",
+                row,
+                value
+            );
+            assert_eq!(
+                value["error"]["next_step"],
+                "Run \"forklift audit\" where this history came from, and take it only once that passes.",
+                "{}: {}",
+                row,
+                value
+            );
             continue;
         }
 
@@ -16831,7 +20379,15 @@ fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
         let value: serde_json::Value = serde_json::from_str(&stdout(&lowered)).unwrap();
         assert_eq!(value["error"]["code"], "history_unverified", "{}: {}", row, value);
         assert_eq!(value["error"]["next_step"], step.as_str(), "{}: {}", row, value);
-        assert!(value["error"]["message"].as_str().unwrap().ends_with("The remote holds no trust anchor of its own."), "{}: {}", row, value);
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("The remote holds no trust anchor of its own."),
+            "{}: {}",
+            row,
+            value
+        );
 
         assert_success(&area.forklift(".", &["clone", &url, "n", "--token", "root"]));
         assert_success(&area.forklift("n", &["office", "enroll"]));

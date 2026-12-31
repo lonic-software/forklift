@@ -21,11 +21,10 @@ struct ParsedInventoryHeader {
 pub fn parse_inventory(content: &[u8]) -> Result<Inventory, String> {
     let mut cursor = 0usize;
 
-    let header = parse_inventory_header(content)
-        .map(|(header, bytes_read)| {
-            cursor += bytes_read;
-            header
-        })?;
+    let header = parse_inventory_header(content).map(|(header, bytes_read)| {
+        cursor += bytes_read;
+        header
+    })?;
 
     let mut inventory = header.version.get_parser()(cursor, content)?;
     if let Some(rollup_hash) = header.rollup_hash {
@@ -65,22 +64,22 @@ pub fn peek_rollup_hash(content: &[u8]) -> Result<Option<String>, String> {
 fn parse_inventory_header(content: &[u8]) -> Result<(ParsedInventoryHeader, usize), String> {
     let mut cursor = 0usize;
 
-    let version = byte_utils::number_from_vlq_bytes(cursor, content)
-        .and_then(|(version_code, bytes_read)| {
+    let version = byte_utils::number_from_vlq_bytes(cursor, content).and_then(
+        |(version_code, bytes_read)| {
             cursor += bytes_read;
             InventoryVersion::from_code(version_code)
-        })?;
+        },
+    )?;
 
     // Read entry count. Currently unused.
     // TODO: handle entry count (e.g. handle a very large amount of entries differently)
-    byte_utils::number_from_vlq_bytes(cursor, content)
-        .map(|(count, bytes_read)| {
-            cursor += bytes_read;
-            count
-        })?;
+    byte_utils::number_from_vlq_bytes(cursor, content).map(|(count, bytes_read)| {
+        cursor += bytes_read;
+        count
+    })?;
 
-    let rollup_hash = version.get_header_parser()(cursor, content)
-        .map(|(rollup_hash, bytes_read)| {
+    let rollup_hash =
+        version.get_header_parser()(cursor, content).map(|(rollup_hash, bytes_read)| {
             cursor += bytes_read;
             rollup_hash
         })?;
@@ -88,10 +87,11 @@ fn parse_inventory_header(content: &[u8]) -> Result<(ParsedInventoryHeader, usiz
     // Discard everything until the next null byte (indicating the end of the header). The
     // version's header parser above is expected to stop exactly at the null already; this
     // keeps a header that grows again in some future version forward-tolerant, as it always has.
-    byte_utils::read_until_byte_value(cursor, content, globals::BYTE_NULL)
-        .inspect(|(_, bytes_read)| {
+    byte_utils::read_until_byte_value(cursor, content, globals::BYTE_NULL).inspect(
+        |(_, bytes_read)| {
             cursor += bytes_read;
-        });
+        },
+    );
 
     Ok((ParsedInventoryHeader { version, rollup_hash }, cursor))
 }
@@ -132,17 +132,29 @@ mod tests {
         let mut inventory = crate::model::inventory::Inventory::new();
         inventory.add_item(item("file.txt"));
         let latest = InventoryBuilder::build(&inventory);
-        assert_eq!(latest[0] as u64, InventoryVersion::V2026_10_21.get_code(), "sanity: a one-byte version code");
+        assert_eq!(
+            latest[0] as u64,
+            InventoryVersion::V2026_10_21.get_code(),
+            "sanity: a one-byte version code"
+        );
 
         let parsed = parse_inventory(&latest).unwrap();
-        assert_eq!(parsed.get_item_by_name("file.txt").unwrap().content_change_timestamp, 1_700_000_001);
+        assert_eq!(
+            parsed.get_item_by_name("file.txt").unwrap().content_change_timestamp,
+            1_700_000_001
+        );
 
         for older in [InventoryVersion::V2026_07_15, InventoryVersion::V2026_10_19] {
             let mut bytes = latest.clone();
             bytes[0] = older.get_code() as u8;
             let parsed = parse_inventory(&bytes).unwrap();
             let entry = parsed.get_item_by_name("file.txt").unwrap();
-            assert_eq!(entry.content_change_timestamp, UNPROVEN_MTIME, "a v{} entry must parse unproven", older.get_code());
+            assert_eq!(
+                entry.content_change_timestamp,
+                UNPROVEN_MTIME,
+                "a v{} entry must parse unproven",
+                older.get_code()
+            );
             assert_eq!(entry.hash, item("file.txt").hash, "only the proof is dropped");
             assert_eq!(entry.inode, 12345);
         }
@@ -168,7 +180,10 @@ mod tests {
         assert_eq!(parsed_item.user_id, 501);
         assert_eq!(parsed_item.group_id, 20);
         assert_eq!(parsed_item.file_size, 42);
-        assert_eq!(parsed_item.hash, "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc");
+        assert_eq!(
+            parsed_item.hash,
+            "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc"
+        );
     }
 
     #[test]

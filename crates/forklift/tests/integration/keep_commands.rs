@@ -40,7 +40,8 @@ fn formatted_keeps(line: &str) -> usize {
 }
 
 fn found_sites() -> Vec<(String, String)> {
-    let crates: Vec<String> = std::fs::read_dir(workspace_root().join("crates")).unwrap()
+    let crates: Vec<String> = std::fs::read_dir(workspace_root().join("crates"))
+        .unwrap()
         .map(|entry| format!("crates/{}/src", entry.unwrap().file_name().to_string_lossy()))
         .filter(|dir| workspace_root().join(dir).is_dir())
         .collect();
@@ -53,11 +54,17 @@ fn found_sites() -> Vec<(String, String)> {
 #[test]
 fn the_scan_finds_a_formatted_keep_flag() {
     assert_eq!(formatted_keeps(r#"format!("--keep @{}:{}=theirs", a, b)"#), 1);
-    assert_eq!(formatted_keeps(r#"format!("lower --keep @haul:{}=theirs --keep {}=ours", a, b)"#), 2);
+    assert_eq!(
+        formatted_keeps(r#"format!("lower --keep @haul:{}=theirs --keep {}=ours", a, b)"#),
+        2
+    );
     assert_eq!(formatted_keeps(r#"format!("\"--keep {}\" is not of the form", spec)"#), 1);
     assert_eq!(formatted_keeps(r#"format!("with \"--keep {} --confirm\"", spec)"#), 1);
     assert_eq!(formatted_keeps(r#""forklift lower --keep @kv:a=theirs --confirm""#), 0);
-    assert_eq!(formatted_keeps(r#"format!("lower --keep @haul:{path}=theirs --keep @{name}:{:?}=ours")"#), 2);
+    assert_eq!(
+        formatted_keeps(r#"format!("lower --keep @haul:{path}=theirs --keep @{name}:{:?}=ours")"#),
+        2
+    );
     assert_eq!(formatted_keeps(r#""forklift lower --keep \"#), 1);
     // A flag whose side arrives through its argument.
     assert_eq!(formatted_keeps(r#"format!("lower --keep {} --confirm", spec)"#), 1);
@@ -68,7 +75,8 @@ fn the_scan_finds_a_formatted_keep_flag() {
 /// format a drop's flag in any other production function, and this fails naming it.
 #[test]
 fn every_printed_keep_flag_is_built_by_the_constructor() {
-    let expected: Vec<(&str, &str)> = SITES.iter().map(|(file, function, _)| (*file, *function)).collect();
+    let expected: Vec<(&str, &str)> =
+        SITES.iter().map(|(file, function, _)| (*file, *function)).collect();
     let (unlisted, gone) = differences(&found_sites(), &expected);
 
     assert!(
@@ -76,6 +84,7 @@ fn every_printed_keep_flag_is_built_by_the_constructor() {
         "The functions that format a --keep flag changed. A printed drop goes through \
         meta_tree::drop_keeps, which repeats the run's other resolutions.\nFound but not listed: \
         {:?}\nListed but not found: {:?}",
-        unlisted, gone
+        unlisted,
+        gone
     );
 }

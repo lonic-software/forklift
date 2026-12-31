@@ -1,5 +1,5 @@
-use std::path::PathBuf;
-use serde::Serialize;
+use crate::cli::BayAction;
+use crate::output::{self, CommandOutput};
 use forklift_core::globals;
 use forklift_core::util::operation_utils::{Operation, OperationKind};
 use forklift_core::util::path_utils::WarehousePath;
@@ -10,8 +10,8 @@ use forklift_core::util::{
     bay_utils, file_utils, lock_utils, object_utils, operation_utils, pallet_utils, scope_utils,
     shift_utils, warehouse_utils,
 };
-use crate::cli::BayAction;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
+use std::path::PathBuf;
 
 /// Handle the bay command (§7.5): parallel working directories bound to one warehouse.
 ///
@@ -45,7 +45,8 @@ fn add(name: &str, path: Option<String>, scope_paths: Vec<String>) -> Result<(),
     if pallet_utils::does_pallet_exist(name)? {
         return Err(format!(
             "A pallet named \"{}\" already exists; a bay checks out a new pallet, so pick \
-            another name.", name
+            another name.",
+            name
         ));
     }
     if bay_utils::does_bay_exist(name) {
@@ -66,7 +67,8 @@ fn add(name: &str, path: Option<String>, scope_paths: Vec<String>) -> Result<(),
     let position = pallet_utils::read_position()?;
     let current = position.pallet.clone();
     let head = position.base.clone().ok_or(format!(
-        "Pallet \"{}\" has nothing stacked yet; stack something before opening a bay.", current
+        "Pallet \"{}\" has nothing stacked yet; stack something before opening a bay.",
+        current
     ))?;
 
     let tree = object_utils::load_parcel(&head)?.tree_hash;
@@ -97,8 +99,9 @@ fn add(name: &str, path: Option<String>, scope_paths: Vec<String>) -> Result<(),
     pallet_utils::update_pallet_head(name, None, &head, &pallet_utils::RefPreconditions::NONE)?;
 
     // The bay's working directory + its local state folder + the redirect back here.
-    std::fs::create_dir_all(&bay_dir)
-        .map_err(|e| format!("Error while creating the bay directory \"{}\": {}", bay_dir.to_string_lossy(), e))?;
+    std::fs::create_dir_all(&bay_dir).map_err(|e| {
+        format!("Error while creating the bay directory \"{}\": {}", bay_dir.to_string_lossy(), e)
+    })?;
     file_utils::create_folder_if_not_exists(&bay_utils::bay_state_dir(name))?;
     // The checkout scope goes in before the marker, so recovery fills in only the scope:
     // the materialize (and every later scope-aware verb in this bay, `forklift heal` included)
@@ -108,12 +111,16 @@ fn add(name: &str, path: Option<String>, scope_paths: Vec<String>) -> Result<(),
     // Raised in the new bay before its position, and finished once its tree is materialized: a
     // bay interrupted between the two is filled in by `forklift heal` (or dropped by `bay remove`).
     let position = pallet_utils::BayPosition::new(name, Some(head.clone()));
-    let mut operation = Operation::new(OperationKind::BayCreation, position.clone(), Some(tree.clone()), position);
+    let mut operation =
+        Operation::new(OperationKind::BayCreation, position.clone(), Some(tree.clone()), position);
     operation.target_tree = Some(tree.clone());
     operation_utils::raise_in(&bay_utils::bay_state_dir(name), &operation)?;
     // The position goes in first, so a listed bay always has one for collection to root; a bay
     // interrupted before it is named by collection's refusal until `bay remove` drops it.
-    pallet_utils::write_position_for(&Checkout::Bay(name.to_string()), &pallet_utils::BayPosition::new(name, Some(head.clone())))?;
+    pallet_utils::write_position_for(
+        &Checkout::Bay(name.to_string()),
+        &pallet_utils::BayPosition::new(name, Some(head.clone())),
+    )?;
     // The path file is written before the redirect, so a bay without a path file never wrote
     // one — which is what lets `bay remove` drop such a bay without leaving a redirect behind.
     bay_utils::write_bay_path(name, &bay_dir)?;
@@ -123,16 +130,26 @@ fn add(name: &str, path: Option<String>, scope_paths: Vec<String>) -> Result<(),
     // warehouse lock holds its sidecar open, so switching context here does not affect its
     // release.
     globals::set_bay_context(
-        warehouse_root.join(globals::FOLDER_NAME_FORKLIFT_ROOT), bay_dir.join(globals::FOLDER_NAME_FORKLIFT_ROOT), name.to_string()
+        warehouse_root.join(globals::FOLDER_NAME_FORKLIFT_ROOT),
+        bay_dir.join(globals::FOLDER_NAME_FORKLIFT_ROOT),
+        name.to_string(),
     );
-    std::env::set_current_dir(&bay_dir)
-        .map_err(|e| format!("Error while entering the bay \"{}\": {}", bay_dir.to_string_lossy(), e))?;
+    std::env::set_current_dir(&bay_dir).map_err(|e| {
+        format!("Error while entering the bay \"{}\": {}", bay_dir.to_string_lossy(), e)
+    })?;
 
     // The new bay's own lock, held until it is filled: a command run in the bay meanwhile is
     // refused rather than staging against a half-made tree or clearing an assembly in flight.
     let _bay_lock = lock_utils::WarehouseLock::acquire()?;
 
-    shift_utils::materialize_tree(None, &tree, "Creating the bay", file_utils::take_stat_anchor()?, &Progress::NONE, &[])?;
+    shift_utils::materialize_tree(
+        None,
+        &tree,
+        "Creating the bay",
+        file_utils::take_stat_anchor()?,
+        &Progress::NONE,
+        &[],
+    )?;
     operation_utils::finish()?;
 
     output::emit(&BayCreated {
@@ -179,7 +196,8 @@ fn resolve_scope(scope_paths: &[String], head_tree_hash: &str) -> Result<PathSco
         if path.is_root() {
             return Err(if fetch_scope.is_full() {
                 "A scope of the warehouse root is the whole tree — open a plain bay (without \
-                --scope) instead.".to_string()
+                --scope) instead."
+                    .to_string()
             } else {
                 format!(
                     "A scope of the warehouse root is the whole tree, which a bay of this sparse \
@@ -195,7 +213,9 @@ fn resolve_scope(scope_paths: &[String], head_tree_hash: &str) -> Result<PathSco
             return Err(format!(
                 "\"{}\" is outside the warehouse's fetch scope ({}), so it cannot be a bay \
                 scope. Fetch it first with \"forklift scope fetch {}\".",
-                raw, fetch_scope.prefixes().join(", "), raw
+                raw,
+                fetch_scope.prefixes().join(", "),
+                raw
             ));
         }
 
@@ -217,7 +237,8 @@ fn is_directory_in_tree(root_tree_hash: &str, key: &str) -> Result<bool, String>
     let mut current = object_utils::load_tree(root_tree_hash)?;
 
     for component in key.split('/') {
-        let subtree = current.get_subtrees()
+        let subtree = current
+            .get_subtrees()
             .find(|(name, _)| name.as_str() == component)
             .map(|(_, item)| item.hash.clone());
 
@@ -234,7 +255,10 @@ fn is_directory_in_tree(root_tree_hash: &str, key: &str) -> Result<bool, String>
 /// directory the user invoked forklift from, below `working_root`), or a default sibling of the
 /// warehouse.
 fn resolve_bay_dir(
-    name: &str, path: Option<String>, working_root: &std::path::Path, warehouse_root: &std::path::Path
+    name: &str,
+    path: Option<String>,
+    working_root: &std::path::Path,
+    warehouse_root: &std::path::Path,
 ) -> Result<PathBuf, String> {
     match path {
         Some(path) => {
@@ -249,7 +273,8 @@ fn resolve_bay_dir(
             }
         }
         None => {
-            let dir_name = warehouse_root.file_name()
+            let dir_name = warehouse_root
+                .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "warehouse".to_string());
             let parent = warehouse_root.parent().unwrap_or(warehouse_root);
@@ -272,8 +297,12 @@ fn list() -> Result<(), String> {
             let path = bay_utils::read_bay_path(&name)?
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let pallet = bay_utils::read_bay_current_pallet(&name)
-                .map_err(|e| forklift_core::error::prefix_message(&format!("Bay \"{}\" could not be listed", name), e))?;
+            let pallet = bay_utils::read_bay_current_pallet(&name).map_err(|e| {
+                forklift_core::error::prefix_message(
+                    &format!("Bay \"{}\" could not be listed", name),
+                    e,
+                )
+            })?;
 
             Ok(BayEntry { name, path, pallet })
         })
@@ -288,17 +317,22 @@ fn list() -> Result<(), String> {
 /// entry, and `bay remove` resolves the exact folder name, so its command line is the way out
 /// wherever one can spell the name (see [`bay_utils::remove_command`]).
 fn invalid_bay_folder(name: &str, error: &str) -> String {
-    let folder = std::path::absolute(bay_utils::bay_state_dir(name)).unwrap_or_else(|_| bay_utils::bay_state_dir(name));
+    let folder = std::path::absolute(bay_utils::bay_state_dir(name))
+        .unwrap_or_else(|_| bay_utils::bay_state_dir(name));
 
     match bay_utils::remove_command(name) {
         Some(command) => format!(
             "The bay folder \"{}\" does not hold a valid bay: {}. Remove it with \"{}\".",
-            folder.to_string_lossy(), error, command
+            folder.to_string_lossy(),
+            error,
+            command
         ),
         // No command line reaches it: the deletions `bay remove` would make, by hand.
         None => format!(
             "The bay folder \"{}\" does not hold a valid bay: {}. To remove the bay by hand, {}.",
-            folder.to_string_lossy(), error, bay_utils::manual_removal_steps(name, &bay_utils::read_bay_path(name))
+            folder.to_string_lossy(),
+            error,
+            bay_utils::manual_removal_steps(name, &bay_utils::read_bay_path(name))
         ),
     }
 }
@@ -318,14 +352,21 @@ fn remove(name: &str) -> Result<(), String> {
     // redirect to drop: `bay add` writes the path file before the redirect. One whose record
     // cannot be read refuses: removing the state alone would leave that directory redirecting
     // to a bay that no longer exists.
-    let bay_dir = bay_utils::read_bay_path(name).map_err(|e| format!(
-        "{} To remove the bay by hand, {}.", e, bay_utils::manual_removal_steps(name, &Err(e.clone()))
-    ))?;
+    let bay_dir = bay_utils::read_bay_path(name).map_err(|e| {
+        format!(
+            "{} To remove the bay by hand, {}.",
+            e,
+            bay_utils::manual_removal_steps(name, &Err(e.clone()))
+        )
+    })?;
 
     // Drop the bay's `.forklift` folder so the directory is no longer a bay (a working tree that
     // is already gone is fine). While it still redirects, the state is kept: dropping it would
     // leave the directory naming a bay that no longer exists.
-    let left = match bay_dir.as_ref().map(|bay_dir| bay_utils::remove_bay_redirect(bay_dir, &globals::forklift_root(), name)) {
+    let left = match bay_dir
+        .as_ref()
+        .map(|bay_dir| bay_utils::remove_bay_redirect(bay_dir, &globals::forklift_root(), name))
+    {
         None | Some(Ok(())) => None,
         Some(Err(bay_utils::RedirectRemoval::Kept(e))) => {
             let entry = bay_dir.unwrap_or_default().join(globals::FOLDER_NAME_FORKLIFT_ROOT);
@@ -338,7 +379,10 @@ fn remove(name: &str) -> Result<(), String> {
             return Err(format!(
                 "{} The bay \"{}\" was kept, since its working directory may still redirect to it. To \
                 remove it anyway, delete the {} \"{}\" by hand, then run this command again.",
-                e, name, kind, entry.to_string_lossy()
+                e,
+                name,
+                kind,
+                entry.to_string_lossy()
             ));
         }
         Some(Err(bay_utils::RedirectRemoval::Left(e))) => Some(e),
@@ -436,7 +480,6 @@ impl CommandOutput for BayRemoved {
         );
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]

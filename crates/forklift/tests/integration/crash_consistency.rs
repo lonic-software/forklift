@@ -40,7 +40,8 @@ struct Area {
 
 impl Area {
     fn new(name: &str) -> Area {
-        let root = std::env::temp_dir().join(format!("forklift-crash-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-crash-{}-{}", name, std::process::id()));
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("warehouse")).unwrap();
         std::fs::create_dir_all(root.join("home")).unwrap();
@@ -87,9 +88,11 @@ impl Area {
 
             // `history` follows the position, which need not be `main`.
             let peek = self.run(&["store", "peek", &head]);
-            assert!(peek.status.success(),
+            assert!(
+                peek.status.success(),
                 "{context}: peek of the head parcel must succeed, stderr: {}",
-                String::from_utf8_lossy(&peek.stderr));
+                String::from_utf8_lossy(&peek.stderr)
+            );
         }
 
         self.assert_stocktake_reads(context);
@@ -107,16 +110,20 @@ impl Area {
 
     fn assert_history_reads(&self, context: &str) {
         let history = self.run(&["history"]);
-        assert!(history.status.success(),
+        assert!(
+            history.status.success(),
             "{context}: history must read the parcel chain, stderr: {}",
-            String::from_utf8_lossy(&history.stderr));
+            String::from_utf8_lossy(&history.stderr)
+        );
     }
 
     fn assert_stocktake_reads(&self, context: &str) {
         let stocktake = self.run(&["stocktake"]);
-        assert!(stocktake.status.success(),
+        assert!(
+            stocktake.status.success(),
             "{context}: stocktake must read the head tree, stderr: {}",
-            String::from_utf8_lossy(&stocktake.stderr));
+            String::from_utf8_lossy(&stocktake.stderr)
+        );
     }
 }
 
@@ -146,12 +153,20 @@ fn crash_at_every_rename(
     for at in 1..=MAX_CRASH_POINTS {
         prepare(at);
 
-        let output = area.command(args).env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string()).output().unwrap();
+        let output = area
+            .command(args)
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
         let stopped = output.status.code() == Some(CRASH_POINT_EXIT_CODE);
 
-        assert!(stopped || output.status.success(),
+        assert!(
+            stopped || output.status.success(),
             "{args:?} stopped before rename {at} must exit {CRASH_POINT_EXIT_CODE} or complete, \
-             exited {:?}, stderr: {}", output.status.code(), String::from_utf8_lossy(&output.stderr));
+             exited {:?}, stderr: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
 
         check(at, stopped);
 
@@ -213,15 +228,33 @@ fn a_crash_point_stops_the_run_before_that_rename() {
     std::fs::write(area.warehouse().join("file.txt"), "content\n").unwrap();
     assert!(area.run(&["load", "."]).status.success());
 
-    let stopped = area.command(&["stack", "-m", "stopped"]).env("FORKLIFT_DEBUG_CRASH_AT_RENAME", "1").output().unwrap();
-    assert_eq!(stopped.status.code(), Some(CRASH_POINT_EXIT_CODE),
+    let stopped = area
+        .command(&["stack", "-m", "stopped"])
+        .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        stopped.status.code(),
+        Some(CRASH_POINT_EXIT_CODE),
         "a stack stopped before its first rename must exit with the crash point's code, stderr: {}",
-        String::from_utf8_lossy(&stopped.stderr));
-    assert_eq!(current_head(&area.warehouse()), None, "a stack stopped before its first rename publishes no head");
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        current_head(&area.warehouse()),
+        None,
+        "a stack stopped before its first rename publishes no head"
+    );
 
-    let completed = area.command(&["stack", "-m", "completed"]).env("FORKLIFT_DEBUG_CRASH_AT_RENAME", "100000").output().unwrap();
-    assert!(completed.status.success(), "a crash point past the last rename must never fire, stderr: {}",
-        String::from_utf8_lossy(&completed.stderr));
+    let completed = area
+        .command(&["stack", "-m", "completed"])
+        .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", "100000")
+        .output()
+        .unwrap();
+    assert!(
+        completed.status.success(),
+        "a crash point past the last rename must never fire, stderr: {}",
+        String::from_utf8_lossy(&completed.stderr)
+    );
     assert!(current_head(&area.warehouse()).is_some());
 }
 
@@ -257,7 +290,9 @@ fn stopping_stack_at_every_rename_never_corrupts_the_store() {
     // parcel and tree.
     // Every head a run writes is an ancestor of the final one, so the final `git export` reads
     // every object any stop published.
-    let stopped = crash_at_every_rename(&area, &["stack", "-m", "under test"],
+    let stopped = crash_at_every_rename(
+        &area,
+        &["stack", "-m", "under test"],
         |at| {
             // Recover from the previous stop and check it left the store consistent.
             let context = format!("before stack crash point {at}");
@@ -273,13 +308,20 @@ fn stopping_stack_at_every_rename_never_corrupts_the_store() {
             // stop leaves nothing to catch up to.
             if moved_by_the_last_stop.get() {
                 let caught_up = area.run(&["shift", "main"]);
-                assert!(caught_up.status.success(), "catch-up before stack crash point {at} failed: {}",
-                    String::from_utf8_lossy(&caught_up.stderr));
+                assert!(
+                    caught_up.status.success(),
+                    "catch-up before stack crash point {at} failed: {}",
+                    String::from_utf8_lossy(&caught_up.stderr)
+                );
             }
 
             rewrite_corpus(&files, &format!("stack {at}"));
             let load = area.run(&["load", "."]);
-            assert!(load.status.success(), "load failed: {}", String::from_utf8_lossy(&load.stderr));
+            assert!(
+                load.status.success(),
+                "load failed: {}",
+                String::from_utf8_lossy(&load.stderr)
+            );
         },
         |_, stopped| {
             let head_now = current_head(&warehouse);
@@ -288,12 +330,19 @@ fn stopping_stack_at_every_rename_never_corrupts_the_store() {
                 advanced_by_a_stop += 1;
             }
             head_before = head_now;
-        });
+        },
+    );
 
-    assert!(stopped >= 2, "stack must have been stopped at its renames, it was stopped {stopped} times");
+    assert!(
+        stopped >= 2,
+        "stack must have been stopped at its renames, it was stopped {stopped} times"
+    );
     // A stop after the head write and before the renames that follow it is the state the catch-up
     // above exists for; without one, that durable-head path was never reached.
-    assert!(advanced_by_a_stop >= 1, "no stopped stack left its head moved, so no stop came after the head write");
+    assert!(
+        advanced_by_a_stop >= 1,
+        "no stopped stack left its head moved, so no stop came after the head write"
+    );
     assert_ne!(current_head(&warehouse), base, "the completed stack must have moved the head");
 
     // Final recovery: every object reachable from the final head must read back (git export walks
@@ -303,17 +352,22 @@ fn stopping_stack_at_every_rename_never_corrupts_the_store() {
 
     let export_dir = area.root.join("git-export");
     let export = area.run(&["git", "export", export_dir.to_str().unwrap()]);
-    assert!(export.status.success(),
+    assert!(
+        export.status.success(),
         "git export must read every committed object without a torn read, stderr: {}",
-        String::from_utf8_lossy(&export.stderr));
+        String::from_utf8_lossy(&export.stderr)
+    );
 }
 
 /// An uninterrupted `load .` and a `stack` of whatever it staged, so nothing is left staged for
 /// the next `stack` to pick up. `context` names the step in a failure and is the commit message.
 fn settle(area: &Area, context: &str) {
     let load = area.run(&["load", "."]);
-    assert!(load.status.success(), "{context}: load failed: {}",
-        String::from_utf8_lossy(&load.stderr));
+    assert!(
+        load.status.success(),
+        "{context}: load failed: {}",
+        String::from_utf8_lossy(&load.stderr)
+    );
     stack_or_nothing(area, context);
 }
 
@@ -321,10 +375,13 @@ fn settle(area: &Area, context: &str) {
 /// "nothing to stack" fails the test.
 fn stack_or_nothing(area: &Area, message: &str) -> bool {
     let stack = area.run(&["stack", "-m", message]);
-    let nothing_to_stack = String::from_utf8_lossy(&stack.stderr).to_lowercase().contains("nothing to stack");
-    assert!(stack.status.success() || nothing_to_stack,
+    let nothing_to_stack =
+        String::from_utf8_lossy(&stack.stderr).to_lowercase().contains("nothing to stack");
+    assert!(
+        stack.status.success() || nothing_to_stack,
         "{message}: stack must either succeed or report nothing staged, stderr: {}",
-        String::from_utf8_lossy(&stack.stderr));
+        String::from_utf8_lossy(&stack.stderr)
+    );
     stack.status.success()
 }
 
@@ -372,13 +429,15 @@ fn stopping_load_at_every_rename_never_leaves_a_shard_referencing_a_missing_or_t
     // heal left wrong. Each process launch costs about a third of a second on the Windows runner,
     // so that is all. Every stack here builds on the last, so the final `git export` reads every
     // object any of them committed.
-    let stopped = crash_at_every_rename(&area, &["load", "."],
+    let stopped = crash_at_every_rename(
+        &area,
+        &["load", "."],
         |at| {
             rewrite_corpus(&files, &format!("load {at}"));
         },
         |at, _| {
             let _ = forklift_core::util::file_utils::remove_file(
-                forklift_core::util::load_guard_utils::marker_path_under(&area.warehouse())
+                forklift_core::util::load_guard_utils::marker_path_under(&area.warehouse()),
             );
 
             if stack_or_nothing(&area, &format!("load {at} commit")) {
@@ -389,18 +448,24 @@ fn stopping_load_at_every_rename_never_leaves_a_shard_referencing_a_missing_or_t
             // a stop left staged carries over, and nothing is staged when the next run starts.
             settle(&area, &format!("load {at} heal"));
             area.assert_stocktake_reads(&format!("after load {at} heal"));
-        });
+        },
+    );
 
-    assert!(stopped >= 2, "load must have been stopped at its renames, it was stopped {stopped} times");
+    assert!(
+        stopped >= 2,
+        "load must have been stopped at its renames, it was stopped {stopped} times"
+    );
     assert!(stacked >= 1, "the completed load must have staged something a stack committed");
 
     area.assert_consistent("final");
 
     let export_dir = area.root.join("git-export");
     let export = area.run(&["git", "export", export_dir.to_str().unwrap()]);
-    assert!(export.status.success(),
+    assert!(
+        export.status.success(),
         "git export must read every committed object without a torn or missing blob, stderr: {}",
-        String::from_utf8_lossy(&export.stderr));
+        String::from_utf8_lossy(&export.stderr)
+    );
 }
 
 /// The number of parked parcels currently recorded, read directly via `forklift-core` (not the
@@ -431,7 +496,8 @@ fn operation_standing(warehouse: &Path) -> bool {
 /// either way. When the park did not commit, its reset-to-head step (the only thing that touches
 /// tracked file content) never ran, so the working directory still holds this run's content.
 #[test]
-fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_missing_or_torn_object() {
+fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_missing_or_torn_object()
+{
     let area = Area::new("park");
     let warehouse = area.warehouse();
     // One file: park stages its trees and parcel into one batch, so more files add stops inside
@@ -448,7 +514,9 @@ fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_miss
     let before = std::cell::Cell::new(0usize);
     let mut parked = 0usize;
 
-    let stopped = crash_at_every_rename(&area, &["park"],
+    let stopped = crash_at_every_rename(
+        &area,
+        &["park"],
         |at| {
             // `park` never moves the head, so between stops only the bay it resets is checked,
             // after the heal or pop that follows each stop; the head and history are checked once,
@@ -458,25 +526,37 @@ fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_miss
             before.set(parked_count(&warehouse));
         },
         |at, _| {
-
             if operation_standing(&warehouse) {
                 let heal = area.run(&["heal"]);
-                assert!(heal.status.success(), "park crash point {at}: heal must settle the interrupted park, stderr: {}",
-                    String::from_utf8_lossy(&heal.stderr));
-                assert!(!operation_standing(&warehouse), "park crash point {at}: heal must clear the marker");
+                assert!(
+                    heal.status.success(),
+                    "park crash point {at}: heal must settle the interrupted park, stderr: {}",
+                    String::from_utf8_lossy(&heal.stderr)
+                );
+                assert!(
+                    !operation_standing(&warehouse),
+                    "park crash point {at}: heal must clear the marker"
+                );
             }
 
             if parked_count(&warehouse) > before.get() {
                 parked += 1;
 
                 let pop = area.run(&["park", "pop"]);
-                assert!(pop.status.success(),
+                assert!(
+                    pop.status.success(),
                     "park crash point {at}: pop of a park that committed must read back every object \
-                     it referenced, stderr: {}", String::from_utf8_lossy(&pop.stderr));
+                     it referenced, stderr: {}",
+                    String::from_utf8_lossy(&pop.stderr)
+                );
             }
-        });
+        },
+    );
 
-    assert!(stopped >= 2, "park must have been stopped at its renames, it was stopped {stopped} times");
+    assert!(
+        stopped >= 2,
+        "park must have been stopped at its renames, it was stopped {stopped} times"
+    );
     assert!(parked >= 1, "the completed park must have been parked and popped");
 
     area.assert_consistent("final");
@@ -487,7 +567,8 @@ fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_miss
 /// `rollup_hash_skip.rs`'s `skip_count` helper for the analogous rollup-skip counter.
 fn barrier_count(output: &std::process::Output) -> u64 {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    stderr.lines()
+    stderr
+        .lines()
         .find_map(|line| line.strip_prefix("barrier-count: "))
         .unwrap_or_else(|| panic!("no barrier-count line in stderr: {}", stderr))
         .trim()
@@ -524,12 +605,15 @@ fn load_barrier_count_for(files_per_dir: usize) -> u64 {
         let dir_path = warehouse.join(format!("dir{dir}"));
         std::fs::create_dir_all(&dir_path).unwrap();
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n")).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n"))
+                .unwrap();
         }
     }
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
     assert!(area.run(&["load", "."]).status.success());
     assert!(area.run(&["stack", "-m", "base"]).status.success());
 
@@ -540,7 +624,8 @@ fn load_barrier_count_for(files_per_dir: usize) -> u64 {
     for dir in 0..DIR_COUNT {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v2 {dir} {f}\n")).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v2 {dir} {f}\n"))
+                .unwrap();
         }
     }
 
@@ -563,10 +648,12 @@ fn load_barrier_count_for(files_per_dir: usize) -> u64 {
 fn load_pays_a_constant_number_of_barriers_regardless_of_changed_file_count() {
     let (count_1, count_10) = barrier_counts_for_1_and_10(load_barrier_count_for);
 
-    assert_eq!(count_1, count_10,
+    assert_eq!(
+        count_1, count_10,
         "load's barrier count must not scale with the number of changed files: {count_1} for 1 \
          changed file/directory, {count_10} for 10 changed files/directory (the same 5 \
-         directories touched either way)");
+         directories touched either way)"
+    );
 
     // Sanity: the counter is not just always zero, which would trivially "pass" the equality
     // above without proving anything about batching actually happening.
@@ -586,19 +673,23 @@ fn restore_barrier_count_for(files_per_dir: usize) -> u64 {
         let dir_path = warehouse.join(format!("dir{dir}"));
         std::fs::create_dir_all(&dir_path).unwrap();
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n")).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n"))
+                .unwrap();
         }
     }
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
     assert!(area.run(&["load", "."]).status.success());
     assert!(area.run(&["stack", "-m", "base"]).status.success());
 
     for dir in 0..DIR_COUNT {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("edited {dir} {f}\n")).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("edited {dir} {f}\n"))
+                .unwrap();
         }
     }
 
@@ -611,8 +702,10 @@ fn restore_barrier_count_for(files_per_dir: usize) -> u64 {
     for dir in 0..DIR_COUNT {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            assert_eq!(std::fs::read_to_string(dir_path.join(format!("file{f}.txt"))).unwrap(),
-                format!("v1 {dir} {f}\n"));
+            assert_eq!(
+                std::fs::read_to_string(dir_path.join(format!("file{f}.txt"))).unwrap(),
+                format!("v1 {dir} {f}\n")
+            );
         }
     }
 
@@ -626,9 +719,11 @@ fn restore_barrier_count_for(files_per_dir: usize) -> u64 {
 fn restore_pays_a_constant_number_of_barriers_regardless_of_restored_file_count() {
     let (count_1, count_10) = barrier_counts_for_1_and_10(restore_barrier_count_for);
 
-    assert_eq!(count_1, count_10,
+    assert_eq!(
+        count_1, count_10,
         "restore's barrier count must not scale with the number of restored files: {count_1} for 1 \
-         file/directory, {count_10} for 10 files/directory (the same 5 directories either way)");
+         file/directory, {count_10} for 10 files/directory (the same 5 directories either way)"
+    );
     assert!(count_1 > 0, "the counter must observe real barrier work, got {count_1}");
 }
 
@@ -645,21 +740,27 @@ fn park_pop_barrier_count_for(files_per_dir: usize) -> u64 {
         let dir_path = warehouse.join(format!("dir{dir}"));
         std::fs::create_dir_all(&dir_path).unwrap();
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n")).unwrap();
-            std::fs::write(dir_path.join(format!("gone{f}.txt")), format!("gone {dir} {f}\n")).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n"))
+                .unwrap();
+            std::fs::write(dir_path.join(format!("gone{f}.txt")), format!("gone {dir} {f}\n"))
+                .unwrap();
         }
     }
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
     assert!(area.run(&["load", "."]).status.success());
     assert!(area.run(&["stack", "-m", "base"]).status.success());
 
     for dir in 0..DIR_COUNT {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("parked {dir} {f}\n")).unwrap();
-            forklift_core::util::file_utils::remove_file(dir_path.join(format!("gone{f}.txt"))).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("parked {dir} {f}\n"))
+                .unwrap();
+            forklift_core::util::file_utils::remove_file(dir_path.join(format!("gone{f}.txt")))
+                .unwrap();
         }
     }
 
@@ -667,19 +768,28 @@ fn park_pop_barrier_count_for(files_per_dir: usize) -> u64 {
     assert!(area.run(&["park"]).status.success());
 
     // The park put the head back, so the pop below re-applies every edit and every removal.
-    assert_eq!(std::fs::read_to_string(warehouse.join("dir0").join("file0.txt")).unwrap(), "v1 0 0\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.join("dir0").join("file0.txt")).unwrap(),
+        "v1 0 0\n"
+    );
     assert!(warehouse.join("dir0").join("gone0.txt").exists());
 
     let mut command = area.command(&["park", "pop"]);
     command.env("FORKLIFT_DEBUG_BARRIER_COUNT", "1");
     let output = command.output().unwrap();
-    assert!(output.status.success(), "park pop failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "park pop failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     for dir in 0..DIR_COUNT {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            assert_eq!(std::fs::read_to_string(dir_path.join(format!("file{f}.txt"))).unwrap(),
-                format!("parked {dir} {f}\n"));
+            assert_eq!(
+                std::fs::read_to_string(dir_path.join(format!("file{f}.txt"))).unwrap(),
+                format!("parked {dir} {f}\n")
+            );
             assert!(!dir_path.join(format!("gone{f}.txt")).exists());
         }
     }
@@ -693,9 +803,11 @@ fn park_pop_barrier_count_for(files_per_dir: usize) -> u64 {
 fn park_pop_pays_a_constant_number_of_barriers_regardless_of_file_count() {
     let (count_1, count_10) = barrier_counts_for_1_and_10(park_pop_barrier_count_for);
 
-    assert_eq!(count_1, count_10,
+    assert_eq!(
+        count_1, count_10,
         "park pop's barrier count must not scale with the number of files it writes: {count_1} \
-         for 1 file/directory, {count_10} for 10 files/directory (the same 5 directories either way)");
+         for 1 file/directory, {count_10} for 10 files/directory (the same 5 directories either way)"
+    );
     assert!(count_1 > 0, "the counter must observe real barrier work, got {count_1}");
 }
 
@@ -716,7 +828,9 @@ fn park_pop_whose_staging_fails_keeps_the_parcel_parked() {
     }
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
     assert!(area.run(&["load", "."]).status.success());
     assert!(area.run(&["stack", "-m", "base"]).status.success());
 
@@ -744,25 +858,39 @@ fn park_pop_whose_staging_fails_keeps_the_parcel_parked() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "park pop must fail when its staging fails");
-    assert!(stderr.contains("The parcel is still parked."), "the failure says the parcel is still parked: {stderr}");
+    assert!(
+        stderr.contains("The parcel is still parked."),
+        "the failure says the parcel is still parked: {stderr}"
+    );
 
     // The working directory was rewritten before the staging failed.
-    assert_eq!(std::fs::read_to_string(warehouse.join("dir0").join("file.txt")).unwrap(), "parked\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.join("dir0").join("file.txt")).unwrap(),
+        "parked\n"
+    );
 
     // ...and the shard that could not be published still lists the head's version, so the
     // rewritten file shows as an unstaged change.
     let status = area.run(&["--json", "stocktake"]);
     assert!(status.status.success());
     let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert!(status_json["data"]["unstaged"].as_array().unwrap().iter()
+    assert!(
+        status_json["data"]["unstaged"]
+            .as_array()
+            .unwrap()
+            .iter()
             .any(|entry| entry["path"] == "dir0/file.txt" && entry["kind"] == "modified"),
-        "dir0/file.txt is not staged: {status_json}");
+        "dir0/file.txt is not staged: {status_json}"
+    );
 
     let list = area.run(&["--json", "park", "list"]);
     assert!(list.status.success());
     let list_json: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
-    assert_eq!(list_json["data"]["parked"].as_array().map(Vec::len), Some(1),
-        "the parcel is still parked: {list_json}");
+    assert_eq!(
+        list_json["data"]["parked"].as_array().map(Vec::len),
+        Some(1),
+        "the parcel is still parked: {list_json}"
+    );
 }
 
 /// A `consolidate` one of whose actions fails stages none of the actions applied before it, and
@@ -792,10 +920,20 @@ fn consolidate_whose_action_fails_stages_nothing() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "consolidate must fail when an action fails");
-    assert!(stderr.contains("dir4/gone0.txt"), "the failure names the action that failed: {stderr}");
-    assert!(stderr.contains("but some or all of them are not staged. Nothing was recorded as in progress."),
-        "the failure says what is staged and that nothing is in progress: {stderr}");
-    assert!(!warehouse.join(".forklift").join("consolidation").exists(), "no consolidation is in progress");
+    assert!(
+        stderr.contains("dir4/gone0.txt"),
+        "the failure names the action that failed: {stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "but some or all of them are not staged. Nothing was recorded as in progress."
+        ),
+        "the failure says what is staged and that nothing is in progress: {stderr}"
+    );
+    assert!(
+        !warehouse.join(".forklift").join("consolidation").exists(),
+        "no consolidation is in progress"
+    );
 
     // An earlier removal happened on disk...
     assert!(!warehouse.join("dir0").join("gone0.txt").exists());
@@ -806,15 +944,22 @@ fn consolidate_whose_action_fails_stages_nothing() {
     assert!(status.status.success());
     let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(status_json["data"]["staged_count"], 0, "nothing is staged: {status_json}");
-    assert!(status_json["data"]["unstaged"].as_array().unwrap().iter()
+    assert!(
+        status_json["data"]["unstaged"]
+            .as_array()
+            .unwrap()
+            .iter()
             .any(|entry| entry["path"] == "dir0/gone0.txt" && entry["kind"] == "removed"),
-        "dir0/gone0.txt is an unstaged deletion: {status_json}");
+        "dir0/gone0.txt is an unstaged deletion: {status_json}"
+    );
 }
 
 /// The shard folder of directory `key` in the staged inventory of `warehouse`.
 #[cfg(unix)]
 fn shard_folder_of(warehouse: &Path, key: &str) -> PathBuf {
-    warehouse.join(".forklift/inventory").join(forklift_core::util::file_utils::shard_folder_relative(key))
+    warehouse
+        .join(".forklift/inventory")
+        .join(forklift_core::util::file_utils::shard_folder_relative(key))
 }
 
 /// Five lines whose first `feature` edits and whose last `main` edits, so the two merge cleanly.
@@ -837,18 +982,30 @@ fn diverged_merge_fixture(area: &Area, files_per_dir: usize, clash: bool) -> Str
         let dir_path = warehouse.join(format!("dir{dir}"));
         std::fs::create_dir_all(&dir_path).unwrap();
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n")).unwrap();
-            std::fs::write(dir_path.join(format!("gone{f}.txt")), format!("gone {dir} {f}\n")).unwrap();
-            std::fs::write(dir_path.join(format!("merged{f}.txt")), merge_lines("a", &format!("{dir} {f}"), "e")).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("v1 {dir} {f}\n"))
+                .unwrap();
+            std::fs::write(dir_path.join(format!("gone{f}.txt")), format!("gone {dir} {f}\n"))
+                .unwrap();
+            std::fs::write(
+                dir_path.join(format!("merged{f}.txt")),
+                merge_lines("a", &format!("{dir} {f}"), "e"),
+            )
+            .unwrap();
             if clash {
-                std::fs::write(dir_path.join(format!("clash{f}.txt")), format!("clash {dir} {f}\n")).unwrap();
+                std::fs::write(
+                    dir_path.join(format!("clash{f}.txt")),
+                    format!("clash {dir} {f}\n"),
+                )
+                .unwrap();
             }
         }
     }
     std::fs::write(warehouse.join("main.txt"), "base\n").unwrap();
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
     assert!(area.run(&["load", "."]).status.success());
     assert!(area.run(&["stack", "-m", "base"]).status.success());
     assert!(area.run(&["pallet", "create", "feature"]).status.success());
@@ -856,28 +1013,46 @@ fn diverged_merge_fixture(area: &Area, files_per_dir: usize, clash: bool) -> Str
     for dir in 0..DIR_COUNT {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("theirs {dir} {f}\n")).unwrap();
-            forklift_core::util::file_utils::remove_file(dir_path.join(format!("gone{f}.txt"))).unwrap();
-            std::fs::write(dir_path.join(format!("merged{f}.txt")), merge_lines("theirs", &format!("{dir} {f}"), "e")).unwrap();
+            std::fs::write(dir_path.join(format!("file{f}.txt")), format!("theirs {dir} {f}\n"))
+                .unwrap();
+            forklift_core::util::file_utils::remove_file(dir_path.join(format!("gone{f}.txt")))
+                .unwrap();
+            std::fs::write(
+                dir_path.join(format!("merged{f}.txt")),
+                merge_lines("theirs", &format!("{dir} {f}"), "e"),
+            )
+            .unwrap();
             if clash {
-                std::fs::write(dir_path.join(format!("clash{f}.txt")), format!("theirs {dir} {f}\n")).unwrap();
+                std::fs::write(
+                    dir_path.join(format!("clash{f}.txt")),
+                    format!("theirs {dir} {f}\n"),
+                )
+                .unwrap();
             }
         }
     }
 
     assert!(area.run(&["load", "."]).status.success());
     assert!(area.run(&["stack", "-m", "feature work"]).status.success());
-    let feature = std::fs::read_to_string(warehouse.join(".forklift").join("pallets").join("feature"))
-        .unwrap().trim().to_string();
+    let feature =
+        std::fs::read_to_string(warehouse.join(".forklift").join("pallets").join("feature"))
+            .unwrap()
+            .trim()
+            .to_string();
 
     assert!(area.run(&["shift", "main"]).status.success());
     std::fs::write(warehouse.join("main.txt"), "main moved on\n").unwrap();
     for dir in 0..DIR_COUNT {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            std::fs::write(dir_path.join(format!("merged{f}.txt")), merge_lines("a", &format!("{dir} {f}"), "ours")).unwrap();
+            std::fs::write(
+                dir_path.join(format!("merged{f}.txt")),
+                merge_lines("a", &format!("{dir} {f}"), "ours"),
+            )
+            .unwrap();
             if clash {
-                std::fs::write(dir_path.join(format!("clash{f}.txt")), format!("ours {dir} {f}\n")).unwrap();
+                std::fs::write(dir_path.join(format!("clash{f}.txt")), format!("ours {dir} {f}\n"))
+                    .unwrap();
             }
         }
     }
@@ -885,7 +1060,10 @@ fn diverged_merge_fixture(area: &Area, files_per_dir: usize, clash: bool) -> Str
     assert!(area.run(&["stack", "-m", "main work"]).status.success());
 
     // The merge below applies every edit and every removal.
-    assert_eq!(std::fs::read_to_string(warehouse.join("dir0").join("file0.txt")).unwrap(), "v1 0 0\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.join("dir0").join("file0.txt")).unwrap(),
+        "v1 0 0\n"
+    );
     assert!(warehouse.join("dir0").join("gone0.txt").exists());
 
     feature
@@ -899,11 +1077,15 @@ fn assert_diverged_merge_applied(area: &Area, files_per_dir: usize) {
     for dir in 0..5 {
         let dir_path = warehouse.join(format!("dir{dir}"));
         for f in 0..files_per_dir {
-            assert_eq!(std::fs::read_to_string(dir_path.join(format!("file{f}.txt"))).unwrap(),
-                format!("theirs {dir} {f}\n"));
+            assert_eq!(
+                std::fs::read_to_string(dir_path.join(format!("file{f}.txt"))).unwrap(),
+                format!("theirs {dir} {f}\n")
+            );
             assert!(!dir_path.join(format!("gone{f}.txt")).exists());
-            assert_eq!(std::fs::read_to_string(dir_path.join(format!("merged{f}.txt"))).unwrap(),
-                merge_lines("theirs", &format!("{dir} {f}"), "ours"));
+            assert_eq!(
+                std::fs::read_to_string(dir_path.join(format!("merged{f}.txt"))).unwrap(),
+                merge_lines("theirs", &format!("{dir} {f}"), "ours")
+            );
         }
     }
 
@@ -922,7 +1104,11 @@ fn consolidate_barrier_count_for(files_per_dir: usize) -> u64 {
     let mut command = area.command(&["consolidate", "feature"]);
     command.env("FORKLIFT_DEBUG_BARRIER_COUNT", "1");
     let output = command.output().unwrap();
-    assert!(output.status.success(), "consolidate failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "consolidate failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     assert_diverged_merge_applied(&area, files_per_dir);
 
@@ -938,7 +1124,11 @@ fn cherry_pick_barrier_count_for(files_per_dir: usize) -> u64 {
     let mut command = area.command(&["pick", &feature]);
     command.env("FORKLIFT_DEBUG_BARRIER_COUNT", "1");
     let output = command.output().unwrap();
-    assert!(output.status.success(), "cherry-pick failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "cherry-pick failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     assert_diverged_merge_applied(&area, files_per_dir);
 
@@ -952,9 +1142,11 @@ fn cherry_pick_barrier_count_for(files_per_dir: usize) -> u64 {
 fn consolidate_pays_a_constant_number_of_barriers_regardless_of_action_count() {
     let (count_1, count_10) = barrier_counts_for_1_and_10(consolidate_barrier_count_for);
 
-    assert_eq!(count_1, count_10,
+    assert_eq!(
+        count_1, count_10,
         "consolidate's barrier count must not scale with the number of merge actions: {count_1} \
-         for 1 action of each kind/directory, {count_10} for 10 (the same 5 directories)");
+         for 1 action of each kind/directory, {count_10} for 10 (the same 5 directories)"
+    );
     assert!(count_1 > 0, "the counter must observe real barrier work, got {count_1}");
 }
 
@@ -970,12 +1162,20 @@ fn consolidate_with_conflicts_pays_a_constant_number_of_barriers_regardless_of_a
         let mut command = area.command(&["consolidate", "feature"]);
         command.env("FORKLIFT_DEBUG_BARRIER_COUNT", "1");
         let output = command.output().unwrap();
-        assert!(output.status.success(), "consolidate failed: {}", String::from_utf8_lossy(&output.stderr));
-        assert!(warehouse.join(".forklift").join("consolidation").exists(), "the merge stopped on its conflicts");
+        assert!(
+            output.status.success(),
+            "consolidate failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            warehouse.join(".forklift").join("consolidation").exists(),
+            "the merge stopped on its conflicts"
+        );
 
         let status = area.run(&["--json", "stocktake"]);
         let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-        let conflicts = ["staged", "unstaged"].iter()
+        let conflicts = ["staged", "unstaged"]
+            .iter()
             .flat_map(|side| status_json["data"][side].as_array().into_iter().flatten())
             .filter(|entry| entry["kind"] == "conflict")
             .count();
@@ -986,9 +1186,11 @@ fn consolidate_with_conflicts_pays_a_constant_number_of_barriers_regardless_of_a
 
     let (count_1, count_10) = barrier_counts_for_1_and_10(count_for);
 
-    assert_eq!(count_1, count_10,
+    assert_eq!(
+        count_1, count_10,
         "a conflicting consolidate's barrier count must not scale with the number of merge actions: \
-         {count_1} for 1 action of each kind/directory, {count_10} for 10 (the same 5 directories)");
+         {count_1} for 1 action of each kind/directory, {count_10} for 10 (the same 5 directories)"
+    );
     assert!(count_1 > 0, "the counter must observe real barrier work, got {count_1}");
 }
 
@@ -997,9 +1199,11 @@ fn consolidate_with_conflicts_pays_a_constant_number_of_barriers_regardless_of_a
 fn cherry_pick_pays_a_constant_number_of_barriers_regardless_of_action_count() {
     let (count_1, count_10) = barrier_counts_for_1_and_10(cherry_pick_barrier_count_for);
 
-    assert_eq!(count_1, count_10,
+    assert_eq!(
+        count_1, count_10,
         "cherry-pick's barrier count must not scale with the number of merge actions: {count_1} \
-         for 1 action of each kind/directory, {count_10} for 10 (the same 5 directories)");
+         for 1 action of each kind/directory, {count_10} for 10 (the same 5 directories)"
+    );
     assert!(count_1 > 0, "the counter must observe real barrier work, got {count_1}");
 }
 
@@ -1016,7 +1220,9 @@ fn a_merge_conflict_clears_the_rollups_above_it() {
     std::fs::write(deep.join("f.txt"), "base\n").unwrap();
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
     assert!(area.run(&["load", "."]).status.success());
     assert!(area.run(&["stack", "-m", "base"]).status.success());
     assert!(area.run(&["pallet", "create", "feature"]).status.success());
@@ -1035,16 +1241,26 @@ fn a_merge_conflict_clears_the_rollups_above_it() {
     assert_eq!(before_json["data"]["unstaged_count"], 0, "{before_json}");
 
     let output = area.command(&["consolidate", "feature"]).output().unwrap();
-    assert!(output.status.success(), "consolidate failed: {}", String::from_utf8_lossy(&output.stderr));
-    assert!(warehouse.join(".forklift").join("consolidation").exists(), "the merge stopped on its conflict");
+    assert!(
+        output.status.success(),
+        "consolidate failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        warehouse.join(".forklift").join("consolidation").exists(),
+        "the merge stopped on its conflict"
+    );
 
     let status = area.run(&["--json", "stocktake"]);
     let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-    let all: Vec<&serde_json::Value> = ["staged", "unstaged"].iter()
+    let all: Vec<&serde_json::Value> = ["staged", "unstaged"]
+        .iter()
         .flat_map(|side| status_json["data"][side].as_array().into_iter().flatten())
         .collect();
-    assert!(all.iter().any(|entry| entry["path"] == "a/b/c/f.txt" && entry["kind"] == "conflict"),
-        "stocktake reports the conflict: {status_json}");
+    assert!(
+        all.iter().any(|entry| entry["path"] == "a/b/c/f.txt" && entry["kind"] == "conflict"),
+        "stocktake reports the conflict: {status_json}"
+    );
 }
 
 /// A `consolidate` whose staging fails after it rewrote the working directory records nothing as
@@ -1075,21 +1291,36 @@ fn consolidate_whose_staging_fails_records_nothing_in_progress() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "consolidate must fail when its staging fails");
-    assert!(stderr.contains("but some or all of them are not staged. Nothing was recorded as in progress."),
-        "the failure says what is staged and that nothing is in progress: {stderr}");
-    assert!(!warehouse.join(".forklift").join("consolidation").exists(), "no consolidation is in progress");
+    assert!(
+        stderr.contains(
+            "but some or all of them are not staged. Nothing was recorded as in progress."
+        ),
+        "the failure says what is staged and that nothing is in progress: {stderr}"
+    );
+    assert!(
+        !warehouse.join(".forklift").join("consolidation").exists(),
+        "no consolidation is in progress"
+    );
 
     // The working directory was rewritten before the staging failed...
-    assert_eq!(std::fs::read_to_string(warehouse.join("dir0").join("file0.txt")).unwrap(), "theirs 0 0\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.join("dir0").join("file0.txt")).unwrap(),
+        "theirs 0 0\n"
+    );
 
     // ...and the shard that could not be published still lists the head's version, so the
     // rewritten file shows as an unstaged change.
     let status = area.run(&["--json", "stocktake"]);
     assert!(status.status.success());
     let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert!(status_json["data"]["unstaged"].as_array().unwrap().iter()
+    assert!(
+        status_json["data"]["unstaged"]
+            .as_array()
+            .unwrap()
+            .iter()
             .any(|entry| entry["path"] == "dir0/file0.txt" && entry["kind"] == "modified"),
-        "dir0/file0.txt is not staged: {status_json}");
+        "dir0/file0.txt is not staged: {status_json}"
+    );
 }
 
 /// The incomplete-load marker (`load_guard_utils`) must ride a load's own first durable barrier
@@ -1114,7 +1345,9 @@ fn a_small_directory_load_pays_no_extra_barrier_for_the_incomplete_load_marker()
     std::fs::write(warehouse.join("dir0").join("file0.txt"), "v1\n").unwrap();
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
 
     let mut command = area.command(&["load", "."]);
     command.env("FORKLIFT_DEBUG_BARRIER_COUNT", "1");
@@ -1140,7 +1373,9 @@ fn a_small_single_file_load_pays_no_extra_barrier_for_the_incomplete_load_marker
     std::fs::write(warehouse.join("a.txt"), "v1\n").unwrap();
 
     assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success());
+    assert!(
+        area.run(&["config", "set", "operator.identifier", "barrier@forklift"]).status.success()
+    );
 
     let mut command = area.command(&["load", "a.txt"]);
     command.env("FORKLIFT_DEBUG_BARRIER_COUNT", "1");
@@ -1168,8 +1403,15 @@ fn building_the_commit_graph_pays_no_durability_barrier() {
         let mut stack = area.command(&["stack", "-m", &format!("change {i}")]);
         stack.env("FORKLIFT_DEBUG_BARRIER_COUNT", "1");
         let output = stack.output().unwrap();
-        assert!(output.status.success(), "stack failed: {}", String::from_utf8_lossy(&output.stderr));
-        assert!(barrier_count(&output) > 0, "sanity: a stack pays durability barriers with fsync on");
+        assert!(
+            output.status.success(),
+            "stack failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            barrier_count(&output) > 0,
+            "sanity: a stack pays durability barriers with fsync on"
+        );
     }
 
     let graph_root = warehouse.join(".forklift").join("graph");
@@ -1182,7 +1424,11 @@ fn building_the_commit_graph_pays_no_durability_barrier() {
 
     let shards = std::fs::read_dir(&graph_root).map(|entries| entries.count()).unwrap_or(0);
     assert!(shards > 0, "sanity: the cold blame must have built the commit-graph");
-    assert_eq!(barrier_count(&output), 0, "building the commit-graph must not pay a durability barrier");
+    assert_eq!(
+        barrier_count(&output),
+        0,
+        "building the commit-graph must not pay a durability barrier"
+    );
 }
 
 /// A warehouse in `area` with one parcel stacked on `main`, and the tag `v1` on it when `tagged`.
@@ -1217,16 +1463,32 @@ fn parse_head(bytes: Option<Vec<u8>>) -> Option<String> {
 /// the same second as [`tagged_warehouse`]'s message-less `v1`, would be `v1`'s blob, already
 /// stored and not renamed. That run would make one rename fewer, and the stop between the copy and
 /// the ref could fall between two runs. `v2` gets a message of its own so its cell is always new.
-fn stop_tag_create_at_every_rename(name: &str, tagged: bool, mut check: impl FnMut(&Area, usize, Option<String>)) {
+fn stop_tag_create_at_every_rename(
+    name: &str,
+    tagged: bool,
+    mut check: impl FnMut(&Area, usize, Option<String>),
+) {
     for at in 1..=MAX_CRASH_POINTS {
         let area = Area::new(&format!("{name}-{at}"));
         tagged_warehouse(&area, tagged);
         let old = parse_head(meta_file(&area, "meta"));
 
-        let args: &[&str] = if tagged { &["tag", "create", "v2", "main", "-m", "v2"] } else { &["tag", "create", "v1", "main"] };
-        let output = area.command(&args).env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string()).output().unwrap();
+        let args: &[&str] = if tagged {
+            &["tag", "create", "v2", "main", "-m", "v2"]
+        } else {
+            &["tag", "create", "v1", "main"]
+        };
+        let output = area
+            .command(&args)
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
         if output.status.code() != Some(CRASH_POINT_EXIT_CODE) {
-            assert!(output.status.success(), "{args:?} stopped before rename {at} must stop or complete: {}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{args:?} stopped before rename {at} must stop or complete: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             assert!(at > 1, "{args:?} must rename something");
             return;
         }
@@ -1250,19 +1512,32 @@ fn a_meta_ref_lost_after_a_stopped_forward_write_is_never_rebuilt_behind_where_i
         let before = parse_head(meta_file(area, "meta")).expect("@tags stands");
         let copy = parse_head(meta_file(area, "meta-copy")).expect("@tags has a copy");
 
-        forklift_core::util::file_utils::remove_file(area.warehouse().join(".forklift").join("meta").join("tags")).unwrap();
+        forklift_core::util::file_utils::remove_file(
+            area.warehouse().join(".forklift").join("meta").join("tags"),
+        )
+        .unwrap();
         let healed = area.run(&["heal"]);
-        assert!(healed.status.success(), "heal after a stop at rename {at}: {}{}", String::from_utf8_lossy(&healed.stdout), String::from_utf8_lossy(&healed.stderr));
+        assert!(
+            healed.status.success(),
+            "heal after a stop at rename {at}: {}{}",
+            String::from_utf8_lossy(&healed.stdout),
+            String::from_utf8_lossy(&healed.stderr)
+        );
 
         let after = parse_head(meta_file(area, "meta")).expect("@tags is rebuilt");
         let led = before == old && copy != old;
         copy_led += usize::from(led);
-        assert!(after == before || (led && after == copy),
-            "stopped at rename {at}: @tags stood at {before}, its copy at {copy}, and heal rebuilt it at {after}");
+        assert!(
+            after == before || (led && after == copy),
+            "stopped at rename {at}: @tags stood at {before}, its copy at {copy}, and heal rebuilt it at {after}"
+        );
     });
 
-    assert!(copy_led > 0, "no stop left the copy ahead of its ref, so nothing here tested the order \
-        (if this is intermittent, the runs do not all make the same renames: see stop_tag_create_at_every_rename)");
+    assert!(
+        copy_led > 0,
+        "no stop left the copy ahead of its ref, so nothing here tested the order \
+        (if this is intermittent, the runs do not all make the same renames: see stop_tag_create_at_every_rename)"
+    );
 }
 
 // A first meta write writes its ref, then its copy, so after any stop a plain heal leaves the two
@@ -1272,8 +1547,16 @@ fn a_meta_ref_lost_after_a_stopped_forward_write_is_never_rebuilt_behind_where_i
 fn a_stopped_first_meta_write_leaves_ref_and_copy_agreeing_after_heal() {
     stop_tag_create_at_every_rename("meta-birth", false, |area, at, _| {
         let healed = area.run(&["heal"]);
-        assert!(healed.status.success(), "heal after a stop at rename {at}: {}", String::from_utf8_lossy(&healed.stderr));
-        assert_eq!(meta_file(area, "meta"), meta_file(area, "meta-copy"), "stopped at rename {at}: the ref and its copy must agree");
+        assert!(
+            healed.status.success(),
+            "heal after a stop at rename {at}: {}",
+            String::from_utf8_lossy(&healed.stderr)
+        );
+        assert_eq!(
+            meta_file(area, "meta"),
+            meta_file(area, "meta-copy"),
+            "stopped at rename {at}: the ref and its copy must agree"
+        );
     });
 }
 
@@ -1290,9 +1573,17 @@ fn a_bay_add_stopped_before_its_tainted_path_record_is_healed_then_removed() {
         let area = Area::new(&format!("bay-path-{at}"));
         tagged_warehouse(&area, false);
 
-        let output = area.command(&["bay", "add", "b"]).env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string()).output().unwrap();
+        let output = area
+            .command(&["bay", "add", "b"])
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
         if output.status.code() != Some(CRASH_POINT_EXIT_CODE) {
-            assert!(output.status.success(), "bay add stopped before rename {at}: {}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "bay add stopped before rename {at}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             break;
         }
 
@@ -1304,18 +1595,36 @@ fn a_bay_add_stopped_before_its_tainted_path_record_is_healed_then_removed() {
 
         let taint = area.warehouse().join(".forklift").join("taint");
         std::fs::create_dir_all(&taint).unwrap();
-        std::fs::write(taint.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(["bays/b/path"])).unwrap();
+        std::fs::write(
+            taint.join("taint-1-0"),
+            forklift_core::util::taint_utils::taint_file_bytes(["bays/b/path"]),
+        )
+        .unwrap();
 
         let healed = area.run(&["heal"]);
-        let said = format!("{}{}", String::from_utf8_lossy(&healed.stdout), String::from_utf8_lossy(&healed.stderr));
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&healed.stdout),
+            String::from_utf8_lossy(&healed.stderr)
+        );
         assert!(healed.status.success(), "heal after a stop at rename {at}: {said}");
-        assert!(said.contains("the way out is \"forklift bay remove b\""), "stopped at rename {at}: {said}");
+        assert!(
+            said.contains("the way out is \"forklift bay remove b\""),
+            "stopped at rename {at}: {said}"
+        );
         let left: Vec<_> = std::fs::read_dir(&taint).unwrap().collect();
         assert!(left.is_empty(), "stopped at rename {at}: heal leaves nothing recorded: {left:?}");
-        assert!(state.join("operation").exists(), "stopped at rename {at}: the bay's creation marker still stands");
+        assert!(
+            state.join("operation").exists(),
+            "stopped at rename {at}: the bay's creation marker still stands"
+        );
 
         let removed = area.run(&["bay", "remove", "b"]);
-        assert!(removed.status.success(), "bay remove after a stop at rename {at}: {}", String::from_utf8_lossy(&removed.stderr));
+        assert!(
+            removed.status.success(),
+            "bay remove after a stop at rename {at}: {}",
+            String::from_utf8_lossy(&removed.stderr)
+        );
         assert!(!state.exists(), "stopped at rename {at}: the bay's state is removed");
     }
 

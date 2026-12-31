@@ -1,6 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ops::Bound;
-use std::path::{Path, PathBuf};
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::inventory_item_state::InventoryItemState;
 use crate::model::inventory::{Inventory, InventoryItem};
@@ -8,7 +5,13 @@ use crate::model::tree_item::TreeItem;
 use crate::util::progress_utils::Progress;
 use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::stocktake_utils;
-use crate::util::{alias_utils, audit_utils, cache_miss, config_utils, fanout_utils, file_utils, inventory_utils, object_utils, office_utils, path_utils, tree_utils, unavailable, warehouse_utils};
+use crate::util::{
+    alias_utils, audit_utils, cache_miss, config_utils, fanout_utils, file_utils, inventory_utils,
+    object_utils, office_utils, path_utils, tree_utils, unavailable, warehouse_utils,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
 
 /// A single file operation needed to turn one tree into another in the working directory.
 pub enum FileOp {
@@ -54,10 +57,14 @@ pub fn diff_trees(from: Option<&str>, to: &str) -> Result<(Vec<FileOp>, Vec<Stri
 
 /// [`diff_trees`] in `scope`, for a caller planning a checkout under a scope other than this
 /// bay's.
-pub fn diff_trees_in(from: Option<&str>,
-                     to: &str,
-                     scope: &PathScope) -> Result<(Vec<FileOp>, Vec<String>), String> {
-    cache_miss::prefetch_trees(&[from, Some(to)], |path, sides| diff_descends(path, sides[0], sides[1], scope));
+pub fn diff_trees_in(
+    from: Option<&str>,
+    to: &str,
+    scope: &PathScope,
+) -> Result<(Vec<FileOp>, Vec<String>), String> {
+    cache_miss::prefetch_trees(&[from, Some(to)], |path, sides| {
+        diff_descends(path, sides[0], sides[1], scope)
+    });
 
     let from_tree = match from {
         Some(hash) => Some(object_utils::load_tree(hash)?),
@@ -77,9 +84,18 @@ pub fn diff_trees_in(from: Option<&str>,
     // out-of-scope blob is ever written and no absent object is touched. The scope is full (no
     // restriction) in a plain bay or a full warehouse's main tree, so this is a no-op there.
     let mut aliased_removes = Vec::new();
-    diff_directory(from_tree.as_ref(), Some(&to_tree), "", &mut Plan {
-        ops: &mut ops, removed_dirs: &mut removed_dirs, aliased_removes: &mut aliased_removes,
-    }, false, scope)?;
+    diff_directory(
+        from_tree.as_ref(),
+        Some(&to_tree),
+        "",
+        &mut Plan {
+            ops: &mut ops,
+            removed_dirs: &mut removed_dirs,
+            aliased_removes: &mut aliased_removes,
+        },
+        false,
+        scope,
+    )?;
 
     keep_aliased_files(&to_tree, &aliased_removes, &mut ops, scope)?;
 
@@ -114,34 +130,56 @@ fn diff_descends(path: &str, from: Option<&str>, to: Option<&str>, scope: &PathS
 /// * `Ok(Some(path))` - The first such path, depth first in name order.
 /// * `Ok(None)`       - If the checkout would write no such name.
 /// * `Err(String)`    - If a tree could not be loaded, or the volume could not say for a name.
-pub fn first_unmaterializable_path(from: Option<&str>,
-                                   to: &str,
-                                   scope: &PathScope) -> Result<Option<String>, String> {
-    cache_miss::prefetch_trees(&[from, Some(to)], |path, sides| diff_descends(path, sides[0], sides[1], scope));
+pub fn first_unmaterializable_path(
+    from: Option<&str>,
+    to: &str,
+    scope: &PathScope,
+) -> Result<Option<String>, String> {
+    cache_miss::prefetch_trees(&[from, Some(to)], |path, sides| {
+        diff_descends(path, sides[0], sides[1], scope)
+    });
 
-    let mut pending: Vec<(String, String, Option<String>)> = vec![(String::new(), to.to_string(), from.map(str::to_string))];
+    let mut pending: Vec<(String, String, Option<String>)> =
+        vec![(String::new(), to.to_string(), from.map(str::to_string))];
 
     while let Some((prefix, to_hash, from_hash)) = pending.pop() {
         let tree = object_utils::load_tree(&to_hash)?;
         let mut from_subtrees: HashMap<String, String> = match &from_hash {
-            Some(hash) => object_utils::load_tree(hash)?.get_subtrees().map(|(name, subtree)| (name.clone(), subtree.hash.clone())).collect(),
+            Some(hash) => object_utils::load_tree(hash)?
+                .get_subtrees()
+                .map(|(name, subtree)| (name.clone(), subtree.hash.clone()))
+                .collect(),
             None => HashMap::new(),
         };
 
-        let mut names: Vec<&String> = tree.get_files().map(|(name, _)| name).chain(tree.get_subtrees().map(|(name, _)| name)).collect();
+        let mut names: Vec<&String> = tree
+            .get_files()
+            .map(|(name, _)| name)
+            .chain(tree.get_subtrees().map(|(name, _)| name))
+            .collect();
         names.sort();
 
         for name in names {
             let path = audit_utils::child_path(&prefix, name);
 
-            if (prefix.is_empty() || scope.is_full() || scope.classify(&path) != ScopeClass::OutOfScope)
-                && office_utils::opens_metadata_folder(Path::new(&prefix), name)? {
+            if (prefix.is_empty()
+                || scope.is_full()
+                || scope.classify(&path) != ScopeClass::OutOfScope)
+                && office_utils::opens_metadata_folder(Path::new(&prefix), name)?
+            {
                 return Ok(Some(path));
             }
         }
 
-        let children: Vec<_> = tree.get_subtrees()
-            .map(|(name, subtree)| (audit_utils::child_path(&prefix, name), subtree.hash.clone(), from_subtrees.remove(name)))
+        let children: Vec<_> = tree
+            .get_subtrees()
+            .map(|(name, subtree)| {
+                (
+                    audit_utils::child_path(&prefix, name),
+                    subtree.hash.clone(),
+                    from_subtrees.remove(name),
+                )
+            })
             .filter(|(path, hash, from)| diff_descends(path, from.as_deref(), Some(hash), scope))
             .collect();
         pending.extend(children.into_iter().rev());
@@ -156,7 +194,11 @@ pub fn first_unmaterializable_path(from: Option<&str>,
 /// remote's head, since a wedged local head is one a lower or a pre-gate writer brought here, or,
 /// in a sparse warehouse, which cannot build the repair, the clone that does. A pallet the remote
 /// does not hold, such as a hand-made ref to a meta pallet's parcel, is deleted instead.
-pub fn refuse_unmaterializable_pallet(pallet: &str, from: Option<&str>, to: &str) -> Result<(), String> {
+pub fn refuse_unmaterializable_pallet(
+    pallet: &str,
+    from: Option<&str>,
+    to: &str,
+) -> Result<(), String> {
     let Some(path) = first_unmaterializable_path(from, to, &scope_utils::current_scope()?)? else {
         return Ok(());
     };
@@ -215,12 +257,14 @@ struct Plan<'a> {
 /// # Returns
 /// * `Ok(())`      - If the directory was diffed.
 /// * `Err(String)` - If a subtree object could not be loaded.
-fn diff_directory(from: Option<&TreeItem>,
-                  to: Option<&TreeItem>,
-                  key: &str,
-                  plan: &mut Plan,
-                  aliased: bool,
-                  scope: &PathScope) -> Result<(), String> {
+fn diff_directory(
+    from: Option<&TreeItem>,
+    to: Option<&TreeItem>,
+    key: &str,
+    plan: &mut Plan,
+    aliased: bool,
+    scope: &PathScope,
+) -> Result<(), String> {
     // Hoisted once per directory (not per entry) for the file loops: a full (unscoped) scope
     // always classifies everything in scope, so on the hot, common full-bay path their scope
     // checks are pure overhead — short-circuit them away entirely, the same way `stack_parcel`
@@ -228,12 +272,10 @@ fn diff_directory(from: Option<&TreeItem>,
     // the presence walk shares.
     let scope_is_full = scope.is_full();
 
-    let from_files: BTreeMap<&String, &TreeItem> = from
-        .map(|tree| tree.get_files().collect())
-        .unwrap_or_default();
-    let to_files: BTreeMap<&String, &TreeItem> = to
-        .map(|tree| tree.get_files().collect())
-        .unwrap_or_default();
+    let from_files: BTreeMap<&String, &TreeItem> =
+        from.map(|tree| tree.get_files().collect()).unwrap_or_default();
+    let to_files: BTreeMap<&String, &TreeItem> =
+        to.map(|tree| tree.get_files().collect()).unwrap_or_default();
 
     // The source names here that share a fold key with another: a removal beneath one may reach,
     // on a folding volume, the file its sibling keeps.
@@ -283,12 +325,10 @@ fn diff_directory(from: Option<&TreeItem>,
         }
     }
 
-    let from_subtrees: BTreeMap<&String, &TreeItem> = from
-        .map(|tree| tree.get_subtrees().collect())
-        .unwrap_or_default();
-    let to_subtrees: BTreeMap<&String, &TreeItem> = to
-        .map(|tree| tree.get_subtrees().collect())
-        .unwrap_or_default();
+    let from_subtrees: BTreeMap<&String, &TreeItem> =
+        from.map(|tree| tree.get_subtrees().collect()).unwrap_or_default();
+    let to_subtrees: BTreeMap<&String, &TreeItem> =
+        to.map(|tree| tree.get_subtrees().collect()).unwrap_or_default();
 
     for (name, to_subtree) in &to_subtrees {
         let child_key = join_key(key, name);
@@ -299,7 +339,12 @@ fn diff_directory(from: Option<&TreeItem>,
         // subtree is sealed by hash: never load it, never materialize it. A shift whose
         // out-of-scope siblings changed simply re-materializes in scope; the new hashes flow into
         // the next stack through the overlay (§3.2/§3.5).
-        if !diff_descends(&child_key, from_subtree.map(|subtree| subtree.hash.as_str()), Some(&to_subtree.hash), scope) {
+        if !diff_descends(
+            &child_key,
+            from_subtree.map(|subtree| subtree.hash.as_str()),
+            Some(&to_subtree.hash),
+            scope,
+        ) {
             continue;
         }
 
@@ -322,10 +367,19 @@ fn diff_directory(from: Option<&TreeItem>,
     for (name, from_subtree) in &from_subtrees {
         let subtree_key = join_key(key, name);
 
-        if !to_subtrees.contains_key(*name) && diff_descends(&subtree_key, Some(&from_subtree.hash), None, scope) {
+        if !to_subtrees.contains_key(*name)
+            && diff_descends(&subtree_key, Some(&from_subtree.hash), None, scope)
+        {
             let from_loaded = object_utils::load_tree(&from_subtree.hash)?;
 
-            diff_directory(Some(&from_loaded), None, &subtree_key, plan, aliased || paired.contains(name.as_str()), scope)?;
+            diff_directory(
+                Some(&from_loaded),
+                None,
+                &subtree_key,
+                plan,
+                aliased || paired.contains(name.as_str()),
+                scope,
+            )?;
             plan.removed_dirs.push(subtree_key);
         }
     }
@@ -359,10 +413,12 @@ fn fold_paired_names(tree: &TreeItem) -> HashSet<&str> {
 /// # Returns
 /// * `Ok(())`      - If every kept file was judged.
 /// * `Err(String)` - If a tree could not be loaded, or the disk could not be read.
-fn keep_aliased_files(to: &TreeItem,
-                      aliased_removes: &[String],
-                      ops: &mut Vec<FileOp>,
-                      scope: &PathScope) -> Result<(), String> {
+fn keep_aliased_files(
+    to: &TreeItem,
+    aliased_removes: &[String],
+    ops: &mut Vec<FileOp>,
+    scope: &PathScope,
+) -> Result<(), String> {
     if aliased_removes.is_empty() {
         return Ok(());
     }
@@ -399,10 +455,12 @@ fn keep_aliased_files(to: &TreeItem,
 /// # Returns
 /// * `Ok(Vec<(String, TreeItem)>)` - The kept files, each once.
 /// * `Err(String)`                 - If a tree could not be loaded, or the disk could not be read.
-pub fn kept_through_aliases(tree: &TreeItem,
-                            removed: &[String],
-                            planned: &HashSet<&str>,
-                            scope: &PathScope) -> Result<Vec<(String, TreeItem)>, String> {
+pub fn kept_through_aliases(
+    tree: &TreeItem,
+    removed: &[String],
+    planned: &HashSet<&str>,
+    scope: &PathScope,
+) -> Result<Vec<(String, TreeItem)>, String> {
     let mut index = FoldIndex::new(tree);
     let mut check = alias_utils::AliasCheck::new();
     let mut seen = HashSet::new();
@@ -412,12 +470,16 @@ pub fn kept_through_aliases(tree: &TreeItem,
         // The disk is read only for a removal with a fold-equal candidate, and only along paths
         // the planned-path check accepts: a path it refuses is left to that refusal, which runs
         // before anything is applied.
-        let candidates: Vec<(String, TreeItem)> = index.fold_equal_files(removed)?.into_iter()
-            .filter(|(path, _)| path != removed
-                && !planned.contains(path.as_str())
-                && !seen.contains(path)
-                && (scope.is_full() || scope.classify(path) != ScopeClass::OutOfScope)
-                && check_working_path(path).is_ok())
+        let candidates: Vec<(String, TreeItem)> = index
+            .fold_equal_files(removed)?
+            .into_iter()
+            .filter(|(path, _)| {
+                path != removed
+                    && !planned.contains(path.as_str())
+                    && !seen.contains(path)
+                    && (scope.is_full() || scope.classify(path) != ScopeClass::OutOfScope)
+                    && check_working_path(path).is_ok()
+            })
             .collect();
 
         if candidates.is_empty() || check_working_path(removed).is_err() {
@@ -462,11 +524,19 @@ impl FoldGroups {
         let mut groups = FoldGroups { files: HashMap::new(), subtrees: HashMap::new() };
 
         for (name, item) in tree.get_files() {
-            groups.files.entry(alias_utils::fold_key(name)).or_default().push((name.clone(), item.clone()));
+            groups
+                .files
+                .entry(alias_utils::fold_key(name))
+                .or_default()
+                .push((name.clone(), item.clone()));
         }
 
         for (name, item) in tree.get_subtrees() {
-            groups.subtrees.entry(alias_utils::fold_key(name)).or_default().push((name.clone(), item.hash.clone()));
+            groups
+                .subtrees
+                .entry(alias_utils::fold_key(name))
+                .or_default()
+                .push((name.clone(), item.hash.clone()));
         }
 
         groups
@@ -492,7 +562,8 @@ impl FoldIndex {
         let mut found = Vec::new();
 
         for parent_key in self.fold_equal_directories(parent)? {
-            let subtrees = self.groups[&parent_key].subtrees.get(&fold).cloned().unwrap_or_default();
+            let subtrees =
+                self.groups[&parent_key].subtrees.get(&fold).cloned().unwrap_or_default();
 
             for (subtree_name, hash) in subtrees {
                 let key = join_key(&parent_key, &subtree_name);
@@ -516,9 +587,17 @@ impl FoldIndex {
         let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
         let fold = alias_utils::fold_key(name);
 
-        Ok(self.fold_equal_directories(directory)?.iter()
-            .flat_map(|key| self.groups[key].files.get(&fold).into_iter().flatten()
-                .map(|(file_name, item)| (join_key(key, file_name), item.clone())))
+        Ok(self
+            .fold_equal_directories(directory)?
+            .iter()
+            .flat_map(|key| {
+                self.groups[key]
+                    .files
+                    .get(&fold)
+                    .into_iter()
+                    .flatten()
+                    .map(|(file_name, item)| (join_key(key, file_name), item.clone()))
+            })
             .collect())
     }
 }
@@ -536,7 +615,8 @@ impl OpRemovals {
     /// The removals of one diff.
     pub fn of(ops: &[FileOp], removed_dirs: &[String]) -> OpRemovals {
         OpRemovals {
-            files: ops.iter()
+            files: ops
+                .iter()
                 .filter_map(|op| match op {
                     FileOp::Remove { path } => Some(path.clone()),
                     FileOp::Write { .. } => None,
@@ -586,7 +666,10 @@ impl alias_utils::Removals for OpRemovals {
 /// * `Ok(Vec<Collision>)` - The collisions (empty when there are none).
 /// * `Err(String)`        - If some operation's path is refused (see [`check_planned_paths`]), or a
 ///                          directory or a shard could not be read or parsed.
-pub fn collect_collisions(ops: &[FileOp], removed_dirs: &[String]) -> Result<Vec<alias_utils::Collision>, String> {
+pub fn collect_collisions(
+    ops: &[FileOp],
+    removed_dirs: &[String],
+) -> Result<Vec<alias_utils::Collision>, String> {
     check_planned_paths(ops.iter().map(|op| {
         let (FileOp::Write { path, .. } | FileOp::Remove { path }) = op;
         path.as_str()
@@ -608,7 +691,9 @@ pub fn collect_collisions(ops: &[FileOp], removed_dirs: &[String]) -> Result<Vec
             alias_utils::Verdict::Exists => {
                 let fs_path = Path::new(path);
 
-                if fs_path.is_dir() && inventory_utils::directory_is_safe_to_replace(check.ledger()?, path)? {
+                if fs_path.is_dir()
+                    && inventory_utils::directory_is_safe_to_replace(check.ledger()?, path)?
+                {
                     continue;
                 }
 
@@ -651,7 +736,10 @@ pub struct Blocker {
 /// * `Ok(Option<Blocker>)` - The first write stopped, and by what (`None` when nothing stops one).
 /// * `Err(String)`         - If some operation's path is refused (see [`check_planned_paths`]), or
 ///                           a path's metadata or a directory could not be read.
-pub fn first_blocked_rewrite(ops: &[FileOp], removed_dirs: &[String]) -> Result<Option<Blocker>, String> {
+pub fn first_blocked_rewrite(
+    ops: &[FileOp],
+    removed_dirs: &[String],
+) -> Result<Option<Blocker>, String> {
     check_planned_paths(ops.iter().map(op_path))?;
 
     let removals = OpRemovals::of(ops, removed_dirs);
@@ -740,9 +828,11 @@ impl NotCheckedOut {
 /// # Returns
 /// * `Ok(())`      - If every operation applied.
 /// * `Err(String)` - If a file system operation, or `after`, failed.
-pub fn apply_ops_each(ops: &[FileOp],
-                      removed_dirs: &[String],
-                      mut after: impl FnMut(&FileOp, Applied) -> Result<(), String>) -> Result<(), String> {
+pub fn apply_ops_each(
+    ops: &[FileOp],
+    removed_dirs: &[String],
+    mut after: impl FnMut(&FileOp, Applied) -> Result<(), String>,
+) -> Result<(), String> {
     // Which writes are left out is decided before anything is applied, so an unreadable record or
     // a failed probe refuses the checkout with the working directory untouched.
     let not_checked_out = NotCheckedOut::read()?;
@@ -760,22 +850,26 @@ pub fn apply_ops_each(ops: &[FileOp],
 
     remove_empty_directories(removed_dirs);
 
-    write_in_order(&writes, |(op, skipped)| match op {
-        FileOp::Write { hash, item_type, .. } if !skipped => Some((hash.as_str(), *item_type)),
-        _ => None,
-    }, |(op, skipped), content| {
-        let FileOp::Write { path, hash, item_type, is_new } = op else { return Ok(()) };
+    write_in_order(
+        &writes,
+        |(op, skipped)| match op {
+            FileOp::Write { hash, item_type, .. } if !skipped => Some((hash.as_str(), *item_type)),
+            _ => None,
+        },
+        |(op, skipped), content| {
+            let FileOp::Write { path, hash, item_type, is_new } = op else { return Ok(()) };
 
-        if !skipped {
-            write_tracked_file_from(path, hash, *item_type, *is_new, content)?;
+            if !skipped {
+                write_tracked_file_from(path, hash, *item_type, *is_new, content)?;
 
-            return after(op, Applied::Done);
-        }
+                return after(op, Applied::Done);
+            }
 
-        leave_out(path, *is_new)?;
+            leave_out(path, *is_new)?;
 
-        after(op, Applied::NotCheckedOut)
-    })
+            after(op, Applied::NotCheckedOut)
+        },
+    )
 }
 
 /// Leave the file at `path` out of the working directory, its content being one this warehouse
@@ -821,11 +915,14 @@ fn prefetched<'a>(blob: Option<(&'a str, DirEntryType)>) -> Option<&'a str> {
 /// # Returns
 /// * `Ok(())`      - If every write applied.
 /// * `Err(String)` - The first write's error, after every write before it has landed.
-pub fn write_in_order<T: Sync>(items: &[T],
-                               blob: impl Fn(&T) -> Option<(&str, DirEntryType)> + Sync,
-                               mut write: impl FnMut(&T, Option<Result<Vec<u8>, String>>) -> Result<(), String>)
-                               -> Result<(), String> {
-    if items.iter().filter(|item| prefetched(blob(item)).is_some()).take(PREFETCH_THRESHOLD).count() < PREFETCH_THRESHOLD {
+pub fn write_in_order<T: Sync>(
+    items: &[T],
+    blob: impl Fn(&T) -> Option<(&str, DirEntryType)> + Sync,
+    mut write: impl FnMut(&T, Option<Result<Vec<u8>, String>>) -> Result<(), String>,
+) -> Result<(), String> {
+    if items.iter().filter(|item| prefetched(blob(item)).is_some()).take(PREFETCH_THRESHOLD).count()
+        < PREFETCH_THRESHOLD
+    {
         return items.iter().try_for_each(|item| write(item, None));
     }
 
@@ -833,7 +930,10 @@ pub fn write_in_order<T: Sync>(items: &[T],
         items,
         PREFETCH_WINDOW,
         PREFETCH_BUDGET_BYTES,
-        |item| prefetched(blob(item)).map(|hash| object_utils::load_blob(hash).map(|loaded| loaded.content)),
+        |item| {
+            prefetched(blob(item))
+                .map(|hash| object_utils::load_blob(hash).map(|loaded| loaded.content))
+        },
         |content| match content {
             Some(Ok(bytes)) => bytes.len(),
             _ => 0,
@@ -859,7 +959,9 @@ pub fn op_path(op: &FileOp) -> &str {
 /// * `Err(String)` - If a file system operation failed.
 pub fn apply_file_op(op: &FileOp) -> Result<(), String> {
     match op {
-        FileOp::Write { path, hash, item_type, is_new } => write_tracked_file(path, hash, *item_type, *is_new),
+        FileOp::Write { path, hash, item_type, is_new } => {
+            write_tracked_file(path, hash, *item_type, *is_new)
+        }
         FileOp::Remove { path } => {
             check_working_path(path)?;
 
@@ -892,18 +994,25 @@ pub fn apply_file_op(op: &FileOp) -> Result<(), String> {
 /// * `Ok(())`      - If the file was written.
 /// * `Err(String)` - If the blob could not be loaded, something already exists at a `create`
 ///                   path, or a file system operation failed.
-pub fn write_tracked_file(path: &str, hash: &str, item_type: DirEntryType, create: bool) -> Result<(), String> {
+pub fn write_tracked_file(
+    path: &str,
+    hash: &str,
+    item_type: DirEntryType,
+    create: bool,
+) -> Result<(), String> {
     write_tracked_file_from(path, hash, item_type, create, None)
 }
 
 /// [`write_tracked_file`], with the blob's content already loaded when `content` holds it (see
 /// [`write_in_order`]). A load's error surfaces only after the path checks, where the write's own
 /// load would have failed. `None` loads the blob here.
-pub fn write_tracked_file_from(path: &str,
-                               hash: &str,
-                               item_type: DirEntryType,
-                               create: bool,
-                               content: Option<Result<Vec<u8>, String>>) -> Result<(), String> {
+pub fn write_tracked_file_from(
+    path: &str,
+    hash: &str,
+    item_type: DirEntryType,
+    create: bool,
+    content: Option<Result<Vec<u8>, String>>,
+) -> Result<(), String> {
     check_working_path(path)?;
 
     let fs_path = Path::new(path);
@@ -928,8 +1037,9 @@ pub fn write_tracked_file_from(path: &str,
     };
 
     if item_type == DirEntryType::SymbolicLink {
-        let target = String::from_utf8(content)
-            .map_err(|_| format!("The symlink target stored for \"{}\" is not valid UTF-8.", path))?;
+        let target = String::from_utf8(content).map_err(|_| {
+            format!("The symlink target stored for \"{}\" is not valid UTF-8.", path)
+        })?;
 
         // A symlink cannot be overwritten in place; remove whatever is at the path first —
         // unless the path is new, where what resolves there is not ours to remove and
@@ -975,7 +1085,12 @@ fn creation_error(path: &str, what: &str, e: std::io::Error) -> String {
 }
 
 /// Create a regular file at a new path exclusively (see [`write_tracked_file`]'s `create`).
-fn create_regular_file(fs_path: &Path, path: &str, content: &[u8], item_type: DirEntryType) -> Result<(), String> {
+fn create_regular_file(
+    fs_path: &Path,
+    path: &str,
+    content: &[u8],
+    item_type: DirEntryType,
+) -> Result<(), String> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1004,7 +1119,12 @@ fn create_regular_file(fs_path: &Path, path: &str, content: &[u8], item_type: Di
 /// # Returns
 /// * `Ok(())`      - If the file was written.
 /// * `Err(String)` - If the path is refused or a file system operation failed.
-pub fn write_working_file(path: &str, content: &[u8], item_type: DirEntryType, create: bool) -> Result<(), String> {
+pub fn write_working_file(
+    path: &str,
+    content: &[u8],
+    item_type: DirEntryType,
+    create: bool,
+) -> Result<(), String> {
     check_working_path(path)?;
 
     let fs_path = Path::new(path);
@@ -1024,8 +1144,15 @@ pub fn write_working_file(path: &str, content: &[u8], item_type: DirEntryType, c
 
 /// Write a regular file in place. A symlink already at the path (one this tree turns into a
 /// regular file) is removed first: writing through it would land in whatever it points at.
-fn write_regular_file(fs_path: &Path, path: &str, content: &[u8], item_type: DirEntryType) -> Result<(), String> {
-    if let Some(link) = std::fs::symlink_metadata(fs_path).ok().filter(|metadata| metadata.file_type().is_symlink()) {
+fn write_regular_file(
+    fs_path: &Path,
+    path: &str,
+    content: &[u8],
+    item_type: DirEntryType,
+) -> Result<(), String> {
+    if let Some(link) =
+        std::fs::symlink_metadata(fs_path).ok().filter(|metadata| metadata.file_type().is_symlink())
+    {
         file_utils::remove_entry_unfollowed(fs_path, link.file_type())
             .map_err(|e| format!("Error while replacing the symlink \"{}\": {}", path, e))?;
     }
@@ -1071,7 +1198,10 @@ pub fn check_working_path(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     for component in &components {
         if let Some(problem) = windows_component_problem(component) {
-            return Err(format!("Refusing to touch {:?}: the name {:?} {}.", path, component, problem));
+            return Err(format!(
+                "Refusing to touch {:?}: the name {:?} {}.",
+                path, component, problem
+            ));
         }
     }
 
@@ -1114,10 +1244,12 @@ pub fn check_planned_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Resu
 /// walk like a missing ancestor. `walked`, when given, holds what earlier walks of the same
 /// unchanged working directory found: `true` for a real directory to walk on through, `false` for
 /// one that ends the walk.
-fn check_ancestors(path: &str,
-                   components: &[&str],
-                   refuse_symlinks: bool,
-                   mut walked: Option<&mut HashMap<PathBuf, bool>>) -> Result<(), String> {
+fn check_ancestors(
+    path: &str,
+    components: &[&str],
+    refuse_symlinks: bool,
+    mut walked: Option<&mut HashMap<PathBuf, bool>>,
+) -> Result<(), String> {
     let mut ancestor = PathBuf::new();
 
     for component in &components[..components.len().saturating_sub(1)] {
@@ -1152,8 +1284,21 @@ fn check_ancestors(path: &str,
             }
             // Nothing further down exists yet (or, mid-apply, a file stands above it), so nothing
             // further down can be a symlink or another working tree.
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => false,
-            Err(e) => return Err(format!("Error while checking \"{}\": {}", ancestor.to_string_lossy(), e)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                false
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Error while checking \"{}\": {}",
+                    ancestor.to_string_lossy(),
+                    e
+                ));
+            }
         };
 
         if let Some(walked) = walked.as_deref_mut() {
@@ -1219,7 +1364,10 @@ pub fn windows_component_problem(name: &str) -> Option<&'static str> {
             && matches!((chars.next(), chars.next()), (Some('1'..='9' | '¹' | '²' | '³'), None))
     };
 
-    if RESERVED.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved)) || is_port("COM") || is_port("LPT") {
+    if RESERVED.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved))
+        || is_port("COM")
+        || is_port("LPT")
+    {
         return Some("is a reserved device name on Windows");
     }
 
@@ -1239,11 +1387,13 @@ pub fn windows_component_problem(name: &str) -> Option<&'static str> {
 /// # Returns
 /// * `Ok(())`      - If the file was assembled and verified.
 /// * `Err(String)` - If a chunk is missing/corrupt, the assembled hash mismatches, or a write fails.
-fn write_chunked_file(path: &str,
-                      fs_path: &Path,
-                      recipe_hash: &str,
-                      item_type: DirEntryType,
-                      create: bool) -> Result<(), String> {
+fn write_chunked_file(
+    path: &str,
+    fs_path: &Path,
+    recipe_hash: &str,
+    item_type: DirEntryType,
+    create: bool,
+) -> Result<(), String> {
     // Assembly can fail its integrity check partway; assemble into a temp file and only then
     // rename it into place (durable-before-destructive). The original at `fs_path` — an existing
     // file or symlink — survives untouched until the temp is proven good: a failed materialization
@@ -1285,7 +1435,11 @@ fn write_chunked_file(path: &str,
             }
             Err(e) => Err(format!("Error while finalizing \"{}\": {}", path, e)),
         }
-        .inspect_err(|_| if create { let _ = file_utils::remove_file(fs_path); })
+        .inspect_err(|_| {
+            if create {
+                let _ = file_utils::remove_file(fs_path);
+            }
+        })
     });
 
     let _ = file_utils::remove_file(&temp_path);
@@ -1336,7 +1490,12 @@ pub(crate) fn clear_assembly_leftovers() {
 /// Place an assembled file across file systems: copy it into a fresh temp file beside `fs_path`
 /// and rename that into place, so the swap is still atomic. The beside-the-file name is short
 /// and created new, as in [`create_assembly_temp`].
-fn copy_into_place(assembled: &Path, fs_path: &Path, path: &str, item_type: DirEntryType) -> Result<(), String> {
+fn copy_into_place(
+    assembled: &Path,
+    fs_path: &Path,
+    path: &str,
+    item_type: DirEntryType,
+) -> Result<(), String> {
     static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     let pid = std::process::id();
@@ -1367,7 +1526,10 @@ fn copy_into_place(assembled: &Path, fs_path: &Path, path: &str, item_type: DirE
 
 /// Create the first of `candidates` that does not exist yet (see
 /// [`file_utils::create_first_new_file`]), for the file at `path`.
-fn create_first_new(path: &str, candidates: impl Iterator<Item = PathBuf>) -> Result<(PathBuf, std::fs::File), String> {
+fn create_first_new(
+    path: &str,
+    candidates: impl Iterator<Item = PathBuf>,
+) -> Result<(PathBuf, std::fs::File), String> {
     file_utils::create_first_new_file(candidates)
         .map_err(|e| format!("Error while creating a temp file for \"{}\": {}", path, e))
 }
@@ -1386,10 +1548,7 @@ fn set_file_mode(fs_path: &Path, path: &str, item_type: DirEntryType) -> Result<
             return Ok(());
         }
 
-        let is_executable = matches!(
-            item_type.on_disk_kind(),
-            DirEntryType::Executable
-        );
+        let is_executable = matches!(item_type.on_disk_kind(), DirEntryType::Executable);
         let mode = if is_executable { 0o755 } else { 0o644 };
 
         std::fs::set_permissions(fs_path, std::fs::Permissions::from_mode(mode))
@@ -1455,7 +1614,10 @@ pub struct CarriedItem {
 /// A caller that must refuse a file in the way of its writes judges the new path as any untracked
 /// file, not through [`carried_overlaps`].
 pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry>, String> {
-    let (staged, unstaged) = tokio::try_join!(stocktake_utils::collect_staged_changes(head_tree), stocktake_utils::collect_unstaged_tracked_changes())?;
+    let (staged, unstaged) = tokio::try_join!(
+        stocktake_utils::collect_staged_changes(head_tree),
+        stocktake_utils::collect_unstaged_tracked_changes()
+    )?;
 
     let mut paths: BTreeSet<String> = BTreeSet::new();
 
@@ -1466,21 +1628,24 @@ pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry
 
     let mut shards: HashMap<String, Inventory> = HashMap::new();
 
-    paths.into_iter().map(|path| {
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+    paths
+        .into_iter()
+        .map(|path| {
+            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
 
-        if !shards.contains_key(dir) {
-            shards.insert(dir.to_string(), stocktake_utils::load_shard_or_empty(dir)?);
-        }
+            if !shards.contains_key(dir) {
+                shards.insert(dir.to_string(), stocktake_utils::load_shard_or_empty(dir)?);
+            }
 
-        let entry = shards[dir].get_item_by_name(name).map(|item| CarriedItem {
-            hash: item.hash.clone(),
-            item_type: item.item_type,
-            state: item.state,
-        });
+            let entry = shards[dir].get_item_by_name(name).map(|item| CarriedItem {
+                hash: item.hash.clone(),
+                item_type: item.item_type,
+                state: item.state,
+            });
 
-        Ok(CarriedEntry { path, entry })
-    }).collect()
+            Ok(CarriedEntry { path, entry })
+        })
+        .collect()
 }
 
 /// The carried paths that `ops` and `removed_dirs` (a diff, see [`diff_trees`]) reach: one an op
@@ -1488,18 +1653,26 @@ pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry
 /// directory) or lies under one (a directory where it makes a file), and one under a removed
 /// directory. In the order of `carried`. A carried path the diff reaches cannot be carried across
 /// it, so its operation refuses.
-pub fn carried_overlaps<'a>(carried: &'a [CarriedEntry], ops: &[FileOp], removed_dirs: &[String]) -> Vec<&'a str> {
+pub fn carried_overlaps<'a>(
+    carried: &'a [CarriedEntry],
+    ops: &[FileOp],
+    removed_dirs: &[String],
+) -> Vec<&'a str> {
     let op_paths: BTreeSet<&str> = ops.iter().map(op_path).collect();
     let removed: HashSet<&str> = removed_dirs.iter().map(String::as_str).collect();
 
     let reached = |path: &str| -> bool {
         let beneath = format!("{}/", path);
-        let op_beneath = op_paths.range::<str, _>((Bound::Included(beneath.as_str()), Bound::Unbounded))
+        let op_beneath = op_paths
+            .range::<str, _>((Bound::Included(beneath.as_str()), Bound::Unbounded))
             .next()
             .is_some_and(|op| op.starts_with(&beneath));
 
-        op_paths.contains(path) || op_beneath || inventory_utils::ancestor_keys_root_first(path).iter()
-            .any(|ancestor| op_paths.contains(ancestor.as_str()) || removed.contains(ancestor.as_str()))
+        op_paths.contains(path)
+            || op_beneath
+            || inventory_utils::ancestor_keys_root_first(path).iter().any(|ancestor| {
+                op_paths.contains(ancestor.as_str()) || removed.contains(ancestor.as_str())
+            })
     };
 
     carried.iter().map(|entry| entry.path.as_str()).filter(|path| reached(path)).collect()
@@ -1551,8 +1724,10 @@ pub struct TreeInventories {
 /// * `Ok(TreeInventories)` - The shards, and the files that did not hold their entries.
 /// * `Err(String)`         - If a tree object could not be loaded, the clock probe stamped, or a
 ///                           file read or its metadata gathered.
-pub fn build_inventories_for_tree(root_tree_hash: &str,
-                                  provenance: TreeProvenance) -> Result<TreeInventories, String> {
+pub fn build_inventories_for_tree(
+    root_tree_hash: &str,
+    provenance: TreeProvenance,
+) -> Result<TreeInventories, String> {
     build_inventories_carrying(root_tree_hash, provenance, &[])
 }
 
@@ -1568,18 +1743,22 @@ pub fn build_inventories_for_tree(root_tree_hash: &str,
 /// is staged [`InventoryItemState::Unavailable`] at the tree's hash, under both provenances, and
 /// is never stat'ed or read: a file found at its path is not taken for that content. Its shard
 /// keeps its rollup, since the entry still holds the tree's hash.
-pub fn build_inventories_carrying(root_tree_hash: &str,
-                                  provenance: TreeProvenance,
-                                  carried: &[CarriedEntry]) -> Result<TreeInventories, String> {
+pub fn build_inventories_carrying(
+    root_tree_hash: &str,
+    provenance: TreeProvenance,
+    carried: &[CarriedEntry],
+) -> Result<TreeInventories, String> {
     build_inventories(root_tree_hash, provenance, carried, None)
 }
 
 /// [`build_inventories_for_tree`] for the files at or under `paths` only: no other file is
 /// stat'ed or read, and recorded in no shard. So only a shard at or under one of `paths` is the
 /// tree's whole directory; any other holds just the entries for files among `paths`.
-pub fn build_inventories_under(root_tree_hash: &str,
-                               provenance: TreeProvenance,
-                               paths: &[String]) -> Result<TreeInventories, String> {
+pub fn build_inventories_under(
+    root_tree_hash: &str,
+    provenance: TreeProvenance,
+    paths: &[String],
+) -> Result<TreeInventories, String> {
     build_inventories(root_tree_hash, provenance, &[], Some(paths))
 }
 
@@ -1594,15 +1773,20 @@ pub fn build_inventories_under(root_tree_hash: &str,
 ///                       content (see [`TreeInventories::unheld`]).
 /// * `Err(String)`     - If the tree could not be loaded, a file not stat'ed or read, or a shard
 ///                       not read or written.
-pub fn reset_staging_under(tree: &str,
-                           paths: &[String],
-                           provenance: TreeProvenance) -> Result<Vec<String>, String> {
-    let TreeInventories { shards: mut built, unheld } = build_inventories_under(tree, provenance, paths)?;
+pub fn reset_staging_under(
+    tree: &str,
+    paths: &[String],
+    provenance: TreeProvenance,
+) -> Result<Vec<String>, String> {
+    let TreeInventories { shards: mut built, unheld } =
+        build_inventories_under(tree, provenance, paths)?;
     let mut ledger = inventory_utils::ShardLedger::read()?;
 
     for path in paths {
-        let keys: Vec<String> = built.keys().filter(|key| path_utils::covers(path, key)).cloned().collect();
-        let shards: BTreeMap<String, Inventory> = keys.into_iter()
+        let keys: Vec<String> =
+            built.keys().filter(|key| path_utils::covers(path, key)).cloned().collect();
+        let shards: BTreeMap<String, Inventory> = keys
+            .into_iter()
             .filter_map(|key| built.remove(&key).map(|shard| (key, shard)))
             .collect();
 
@@ -1618,11 +1802,14 @@ pub fn reset_staging_under(tree: &str,
     for path in paths {
         let (parent, name) = inventory_utils::split_path_key(path);
         let entry = built.get(parent).and_then(|shard| shard.get_item_by_name(name));
-        let staged = ledger.inventory(parent)?.is_some_and(|shard| shard.get_item_by_name(name).is_some());
+        let staged =
+            ledger.inventory(parent)?.is_some_and(|shard| shard.get_item_by_name(name).is_some());
 
         match entry {
             Some(entry) => batch.update(parent, |shard| shard.add_item((*entry).clone()))?,
-            None if staged => batch.update(parent, |shard| { shard.remove_item_by_name(name); })?,
+            None if staged => batch.update(parent, |shard| {
+                shard.remove_item_by_name(name);
+            })?,
             None => {}
         }
     }
@@ -1634,10 +1821,12 @@ pub fn reset_staging_under(tree: &str,
 
 /// The tree's shards, built over the files at or under `under` only when it is given (see
 /// [`build_inventories_under`]), with `carried` in place of the tree's entries at their paths.
-fn build_inventories(root_tree_hash: &str,
-                     provenance: TreeProvenance,
-                     carried: &[CarriedEntry],
-                     under: Option<&[String]>) -> Result<TreeInventories, String> {
+fn build_inventories(
+    root_tree_hash: &str,
+    provenance: TreeProvenance,
+    carried: &[CarriedEntry],
+    under: Option<&[String]>,
+) -> Result<TreeInventories, String> {
     let root_tree = object_utils::load_tree(root_tree_hash)?;
 
     // In a scoped checkout only the in-scope subtree(s) are inventoried; the spine is descended
@@ -1655,7 +1844,8 @@ fn build_inventories(root_tree_hash: &str,
     }
 
     if !carried.is_empty() {
-        let carried_paths: HashSet<&str> = carried.iter().map(|entry| entry.path.as_str()).collect();
+        let carried_paths: HashSet<&str> =
+            carried.iter().map(|entry| entry.path.as_str()).collect();
         files.retain(|file| !carried_paths.contains(file.key.as_str()));
     }
 
@@ -1675,7 +1865,14 @@ fn build_inventories(root_tree_hash: &str,
         let path = Path::new(&file.key);
 
         if not_checked_out.holds(&file.hash)? {
-            return Ok((inventory_utils::build_unavailable_inventory_item(file.name(), file.hash.clone(), file.item_type), true));
+            return Ok((
+                inventory_utils::build_unavailable_inventory_item(
+                    file.name(),
+                    file.hash.clone(),
+                    file.item_type,
+                ),
+                true,
+            ));
         }
 
         match provenance {
@@ -1685,11 +1882,16 @@ fn build_inventories(root_tree_hash: &str,
                 file.hash.clone(),
                 file.item_type,
                 anchor,
-            ).map(|item| (item, true)),
+            )
+            .map(|item| (item, true)),
             TreeProvenance::Verify => verified_tree_entry(
                 path,
                 file.name(),
-                &inventory_utils::build_stale_inventory_item(file.name(), file.hash.clone(), file.item_type),
+                &inventory_utils::build_stale_inventory_item(
+                    file.name(),
+                    file.hash.clone(),
+                    file.item_type,
+                ),
                 anchor,
             ),
         }
@@ -1697,14 +1899,15 @@ fn build_inventories(root_tree_hash: &str,
 
     let mut unheld: Vec<String> = Vec::new();
 
-    let gather = |file: &TreeFile, entry: Result<(InventoryItem, bool), String>| -> Result<(), String> {
-        let (item, held) = entry?;
-        if !held {
-            unheld.push(file.key.clone());
-        }
-        shards[file.shard].1.add_item(item);
-        Ok(())
-    };
+    let gather =
+        |file: &TreeFile, entry: Result<(InventoryItem, bool), String>| -> Result<(), String> {
+            let (item, held) = entry?;
+            if !held {
+                unheld.push(file.key.clone());
+            }
+            shards[file.shard].1.add_item(item);
+            Ok(())
+        };
 
     let threshold = match provenance {
         TreeProvenance::Written(_) => WRITTEN_FANOUT_THRESHOLD,
@@ -1730,12 +1933,18 @@ fn build_inventories(root_tree_hash: &str,
         if let Some(entry) = &carried.entry {
             let item = InventoryItem {
                 state: entry.state,
-                ..inventory_utils::build_stale_inventory_item(name, entry.hash.clone(), entry.item_type)
+                ..inventory_utils::build_stale_inventory_item(
+                    name,
+                    entry.hash.clone(),
+                    entry.item_type,
+                )
             };
             shards.entry(dir.to_string()).or_insert_with(Inventory::new).add_item(item);
         }
 
-        for key in inventory_utils::ancestor_keys_root_first(dir).iter().map(String::as_str).chain([dir]) {
+        for key in
+            inventory_utils::ancestor_keys_root_first(dir).iter().map(String::as_str).chain([dir])
+        {
             if let Some(shard) = shards.get_mut(key) {
                 shard.clear_rollup();
             }
@@ -1776,10 +1985,12 @@ impl TreeFile {
 /// Record one tree file the command did not write: re-proved against its tree entry under an
 /// anchor taken before its stat, or else recorded with the tree's hash and an unproven stat.
 /// Returns the entry, and whether the file held the tree entry's content.
-fn verified_tree_entry(file_path: &Path,
-                       name: &str,
-                       tree_entry: &InventoryItem,
-                       anchor: file_utils::StatAnchor) -> Result<(InventoryItem, bool), String> {
+fn verified_tree_entry(
+    file_path: &Path,
+    name: &str,
+    tree_entry: &InventoryItem,
+    anchor: file_utils::StatAnchor,
+) -> Result<(InventoryItem, bool), String> {
     let Ok(metadata) = file_utils::get_symlink_metadata_for_path(file_path) else {
         return Ok((tree_entry.clone(), false));
     };
@@ -1812,18 +2023,21 @@ fn verified_tree_entry(file_path: &Path,
 /// # Returns
 /// * `Ok(())`      - If every in-scope directory was collected.
 /// * `Err(String)` - If a subtree could not be loaded.
-fn collect_tree_directories(root_tree: TreeItem,
-                            root_tree_hash: &str,
-                            scope: &PathScope,
-                            shards: &mut Vec<(String, Inventory)>,
-                            files: &mut Vec<TreeFile>) -> Result<(), String> {
+fn collect_tree_directories(
+    root_tree: TreeItem,
+    root_tree_hash: &str,
+    scope: &PathScope,
+    shards: &mut Vec<(String, Inventory)>,
+    files: &mut Vec<TreeFile>,
+) -> Result<(), String> {
     // Hoisted once (not per entry): a full (unscoped) scope always classifies everything in
     // scope, so on the hot, common full-bay path the classify calls below are pure overhead —
     // short-circuit them away entirely (`diff_directory` does the same).
     let scope_is_full = scope.is_full();
 
     // Each directory of the level: its key, its tree's hash, and the loaded tree.
-    let mut level: Vec<(String, String, TreeItem)> = vec![(String::new(), root_tree_hash.to_string(), root_tree)];
+    let mut level: Vec<(String, String, TreeItem)> =
+        vec![(String::new(), root_tree_hash.to_string(), root_tree)];
 
     while !level.is_empty() {
         let mut subtrees: Vec<(String, String)> = Vec::new();
@@ -1882,7 +2096,8 @@ fn collect_tree_directories(root_tree: TreeItem,
             fanout_utils::fanout_map(&subtrees, load)
         };
 
-        level = subtrees.into_iter()
+        level = subtrees
+            .into_iter()
             .zip(loaded)
             .map(|((key, hash), tree)| tree.map(|tree| (key, hash, tree)))
             .collect::<Result<_, _>>()?;
@@ -1897,11 +2112,7 @@ pub const TREE_LOAD_FANOUT_THRESHOLD: usize = 16;
 
 /// Join a directory key and an entry name into the entry's warehouse path.
 fn join_key(key: &str, name: &str) -> String {
-    if key.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", key, name)
-    }
+    if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
 }
 
 /// Materialize a target tree over the working directory and rebuild the whole staging
@@ -1925,12 +2136,14 @@ fn join_key(key: &str, name: &str) -> String {
 /// # Returns
 /// * `Ok(())`      - If the working directory and the inventory now match `to_tree`.
 /// * `Err(String)` - On untracked collisions, or a failed write.
-pub fn materialize_tree(from_tree: Option<&str>,
-                        to_tree: &str,
-                        operation: &str,
-                        anchor: file_utils::StatAnchor,
-                        progress: &Progress,
-                        carried: &[CarriedEntry]) -> Result<(), String> {
+pub fn materialize_tree(
+    from_tree: Option<&str>,
+    to_tree: &str,
+    operation: &str,
+    anchor: file_utils::StatAnchor,
+    progress: &Progress,
+    carried: &[CarriedEntry],
+) -> Result<(), String> {
     let (ops, removed_dirs) = diff_trees(from_tree, to_tree)?;
 
     alias_utils::refuse_collisions(operation, &collect_collisions(&ops, &removed_dirs)?)?;
@@ -1950,7 +2163,8 @@ pub fn materialize_tree(from_tree: Option<&str>,
 
     progress.status("Rebuilding the inventory");
 
-    let shards = build_inventories_carrying(to_tree, TreeProvenance::Written(anchor), carried)?.shards;
+    let shards =
+        build_inventories_carrying(to_tree, TreeProvenance::Written(anchor), carried)?.shards;
 
     crate::util::inventory_utils::replace_all_inventories(&shards)?;
 
@@ -1986,17 +2200,25 @@ pub fn ensure_tree_present(to_tree: &str, scope: &PathScope) -> Result<(), Strin
 /// rolls back too. `carried` is what the materialize carried, which a rollback carries back.
 /// `served`, what the remote served in the same command, makes the write an adoption of it (see
 /// [`adopt_pallet_head`](crate::util::pallet_utils::adopt_pallet_head)).
-pub fn write_head_or_roll_back(pallet: &str,
-                               expected: Option<&str>,
-                               new: &str,
-                               served: Option<crate::util::redaction_utils::Served>,
-                               preconditions: &crate::util::pallet_utils::RefPreconditions,
-                               written_tree: &str,
-                               start_tree: Option<&str>,
-                               anchor: file_utils::StatAnchor,
-                               carried: &[CarriedEntry]) -> Result<(), String> {
+pub fn write_head_or_roll_back(
+    pallet: &str,
+    expected: Option<&str>,
+    new: &str,
+    served: Option<crate::util::redaction_utils::Served>,
+    preconditions: &crate::util::pallet_utils::RefPreconditions,
+    written_tree: &str,
+    start_tree: Option<&str>,
+    anchor: file_utils::StatAnchor,
+    carried: &[CarriedEntry],
+) -> Result<(), String> {
     let written = match served {
-        Some(served) => crate::util::pallet_utils::adopt_pallet_head(pallet, expected, new, served, preconditions),
+        Some(served) => crate::util::pallet_utils::adopt_pallet_head(
+            pallet,
+            expected,
+            new,
+            served,
+            preconditions,
+        ),
         None => crate::util::pallet_utils::update_pallet_head(pallet, expected, new, preconditions),
     };
 
@@ -2044,13 +2266,15 @@ pub enum HeadWrite {
 /// * `Err(String)`   - The pallet could not be read back (the tree is left alone rather than
 ///                     guessed at), or the rollback failed; the error says the working tree may
 ///                     not match the pallet's head.
-pub fn settle_head_write(pallet: &str,
-                         new: &str,
-                         error: crate::util::pallet_utils::RefUpdateError,
-                         written_tree: &str,
-                         start_tree: Option<&str>,
-                         anchor: file_utils::StatAnchor,
-                         carried: &[CarriedEntry]) -> Result<HeadWrite, String> {
+pub fn settle_head_write(
+    pallet: &str,
+    new: &str,
+    error: crate::util::pallet_utils::RefUpdateError,
+    written_tree: &str,
+    start_tree: Option<&str>,
+    anchor: file_utils::StatAnchor,
+    carried: &[CarriedEntry],
+) -> Result<HeadWrite, String> {
     use crate::util::pallet_utils::{self, RefUpdateError};
 
     // Wherever the tree is kept at `new`, the bay now stands on it.
@@ -2077,11 +2301,13 @@ pub fn settle_head_write(pallet: &str,
             return Ok(HeadWrite::Kept(error));
         }
         Ok(_) => {}
-        Err(e) => return Err(format!(
-            "{} The pallet could not be read back ({}), so the working tree is left at tree {}; it \
+        Err(e) => {
+            return Err(format!(
+                "{} The pallet could not be read back ({}), so the working tree is left at tree {}; it \
             may not match the pallet's head — shift or restore to bring it back in line.",
-            error, e, written_tree
-        )),
+                error, e, written_tree
+            ));
+        }
     }
 
     let start = match start_tree {
@@ -2093,7 +2319,14 @@ pub fn settle_head_write(pallet: &str,
     // it must not read as an operation that finished.
     let rolled_back = start.and_then(|start| {
         crate::util::operation_utils::mark_rolling_back()?;
-        materialize_tree(Some(written_tree), &start, "Rolling back", anchor, &Progress::NONE, carried)
+        materialize_tree(
+            Some(written_tree),
+            &start,
+            "Rolling back",
+            anchor,
+            &Progress::NONE,
+            carried,
+        )
     });
 
     match rolled_back {
@@ -2114,32 +2347,86 @@ mod tests {
     // and "old/new.txt" do.
     #[test]
     fn a_carried_path_overlaps_an_op_on_it_above_it_or_below_it_and_nothing_else() {
-        let write = |path: &str| FileOp::Write { path: path.to_string(), hash: "a".repeat(64), item_type: DirEntryType::Normal, is_new: true };
-        let ops = [write("app.txt"), write("flip/inner.txt"), write("d"), FileOp::Remove { path: "old/x.txt".to_string() }, write("ab/c.txt")];
-        let carried: Vec<CarriedEntry> = ["a", "app.txt", "d/new.txt", "d2/x.txt", "fli", "flip", "flip.txt", "old/new.txt", "old/x.txt", "safe.txt"]
-            .into_iter().map(|path| CarriedEntry { path: path.to_string(), entry: None }).collect();
+        let write = |path: &str| FileOp::Write {
+            path: path.to_string(),
+            hash: "a".repeat(64),
+            item_type: DirEntryType::Normal,
+            is_new: true,
+        };
+        let ops = [
+            write("app.txt"),
+            write("flip/inner.txt"),
+            write("d"),
+            FileOp::Remove { path: "old/x.txt".to_string() },
+            write("ab/c.txt"),
+        ];
+        let carried: Vec<CarriedEntry> = [
+            "a",
+            "app.txt",
+            "d/new.txt",
+            "d2/x.txt",
+            "fli",
+            "flip",
+            "flip.txt",
+            "old/new.txt",
+            "old/x.txt",
+            "safe.txt",
+        ]
+        .into_iter()
+        .map(|path| CarriedEntry { path: path.to_string(), entry: None })
+        .collect();
 
-        assert_eq!(carried_overlaps(&carried, &ops, &["old".to_string()]), ["app.txt", "d/new.txt", "flip", "old/new.txt", "old/x.txt"]);
+        assert_eq!(
+            carried_overlaps(&carried, &ops, &["old".to_string()]),
+            ["app.txt", "d/new.txt", "flip", "old/new.txt", "old/x.txt"]
+        );
     }
 
     #[test]
     fn a_head_write_another_bay_already_made_stands_and_touches_no_tree() {
-        let root = std::env::temp_dir().join(format!("forklift-shift-same-move-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-shift-same-move-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
-        let (start, new) = (crate::util::pallet_utils::tests::stub_parcel("a"), crate::util::pallet_utils::tests::stub_parcel("b"));
-        crate::util::pallet_utils::update_pallet_head("main", None, &start, &crate::util::pallet_utils::RefPreconditions::NONE).unwrap();
+        let (start, new) = (
+            crate::util::pallet_utils::tests::stub_parcel("a"),
+            crate::util::pallet_utils::tests::stub_parcel("b"),
+        );
+        crate::util::pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &start,
+            &crate::util::pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         // Another bay makes the very same move first.
-        crate::util::pallet_utils::update_pallet_head("main", Some(&start), &new, &crate::util::pallet_utils::RefPreconditions::NONE).unwrap();
+        crate::util::pallet_utils::update_pallet_head(
+            "main",
+            Some(&start),
+            &new,
+            &crate::util::pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         // The trees name no stored objects: a rollback would fail loudly, so Ok proves none ran.
-        write_head_or_roll_back("main", Some(&start), &new, None, &crate::util::pallet_utils::RefPreconditions::NONE, &"c".repeat(64), Some(&"d".repeat(64)),
-                                file_utils::StatAnchor::Unproven, &[])
-            .expect("a move another bay already made must stand");
+        write_head_or_roll_back(
+            "main",
+            Some(&start),
+            &new,
+            None,
+            &crate::util::pallet_utils::RefPreconditions::NONE,
+            &"c".repeat(64),
+            Some(&"d".repeat(64)),
+            file_utils::StatAnchor::Unproven,
+            &[],
+        )
+        .expect("a move another bay already made must stand");
         assert_eq!(crate::util::pallet_utils::get_pallet_head("main").unwrap(), Some(new));
 
         drop(scope);
@@ -2148,26 +2435,69 @@ mod tests {
 
     #[test]
     fn windows_refuses_names_that_are_not_one_plain_file_name() {
-        for name in ["a\\b", "C:", "file.txt:stream", "trailing.", "trailing ", "..  ", "CON", "con.txt",
-            "Nul", "aux.tar.gz", "COM1", "lpt9.log", "PRN ", "COM\u{B9}", "lpt\u{B2}.txt", "Com\u{B3}",
-            "CONIN$", "conout$.txt"] {
+        for name in [
+            "a\\b",
+            "C:",
+            "file.txt:stream",
+            "trailing.",
+            "trailing ",
+            "..  ",
+            "CON",
+            "con.txt",
+            "Nul",
+            "aux.tar.gz",
+            "COM1",
+            "lpt9.log",
+            "PRN ",
+            "COM\u{B9}",
+            "lpt\u{B2}.txt",
+            "Com\u{B3}",
+            "CONIN$",
+            "conout$.txt",
+        ] {
             assert!(windows_component_problem(name).is_some(), "{:?} must be refused", name);
         }
     }
 
     #[test]
     fn windows_accepts_names_that_only_resemble_reserved_ones() {
-        for name in ["CONSOLE", "con_", "COM0", "COM10", "LPT", "auxiliary.txt", ".con", "a.CON", "café",
-            "...a", "file.txt", "abé.txt", "a€", "€", "COM\u{2074}", "LPT\u{B9}0", "CO\u{B9}", "COM\u{2070}",
-            "CONIN", "conout$x", "CONERR$"] {
+        for name in [
+            "CONSOLE",
+            "con_",
+            "COM0",
+            "COM10",
+            "LPT",
+            "auxiliary.txt",
+            ".con",
+            "a.CON",
+            "café",
+            "...a",
+            "file.txt",
+            "abé.txt",
+            "a€",
+            "€",
+            "COM\u{2074}",
+            "LPT\u{B9}0",
+            "CO\u{B9}",
+            "COM\u{2070}",
+            "CONIN",
+            "conout$x",
+            "CONERR$",
+        ] {
             assert_eq!(windows_component_problem(name), None, "{:?} must be accepted", name);
         }
     }
 
     #[test]
     fn a_path_inside_the_metadata_folder_is_refused_in_any_case() {
-        for path in [".forklift/config", ".ForkLift/objects/x", ".forklift./x", ".FORKLIFT /x", ".forklift",
-            ".for\u{212A}lift/config"] {
+        for path in [
+            ".forklift/config",
+            ".ForkLift/objects/x",
+            ".forklift./x",
+            ".FORKLIFT /x",
+            ".forklift",
+            ".for\u{212A}lift/config",
+        ] {
             let error = check_working_path(path).expect_err(path);
             assert!(error.contains(&format!("{:?}", path)), "{}", error);
         }
@@ -2192,14 +2522,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_temp_candidate_that_exists_is_skipped_not_opened() {
-        let dir = std::env::temp_dir().join(format!("forklift-assembly-temp-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-assembly-temp-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let outside = dir.join("outside.txt");
         std::fs::write(&outside, "untouched\n").unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("taken")).unwrap();
 
-        let (temp_path, file) = create_first_new("big.bin", [dir.join("taken"), dir.join("fresh")].into_iter()).unwrap();
+        let (temp_path, file) =
+            create_first_new("big.bin", [dir.join("taken"), dir.join("fresh")].into_iter())
+                .unwrap();
         std::io::Write::write_all(&mut &file, b"assembled").unwrap();
 
         assert_eq!(temp_path, dir.join("fresh"));
@@ -2212,12 +2545,15 @@ mod tests {
     fn copying_into_place_replaces_a_symlink_and_leaves_no_temp() {
         // The cross-device fallback: the rename from the metadata folder failed, so the assembly
         // is copied beside the file and renamed over it, replacing (not following) a symlink.
-        let dir = std::env::temp_dir().join(format!("forklift-copy-into-place-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-copy-into-place-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = crate::globals::StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let outside = dir.join("outside.txt");
         std::fs::write(&outside, "untouched\n").unwrap();
         let assembled = dir.join("assembled.tmp");
@@ -2230,7 +2566,11 @@ mod tests {
         assert!(!std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "assembled\n");
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched\n");
-        assert_eq!(std::fs::read_dir(dir.join("work")).unwrap().count(), 1, "a temp file was left beside it");
+        assert_eq!(
+            std::fs::read_dir(dir.join("work")).unwrap().count(),
+            1,
+            "a temp file was left beside it"
+        );
         let _ = file_utils::remove_dir_all(&dir);
     }
 }

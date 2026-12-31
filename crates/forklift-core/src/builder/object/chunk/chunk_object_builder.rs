@@ -20,8 +20,6 @@ impl ChunkObjectBuilder {
     /// # Returns
     /// The built chunk object.
     pub fn build(chunk: &Chunk) -> ChunkObject {
-        ChunkObject {
-            content: chunk.content.clone(),
-        }
+        ChunkObject { content: chunk.content.clone() }
     }
 }

@@ -1,14 +1,15 @@
+use crate::output;
 use forklift_core::enums::dir_entry_type::DirEntryType;
-use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::enums::inventory_item_state::InventoryItemState;
+use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::inventory::InventoryItem;
-use forklift_core::util::path_utils::{self, WarehousePath};
 use forklift_core::util::inventory_utils::TrackedKind;
+use forklift_core::util::path_utils::{self, WarehousePath};
 use forklift_core::util::scope_utils;
 use forklift_core::util::{
-    alias_utils, cache_miss, file_utils, inventory_utils, load_guard_utils, object_utils, shift_utils,
+    alias_utils, cache_miss, file_utils, inventory_utils, load_guard_utils, object_utils,
+    shift_utils,
 };
-use crate::output;
 
 /// Handle the restore command: rewrite the file (or every tracked file of the directory that
 /// differs from its entry) in the working directory from the inventory, discarding unstaged
@@ -59,8 +60,12 @@ fn restore_worktree(path: &WarehousePath, target: &str, confirm: bool) -> Result
     }
 
     match inventory_utils::tracked_kind(&ledger, path)? {
-        TrackedKind::Directory => return restore_worktree_directory(&ledger, path.as_key(), target, confirm),
-        TrackedKind::UntrackedDirectory => return Err(format!("No inventory found for folder \"{}\".", path.as_key())),
+        TrackedKind::Directory => {
+            return restore_worktree_directory(&ledger, path.as_key(), target, confirm);
+        }
+        TrackedKind::UntrackedDirectory => {
+            return Err(format!("No inventory found for folder \"{}\".", path.as_key()));
+        }
         TrackedKind::File => {}
     }
 
@@ -118,9 +123,11 @@ fn restore_worktree(path: &WarehousePath, target: &str, confirm: bool) -> Result
 /// any file is written. That is every file, not only those a restore rewrites, which are known
 /// only by reading each one: offline, a restore refuses even where every file already matches,
 /// rather than rewrite some of them and then refuse.
-fn ensure_directory_present(ledger: &inventory_utils::ShardLedger,
-                            key: &str,
-                            not_checked_out: &shift_utils::NotCheckedOut) -> Result<(), String> {
+fn ensure_directory_present(
+    ledger: &inventory_utils::ShardLedger,
+    key: &str,
+    not_checked_out: &shift_utils::NotCheckedOut,
+) -> Result<(), String> {
     if !scope_utils::is_cache_mode().unwrap_or(false) {
         return Ok(());
     }
@@ -141,7 +148,9 @@ fn ensure_directory_present(ledger: &inventory_utils::ShardLedger,
         }
     }
 
-    cache_miss::ensure_files_present(files.iter().map(|(hash, item_type)| (hash.as_str(), *item_type)))
+    cache_miss::ensure_files_present(
+        files.iter().map(|(hash, item_type)| (hash.as_str(), *item_type)),
+    )
 }
 
 /// Restore every tracked file of a directory (and its subdirectories) from the inventory.
@@ -156,7 +165,12 @@ fn ensure_directory_present(ledger: &inventory_utils::ShardLedger,
 /// * `Ok(())`      - If the restore completed.
 /// * `Err(String)` - If the directory has no inventory, a file was refused, the restore would
 ///   discard a change without `confirm`, or a write failed.
-fn restore_worktree_directory(ledger: &inventory_utils::ShardLedger, key: &str, target: &str, confirm: bool) -> Result<(), String> {
+fn restore_worktree_directory(
+    ledger: &inventory_utils::ShardLedger,
+    key: &str,
+    target: &str,
+    confirm: bool,
+) -> Result<(), String> {
     // Every file is judged before any is written, so a refusal (a change to discard without
     // --confirm, an alias, a folder where a file was) leaves the whole directory as it was.
     let not_checked_out = shift_utils::NotCheckedOut::read()?;
@@ -185,7 +199,10 @@ fn restore_worktree_directory(ledger: &inventory_utils::ShardLedger, key: &str, 
         let inventory = match ledger.inventory(shard_key) {
             Ok(Some(shard)) => shard,
             Ok(None) => continue,
-            Err(e) => { result = Err(e); break; }
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
         };
 
         for (_, item) in inventory.get_items() {
@@ -196,23 +213,29 @@ fn restore_worktree_directory(ledger: &inventory_utils::ShardLedger, key: &str, 
                     left_out += usize::from(item.state == InventoryItemState::Unavailable);
                     continue;
                 }
-                Err(e) => { result = Err(e); break; }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
             }
 
-            let recorded = restore_entry(shard_key, item, false, confirm).and_then(|restored| match restored {
-                Restored::Untouched => {
-                    matched_count += 1;
-                    Ok(())
-                }
-                Restored::Restatted(refreshed) => {
-                    matched_count += 1;
-                    batch.update(shard_key, |shard| shard.add_item(refreshed))
-                }
-                Restored::Rewritten(refreshed) => {
-                    restored_count += 1;
-                    batch.update(shard_key, |shard| shard.add_item(refreshed))
-                }
-            });
+            let recorded =
+                restore_entry(shard_key, item, false, confirm).and_then(
+                    |restored| match restored {
+                        Restored::Untouched => {
+                            matched_count += 1;
+                            Ok(())
+                        }
+                        Restored::Restatted(refreshed) => {
+                            matched_count += 1;
+                            batch.update(shard_key, |shard| shard.add_item(refreshed))
+                        }
+                        Restored::Rewritten(refreshed) => {
+                            restored_count += 1;
+                            batch.update(shard_key, |shard| shard.add_item(refreshed))
+                        }
+                    },
+                );
 
             if let Err(e) = recorded {
                 result = Err(e);
@@ -267,7 +290,10 @@ fn restore_worktree_directory(ledger: &inventory_utils::ShardLedger, key: &str, 
 /// left out (see [`shift_utils::NotCheckedOut`]), which it reports: no restore could write its
 /// bytes, and a file standing at that path is the user's, left as it is. Once the store holds the
 /// content again, the restore writes it like any other entry.
-fn skipped_by_directory_restore(item: &InventoryItem, not_checked_out: &shift_utils::NotCheckedOut) -> Result<bool, String> {
+fn skipped_by_directory_restore(
+    item: &InventoryItem,
+    not_checked_out: &shift_utils::NotCheckedOut,
+) -> Result<bool, String> {
     Ok(match item.state {
         InventoryItemState::Deleted => true,
         _ if item.item_type == DirEntryType::Tree => true,
@@ -290,10 +316,12 @@ fn skipped_by_directory_restore(item: &InventoryItem, not_checked_out: &shift_ut
 /// # Returns
 /// * `Ok(Vec<String>)` - The warehouse paths whose changes would be discarded (none when confirmed).
 /// * `Err(String)`     - If a file was refused or could not be read.
-fn plan_directory(ledger: &inventory_utils::ShardLedger,
-                  key: &str,
-                  confirm: bool,
-                  not_checked_out: &shift_utils::NotCheckedOut) -> Result<Vec<String>, String> {
+fn plan_directory(
+    ledger: &inventory_utils::ShardLedger,
+    key: &str,
+    confirm: bool,
+    not_checked_out: &shift_utils::NotCheckedOut,
+) -> Result<Vec<String>, String> {
     let anchor = file_utils::take_stat_anchor()?;
     let mut discards: Vec<String> = Vec::new();
 
@@ -335,7 +363,11 @@ fn plan_directory(ledger: &inventory_utils::ShardLedger,
 /// # Returns
 /// * `Ok(bool)`    - Whether a change would be discarded.
 /// * `Err(String)` - If a folder replaced the file: restoring it would delete the folder.
-fn would_discard(file_path: &str, item: &InventoryItem, anchor: file_utils::StatAnchor) -> Result<bool, String> {
+fn would_discard(
+    file_path: &str,
+    item: &InventoryItem,
+    anchor: file_utils::StatAnchor,
+) -> Result<bool, String> {
     let Ok(metadata) = std::fs::symlink_metadata(file_path) else {
         return Ok(false);
     };
@@ -391,14 +423,24 @@ fn discard_refusal(files: &[String], shown_path: &str, target: &str) -> String {
         true => format!("\n  ... and {} more", files.len() - shown.len()),
         false => String::new(),
     };
-    crate::human!("Restoring \"{}\" would discard the changes to:\n{}{}", shown_path, shown.join("\n"), more);
+    crate::human!(
+        "Restoring \"{}\" would discard the changes to:\n{}{}",
+        shown_path,
+        shown.join("\n"),
+        more
+    );
 
     CoreError::refusal_with_details(
         RefusalCode::ConfirmationRequired,
-        format!("Restoring \"{}\" would discard the changes to {} file(s); nothing was changed.", shown_path, files.len()),
+        format!(
+            "Restoring \"{}\" would discard the changes to {} file(s); nothing was changed.",
+            shown_path,
+            files.len()
+        ),
         discard_next_step(target, cfg!(windows)),
         serde_json::json!({ "path": shown_path, "discards": files }),
-    ).into()
+    )
+    .into()
 }
 
 /// The next step of [`discard_refusal`] on the platform `windows`: the restore again with
@@ -413,7 +455,9 @@ fn discard_next_step(target: &str, windows: bool) -> String {
 
     match remedy {
         Some(_) => next_step,
-        None => format!("{} In place of <path>, put \"{}\", quoted for your shell.", next_step, target),
+        None => {
+            format!("{} In place of <path>, put \"{}\", quoted for your shell.", next_step, target)
+        }
     }
 }
 
@@ -453,7 +497,12 @@ pub(super) enum Restored {
 /// * `Ok(Restored)` - What was done.
 /// * `Err(String)`  - If the path was refused, a file changed since the caller judged it, the
 ///                    clock probe could not be stamped, or a write failed.
-fn restore_entry(parent_key: &str, item: &InventoryItem, fetch: bool, discard: bool) -> Result<Restored, String> {
+fn restore_entry(
+    parent_key: &str,
+    item: &InventoryItem,
+    fetch: bool,
+    discard: bool,
+) -> Result<Restored, String> {
     let file_path = tracked_path(parent_key, &item.name);
 
     ensure_restorable(&file_path)?;
@@ -513,7 +562,11 @@ fn changed_since(file_path: &str) -> String {
 /// file of the same kind, `None` when it does not or cannot be compared (it is then written).
 /// A `Restatted` entry carries stat data proven against `anchor`, taken before this stat, so an
 /// edit made after the anchor leaves it unproven and the next comparison rehashes the file.
-pub(super) fn matching_content(file_path: &str, item: &InventoryItem, anchor: file_utils::StatAnchor) -> Option<Restored> {
+pub(super) fn matching_content(
+    file_path: &str,
+    item: &InventoryItem,
+    anchor: file_utils::StatAnchor,
+) -> Option<Restored> {
     let path = std::path::Path::new(file_path);
     let metadata = file_utils::get_symlink_metadata_for_path(path).ok()?;
 
@@ -521,7 +574,12 @@ pub(super) fn matching_content(file_path: &str, item: &InventoryItem, anchor: fi
         return None;
     }
 
-    let item_type = inventory_utils::effective_kind(item, &metadata, file_utils::get_type_of_dir_entry(&metadata).ok()?).ok()?;
+    let item_type = inventory_utils::effective_kind(
+        item,
+        &metadata,
+        file_utils::get_type_of_dir_entry(&metadata).ok()?,
+    )
+    .ok()?;
 
     if item_type.on_disk_kind() != item.item_type.on_disk_kind() {
         return None;
@@ -529,18 +587,30 @@ pub(super) fn matching_content(file_path: &str, item: &InventoryItem, anchor: fi
 
     // A size that differs settles it without reading the file. Not for a symlink, whose stored
     // size is not comparable, nor for an entry with zeroed stat data, which records no size.
-    if item_type != DirEntryType::SymbolicLink && item.inode != 0 && metadata.len() != item.file_size {
+    if item_type != DirEntryType::SymbolicLink
+        && item.inode != 0
+        && metadata.len() != item.file_size
+    {
         return None;
     }
 
     let verdict = inventory_utils::classify_file_against_entry(
-        item, &metadata, item_type, path, &item.name, object_utils::IngestMode::ComputeOnly, anchor
-    ).ok()?;
+        item,
+        &metadata,
+        item_type,
+        path,
+        &item.name,
+        object_utils::IngestMode::ComputeOnly,
+        anchor,
+    )
+    .ok()?;
 
     match verdict {
         inventory_utils::FileVerdict::UnchangedByStat => Some(Restored::Untouched),
         // Only the stat data may change here, never the entry's type.
-        inventory_utils::FileVerdict::UnchangedByHash(refreshed, _) if refreshed.item_type == item.item_type => {
+        inventory_utils::FileVerdict::UnchangedByHash(refreshed, _)
+            if refreshed.item_type == item.item_type =>
+        {
             Some(Restored::Restatted(refreshed))
         }
         _ => None,
@@ -549,11 +619,7 @@ pub(super) fn matching_content(file_path: &str, item: &InventoryItem, anchor: fi
 
 /// The warehouse path of the file `name` in the directory `parent_key`.
 pub(super) fn tracked_path(parent_key: &str, name: &str) -> String {
-    if parent_key.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", parent_key, name)
-    }
+    if parent_key.is_empty() { name.to_string() } else { format!("{}/{}", parent_key, name) }
 }
 
 /// Refuse a path whose write would overwrite another file through an alias, or that needs a
@@ -571,20 +637,16 @@ fn ensure_restorable(file_path: &str) -> Result<(), String> {
     // the one that is not on disk would overwrite the other through the alias. A file where the
     // path needs a directory is refused too, rather than failing inside the write.
     match alias_utils::AliasCheck::new().obstacle(file_path)? {
-        Some(alias_utils::Obstacle::Alias { occupant }) => {
-            Err(format!(
-                "Cannot restore \"{}\": on this file system it names the same file as \"{}\", which \
+        Some(alias_utils::Obstacle::Alias { occupant }) => Err(format!(
+            "Cannot restore \"{}\": on this file system it names the same file as \"{}\", which \
                 restoring would overwrite. Stage the one you mean to keep (load or unload the other) \
                 first.",
-                file_path, occupant
-            ))
-        }
-        Some(alias_utils::Obstacle::NotADirectory { occupant }) => {
-            Err(format!(
-                "Cannot restore \"{}\": \"{}\" is not a directory. Move it aside first.",
-                file_path, occupant
-            ))
-        }
+            file_path, occupant
+        )),
+        Some(alias_utils::Obstacle::NotADirectory { occupant }) => Err(format!(
+            "Cannot restore \"{}\": \"{}\" is not a directory. Move it aside first.",
+            file_path, occupant
+        )),
         None => Ok(()),
     }
 }
@@ -603,7 +665,10 @@ mod tests {
     #[test]
     fn a_restore_reads_the_ledger_once_whatever_the_path_names() {
         let warehouse = Warehouse::with_working_tree("restore-ledger-reads");
-        forklift_core::util::pallet_utils::write_position(&forklift_core::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        forklift_core::util::pallet_utils::write_position(
+            &forklift_core::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::create_dir_all(warehouse.root.join("dir/sub")).unwrap();
         std::fs::write(warehouse.root.join("dir/a.txt"), b"a\n").unwrap();
         std::fs::write(warehouse.root.join("dir/sub/b.txt"), b"b\n").unwrap();
@@ -612,15 +677,22 @@ mod tests {
         // One read by the command, and one by its batch's publish, which re-reads under the lock.
         for target in ["dir/a.txt", "dir", "."] {
             std::fs::write(warehouse.root.join("dir/a.txt"), b"changed\n").unwrap();
-            assert_eq!(ledger_reads(|| handle_command(target, true).unwrap()), 2, "restore {}", target);
+            assert_eq!(
+                ledger_reads(|| handle_command(target, true).unwrap()),
+                2,
+                "restore {}",
+                target
+            );
         }
-
     }
 
     /// A warehouse holding `dir/a.txt` and `dir/b.txt` loaded, named `name`.
     fn loaded_pair(name: &str) -> Warehouse {
         let warehouse = Warehouse::with_working_tree(name);
-        forklift_core::util::pallet_utils::write_position(&forklift_core::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        forklift_core::util::pallet_utils::write_position(
+            &forklift_core::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::create_dir_all(warehouse.root.join("dir")).unwrap();
         std::fs::write(warehouse.root.join("dir/a.txt"), b"a\n").unwrap();
         std::fs::write(warehouse.root.join("dir/b.txt"), b"b\n").unwrap();
@@ -638,7 +710,12 @@ mod tests {
         for target in ["dir", "dir/a.txt", "."] {
             let error = handle_command(target, false).unwrap_err();
             assert!(error.contains("dir/a.txt") && !error.contains("dir/b.txt"), "{}", error);
-            assert_eq!(std::fs::read(warehouse.root.join("dir/a.txt")).unwrap(), b"edited\n", "restore {}", target);
+            assert_eq!(
+                std::fs::read(warehouse.root.join("dir/a.txt")).unwrap(),
+                b"edited\n",
+                "restore {}",
+                target
+            );
             assert!(!warehouse.root.join("dir/b.txt").exists(), "restore {}", target);
         }
 
@@ -695,14 +772,23 @@ mod tests {
         let cases = [
             ("docs/a.txt", false, "run \"forklift unload docs/a.txt\" to unstage it first."),
             ("docs/a.txt", true, "run \"forklift unload docs/a.txt\" to unstage it first."),
-            ("docs/my notes.txt", false, "run \"forklift unload 'docs/my notes.txt'\" to unstage it first."),
-            ("docs/my notes.txt", true, "run \"forklift unload -- <path>\", with that path quoted for your \
-                shell, to unstage it first."),
+            (
+                "docs/my notes.txt",
+                false,
+                "run \"forklift unload 'docs/my notes.txt'\" to unstage it first.",
+            ),
+            (
+                "docs/my notes.txt",
+                true,
+                "run \"forklift unload -- <path>\", with that path quoted for your \
+                shell, to unstage it first.",
+            ),
         ];
 
         for (key, windows, expected) in cases {
             let message = staged_removal_error(key, windows);
-            let prefix = format!("The removal of \"{}\" is staged; from the working tree's root, ", key);
+            let prefix =
+                format!("The removal of \"{}\" is staged; from the working tree's root, ", key);
             assert!(message.starts_with(&prefix), "{}", message);
             assert!(message.ends_with(expected), "{:?} (windows: {}): {}", key, windows, message);
         }
@@ -717,16 +803,38 @@ mod tests {
         let cases = [
             ("docs/a.txt", false, "\"forklift restore --confirm docs/a.txt\" to discard the rest."),
             ("docs/a.txt", true, "\"forklift restore --confirm docs/a.txt\" to discard the rest."),
-            ("-draft.txt", false, "\"forklift restore --confirm ./-draft.txt\" to discard the rest."),
-            ("-draft.txt", true, "\"forklift restore --confirm ./-draft.txt\" to discard the rest."),
-            ("my notes.txt", false, "\"forklift restore --confirm 'my notes.txt'\" to discard the rest."),
-            ("my notes.txt", true, "\"forklift restore --confirm -- <path>\" to discard the rest. In place of \
-                <path>, put \"my notes.txt\", quoted for your shell."),
+            (
+                "-draft.txt",
+                false,
+                "\"forklift restore --confirm ./-draft.txt\" to discard the rest.",
+            ),
+            (
+                "-draft.txt",
+                true,
+                "\"forklift restore --confirm ./-draft.txt\" to discard the rest.",
+            ),
+            (
+                "my notes.txt",
+                false,
+                "\"forklift restore --confirm 'my notes.txt'\" to discard the rest.",
+            ),
+            (
+                "my notes.txt",
+                true,
+                "\"forklift restore --confirm -- <path>\" to discard the rest. In place of \
+                <path>, put \"my notes.txt\", quoted for your shell.",
+            ),
         ];
 
         for (target, windows, expected) in cases {
             let next_step = discard_next_step(target, windows);
-            assert_eq!(next_step, format!("{}{}", prefix, expected), "{:?} (windows: {})", target, windows);
+            assert_eq!(
+                next_step,
+                format!("{}{}", prefix, expected),
+                "{:?} (windows: {})",
+                target,
+                windows
+            );
         }
     }
 }

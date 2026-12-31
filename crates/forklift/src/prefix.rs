@@ -16,9 +16,9 @@
 //! ambiguous prefix as an unknown command with a fuzzy list of similar names rather than the
 //! commands the prefix starts.
 
-use std::ffi::OsString;
 use clap::Command;
 use clap::error::ErrorKind;
+use std::ffi::OsString;
 
 /// What a word names among one command's subcommands.
 pub enum Resolved<'a> {
@@ -38,7 +38,8 @@ pub fn subcommand<'a>(parent: &'a Command, word: &str) -> Resolved<'a> {
     if word.is_empty() {
         return Resolved::Unknown;
     }
-    let mut starts: Vec<&Command> = parent.get_subcommands()
+    let mut starts: Vec<&Command> = parent
+        .get_subcommands()
         .filter(|command| !command.is_hide_set() && command.get_name().starts_with(word))
         .collect();
     match starts.len() {
@@ -51,9 +52,18 @@ pub fn subcommand<'a>(parent: &'a Command, word: &str) -> Resolved<'a> {
 /// The message for a word that starts more than one command's name, naming every one of them in
 /// full: `parent` is the path of the command whose subcommands they are (`["haul"]`, or empty).
 pub fn ambiguity(word: &str, parent: &[&str], names: &[&str]) -> String {
-    let full: Vec<String> = names.iter()
-        .map(|name| format!("\"{}\"", std::iter::once("forklift").chain(parent.iter().copied())
-            .chain(std::iter::once(*name)).collect::<Vec<_>>().join(" ")))
+    let full: Vec<String> = names
+        .iter()
+        .map(|name| {
+            format!(
+                "\"{}\"",
+                std::iter::once("forklift")
+                    .chain(parent.iter().copied())
+                    .chain(std::iter::once(*name))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        })
         .collect();
     let (last, rest) = full.split_last().expect("an ambiguous prefix starts at least two names");
     format!("\"{word}\" could be {} or {last}; type more of the name", rest.join(", "))
@@ -93,7 +103,9 @@ pub fn expand(command: &Command, args: &mut [OsString]) -> Result<(), clap::Erro
                 level = sub;
             }
             Resolved::Ambiguous(names) => {
-                return Err(level.clone().error(ErrorKind::InvalidSubcommand, ambiguity(&word, &path, &names)));
+                return Err(level
+                    .clone()
+                    .error(ErrorKind::InvalidSubcommand, ambiguity(&word, &path, &names)));
             }
             Resolved::Unknown => break,
         }
@@ -107,16 +119,22 @@ pub fn expand(command: &Command, args: &mut [OsString]) -> Result<(), clap::Erro
 /// letter takes values. An option `level` does not have takes nothing; clap reports it.
 pub fn takes_next_word(level: &Command, word: &str) -> bool {
     if let Some(long) = word.strip_prefix("--") {
-        return !long.contains('=') && level.get_arguments().any(|arg| arg.get_action().takes_values()
-            && (arg.get_long() == Some(long) || arg.get_all_aliases().is_some_and(|aliases| aliases.contains(&long))));
+        return !long.contains('=')
+            && level.get_arguments().any(|arg| {
+                arg.get_action().takes_values()
+                    && (arg.get_long() == Some(long)
+                        || arg.get_all_aliases().is_some_and(|aliases| aliases.contains(&long)))
+            });
     }
     // In a cluster, the first letter that takes a value takes the rest of the word as that value,
     // and the next word only when nothing follows it.
     let letters: Vec<char> = word[1..].chars().collect();
     for (position, letter) in letters.iter().enumerate() {
-        let takes = level.get_arguments().any(|arg| arg.get_action().takes_values()
-            && (arg.get_short() == Some(*letter)
-                || arg.get_all_short_aliases().is_some_and(|aliases| aliases.contains(letter))));
+        let takes = level.get_arguments().any(|arg| {
+            arg.get_action().takes_values()
+                && (arg.get_short() == Some(*letter)
+                    || arg.get_all_short_aliases().is_some_and(|aliases| aliases.contains(letter)))
+        });
         if takes {
             return position == letters.len() - 1;
         }
@@ -126,10 +144,10 @@ pub fn takes_next_word(level: &Command, word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
+    use crate::cli::Cli;
     use clap::CommandFactory;
     use clap::error::ErrorKind;
-    use crate::cli::Cli;
+    use std::ffi::OsString;
 
     fn built() -> clap::Command {
         let mut cli = Cli::command();
@@ -139,7 +157,10 @@ mod tests {
 
     /// The argv `line` expands to, as words.
     fn expand(line: &str) -> Result<Vec<String>, clap::Error> {
-        let mut args: Vec<OsString> = std::iter::once("forklift").chain(line.split_whitespace()).map(OsString::from).collect();
+        let mut args: Vec<OsString> = std::iter::once("forklift")
+            .chain(line.split_whitespace())
+            .map(OsString::from)
+            .collect();
         super::expand(&built(), &mut args)
             .map(|()| args.into_iter().skip(1).map(|arg| arg.into_string().unwrap()).collect())
     }
@@ -240,12 +261,20 @@ mod tests {
 
         let error = expand("haul re").unwrap_err();
         let text = error.render().to_string();
-        assert!(text.contains("\"re\" could be \"forklift haul review\" or \"forklift haul reopen\";"), "{text}");
+        assert!(
+            text.contains("\"re\" could be \"forklift haul review\" or \"forklift haul reopen\";"),
+            "{text}"
+        );
         assert!(text.contains("forklift haul"), "the usage line is haul's: {text}");
 
         let error = expand("haul co").unwrap_err();
         let text = error.render().to_string();
-        assert!(text.contains("\"co\" could be \"forklift haul comment\" or \"forklift haul consolidate\";"), "{text}");
+        assert!(
+            text.contains(
+                "\"co\" could be \"forklift haul comment\" or \"forklift haul consolidate\";"
+            ),
+            "{text}"
+        );
     }
 
     /// Flags, the values options take, and everything after `--` are left as they are.
@@ -310,12 +339,17 @@ mod tests {
                     continue;
                 }
                 if arg.get_action().takes_values() {
-                    assert!(!arg.is_require_equals_set(),
-                        "`{name} --{}` needs `=`; the walk steps over the next word", arg.get_id());
+                    assert!(
+                        !arg.is_require_equals_set(),
+                        "`{name} --{}` needs `=`; the walk steps over the next word",
+                        arg.get_id()
+                    );
                     let range = arg.get_num_args().expect("built");
-                    assert!(range.min_values() == 1 && range.max_values() == 1,
+                    assert!(
+                        range.min_values() == 1 && range.max_values() == 1,
                         "`{name} --{}` takes {range:?} values; the walk steps over exactly one",
-                        arg.get_id());
+                        arg.get_id()
+                    );
                 }
             }
         }

@@ -24,13 +24,19 @@ fn bytes(face: Face) -> &'static [u8] {
 pub fn definitions() -> FontDefinitions {
     let mut definitions = FontDefinitions::default();
     let fallback = |definitions: &FontDefinitions, mono: bool| {
-        let family = if mono { eframe::egui::FontFamily::Monospace } else { eframe::egui::FontFamily::Proportional };
+        let family = if mono {
+            eframe::egui::FontFamily::Monospace
+        } else {
+            eframe::egui::FontFamily::Proportional
+        };
         definitions.families.get(&family).cloned().unwrap_or_default()
     };
     let sans_fallback = fallback(&definitions, false);
     let mono_fallback = fallback(&definitions, true);
     for face in Face::ALL {
-        definitions.font_data.insert(face.font_name().to_string(), Arc::new(FontData::from_static(bytes(face))));
+        definitions
+            .font_data
+            .insert(face.font_name().to_string(), Arc::new(FontData::from_static(bytes(face))));
         let mono = matches!(face, Face::Mono | Face::MonoMedium | Face::MonoSemiBold);
         let mut chain = vec![face.font_name().to_string()];
         chain.extend(if mono { mono_fallback.clone() } else { sans_fallback.clone() });

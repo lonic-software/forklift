@@ -118,18 +118,21 @@
 //! object is present, which a walk walks, or under exclusive store access, which no walk under the
 //! shared hold overlaps.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
-use std::io::{Seek, Write};
-use std::path::{Path, PathBuf};
 use crate::enums::dir_entry_type::DirEntryType;
-use crate::error::{CoreError, RefusalCode};
 use crate::enums::object_type::ObjectType;
+use crate::error::{CoreError, RefusalCode};
 use crate::globals;
-use crate::util::{applied_redactions, audit_utils, bay_utils, file_utils, object_utils, office_utils, origin_move, origin_utils, pack_utils, record_utils, recovery_utils, sign_utils};
 use crate::util::applied_redactions::AppliedSet;
 use crate::util::lock_utils::{RefLock, StoreAccessExclusive, StoreAccessLock};
 use crate::util::unavailable::{self, UnavailableSet};
 use crate::util::withholding::{self, WithheldSet};
+use crate::util::{
+    applied_redactions, audit_utils, bay_utils, file_utils, object_utils, office_utils,
+    origin_move, origin_utils, pack_utils, record_utils, recovery_utils, sign_utils,
+};
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::io::{Seek, Write};
+use std::path::{Path, PathBuf};
 
 /// The record's file name under the shared forklift root.
 const FILE_NAME_SEALED: &str = "sealed";
@@ -273,7 +276,9 @@ fn encode_frames(ops: &[(SealOp, &str)]) -> Result<Vec<Vec<u8>>, String> {
             let raw = sign_utils::from_hex(hash)
                 .ok()
                 .filter(|raw| raw.len() == HASH_LEN && sign_utils::to_hex(raw) == *hash)
-                .ok_or_else(|| format!("\"{}\" is not an object hash (64 lowercase hex characters).", hash))?;
+                .ok_or_else(|| {
+                    format!("\"{}\" is not an object hash (64 lowercase hex characters).", hash)
+                })?;
             entries.push(op.to_byte());
             entries.extend_from_slice(&raw);
         }
@@ -321,7 +326,8 @@ fn read_frame(bytes: &[u8]) -> Option<(&[u8], usize)> {
 /// next is written. The torn frame's own header is not trusted for its length: a header torn
 /// inside its length field can name a shorter one.
 fn is_torn_tail(unread: &[u8]) -> bool {
-    unread.len() <= MAX_FRAME_LEN && !(0..unread.len()).any(|at| read_frame(&unread[at..]).is_some())
+    unread.len() <= MAX_FRAME_LEN
+        && !(0..unread.len()).any(|at| read_frame(&unread[at..]).is_some())
 }
 
 /// Whether a frame may declare `length` bytes of entries: a whole number of them, at least one,
@@ -351,7 +357,9 @@ enum Unparsed {
 impl Unparsed {
     fn reason(&self) -> &str {
         match self {
-            Unparsed::Damaged { reason, .. } | Unparsed::OtherVersion(reason) | Unparsed::Unreadable(reason) => reason,
+            Unparsed::Damaged { reason, .. }
+            | Unparsed::OtherVersion(reason)
+            | Unparsed::Unreadable(reason) => reason,
         }
     }
 }
@@ -382,7 +390,8 @@ fn parse_classified(bytes: &[u8]) -> Result<ParsedSealed, Unparsed> {
             ))
         } else {
             Unparsed::Damaged {
-                reason: "does not open with its header, so it is not a sealed-object record.".to_string(),
+                reason: "does not open with its header, so it is not a sealed-object record."
+                    .to_string(),
                 valid_len: 0,
             }
         });
@@ -392,17 +401,23 @@ fn parse_classified(bytes: &[u8]) -> Result<ParsedSealed, Unparsed> {
     let mut offset = header.len();
 
     while let Some((entries, frame_len)) = read_frame(&bytes[offset..]) {
-        let unreadable = |at: usize| Unparsed::Unreadable(format!(
-            "holds an entry at byte {} that this version of Forklift cannot read.",
-            at
-        ));
+        let unreadable = |at: usize| {
+            Unparsed::Unreadable(format!(
+                "holds an entry at byte {} that this version of Forklift cannot read.",
+                at
+            ))
+        };
 
         if !is_entries_len(entries.len()) {
-            return Err(Unparsed::Unreadable(format!("holds a frame at byte {} of a size no frame has.", offset)));
+            return Err(Unparsed::Unreadable(format!(
+                "holds a frame at byte {} of a size no frame has.",
+                offset
+            )));
         }
 
         for (index, entry) in entries.chunks(ENTRY_LEN).enumerate() {
-            let op = SealOp::from_byte(entry[0]).ok_or_else(|| unreadable(offset + 8 + index * ENTRY_LEN))?;
+            let op = SealOp::from_byte(entry[0])
+                .ok_or_else(|| unreadable(offset + 8 + index * ENTRY_LEN))?;
             set.apply(op, sign_utils::to_hex(&entry[1..]));
         }
 
@@ -479,7 +494,12 @@ impl Tolerated {
     /// Only the applied redactions and the withheld content: for a warehouse whose every other
     /// object must be present, and that records nothing unavailable.
     pub fn removed_only(applied: AppliedSet, withheld: WithheldSet) -> Tolerated {
-        Tolerated { sealed: SealedSet::default(), applied, withheld, unavailable: UnavailableSet::default() }
+        Tolerated {
+            sealed: SealedSet::default(),
+            applied,
+            withheld,
+            unavailable: UnavailableSet::default(),
+        }
     }
 
     /// Which set holds `hash`, met `at`, if any does. An applied redaction, and then withheld
@@ -504,7 +524,10 @@ impl Tolerated {
 
     /// Whether no set holds anything.
     pub fn is_empty(&self) -> bool {
-        self.sealed.is_empty() && self.applied.is_empty() && self.withheld.is_empty() && self.unavailable.is_empty()
+        self.sealed.is_empty()
+            && self.applied.is_empty()
+            && self.withheld.is_empty()
+            && self.unavailable.is_empty()
     }
 }
 
@@ -546,7 +569,10 @@ pub fn read_tolerated_for(content_may_be_absent: bool) -> Result<Tolerated, Stri
 pub fn read_removed() -> Result<Tolerated, String> {
     Ok(Tolerated {
         unavailable: unavailable::read_unavailable()?,
-        ..Tolerated::removed_only(applied_redactions::read_applied()?, withholding::read_withheld()?)
+        ..Tolerated::removed_only(
+            applied_redactions::read_applied()?,
+            withholding::read_withheld()?,
+        )
     })
 }
 
@@ -633,8 +659,9 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
         return Ok(None);
     }
 
-    let lock = RefLock::acquire()
-        .map_err(|error| format!("The sealed-object record is damaged and could not be rebuilt: {}", error))?;
+    let lock = RefLock::acquire().map_err(|error| {
+        format!("The sealed-object record is damaged and could not be rebuilt: {}", error)
+    })?;
     rebuild_locked(&lock)
 }
 
@@ -751,7 +778,8 @@ pub fn record_absences_under(roots: &[String]) -> Result<(), String> {
     append_decided_locked(&lock, Entries::Claimed, |set| {
         let mut written: HashSet<&str> = HashSet::new();
 
-        Ok(absent.iter()
+        Ok(absent
+            .iter()
             .filter(|hash| !set.contains(hash) && written.insert(hash.as_str()))
             .map(|hash| (SealOp::Record, hash.clone()))
             .collect())
@@ -780,7 +808,8 @@ pub fn record_held_absences(absent: &[String]) -> Result<Vec<String>, String> {
 
     let set = append_decided_locked(&lock, Entries::Claimed, |set| {
         let mut written: HashSet<&str> = HashSet::new();
-        let ops: Vec<(SealOp, String)> = absent.iter()
+        let ops: Vec<(SealOp, String)> = absent
+            .iter()
             .filter(|hash| !set.contains(hash) && written.insert(hash.as_str()))
             .map(|hash| (SealOp::Record, hash.clone()))
             .collect();
@@ -805,7 +834,8 @@ pub fn forget_filled<'a>(filled: impl Iterator<Item = &'a String>) -> Result<(),
     let lock = RefLock::acquire()?;
 
     append_decided_locked(&lock, Entries::PushedDown, |set| {
-        Ok(filled.filter(|hash| set.contains(hash))
+        Ok(filled
+            .filter(|hash| set.contains(hash))
             .map(|hash| (SealOp::Remove, hash.clone()))
             .collect())
     })?;
@@ -854,7 +884,9 @@ fn append_decided_locked(
         let applied = applied_redactions::read_applied()?;
         let unavailable = unavailable::read_unavailable()?;
         ops.into_iter()
-            .filter(|(op, hash)| *op != SealOp::Record || !(applied.contains(hash) || unavailable.contains(hash)))
+            .filter(|(op, hash)| {
+                *op != SealOp::Record || !(applied.contains(hash) || unavailable.contains(hash))
+            })
             .collect()
     } else {
         ops
@@ -863,7 +895,8 @@ fn append_decided_locked(
     // An entry says the origin holds the object, so no new claim is added where no origin is
     // recorded: a full warehouse, or a partial one whose record is gone. Removals stand on their
     // own, and a push-down only moves a claim already recorded.
-    if entries == Entries::Claimed && ops.iter().any(|(op, _)| *op == SealOp::Record)
+    if entries == Entries::Claimed
+        && ops.iter().any(|(op, _)| *op == SealOp::Record)
         && origin_utils::read_origin()?.is_none()
     {
         return Err(format!(
@@ -899,11 +932,13 @@ fn append_decided_locked(
 
 /// Append `frames` to the end of the record at `path`, syncing each before writing the next.
 fn append_frames(path: &Path, frames: &[Vec<u8>]) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!(
-        "Error while appending to the sealed-object record \"{}\": {}",
-        path.to_string_lossy(),
-        e
-    );
+    let failed = |e: std::io::Error| {
+        format!(
+            "Error while appending to the sealed-object record \"{}\": {}",
+            path.to_string_lossy(),
+            e
+        )
+    };
 
     // A write handle that is not an append-only one: Windows flushes only a handle opened for
     // writing. The ref lock keeps every other writer out, so the end found here stays the end.
@@ -950,13 +985,17 @@ pub fn compact_locked(lock: &RefLock) -> Result<SealedSet, String> {
 /// * `Ok((SealedSet, Vec<String>))` - The set the record replays to now, and the hashes of `drop`
 ///                                    it held and no longer does, sorted.
 /// * `Err(String)`                  - As [`compact_locked`].
-fn rewrite_locked(lock: &RefLock, drop: &HashSet<String>) -> Result<(SealedSet, Vec<String>), String> {
+fn rewrite_locked(
+    lock: &RefLock,
+    drop: &HashSet<String>,
+) -> Result<(SealedSet, Vec<String>), String> {
     let path = sealed_path();
     let Some((bytes, mut parsed)) = read_record(&path)? else {
         return Ok((SealedSet::default(), Vec::new()));
     };
 
-    let mut dropped: Vec<String> = parsed.set.hashes.iter().filter(|hash| drop.contains(*hash)).cloned().collect();
+    let mut dropped: Vec<String> =
+        parsed.set.hashes.iter().filter(|hash| drop.contains(*hash)).cloned().collect();
     dropped.sort();
     for hash in &dropped {
         parsed.set.hashes.remove(hash);
@@ -964,7 +1003,8 @@ fn rewrite_locked(lock: &RefLock, drop: &HashSet<String>) -> Result<(SealedSet, 
 
     let mut hashes: Vec<&String> = parsed.set.hashes.iter().collect();
     hashes.sort();
-    let ops: Vec<(SealOp, &str)> = hashes.into_iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
+    let ops: Vec<(SealOp, &str)> =
+        hashes.into_iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
 
     let mut compacted = header_bytes();
     compacted.extend(encode_frames(&ops)?.concat());
@@ -1024,9 +1064,10 @@ pub fn bound(_hold: &StoreAccessExclusive, parcels: &[String]) -> Result<Bounded
             }
             (drop, None)
         }
-        Err(damage) => (HashSet::new(), Some(damage.describe(
-            "so no eviction shrinks the record until that content is back"
-        ))),
+        Err(damage) => (
+            HashSet::new(),
+            Some(damage.describe("so no eviction shrinks the record until that content is back")),
+        ),
     };
 
     let lock = RefLock::acquire()?;
@@ -1105,11 +1146,20 @@ pub struct Walked {
 
 impl Walked {
     /// Note `hash` as referenced and say what it was met as.
-    fn meet(&mut self, hash: &str, at: At, tolerated: &Tolerated, unrecorded: Unrecorded) -> Result<Met, String> {
+    fn meet(
+        &mut self,
+        hash: &str,
+        at: At,
+        tolerated: &Tolerated,
+        unrecorded: Unrecorded,
+    ) -> Result<Met, String> {
         if !self.referenced.insert(hash.to_string()) {
             // Met first as a tree or chunk of the same bytes and held by nothing, it is a file's
             // content too. (Met first as a held file, a chunk or tree of it is not judged again.)
-            if at == At::File && self.absent.contains(hash) && tolerated.held(hash, At::File).is_none() {
+            if at == At::File
+                && self.absent.contains(hash)
+                && tolerated.held(hash, At::File).is_none()
+            {
                 self.absent_files.insert(hash.to_string());
             }
             // Met first as a chunk or file of the same bytes, held or not, it is a tree too: a
@@ -1137,8 +1187,12 @@ impl Walked {
 
         self.absent.insert(hash.to_string());
         match at {
-            At::File => { self.absent_files.insert(hash.to_string()); }
-            At::Tree => { self.absent_trees.insert(hash.to_string()); }
+            At::File => {
+                self.absent_files.insert(hash.to_string());
+            }
+            At::Tree => {
+                self.absent_trees.insert(hash.to_string());
+            }
             At::Chunk => {}
         }
         Ok(Met::Absent)
@@ -1146,7 +1200,12 @@ impl Walked {
 
     /// Note every chunk of the present recipe `hash` as referenced, and name the first one absent
     /// and not held, where that is damage, if any.
-    fn meet_chunks(&mut self, hash: &str, tolerated: &Tolerated, unrecorded: Unrecorded) -> Result<Option<String>, String> {
+    fn meet_chunks(
+        &mut self,
+        hash: &str,
+        tolerated: &Tolerated,
+        unrecorded: Unrecorded,
+    ) -> Result<Option<String>, String> {
         for chunk in object_utils::recipe_chunk_hashes(hash)? {
             if let Met::Unrecorded = self.meet(&chunk, At::Chunk, tolerated, unrecorded)? {
                 return Ok(Some(chunk));
@@ -1173,10 +1232,17 @@ impl Walked {
 /// * `Ok(Err(WalkDamage))`  - The walk met an absent object neither set holds, where that is
 ///                            damage.
 /// * `Err(String)`          - If a root source or a present object could not be read.
-pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -> Result<Result<Walked, WalkDamage>, String> {
+pub fn walk(
+    parcels: &[String],
+    tolerated: &Tolerated,
+    unrecorded: Unrecorded,
+) -> Result<Result<Walked, WalkDamage>, String> {
     let bay_dirs = bay_utils::all_bay_state_dirs()?;
     let sources = recovery_utils::gc_root_sources(
-        &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, recovery_utils::NotedIn::Other,
+        &bay_dirs,
+        bay_utils::BayReadPolicy::FailClosed,
+        office_utils::TrustPinReadPolicy::FailClosed,
+        recovery_utils::NotedIn::Other,
     )?;
 
     let mut heads: Vec<String> = parcels.to_vec();
@@ -1186,12 +1252,18 @@ pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -
     // The roots whose absence is loss: what this warehouse's own refs set, and what the caller
     // named. Taken apart in full, so a root field added later is judged here before this compiles.
     let recovery_utils::GcRootSources {
-        parcels: own, copy_heads, meta_heads, tombstone_heads,
+        parcels: own,
+        copy_heads,
+        meta_heads,
+        tombstone_heads,
         // Declared heads this warehouse may never have fetched, or the remote holds: a gap.
-        haul_heads: _, mirror_roots: _,
+        haul_heads: _,
+        mirror_roots: _,
         // The adopted pins are loss (above); the other pins name declared heads, whose absence is a gap.
         pin_parcels: _,
-        shard_leaves, degraded: _, unread_refs: _,
+        shard_leaves,
+        degraded: _,
+        unread_refs: _,
     } = sources;
     let mut loss_roots: HashSet<String> = parcels.iter().cloned().collect();
     loss_roots.extend(own);
@@ -1202,7 +1274,9 @@ pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -
 
     let (present_parcels, gaps) = audit_utils::collect_reachable_noting_gaps(&heads, is_present)?;
     let mut walked = Walked { referenced: gaps.iter().cloned().collect(), ..Walked::default() };
-    let damage = |hash: &str, named_by: &str| Ok(Err(WalkDamage { hash: hash.to_string(), named_by: named_by.to_string() }));
+    let damage = |hash: &str, named_by: &str| {
+        Ok(Err(WalkDamage { hash: hash.to_string(), named_by: named_by.to_string() }))
+    };
 
     // A gap is loss when any edge reaching it is: computed over every present parcel's parents once
     // the parcel walk is done, so the order it met the edges in cannot matter.
@@ -1214,7 +1288,8 @@ pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -
         parents.extend(loaded.parents);
         trees.push((loaded.tree_hash, parcel.clone()));
     }
-    walked.lost_parcels = gaps.into_iter().filter(|gap| loss_roots.contains(gap) || parents.contains(gap)).collect();
+    walked.lost_parcels =
+        gaps.into_iter().filter(|gap| loss_roots.contains(gap) || parents.contains(gap)).collect();
 
     for (hash, item_type) in &shard_leaves {
         // A tree is met when it is popped.
@@ -1368,9 +1443,16 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
 
     let after = append_decided_locked(&lock, Entries::PushedDown, |set| {
         pushed_down = still_absent.into_iter().filter(|hash| !set.contains(hash)).collect();
-        removed = walked.into_iter().filter(|hash| set.contains(hash)).collect::<BTreeSet<String>>().into_iter().collect();
+        removed = walked
+            .into_iter()
+            .filter(|hash| set.contains(hash))
+            .collect::<BTreeSet<String>>()
+            .into_iter()
+            .collect();
 
-        Ok(pushed_down.iter().map(|hash| (SealOp::Record, hash.clone()))
+        Ok(pushed_down
+            .iter()
+            .map(|hash| (SealOp::Record, hash.clone()))
             .chain(removed.iter().map(|hash| (SealOp::Remove, hash.clone())))
             .collect())
     })?;
@@ -1407,7 +1489,10 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
 /// * `Err(String)` - If some bytes do not parse, a present object beneath one cannot be walked,
 ///                   or as [`append_locked`]. Before the store, nothing but push-down records may
 ///                   have been written.
-pub(crate) fn refill_all(_hold: &impl StoreAccessHold, objects: &[(&str, &[u8])]) -> Result<(), String> {
+pub(crate) fn refill_all(
+    _hold: &impl StoreAccessHold,
+    objects: &[(&str, &[u8])],
+) -> Result<(), String> {
     // A tree or recipe child has a closure to walk when present; a leaf (an unchunked file, a
     // chunk, a parcel's parent) is only looked for, never read.
     let mut walked: Vec<String> = Vec::new();
@@ -1467,7 +1552,8 @@ pub(crate) fn refill_all(_hold: &impl StoreAccessHold, objects: &[(&str, &[u8])]
         append_decided_locked(&lock, Entries::PushedDown, |set| {
             let mut written: HashSet<&str> = HashSet::new();
 
-            Ok(absent.iter()
+            Ok(absent
+                .iter()
                 .filter(|child| !set.contains(child) && written.insert(child.as_str()))
                 .map(|child| (SealOp::Record, child.clone()))
                 .collect())
@@ -1483,7 +1569,8 @@ pub(crate) fn refill_all(_hold: &impl StoreAccessHold, objects: &[(&str, &[u8])]
     append_decided_locked(&lock, Entries::PushedDown, |set| {
         let mut written: HashSet<&str> = HashSet::new();
 
-        Ok(objects.iter()
+        Ok(objects
+            .iter()
             .filter(|(hash, _)| set.contains(hash) && written.insert(hash))
             .map(|(hash, _)| (SealOp::Remove, hash.to_string()))
             .collect())
@@ -1525,7 +1612,9 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
         ObjectType::Blob | ObjectType::Chunk => {}
         // A parcel names its tree and its parents, a history this walk does not follow, so its
         // record is not removed on a push-down that would miss them.
-        ObjectType::Parcel => return Err("it is a parcel, and the history it names is not walked here".to_string()),
+        ObjectType::Parcel => {
+            return Err("it is a parcel, and the history it names is not walked here".to_string());
+        }
     }
 
     while let Some(tree_hash) = trees.pop_front() {
@@ -1557,7 +1646,11 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
 
 /// Collect the absent chunks of the present recipe `hash` into `walk`, unless `closed` or `walk`
 /// already holds it.
-fn recipe_absences(hash: &str, closed: &HashSet<String>, walk: &mut ClosureAbsences) -> Result<(), String> {
+fn recipe_absences(
+    hash: &str,
+    closed: &HashSet<String>,
+    walk: &mut ClosureAbsences,
+) -> Result<(), String> {
     if closed.contains(hash) || !walk.walked.insert(hash.to_string()) {
         return Ok(());
     }
@@ -1580,7 +1673,9 @@ pub(crate) fn is_present(hash: &str) -> Result<bool, String> {
 
     match pack_utils::sweep_unreadable_reason(hash)? {
         None => Ok(false),
-        Some(reason) => Err(format!("{} may be in the store but cannot be read ({})", hash, reason)),
+        Some(reason) => {
+            Err(format!("{} may be in the store but cannot be read ({})", hash, reason))
+        }
     }
 }
 
@@ -1742,7 +1837,11 @@ mod tests {
     #[test]
     fn a_frame_holds_many_entries_and_stands_or_falls_whole() {
         let mut bytes = header_bytes();
-        bytes.extend(encode_frames(&[(SealOp::Record, A), (SealOp::Record, B), (SealOp::Remove, A)]).unwrap().concat());
+        bytes.extend(
+            encode_frames(&[(SealOp::Record, A), (SealOp::Record, B), (SealOp::Remove, A)])
+                .unwrap()
+                .concat(),
+        );
         let parsed = parse(&bytes).unwrap();
         assert!(!parsed.set.contains(A));
         assert!(parsed.set.contains(B));
@@ -1756,11 +1855,16 @@ mod tests {
 
     #[test]
     fn a_long_batch_splits_into_frames_of_at_most_the_largest_size() {
-        let hashes: Vec<String> = (0..MAX_FRAME_ENTRIES + 1).map(|i| format!("{:064x}", i + 1)).collect();
-        let ops: Vec<(SealOp, &str)> = hashes.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
+        let hashes: Vec<String> =
+            (0..MAX_FRAME_ENTRIES + 1).map(|i| format!("{:064x}", i + 1)).collect();
+        let ops: Vec<(SealOp, &str)> =
+            hashes.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
 
         let frames = encode_frames(&ops).unwrap();
-        assert_eq!(frames.iter().map(Vec::len).collect::<Vec<_>>(), vec![MAX_FRAME_LEN, FRAME_OVERHEAD + ENTRY_LEN]);
+        assert_eq!(
+            frames.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![MAX_FRAME_LEN, FRAME_OVERHEAD + ENTRY_LEN]
+        );
 
         let mut bytes = header_bytes();
         bytes.extend(frames.concat());
@@ -1786,7 +1890,8 @@ mod tests {
         // A long append whose second length byte never landed, though later bytes of it did:
         // the header now names a one-entry frame, far shorter than what follows.
         let hashes: Vec<String> = (0..257).map(|i| format!("{:064x}", i + 1)).collect();
-        let ops: Vec<(SealOp, &str)> = hashes.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
+        let ops: Vec<(SealOp, &str)> =
+            hashes.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
         let mut torn = encode_frames(&ops).unwrap().concat();
         assert_eq!(&torn[4..6], &[0x21, 0x21]);
         torn[5] = 0;
@@ -1805,7 +1910,8 @@ mod tests {
         let mut bytes = record(&[(SealOp::Record, A), (SealOp::Record, B), (SealOp::Remove, A)]);
         bytes[header_bytes().len() + FRAME_LEN] ^= 0xff;
 
-        let err = parse(&bytes).expect_err("the removal behind a damaged magic must not be dropped");
+        let err =
+            parse(&bytes).expect_err("the removal behind a damaged magic must not be dropped");
         assert!(err.contains("damaged"), "{}", err);
     }
 
@@ -1819,17 +1925,20 @@ mod tests {
         assert!(parse(&ragged).unwrap_err().contains("of a size no frame has"));
 
         let mut oversized = record(&[(SealOp::Record, A)]);
-        let entries: Vec<u8> = (0..MAX_FRAME_ENTRIES + 1).flat_map(|_| {
-            let mut entry = vec![1u8];
-            entry.extend_from_slice(&[0xaa; HASH_LEN]);
-            entry
-        }).collect();
+        let entries: Vec<u8> = (0..MAX_FRAME_ENTRIES + 1)
+            .flat_map(|_| {
+                let mut entry = vec![1u8];
+                entry.extend_from_slice(&[0xaa; HASH_LEN]);
+                entry
+            })
+            .collect();
         oversized.extend(frame_with_entry(&entries));
         assert!(parse(&oversized).unwrap_err().contains("of a size no frame has"));
     }
 
     fn scratch(name: &str) -> (PathBuf, crate::globals::StorageRootScope) {
-        let root = std::env::temp_dir().join(format!("forklift-sealed-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-sealed-{}-{}", name, std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
@@ -1865,7 +1974,8 @@ mod tests {
         assert_eq!(read_sealed().unwrap(), set);
 
         let mut expected = record(&[(SealOp::Record, A)]);
-        expected.extend(encode_frames(&[(SealOp::Record, B), (SealOp::Remove, A)]).unwrap().concat());
+        expected
+            .extend(encode_frames(&[(SealOp::Record, B), (SealOp::Remove, A)]).unwrap().concat());
         assert_eq!(std::fs::read(sealed_path()).unwrap(), expected, "appended in place, one frame");
 
         let _ = file_utils::remove_dir_all(&root);
@@ -1876,8 +1986,10 @@ mod tests {
         let (root, _scope) = scratch("split-append");
         append(&[(SealOp::Record, A)]).unwrap();
 
-        let hashes: Vec<String> = (0..MAX_FRAME_ENTRIES + 1).map(|i| format!("{:064x}", i + 1)).collect();
-        let ops: Vec<(SealOp, &str)> = hashes.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
+        let hashes: Vec<String> =
+            (0..MAX_FRAME_ENTRIES + 1).map(|i| format!("{:064x}", i + 1)).collect();
+        let ops: Vec<(SealOp, &str)> =
+            hashes.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
         let set = append(&ops).unwrap();
 
         let mut expected = record(&[(SealOp::Record, A)]);
@@ -1901,7 +2013,10 @@ mod tests {
 
         let set = append(&[(SealOp::Record, B)]).unwrap();
         assert!(set.contains(A) && set.contains(B), "the torn removal was never replayed");
-        assert_eq!(std::fs::read(sealed_path()).unwrap(), record(&[(SealOp::Record, A), (SealOp::Record, B)]));
+        assert_eq!(
+            std::fs::read(sealed_path()).unwrap(),
+            record(&[(SealOp::Record, A), (SealOp::Record, B)])
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -2087,7 +2202,8 @@ mod tests {
 
         compact().unwrap();
         let mut expected = header_bytes();
-        expected.extend(encode_frames(&[(SealOp::Record, A), (SealOp::Record, B)]).unwrap().concat());
+        expected
+            .extend(encode_frames(&[(SealOp::Record, A), (SealOp::Record, B)]).unwrap().concat());
         assert_eq!(std::fs::read(sealed_path()).unwrap(), expected, "one frame, sorted");
 
         let _ = file_utils::remove_dir_all(&root);
@@ -2142,7 +2258,10 @@ mod tests {
 
         let unsealed = unseal(&hold(), &present).unwrap();
         assert_eq!(unsealed.removed, vec![tree.clone()]);
-        assert_eq!(unsealed.pushed_down, vec![lost_tree, lost_blob, lost_recipe, lost_chunk, lost_deep]);
+        assert_eq!(
+            unsealed.pushed_down,
+            vec![lost_tree, lost_blob, lost_recipe, lost_chunk, lost_deep]
+        );
         assert!(unsealed.kept.is_empty(), "{:?}", unsealed.kept);
 
         let record = read_sealed().unwrap();
@@ -2169,7 +2288,8 @@ mod tests {
         let names: Vec<(String, String)> = (0..=MAX_FRAME_ENTRIES)
             .map(|n| (format!("f{}", n), format!("{:064x}", n + 1)))
             .collect();
-        let entries: Vec<(&str, &str, DirEntryType)> = names.iter()
+        let entries: Vec<(&str, &str, DirEntryType)> = names
+            .iter()
             .map(|(name, hash)| (name.as_str(), hash.as_str(), DirEntryType::Normal))
             .collect();
         let tree = store_tree(&entries);
@@ -2216,9 +2336,15 @@ mod tests {
 
         // A parcel names a history the walk does not follow. Mutation: treat it as a leaf → its
         // record is removed → red.
-        let mut object = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(
-            &crate::model::parcel::Parcel { tree_hash: absent.clone(), parents: Vec::new(), actions: Vec::new(), description: None },
-        );
+        let mut object =
+            crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(
+                &crate::model::parcel::Parcel {
+                    tree_hash: absent.clone(),
+                    parents: Vec::new(),
+                    actions: Vec::new(),
+                    description: None,
+                },
+            );
         let parcel = object.hash.clone();
         object.store().unwrap();
         append(&[(SealOp::Record, &parcel)]).unwrap();
@@ -2250,8 +2376,14 @@ mod tests {
         let deep = store_tree(&[("lost.txt", &lost, DirEntryType::Normal)]);
         let shared = store_tree(&[("deep", &deep, DirEntryType::Tree)]);
         let chunk = store_chunk(b"not a tree either");
-        let first = store_tree(&[("shared", &shared, DirEntryType::Tree), ("z-broken", &chunk, DirEntryType::Tree)]);
-        let second = store_tree(&[("shared", &shared, DirEntryType::Tree), ("other", &store_tree(&[]), DirEntryType::Tree)]);
+        let first = store_tree(&[
+            ("shared", &shared, DirEntryType::Tree),
+            ("z-broken", &chunk, DirEntryType::Tree),
+        ]);
+        let second = store_tree(&[
+            ("shared", &shared, DirEntryType::Tree),
+            ("other", &store_tree(&[]), DirEntryType::Tree),
+        ]);
         append(&[(SealOp::Record, &first), (SealOp::Record, &second)]).unwrap();
 
         let unsealed = unseal(&hold(), &[first.clone(), second.clone()]).unwrap();
@@ -2277,7 +2409,11 @@ mod tests {
         assert_eq!(tolerated.held(&both, At::File), Some(Held::Redacted));
         assert_eq!(tolerated.held(&sealed_only, At::File), Some(Held::Sealed));
         assert_eq!(tolerated.held(&neither, At::File), None);
-        assert!(!tolerated.is_empty() && !Tolerated::removed_only(tolerated.applied.clone(), WithheldSet::default()).is_empty());
+        assert!(
+            !tolerated.is_empty()
+                && !Tolerated::removed_only(tolerated.applied.clone(), WithheldSet::default())
+                    .is_empty()
+        );
         assert!(Tolerated::default().is_empty());
 
         file_utils::remove_dir_all(&root).ok();
@@ -2295,9 +2431,15 @@ mod tests {
         let hash = "7".repeat(64);
         let tolerated = Tolerated::default();
         let mut walked = Walked::default();
-        assert!(matches!(walked.meet(&hash, At::Chunk, &tolerated, Unrecorded::Boundary).unwrap(), Met::Absent));
+        assert!(matches!(
+            walked.meet(&hash, At::Chunk, &tolerated, Unrecorded::Boundary).unwrap(),
+            Met::Absent
+        ));
         assert!(walked.absent_files.is_empty());
-        assert!(matches!(walked.meet(&hash, At::File, &tolerated, Unrecorded::Boundary).unwrap(), Met::Again));
+        assert!(matches!(
+            walked.meet(&hash, At::File, &tolerated, Unrecorded::Boundary).unwrap(),
+            Met::Again
+        ));
         assert!(walked.absent_files.contains(&hash), "the same bytes are a file's content too");
     }
 
@@ -2313,8 +2455,14 @@ mod tests {
         let tolerated = read_tolerated().unwrap();
 
         let mut walked = Walked::default();
-        assert!(matches!(walked.meet(&hash, At::Chunk, &tolerated, Unrecorded::Boundary).unwrap(), Met::Absent));
-        assert!(matches!(walked.meet(&hash, At::File, &tolerated, Unrecorded::Boundary).unwrap(), Met::Again));
+        assert!(matches!(
+            walked.meet(&hash, At::Chunk, &tolerated, Unrecorded::Boundary).unwrap(),
+            Met::Absent
+        ));
+        assert!(matches!(
+            walked.meet(&hash, At::File, &tolerated, Unrecorded::Boundary).unwrap(),
+            Met::Again
+        ));
         assert!(walked.absent_files.is_empty(), "the record holds the file");
     }
 
@@ -2339,7 +2487,10 @@ mod tests {
         }
         assert_eq!(read_tolerated().unwrap().held(&sealed_too, At::Tree), Some(Held::Sealed));
         assert!(read_removed().unwrap().sealed.is_empty());
-        assert!(!Tolerated::removed_only(AppliedSet::default(), withholding::read_withheld().unwrap()).is_empty());
+        assert!(
+            !Tolerated::removed_only(AppliedSet::default(), withholding::read_withheld().unwrap())
+                .is_empty()
+        );
 
         file_utils::remove_dir_all(&root).ok();
     }
@@ -2357,9 +2508,18 @@ mod tests {
         let note = format!("This server's host withholds {}", withheld);
 
         let bare = format!("The history behind x is incomplete: {} is missing.", withheld);
-        let path = format!("Error while reading \"objects/{}/{}\": not found", &withheld[..2], &withheld[2..]);
+        let path = format!(
+            "Error while reading \"objects/{}/{}\": not found",
+            &withheld[..2],
+            &withheld[2..]
+        );
         for refusal in [bare, path] {
-            assert!(crate::util::audit_utils::withheld_beyond_files(refusal.clone(), &set).contains(&note), "{}", refusal);
+            assert!(
+                crate::util::audit_utils::withheld_beyond_files(refusal.clone(), &set)
+                    .contains(&note),
+                "{}",
+                refusal
+            );
         }
         let other = format!("{} is missing.", "8".repeat(64));
         assert_eq!(crate::util::audit_utils::withheld_beyond_files(other.clone(), &set), other);
@@ -2400,7 +2560,8 @@ mod tests {
         use crate::util::gc_utils::tests::store_tree;
 
         let (root, _scope) = scratch("record-applied");
-        let (redacted_blob, redacted_recipe, lost) = ("4".repeat(64), "5".repeat(64), "6".repeat(64));
+        let (redacted_blob, redacted_recipe, lost) =
+            ("4".repeat(64), "5".repeat(64), "6".repeat(64));
         let tree = store_tree(&[
             ("leak.env", &redacted_blob, DirEntryType::Normal),
             ("leak.bin", &redacted_recipe, DirEntryType::NormalChunked),
@@ -2450,11 +2611,16 @@ mod tests {
     #[test]
     fn unavailable_content_is_held_as_unavailable_where_a_file_sits() {
         let (root, _scope) = scratch("held-unavailable");
-        let (redacted, withheld, unavailable_only, sealed_too) = ("1".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64));
+        let (redacted, withheld, unavailable_only, sealed_too) =
+            ("1".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64));
         append(&[(SealOp::Record, &sealed_too)]).unwrap();
         applied_redactions::apply_for_test(&[&redacted]);
         withholding::withhold(&withheld, "court order 7").unwrap();
-        unavailable::record([&redacted, &withheld, &unavailable_only, &sealed_too].map(|hash| (hash.clone(), "DMCA notice 3".to_string()))).unwrap();
+        unavailable::record(
+            [&redacted, &withheld, &unavailable_only, &sealed_too]
+                .map(|hash| (hash.clone(), "DMCA notice 3".to_string())),
+        )
+        .unwrap();
 
         for tolerated in [read_tolerated().unwrap(), read_removed().unwrap()] {
             assert_eq!(tolerated.held(&redacted, At::File), Some(Held::Redacted));
@@ -2465,7 +2631,13 @@ mod tests {
             assert_eq!(tolerated.held(&unavailable_only, At::Chunk), None);
         }
         assert_eq!(read_tolerated().unwrap().held(&sealed_too, At::Tree), Some(Held::Sealed));
-        assert!(!Tolerated { unavailable: unavailable::read_unavailable().unwrap(), ..Tolerated::default() }.is_empty());
+        assert!(
+            !Tolerated {
+                unavailable: unavailable::read_unavailable().unwrap(),
+                ..Tolerated::default()
+            }
+            .is_empty()
+        );
 
         file_utils::remove_dir_all(&root).ok();
     }
@@ -2486,7 +2658,9 @@ mod tests {
             ("lost.txt", &lost, DirEntryType::Normal),
         ]);
         unavailable::record([(unavailable_blob.clone(), "DMCA notice 4".to_string())]).unwrap();
-        let unrecorded = |why: &str| assert!(!read_sealed().unwrap().contains(&unavailable_blob), "{}: recorded", why);
+        let unrecorded = |why: &str| {
+            assert!(!read_sealed().unwrap().contains(&unavailable_blob), "{}: recorded", why)
+        };
 
         record_absences_under(std::slice::from_ref(&tree)).unwrap();
         assert!(read_sealed().unwrap().contains(&lost), "the fetch's recording records");
@@ -2524,22 +2698,37 @@ mod tests {
         use crate::util::pallet_utils;
 
         let (root, _scope) = scratch("copy-heads");
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         pallet_utils::create_position_if_not_exists().unwrap();
-        let tree = store_tree(&[("a.txt", &store_blob("only a copy names me\n"), DirEntryType::Normal)]);
-        let mut orphan = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
-            tree_hash: tree.clone(), parents: Vec::new(), actions: Vec::new(), description: Some("orphan".to_string()),
-        });
+        let tree =
+            store_tree(&[("a.txt", &store_blob("only a copy names me\n"), DirEntryType::Normal)]);
+        let mut orphan =
+            crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(
+                &crate::model::parcel::Parcel {
+                    tree_hash: tree.clone(),
+                    parents: Vec::new(),
+                    actions: Vec::new(),
+                    description: Some("orphan".to_string()),
+                },
+            );
         orphan.store().unwrap();
         let absent = "ab".repeat(32);
         for (name, head) in [("orphan", &orphan.hash), ("gone", &absent)] {
-            let copy = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, name).as_path().to_path_buf();
+            let copy = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, name)
+                .as_path()
+                .to_path_buf();
             std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
             std::fs::write(&copy, format!("{}\n", head)).unwrap();
         }
 
         let walked = walk(&[], &Tolerated::default(), Unrecorded::Damage).unwrap().unwrap();
-        assert!(walked.referenced.contains(&orphan.hash) && walked.referenced.contains(&tree), "{:?}", walked.referenced);
+        assert!(
+            walked.referenced.contains(&orphan.hash) && walked.referenced.contains(&tree),
+            "{:?}",
+            walked.referenced
+        );
         assert!(!walked.lost_parcels.contains(&absent), "{:?}", walked.lost_parcels);
 
         file_utils::remove_dir_all(&root).ok();

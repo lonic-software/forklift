@@ -34,11 +34,13 @@
 
 use aws_lambda_events::event::s3::S3Event;
 use forklift_aws_lambda::aws::s3::parse_staging_key;
-use forklift_aws_lambda::aws::{build_clients, DynamoOps, DynamoRefStore, S3Ops};
-use forklift_aws_lambda::head::{chunk_promotion_refused, delete_if_redaction_applied, AppliedCopies};
+use forklift_aws_lambda::aws::{DynamoOps, DynamoRefStore, S3Ops, build_clients};
+use forklift_aws_lambda::head::{
+    AppliedCopies, chunk_promotion_refused, delete_if_redaction_applied,
+};
 use forklift_aws_lambda::store::{ObjectStore, PromoteOutcome};
-use forklift_aws_lambda::{config_from_env, AsyncBridge, S3ObjectStore};
-use lambda_runtime::{run, service_fn, Error, LambdaEvent};
+use forklift_aws_lambda::{AsyncBridge, S3ObjectStore, config_from_env};
+use lambda_runtime::{Error, LambdaEvent, run, service_fn};
 use tokio::sync::OnceCell;
 
 /// What every warehouse's object store is built from: the S3 client, the bucket and the bridge,
@@ -134,35 +136,41 @@ async fn handler(event: LambdaEvent<S3Event>) -> Result<(), Error> {
         // promoted. An item that cannot be read, or that is lost while its witness stands, fails
         // the event as a storage error does, and so does a warehouse in a format this build does
         // not serve: never promoted on a guess.
-        let outcome = tokio::task::spawn_blocking(move || -> Result<Result<PromoteOutcome, Refused>, String> {
-            let before = delete_if_redaction_applied(&objects, &refs, &session, &hash)?;
-            if before.applied() {
-                return Ok(Err(Refused::Applied(before)));
-            }
-
-            // While a redacted-chunk round runs, a chunk of one of its recipes is not promoted: its
-            // staged copy is deleted, so the lift that needs it fails at its commit with
-            // `staged_upload_discarded`, and run again after the round, uploads it afresh.
-            if chunk_promotion_refused(&objects, &refs, std::slice::from_ref(&hash))?.is_some() {
-                objects.delete_staged_copy(&session, &hash)?;
-                return Ok(Err(Refused::RoundChunk));
-            }
-
-            let outcome = objects.verify_and_promote(&session, &hash)?;
-
-            // Read again after anything that may have left a canonical copy: a redaction that
-            // applied after the check above may have found no object to delete, and an event
-            // retried after a failed delete finds the copy already promoted. A corrupt or
-            // malformed copy was discarded, and is reported as such.
-            if !matches!(outcome, PromoteOutcome::Corrupt { .. } | PromoteOutcome::Malformed { .. }) {
-                let after = delete_if_redaction_applied(&objects, &refs, &session, &hash)?;
-                if after.applied() {
-                    return Ok(Err(Refused::Applied(after)));
+        let outcome = tokio::task::spawn_blocking(
+            move || -> Result<Result<PromoteOutcome, Refused>, String> {
+                let before = delete_if_redaction_applied(&objects, &refs, &session, &hash)?;
+                if before.applied() {
+                    return Ok(Err(Refused::Applied(before)));
                 }
-            }
 
-            Ok(Ok(outcome))
-        })
+                // While a redacted-chunk round runs, a chunk of one of its recipes is not promoted: its
+                // staged copy is deleted, so the lift that needs it fails at its commit with
+                // `staged_upload_discarded`, and run again after the round, uploads it afresh.
+                if chunk_promotion_refused(&objects, &refs, std::slice::from_ref(&hash))?.is_some()
+                {
+                    objects.delete_staged_copy(&session, &hash)?;
+                    return Ok(Err(Refused::RoundChunk));
+                }
+
+                let outcome = objects.verify_and_promote(&session, &hash)?;
+
+                // Read again after anything that may have left a canonical copy: a redaction that
+                // applied after the check above may have found no object to delete, and an event
+                // retried after a failed delete finds the copy already promoted. A corrupt or
+                // malformed copy was discarded, and is reported as such.
+                if !matches!(
+                    outcome,
+                    PromoteOutcome::Corrupt { .. } | PromoteOutcome::Malformed { .. }
+                ) {
+                    let after = delete_if_redaction_applied(&objects, &refs, &session, &hash)?;
+                    if after.applied() {
+                        return Ok(Err(Refused::Applied(after)));
+                    }
+                }
+
+                Ok(Ok(outcome))
+            },
+        )
         .await
         .map_err(|e| Error::from(format!("The verifier task panicked: {}", e)))?
         .map_err(Error::from)?;
@@ -170,22 +178,36 @@ async fn handler(event: LambdaEvent<S3Event>) -> Result<(), Error> {
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(Refused::RoundChunk) => {
-                eprintln!("verifier: deleted staged object {}: it is a chunk of a redacted file being deleted", key);
+                eprintln!(
+                    "verifier: deleted staged object {}: it is a chunk of a redacted file being deleted",
+                    key
+                );
                 continue;
             }
             Err(Refused::Applied(AppliedCopies::RecipeKept)) => {
-                eprintln!("verifier: deleted staged object {}: its content is redacted, and the recipe is left to the chunk ledger, which deletes it after its chunks", key);
+                eprintln!(
+                    "verifier: deleted staged object {}: its content is redacted, and the recipe is left to the chunk ledger, which deletes it after its chunks",
+                    key
+                );
                 continue;
             }
             Err(Refused::Applied(AppliedCopies::Deleted)) => {
-                eprintln!("verifier: deleted staged object {} and any canonical copy: its content is redacted", key);
+                eprintln!(
+                    "verifier: deleted staged object {} and any canonical copy: its content is redacted",
+                    key
+                );
                 continue;
             }
             Err(Refused::Applied(AppliedCopies::Withheld)) => {
-                eprintln!("verifier: deleted staged object {}: this warehouse's host withholds its content", key);
+                eprintln!(
+                    "verifier: deleted staged object {}: this warehouse's host withholds its content",
+                    key
+                );
                 continue;
             }
-            Err(Refused::Applied(AppliedCopies::Unapplied)) => unreachable!("only an applied redaction or a withhold stops a promotion"),
+            Err(Refused::Applied(AppliedCopies::Unapplied)) => {
+                unreachable!("only an applied redaction or a withhold stops a promotion")
+            }
         };
 
         match outcome {
@@ -194,13 +216,19 @@ async fn handler(event: LambdaEvent<S3Event>) -> Result<(), Error> {
                 eprintln!("verifier: {} vanished from staging before verification", key)
             }
             PromoteOutcome::Corrupt { actual } => {
-                eprintln!("verifier: discarded corrupt staged object {} (hashes to {})", key, actual)
+                eprintln!(
+                    "verifier: discarded corrupt staged object {} (hashes to {})",
+                    key, actual
+                )
             }
             PromoteOutcome::Malformed { reason } => {
                 eprintln!("verifier: discarded malformed staged object {}: {}", key, reason)
             }
             PromoteOutcome::LeftStaged => {
-                eprintln!("verifier: left staged object {} for its lift commit: a large tree, parcel or recipe", key)
+                eprintln!(
+                    "verifier: left staged object {} for its lift commit: a large tree, parcel or recipe",
+                    key
+                )
             }
         }
     }
@@ -268,14 +296,17 @@ async fn main() -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::decode_s3_key;
-    use forklift_aws_lambda::aws::s3::{parse_staging_key, StagedKey};
+    use forklift_aws_lambda::aws::s3::{StagedKey, parse_staging_key};
 
     #[test]
     fn decode_s3_key_handles_plus_as_space_and_percent_escapes() {
         assert_eq!(decode_s3_key("a+b"), "a b");
         assert_eq!(decode_s3_key("a%2Bb"), "a+b");
         assert_eq!(decode_s3_key("Happy%20Face.jpg"), "Happy Face.jpg");
-        assert_eq!(decode_s3_key("staging/wh/lift+session/de%2Dad"), "staging/wh/lift session/de-ad");
+        assert_eq!(
+            decode_s3_key("staging/wh/lift+session/de%2Dad"),
+            "staging/wh/lift session/de-ad"
+        );
     }
 
     #[test]
@@ -295,7 +326,8 @@ mod tests {
     fn a_url_encoded_staging_key_still_parses_after_decoding() {
         let key = "staging/tenant-a/lift+session-1/deadbeef";
         let decoded = decode_s3_key(key);
-        let staged = StagedKey { warehouse: "tenant-a", session: "lift session-1", hash: "deadbeef" };
+        let staged =
+            StagedKey { warehouse: "tenant-a", session: "lift session-1", hash: "deadbeef" };
         assert_eq!(parse_staging_key(&decoded), Some(staged));
     }
 }

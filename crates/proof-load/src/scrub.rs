@@ -28,18 +28,39 @@ pub enum CopyOnlyError {
     /// A scratch area that moves its work tree onto a folding volume is not copied: before the
     /// move the copy would build off that volume, after it the copy would share the moved tree.
     FoldingNotCopied(PathBuf),
-    Io { path: PathBuf, reason: String },
+    Io {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
 impl fmt::Display for CopyOnlyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CopyOnlyError::OutputNotEmpty(path) => write!(f, "the output directory {} is not empty; give an empty or new one", path.display()),
-            CopyOnlyError::OutputNotADirectory(path) => write!(f, "the output path {} is not a directory", path.display()),
-            CopyOnlyError::ScratchExists(path) => write!(f, "the scratch area {} already exists; a run never reuses one", path.display()),
-            CopyOnlyError::ReservedVariable(name) => write!(f, "{} is set by the harness and cannot be set by a scenario", name),
-            CopyOnlyError::WorkMoved(path) => write!(f, "the work tree already moved to {}; a run moves it once", path.display()),
-            CopyOnlyError::FoldingNotCopied(path) => write!(f, "the scratch area moves its work tree onto {}; such an area is not copied", path.display()),
+            CopyOnlyError::OutputNotEmpty(path) => write!(
+                f,
+                "the output directory {} is not empty; give an empty or new one",
+                path.display()
+            ),
+            CopyOnlyError::OutputNotADirectory(path) => {
+                write!(f, "the output path {} is not a directory", path.display())
+            }
+            CopyOnlyError::ScratchExists(path) => write!(
+                f,
+                "the scratch area {} already exists; a run never reuses one",
+                path.display()
+            ),
+            CopyOnlyError::ReservedVariable(name) => {
+                write!(f, "{} is set by the harness and cannot be set by a scenario", name)
+            }
+            CopyOnlyError::WorkMoved(path) => {
+                write!(f, "the work tree already moved to {}; a run moves it once", path.display())
+            }
+            CopyOnlyError::FoldingNotCopied(path) => write!(
+                f,
+                "the scratch area moves its work tree onto {}; such an area is not copied",
+                path.display()
+            ),
             CopyOnlyError::Io { path, reason } => write!(f, "{}: {}", path.display(), reason),
         }
     }
@@ -67,7 +88,9 @@ impl Output {
                 std::fs::create_dir_all(path).map_err(io(path))?;
             }
             Err(error) => return Err(io(path)(error)),
-            Ok(metadata) if !metadata.is_dir() => return Err(CopyOnlyError::OutputNotADirectory(path.to_path_buf())),
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(CopyOnlyError::OutputNotADirectory(path.to_path_buf()));
+            }
             Ok(_) => {
                 if std::fs::read_dir(path).map_err(io(path))?.next().is_some() {
                     return Err(CopyOnlyError::OutputNotEmpty(path.to_path_buf()));
@@ -84,7 +107,10 @@ impl Output {
 
     /// Creates a fresh scratch area for one scenario run, inside the output directory.
     pub fn scratch(&mut self, label: &str) -> Result<Scratch, CopyOnlyError> {
-        let label: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let label: String = label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .collect();
         let root = self.root.join("scratch").join(format!("{:04}-{}", self.next_scratch, label));
         self.next_scratch += 1;
         Scratch::create(&root)
@@ -114,11 +140,14 @@ impl Scratch {
         }
         std::fs::create_dir(root).map_err(io(root))?;
 
-        let scratch = Scratch { root: root.to_path_buf(), folding: None, moved: std::sync::OnceLock::new() };
+        let scratch =
+            Scratch { root: root.to_path_buf(), folding: None, moved: std::sync::OnceLock::new() };
         for dir in [scratch.home(), scratch.tmp(), scratch.config_home(), scratch.work()] {
             std::fs::create_dir_all(&dir).map_err(io(&dir))?;
         }
-        for (path, contents) in [(scratch.git_global_config(), GIT_CONFIG), (scratch.git_system_config(), GIT_CONFIG)] {
+        for (path, contents) in
+            [(scratch.git_global_config(), GIT_CONFIG), (scratch.git_system_config(), GIT_CONFIG)]
+        {
             std::fs::write(&path, contents).map_err(io(&path))?;
         }
         Ok(scratch)
@@ -156,7 +185,11 @@ impl Scratch {
         if let Some(moved) = self.moved.get() {
             return Err(CopyOnlyError::WorkMoved(moved.clone()));
         }
-        let name = self.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = self
+            .root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let target = folding.join(format!("{}-work", name));
         if std::fs::symlink_metadata(&target).is_ok() {
             return Err(CopyOnlyError::ScratchExists(target));
@@ -176,15 +209,29 @@ impl Scratch {
         self.moved.get().is_some()
     }
 
-    pub fn root(&self) -> &Path { &self.root }
-    pub fn home(&self) -> PathBuf { self.root.join("home") }
-    pub fn tmp(&self) -> PathBuf { self.root.join("tmp") }
-    pub fn config_home(&self) -> PathBuf { self.root.join("home/.config") }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+    pub fn tmp(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
+    pub fn config_home(&self) -> PathBuf {
+        self.root.join("home/.config")
+    }
     /// Where the scenario's work tree is: `root/work`, or where a clone moved it. Read at each use,
     /// never bound once, since a clone in the history moves it.
-    pub fn work(&self) -> PathBuf { self.moved.get().cloned().unwrap_or_else(|| self.root.join("work")) }
-    pub fn git_global_config(&self) -> PathBuf { self.root.join("gitconfig-global") }
-    pub fn git_system_config(&self) -> PathBuf { self.root.join("gitconfig-system") }
+    pub fn work(&self) -> PathBuf {
+        self.moved.get().cloned().unwrap_or_else(|| self.root.join("work"))
+    }
+    pub fn git_global_config(&self) -> PathBuf {
+        self.root.join("gitconfig-global")
+    }
+    pub fn git_system_config(&self) -> PathBuf {
+        self.root.join("gitconfig-system")
+    }
 }
 
 /// Copies the tree at `from` to `to`: folders with their permissions, files with their bytes and
@@ -196,11 +243,17 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), CopyOnlyError> {
         #[cfg(unix)]
         return std::os::unix::fs::symlink(&target, to).map_err(io(to));
         #[cfg(not(unix))]
-        return Err(CopyOnlyError::Io { path: from.to_path_buf(), reason: format!("a symlink to {} is not copied on this platform", target.display()) });
+        return Err(CopyOnlyError::Io {
+            path: from.to_path_buf(),
+            reason: format!("a symlink to {} is not copied on this platform", target.display()),
+        });
     }
     if metadata.is_dir() {
         std::fs::create_dir(to).map_err(io(to))?;
-        let mut entries: Vec<_> = std::fs::read_dir(from).map_err(io(from))?.collect::<Result<_, _>>().map_err(io(from))?;
+        let mut entries: Vec<_> = std::fs::read_dir(from)
+            .map_err(io(from))?
+            .collect::<Result<_, _>>()
+            .map_err(io(from))?;
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
             copy_tree(&entry.path(), &to.join(entry.file_name()))?;
@@ -221,7 +274,19 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<(), CopyOnlyError> {
 const GIT_CONFIG: &str = "[user]\n\tname = Proof Load\n\temail = proof-load@invalid\n";
 
 /// The variables the scrub sets itself; a scenario may not override them.
-const RESERVED: &[&str] = &["PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "TMP", "TEMP", "USERPROFILE", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES"];
+const RESERVED: &[&str] = &[
+    "PATH",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "USERPROFILE",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CEILING_DIRECTORIES",
+];
 
 /// The exact environment a tool runs under.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -235,7 +300,11 @@ pub struct Environment {
 impl Environment {
     /// The scrubbed environment for a tool run in `scratch`, keeping only `path` from the
     /// harness's own environment, plus what the scenario sets on purpose.
-    pub fn scrubbed(scratch: &Scratch, path: Option<OsString>, scenario: &BTreeMap<String, String>) -> Result<Environment, CopyOnlyError> {
+    pub fn scrubbed(
+        scratch: &Scratch,
+        path: Option<OsString>,
+        scenario: &BTreeMap<String, String>,
+    ) -> Result<Environment, CopyOnlyError> {
         let text = |path: PathBuf| path.to_string_lossy().into_owned();
         let mut variables = BTreeMap::new();
 
@@ -257,9 +326,11 @@ impl Environment {
         // tree's `.git` unrecognisable, git must refuse, not find and change one in a parent.
         let ceilings = std::iter::once(scratch.root().to_path_buf()).chain(scratch.folding.clone());
         let ceilings = std::env::join_paths(ceilings).map_err(|error| CopyOnlyError::Io {
-            path: scratch.root().to_path_buf(), reason: format!("cannot be named to git as a ceiling directory: {}", error),
+            path: scratch.root().to_path_buf(),
+            reason: format!("cannot be named to git as a ceiling directory: {}", error),
         })?;
-        variables.insert("GIT_CEILING_DIRECTORIES".to_string(), ceilings.to_string_lossy().into_owned());
+        variables
+            .insert("GIT_CEILING_DIRECTORIES".to_string(), ceilings.to_string_lossy().into_owned());
 
         let mut scenario_set = BTreeMap::new();
         for (name, value) in scenario {
@@ -285,12 +356,18 @@ impl Environment {
 /// The inherited variables a Windows program cannot run without, when `windows`: without
 /// SystemRoot, Winsock fails to start (`forklift-server` cannot bind, os error 10106), and git for
 /// Windows and the shell need the rest. None of them points at the user's files. Elsewhere, none.
-pub fn system_variables_when(windows: bool, inherited: impl Fn(&str) -> Option<OsString>) -> Vec<(String, String)> {
+pub fn system_variables_when(
+    windows: bool,
+    inherited: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(String, String)> {
     if !windows {
         return Vec::new();
     }
-    ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT"].into_iter()
-        .filter_map(|name| Some((name.to_string(), inherited(name)?.to_string_lossy().into_owned())))
+    ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT"]
+        .into_iter()
+        .filter_map(|name| {
+            Some((name.to_string(), inherited(name)?.to_string_lossy().into_owned()))
+        })
         .collect()
 }
 
@@ -298,8 +375,10 @@ pub fn system_variables_when(windows: bool, inherited: impl Fn(&str) -> Option<O
 #[cfg(test)]
 pub(crate) fn path_git() -> std::path::PathBuf {
     let name = if cfg!(windows) { "git.exe" } else { "git" };
-    std::env::split_paths(&std::env::var_os("PATH").expect("a PATH")).map(|folder| folder.join(name))
-        .find(|path| path.is_file()).expect("a git on PATH")
+    std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
+        .map(|folder| folder.join(name))
+        .find(|path| path.is_file())
+        .expect("a git on PATH")
 }
 
 /// The PATH the tools run with: the readback git's own directory first, then the harness's PATH,
@@ -318,8 +397,14 @@ mod tests {
     use super::*;
 
     fn fresh(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("proof-load-{}-{}-{}", name, std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "proof-load-{}-{}-{}",
+            name,
+            std::process::id(),
+            nanos
+        ));
         assert!(std::fs::symlink_metadata(&path).is_err(), "the test's path is fresh");
         path
     }
@@ -378,9 +463,15 @@ mod tests {
         assert_eq!(std::fs::read(copy.work().join(".forklift/objects/ab/cd")).unwrap(), b"object");
         assert_eq!(std::fs::read(copy.home().join("config")).unwrap(), b"home");
         assert_eq!(std::fs::read(copy.git_global_config()).unwrap(), GIT_CONFIG.as_bytes());
-        assert_eq!(std::fs::read_link(copy.work().join(".forklift/link")).unwrap(), PathBuf::from("objects/ab/cd"));
+        assert_eq!(
+            std::fs::read_link(copy.work().join(".forklift/link")).unwrap(),
+            PathBuf::from("objects/ab/cd")
+        );
         std::fs::write(copy.work().join(".forklift/objects/ab/cd"), b"changed").unwrap();
-        assert_eq!(std::fs::read(scratch.work().join(".forklift/objects/ab/cd")).unwrap(), b"object");
+        assert_eq!(
+            std::fs::read(scratch.work().join(".forklift/objects/ab/cd")).unwrap(),
+            b"object"
+        );
         assert!(matches!(scratch.copy_to(copy.root()), Err(CopyOnlyError::ScratchExists(_))));
     }
 
@@ -401,15 +492,26 @@ mod tests {
         let folding = fresh("folding");
         std::fs::create_dir_all(&folding).unwrap();
         let scratch = Scratch::create(&fresh("moved")).unwrap().with_folding_volume(&folding);
-        assert_eq!(scratch.work(), scratch.root().join("work"), "the history before the clone stays on the scratch volume");
-        assert_eq!(scratch.copy_to(&fresh("unmoved-copy")).unwrap_err(), CopyOnlyError::FoldingNotCopied(folding.clone()), "a copy would build off the volume");
+        assert_eq!(
+            scratch.work(),
+            scratch.root().join("work"),
+            "the history before the clone stays on the scratch volume"
+        );
+        assert_eq!(
+            scratch.copy_to(&fresh("unmoved-copy")).unwrap_err(),
+            CopyOnlyError::FoldingNotCopied(folding.clone()),
+            "a copy would build off the volume"
+        );
         let moved = scratch.move_work().unwrap().unwrap();
         assert_eq!(moved.parent(), Some(folding.as_path()));
         assert_ne!(moved, folding);
         assert_eq!(scratch.work(), moved);
         assert_eq!(scratch.roots(), vec![scratch.root(), moved.as_path()]);
         assert_eq!(scratch.move_work().unwrap_err(), CopyOnlyError::WorkMoved(moved.clone()));
-        assert_eq!(scratch.copy_to(&fresh("moved-copy")).unwrap_err(), CopyOnlyError::FoldingNotCopied(folding.clone()));
+        assert_eq!(
+            scratch.copy_to(&fresh("moved-copy")).unwrap_err(),
+            CopyOnlyError::FoldingNotCopied(folding.clone())
+        );
 
         // An area whose target already exists is refused rather than shared.
         let clash = Scratch::create(&fresh("clash")).unwrap().with_folding_volume(&folding);
@@ -448,7 +550,10 @@ mod tests {
         let second = output.scratch("stack kill").unwrap();
         assert_ne!(first.root(), second.root());
         assert!(first.home().is_dir() && first.tmp().is_dir() && first.work().is_dir());
-        assert_eq!(Scratch::create(first.root()).unwrap_err(), CopyOnlyError::ScratchExists(first.root().to_path_buf()));
+        assert_eq!(
+            Scratch::create(first.root()).unwrap_err(),
+            CopyOnlyError::ScratchExists(first.root().to_path_buf())
+        );
     }
 
     /// Each variable that leads a tool to the user's files points into the scratch area, and
@@ -461,19 +566,36 @@ mod tests {
     fn a_tool_sees_only_the_scrubbed_environment() {
         let root = fresh("scrub");
         let scratch = Scratch::create(&root).unwrap();
-        let environment = Environment::scrubbed(&scratch, Some(OsString::from("/usr/bin:/bin")), &BTreeMap::new()).unwrap();
+        let environment = Environment::scrubbed(
+            &scratch,
+            Some(OsString::from("/usr/bin:/bin")),
+            &BTreeMap::new(),
+        )
+        .unwrap();
 
         let mut command = std::process::Command::new("/usr/bin/env");
-        command.env("FORKLIFT_FSYNC", "0").env("FORKLIFT_KEYS_DIR", "/home/user/keys").env("HOME", "/home/user");
+        command
+            .env("FORKLIFT_FSYNC", "0")
+            .env("FORKLIFT_KEYS_DIR", "/home/user/keys")
+            .env("HOME", "/home/user");
         environment.apply(&mut command);
         let seen = String::from_utf8(command.output().unwrap().stdout).unwrap();
-        let seen: BTreeMap<String, String> = seen.lines()
-            .filter_map(|line| line.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let seen: BTreeMap<String, String> = seen
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
 
         assert_eq!(seen, environment.variables);
         assert!(!seen.keys().any(|name| name.starts_with("FORKLIFT_")));
-        for name in ["HOME", "XDG_CONFIG_HOME", "TMPDIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] {
-            assert!(Path::new(&seen[name]).starts_with(scratch.root()), "{} points into the scratch area: {}", name, seen[name]);
+        for name in ["HOME", "XDG_CONFIG_HOME", "TMPDIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]
+        {
+            assert!(
+                Path::new(&seen[name]).starts_with(scratch.root()),
+                "{} points into the scratch area: {}",
+                name,
+                seen[name]
+            );
         }
     }
 
@@ -483,10 +605,15 @@ mod tests {
     /// Revert: return nothing on Windows → SystemRoot is lost (forklift-server cannot bind there).
     #[test]
     fn windows_keeps_the_system_variables_and_nothing_else_does() {
-        let inherited = |name: &str| (name != "PATHEXT").then(|| OsString::from(format!("v-{}", name)));
-        let windows: BTreeMap<String, String> = system_variables_when(true, inherited).into_iter().collect();
+        let inherited =
+            |name: &str| (name != "PATHEXT").then(|| OsString::from(format!("v-{}", name)));
+        let windows: BTreeMap<String, String> =
+            system_variables_when(true, inherited).into_iter().collect();
         assert_eq!(windows.get("SystemRoot").map(String::as_str), Some("v-SystemRoot"));
-        assert_eq!(windows.keys().map(String::as_str).collect::<Vec<_>>(), vec!["ComSpec", "SystemDrive", "SystemRoot", "windir"]);
+        assert_eq!(
+            windows.keys().map(String::as_str).collect::<Vec<_>>(),
+            vec!["ComSpec", "SystemDrive", "SystemRoot", "windir"]
+        );
         assert!(system_variables_when(false, inherited).is_empty());
     }
 
@@ -495,10 +622,20 @@ mod tests {
     /// Revert: keep the inherited PATH as it is → a `git` earlier on it is the one forklift starts.
     #[test]
     fn the_readback_gits_directory_leads_path() {
-        let joined = search_path(Some(Path::new("/opt/git/bin/git")), Some(std::env::join_paths(["/usr/bin", "/bin"]).unwrap())).unwrap();
+        let joined = search_path(
+            Some(Path::new("/opt/git/bin/git")),
+            Some(std::env::join_paths(["/usr/bin", "/bin"]).unwrap()),
+        )
+        .unwrap();
         let parts: Vec<PathBuf> = std::env::split_paths(&joined).collect();
-        assert_eq!(parts, vec![PathBuf::from("/opt/git/bin"), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
-        assert_eq!(search_path(None, Some(OsString::from("/usr/bin"))), Some(OsString::from("/usr/bin")));
+        assert_eq!(
+            parts,
+            vec![PathBuf::from("/opt/git/bin"), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]
+        );
+        assert_eq!(
+            search_path(None, Some(OsString::from("/usr/bin"))),
+            Some(OsString::from("/usr/bin"))
+        );
     }
 
     /// A scenario's own FORKLIFT_* setting reaches the tool and is recorded; one that would move
@@ -517,7 +654,10 @@ mod tests {
 
         for name in ["HOME", "GIT_CONFIG_GLOBAL", "TMPDIR"] {
             let set = BTreeMap::from([(name.to_string(), "/home/user".to_string())]);
-            assert_eq!(Environment::scrubbed(&scratch, None, &set).unwrap_err(), CopyOnlyError::ReservedVariable(name.to_string()));
+            assert_eq!(
+                Environment::scrubbed(&scratch, None, &set).unwrap_err(),
+                CopyOnlyError::ReservedVariable(name.to_string())
+            );
         }
     }
 }

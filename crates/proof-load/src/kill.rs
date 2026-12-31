@@ -16,8 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::corpus::Corpus;
@@ -114,13 +114,17 @@ impl Directories {
         let group = self.group(call.tid);
         match (call.name.as_str(), &call.returned) {
             ("chdir", Returned::Value(_)) => {
-                if let Some(Argument::Text(path)) = call.arguments.first().map(|text| trace::argument(text)) {
+                if let Some(Argument::Text(path)) =
+                    call.arguments.first().map(|text| trace::argument(text))
+                {
                     let next = trace::resolve(&path, &self.of(call.tid));
                     self.cwd.insert(group, next);
                 }
             }
             ("fchdir", Returned::Value(_)) => {
-                if let Some(Argument::Descriptor { target, .. }) = call.arguments.first().map(|text| trace::argument(text)) {
+                if let Some(Argument::Descriptor { target, .. }) =
+                    call.arguments.first().map(|text| trace::argument(text))
+                {
                     self.cwd.insert(group, target);
                 }
             }
@@ -140,7 +144,9 @@ impl Directories {
     /// Where an operand points, absolute.
     pub(crate) fn resolved(&self, operand: &Operand, tid: u32) -> String {
         match operand {
-            Operand::Named { traced, base } => trace::resolve(traced, base.as_deref().unwrap_or(&self.of(tid))),
+            Operand::Named { traced, base } => {
+                trace::resolve(traced, base.as_deref().unwrap_or(&self.of(tid)))
+            }
             Operand::Held { target } => target.clone(),
         }
     }
@@ -176,10 +182,18 @@ pub fn writes(calls: &[Call], start: &str) -> (Vec<Write>, Vec<String>) {
     let mut refused = Vec::new();
     for call in calls {
         match trace::touch(call) {
-            Ok(touched) if touched.class == Class::Mutating && matches!(call.returned, Returned::Value(_)) => {
+            Ok(touched)
+                if touched.class == Class::Mutating
+                    && matches!(call.returned, Returned::Value(_)) =>
+            {
                 // touch refuses a mutating call that has no kind.
                 let kind = trace::kind(&call.name).expect("touch gives every mutating call a kind");
-                writes.extend(touched.operands.iter().map(|operand| Write { path: directories.resolved(operand, call.tid), kind, when: call.when, call: call.name.clone() }));
+                writes.extend(touched.operands.iter().map(|operand| Write {
+                    path: directories.resolved(operand, call.tid),
+                    kind,
+                    when: call.when,
+                    call: call.name.clone(),
+                }));
             }
             Ok(_) => {}
             Err(unsound) => refused.push(unsound.to_string()),
@@ -191,13 +205,16 @@ pub fn writes(calls: &[Call], start: &str) -> (Vec<Write>, Vec<String>) {
 
 /// `call`'s identity: see [`Identity`].
 pub fn identity(operands: &[Operand], detail: &str, root: &Root, pid: u32) -> Identity {
-    let paths = operands.iter().map(|operand| {
-        let path = match operand {
-            Operand::Named { traced, .. } => traced.clone(),
-            Operand::Held { target } => target.clone(),
-        };
-        trace::without_temp(&root.tokenized(&path), pid).0
-    }).collect();
+    let paths = operands
+        .iter()
+        .map(|operand| {
+            let path = match operand {
+                Operand::Named { traced, .. } => traced.clone(),
+                Operand::Held { target } => target.clone(),
+            };
+            trace::without_temp(&root.tokenized(&path), pid).0
+        })
+        .collect();
     Identity { detail: detail.to_string(), paths }
 }
 
@@ -233,7 +250,10 @@ impl Subject {
 
     /// Whether the program at canonical `path` is the subject's.
     pub fn owns(&self, path: &str) -> bool {
-        path == self.binary || self.exec_path.as_ref().is_some_and(|folder| path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        path == self.binary
+            || self.exec_path.as_ref().is_some_and(|folder| {
+                path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))
+            })
     }
 
     /// For each call of `calls`, whether the subject's program made it.
@@ -248,10 +268,27 @@ impl Subject {
 /// resolved form of a path that exists then. A call the table cannot classify, or a write outside
 /// the root, refuses, whichever process made it.
 #[allow(clippy::too_many_arguments)]
-pub fn enumerate(calls: &[Call], line: usize, command: &str, subject: &Subject, root: &Root, start: &str, existed: impl Fn(&str) -> bool) -> Result<Enumerated, Vec<String>> {
+pub fn enumerate(
+    calls: &[Call],
+    line: usize,
+    command: &str,
+    subject: &Subject,
+    root: &Root,
+    start: &str,
+    existed: impl Fn(&str) -> bool,
+) -> Result<Enumerated, Vec<String>> {
     let groups = trace::thread_groups(calls);
     let owned = subject.calls(calls, &groups);
-    enumerate_in(calls, groups, &owned, line, &|_| (command.to_string(), 0), root, start, Some(&existed))
+    enumerate_in(
+        calls,
+        groups,
+        &owned,
+        line,
+        &|_| (command.to_string(), 0),
+        root,
+        start,
+        Some(&existed),
+    )
 }
 
 /// The kill points of a trace attached to the running server `pid`: [`enumerate`], every thread
@@ -262,9 +299,18 @@ pub fn enumerate(calls: &[Call], line: usize, command: &str, subject: &Subject, 
 /// path whose lexical resolution under the root's canonical form is not the path itself, such as
 /// a relative one, is counted by position instead. A symlink below the root would still differ
 /// unseen; the server's warehouse layout makes none.
-pub fn enumerate_served(calls: &[Call], pid: u32, unit: &dyn Fn(&Call) -> (String, u64), root: &Root, start: &str) -> Result<Enumerated, Vec<String>> {
+pub fn enumerate_served(
+    calls: &[Call],
+    pid: u32,
+    unit: &dyn Fn(&Call) -> (String, u64),
+    root: &Root,
+    start: &str,
+) -> Result<Enumerated, Vec<String>> {
     let groups = trace::attached_groups(calls, pid);
-    let owned: Vec<bool> = calls.iter().map(|call| groups.get(&call.tid).copied().unwrap_or(call.tid) == pid).collect();
+    let owned: Vec<bool> = calls
+        .iter()
+        .map(|call| groups.get(&call.tid).copied().unwrap_or(call.tid) == pid)
+        .collect();
     enumerate_in(calls, groups, &owned, 0, unit, root, start, None)
 }
 
@@ -272,12 +318,24 @@ pub fn enumerate_served(calls: &[Call], pid: u32, unit: &dyn Fn(&Call) -> (Strin
 /// directory `start`: under the root's canonical form.
 fn resolved_aim(start: &str, path: &str, root: &Root) -> (String, Option<String>) {
     let literal = lexical_join(start, path);
-    let canonical = root.rebase(&literal, &Root { given: root.canonical.clone(), canonical: root.canonical.clone() });
+    let canonical = root.rebase(
+        &literal,
+        &Root { given: root.canonical.clone(), canonical: root.canonical.clone() },
+    );
     (literal, canonical)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn enumerate_in(calls: &[Call], groups: BTreeMap<u32, u32>, owned: &[bool], line: usize, command: &dyn Fn(&Call) -> (String, u64), root: &Root, start: &str, existed: Option<&dyn Fn(&str) -> bool>) -> Result<Enumerated, Vec<String>> {
+fn enumerate_in(
+    calls: &[Call],
+    groups: BTreeMap<u32, u32>,
+    owned: &[bool],
+    line: usize,
+    command: &dyn Fn(&Call) -> (String, u64),
+    root: &Root,
+    start: &str,
+    existed: Option<&dyn Fn(&str) -> bool>,
+) -> Result<Enumerated, Vec<String>> {
     let mut directories = Directories::new(groups, start);
     let mut refusals = Vec::new();
     let mut enumerated = Enumerated::default();
@@ -292,24 +350,41 @@ fn enumerate_in(calls: &[Call], groups: BTreeMap<u32, u32>, owned: &[bool], line
                 continue;
             }
         };
-        let resolved: Vec<String> = touched.operands.iter().map(|operand| directories.resolved(operand, call.tid)).collect();
+        let resolved: Vec<String> = touched
+            .operands
+            .iter()
+            .map(|operand| directories.resolved(operand, call.tid))
+            .collect();
         directories.follow(call);
         if touched.class == Class::Inert || call.returned == Returned::Restarted {
             continue;
         }
         // A descriptor that is no file (a pipe, a socket, anonymous memory), or a device, is not state.
         let files: Vec<usize> = (0..resolved.len())
-            .filter(|at| resolved[*at].starts_with('/') && !resolved[*at].starts_with("/dev/") && !resolved[*at].starts_with("/memfd:"))
+            .filter(|at| {
+                resolved[*at].starts_with('/')
+                    && !resolved[*at].starts_with("/dev/")
+                    && !resolved[*at].starts_with("/memfd:")
+            })
             .collect();
         if files.is_empty() && !touched.operands.is_empty() {
             continue;
         }
-        if let Some(outside) = files.iter().map(|at| &resolved[*at]).find(|path| !root.holds(path)) {
-            refusals.push(format!("{}: {} writes outside its scratch area: {}", command(call).0, call.name, outside));
+        if let Some(outside) = files.iter().map(|at| &resolved[*at]).find(|path| !root.holds(path))
+        {
+            refusals.push(format!(
+                "{}: {} writes outside its scratch area: {}",
+                command(call).0,
+                call.name,
+                outside
+            ));
             continue;
         }
         let group = directories.group(call.tid);
-        let base = resolved.first().map(|path| trace::base(&trace::without_temp(&root.tokenized(path), group).0)).unwrap_or_default();
+        let base = resolved
+            .first()
+            .map(|path| trace::base(&trace::without_temp(&root.tokenized(path), group).0))
+            .unwrap_or_default();
         if !owned[index] {
             enumerated.children.insert(format!("{} {}", call.name, base));
             continue;
@@ -317,7 +392,10 @@ fn enumerate_in(calls: &[Call], groups: BTreeMap<u32, u32>, owned: &[bool], line
         let target = identity(&touched.operands, &touched.detail, root, group);
         // Judged below the root, so digits in the scratch area's own name are never taken for a temp.
         let temp = resolved.iter().any(|path| trace::without_temp(&root.tokenized(path), group).1);
-        let path = touched.operands.first().filter(|_| !temp).map(|first| match first { Operand::Named { traced, .. } => traced.clone(), Operand::Held { target } => target.clone() });
+        let path = touched.operands.first().filter(|_| !temp).map(|first| match first {
+            Operand::Named { traced, .. } => traced.clone(),
+            Operand::Held { target } => target.clone(),
+        });
         // strace adds realpath() of the -P string when it starts: resolved from strace's own
         // working directory, the line's start folder, whatever the call's dirfd.
         let (aim, aims) = match (path, existed) {
@@ -329,7 +407,11 @@ fn enumerate_in(calls: &[Call], groups: BTreeMap<u32, u32>, owned: &[bool], line
                 }
                 (Aim::Path { path }, Some(aims))
             }
-            (Some(path), None) if resolved_aim(start, &path, root).1.as_deref() == Some(path.as_str()) => (Aim::Path { path: path.clone() }, Some(BTreeSet::from([path]))),
+            (Some(path), None)
+                if resolved_aim(start, &path, root).1.as_deref() == Some(path.as_str()) =>
+            {
+                (Aim::Path { path: path.clone() }, Some(BTreeSet::from([path])))
+            }
             _ => (Aim::Position, None),
         };
         candidates.push((index, aims, aim, target, base));
@@ -341,10 +423,26 @@ fn enumerate_in(calls: &[Call], groups: BTreeMap<u32, u32>, owned: &[bool], line
     for (index, aims, aim, target, base) in candidates {
         let call = &calls[index];
         let (command, origin) = command(call);
-        let counts = |other: &Call| other.name == call.name && other.when.is_none_or(|when| when >= origin) && aims.as_ref().is_none_or(|aims| selected(other, aims));
-        let when = calls[..=index].iter().filter(|other| other.tid == call.tid && counts(other)).count();
+        let counts = |other: &Call| {
+            other.name == call.name
+                && other.when.is_none_or(|when| when >= origin)
+                && aims.as_ref().is_none_or(|aims| selected(other, aims))
+        };
+        let when =
+            calls[..=index].iter().filter(|other| other.tid == call.tid && counts(other)).count();
         let sampled = calls.iter().any(|other| other.tid != call.tid && counts(other));
-        enumerated.points.push(Point { line, call: index, command, op: String::new(), name: call.name.clone(), aim, when, target, base, sampled });
+        enumerated.points.push(Point {
+            line,
+            call: index,
+            command,
+            op: String::new(),
+            name: call.name.clone(),
+            aim,
+            when,
+            target,
+            base,
+            sampled,
+        });
     }
     Ok(enumerated)
 }
@@ -352,7 +450,11 @@ fn enumerate_in(calls: &[Call], groups: BTreeMap<u32, u32>, owned: &[bool], line
 /// `path` resolved against the folder `start` as a path, without the file system: `.` and `..`
 /// folded, an absolute `path` kept.
 fn lexical_join(start: &str, path: &str) -> String {
-    let mut parts: Vec<&str> = if path.starts_with('/') { Vec::new() } else { start.split('/').filter(|part| !part.is_empty()).collect() };
+    let mut parts: Vec<&str> = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        start.split('/').filter(|part| !part.is_empty()).collect()
+    };
     for part in path.split('/') {
         match part {
             "" | "." => {}
@@ -378,9 +480,17 @@ pub enum Landing {
 /// `when`-th call the counter counts, and is the point's target; a positional point's, in one of
 /// `subject`'s processes, which its trace's execve and clone calls name. `root` is the injected
 /// run's.
-pub fn landing(calls: &[Call], point: &Point, root: &Root, exit: Option<i32>, subject: &Subject) -> Landing {
+pub fn landing(
+    calls: &[Call],
+    point: &Point,
+    root: &Root,
+    exit: Option<i32>,
+    subject: &Subject,
+) -> Landing {
     if exit == Some(0) {
-        return Landing::NotReached { why: "the injection never fired: the command finished".to_string() };
+        return Landing::NotReached {
+            why: "the injection never fired: the command finished".to_string(),
+        };
     }
     // Under -P the trace holds only selected calls and no execve, and the target is a path the
     // subject's processes alone name; a positional point's trace holds every process call.
@@ -395,17 +505,29 @@ pub fn landing(calls: &[Call], point: &Point, root: &Root, exit: Option<i32>, su
 /// [`landing`] in a trace attached to the running server `pid`, which the caller saw killed.
 pub fn landing_served(calls: &[Call], point: &Point, root: &Root, pid: u32) -> Landing {
     let groups = trace::attached_groups(calls, pid);
-    let owned: Vec<bool> = calls.iter().map(|call| groups.get(&call.tid).copied().unwrap_or(call.tid) == pid).collect();
+    let owned: Vec<bool> = calls
+        .iter()
+        .map(|call| groups.get(&call.tid).copied().unwrap_or(call.tid) == pid)
+        .collect();
     landing_in(calls, point, root, &groups, &owned)
 }
 
-fn landing_in(calls: &[Call], point: &Point, root: &Root, groups: &BTreeMap<u32, u32>, owned: &[bool]) -> Landing {
+fn landing_in(
+    calls: &[Call],
+    point: &Point,
+    root: &Root,
+    groups: &BTreeMap<u32, u32>,
+    owned: &[bool],
+) -> Landing {
     let mut seen = Vec::new();
     for (index, call) in calls.iter().enumerate() {
         if call.name != point.name || call.returned != Returned::Unknown {
             continue;
         }
-        let position = calls[..=index].iter().filter(|other| other.tid == call.tid && other.name == point.name).count();
+        let position = calls[..=index]
+            .iter()
+            .filter(|other| other.tid == call.tid && other.name == point.name)
+            .count();
         let touched = match trace::touch(call) {
             Ok(touched) => touched,
             Err(unsound) => {
@@ -415,20 +537,32 @@ fn landing_in(calls: &[Call], point: &Point, root: &Root, groups: &BTreeMap<u32,
         };
         let group = groups.get(&call.tid).copied().unwrap_or(call.tid);
         let found = identity(&touched.operands, &touched.detail, root, group);
-        if position == point.when && stands_for(&found, &point.target, point.aim == Aim::Position) && (point.aim != Aim::Position || owned[index]) {
+        if position == point.when
+            && stands_for(&found, &point.target, point.aim == Aim::Position)
+            && (point.aim != Aim::Position || owned[index])
+        {
             // strace counts each process's calls apart, so another process's call at the same
             // count is killed too: such a run is two kills, not the point's.
-            let also = calls.iter().find(|other| other.name == point.name && other.returned == Returned::Unknown
-                && groups.get(&other.tid).copied().unwrap_or(other.tid) != group);
+            let also = calls.iter().find(|other| {
+                other.name == point.name
+                    && other.returned == Returned::Unknown
+                    && groups.get(&other.tid).copied().unwrap_or(other.tid) != group
+            });
             return match also {
-                Some(other) => Landing::NotReached { why: format!("the kill also landed on process {}'s {}", other.tid, other.name) },
+                Some(other) => Landing::NotReached {
+                    why: format!("the kill also landed on process {}'s {}", other.tid, other.name),
+                },
                 None => Landing::Landed,
             };
         }
         seen.push(format!("{}#{} {}", call.name, position, found.paths.join(" ")));
     }
     Landing::NotReached {
-        why: if seen.is_empty() { "no call of the name was killed".to_string() } else { format!("the kill landed on {}", seen.join("; ")) },
+        why: if seen.is_empty() {
+            "no call of the name was killed".to_string()
+        } else {
+            format!("the kill landed on {}", seen.join("; "))
+        },
     }
 }
 
@@ -436,7 +570,9 @@ fn landing_in(calls: &[Call], point: &Point, root: &Root, groups: &BTreeMap<u32,
 /// whose name differs per run, the same flags and the same path bases, since where several threads
 /// stage beside one target, which of them stages which object is the scheduler's choice.
 fn stands_for(found: &Identity, target: &Identity, temp: bool) -> bool {
-    let bases = |identity: &Identity| identity.paths.iter().map(|path| trace::base(path)).collect::<Vec<_>>();
+    let bases = |identity: &Identity| {
+        identity.paths.iter().map(|path| trace::base(path)).collect::<Vec<_>>()
+    };
     found == target || (temp && found.detail == target.detail && bases(found) == bases(target))
 }
 
@@ -458,7 +594,10 @@ pub fn recorded_root(root: &Path, needles: &[&str]) -> std::io::Result<Option<St
             std::fs::read(&path)?
         };
         let relative = path.strip_prefix(root).unwrap_or(&path);
-        let parts: Vec<String> = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+        let parts: Vec<String> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
         let relative = parts.join("/");
         if records_root(&relative, &bytes, needles) {
             return Ok(Some(relative));
@@ -475,7 +614,8 @@ pub fn recorded_root(root: &Path, needles: &[&str]) -> std::io::Result<Option<St
 pub(crate) fn records_root(path: &str, bytes: &[u8], needles: &[&str]) -> bool {
     let mut bytes = std::borrow::Cow::Borrowed(bytes);
     let name = path.rsplit('/').next().unwrap_or(path);
-    let index = path.split('/').rev().nth(1) == Some(".git") && (matches!(name, "index" | "index.lock") || name.starts_with("sharedindex."));
+    let index = path.split('/').rev().nth(1) == Some(".git")
+        && (matches!(name, "index" | "index.lock") || name.starts_with("sharedindex."));
     if let Some(ident) = untracked_ident(&bytes).filter(|_| index) {
         bytes.to_mut()[ident].fill(0);
     }
@@ -489,7 +629,11 @@ fn untracked_ident(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
     if !bytes.starts_with(b"DIRC") {
         return None;
     }
-    bytes.windows(4).enumerate().filter(|(_, window)| *window == b"UNTR").find_map(|(at, _)| ident_at(bytes, at + 8))
+    bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, window)| *window == b"UNTR")
+        .find_map(|(at, _)| ident_at(bytes, at + 8))
 }
 
 /// The `Location ` ident whose varint length starts at `at`, if one does.
@@ -514,7 +658,9 @@ pub(crate) fn holds_root(bytes: &[u8], needle: &[u8]) -> bool {
     }
     (0..=bytes.len() - needle.len()).any(|at| {
         bytes[at..].starts_with(needle)
-            && bytes.get(at + needle.len()).is_none_or(|next| !(next.is_ascii_alphanumeric() || matches!(next, b'-' | b'_' | b'.')))
+            && bytes.get(at + needle.len()).is_none_or(|next| {
+                !(next.is_ascii_alphanumeric() || matches!(next, b'-' | b'_' | b'.'))
+            })
     })
 }
 
@@ -579,8 +725,13 @@ pub struct Settings<'a> {
 
 /// The command id of a forklift line, as the schema names it. A line the schema has no command
 /// for refuses the scenario's points rather than naming them by a guess.
-pub fn command_id(schema: &crate::writeops::Schema, arguments: &[String]) -> Result<String, String> {
-    schema.id_of(arguments).ok_or_else(|| format!("the schema has no command for `{}`", arguments.join(" ")))
+pub fn command_id(
+    schema: &crate::writeops::Schema,
+    arguments: &[String],
+) -> Result<String, String> {
+    schema
+        .id_of(arguments)
+        .ok_or_else(|| format!("the schema has no command for `{}`", arguments.join(" ")))
 }
 
 /// Why a scenario's kill points cannot run in this build of the harness, if they cannot.
@@ -592,8 +743,14 @@ pub fn not_run(scenario: &Scenario) -> Option<String> {
 }
 
 /// strace's command line tracing `program` with `arguments`, its trace written to `trace`.
-pub fn strace_line(trace: &Path, filter: &[String], program: &Path, arguments: &[String]) -> Vec<String> {
-    let mut line: Vec<String> = vec!["-f".into(), "-qq".into(), "-y".into(), "-o".into(), trace.display().to_string()];
+pub fn strace_line(
+    trace: &Path,
+    filter: &[String],
+    program: &Path,
+    arguments: &[String],
+) -> Vec<String> {
+    let mut line: Vec<String> =
+        vec!["-f".into(), "-qq".into(), "-y".into(), "-o".into(), trace.display().to_string()];
     line.extend(filter.iter().cloned());
     line.push("--".into());
     line.push(program.display().to_string());
@@ -656,16 +813,37 @@ pub enum Counting {
 /// (the power loss needs them; the kill points do not). The kill points and the power loss both
 /// start from here, from one count.
 #[allow(clippy::too_many_arguments)]
-pub fn count(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings: &Settings, template: &Scratch, dumps: bool, tool: Tool) -> Result<Counting, RunError> {
+pub fn count(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    dumps: bool,
+    tool: Tool,
+) -> Result<Counting, RunError> {
     if let Some(reason) = not_run(scenario) {
         return Ok(Counting::NotRun(reason));
     }
     if scenario.then.iter().any(|op| crate::scenario::bind(tool, op).is_none()) {
-        return Ok(Counting::NotRun(format!("no {} binding for the faulted command", tool.label())));
+        return Ok(Counting::NotRun(format!(
+            "no {} binding for the faulted command",
+            tool.label()
+        )));
     }
     let io = |error: std::io::Error| RunError::Io(error.to_string());
     let environment = environment_of(settings, template)?;
-    let mut built = runner::build(scenario, corpus, tool, programs.of(tool), programs.server.as_deref(), template, &environment, settings.limit, None)?;
+    let mut built = runner::build(
+        scenario,
+        corpus,
+        tool,
+        programs.of(tool),
+        programs.server.as_deref(),
+        template,
+        &environment,
+        settings.limit,
+        None,
+    )?;
     let corpus = scenario.corpus(corpus);
     let (expected, faulted) = faulted::expected(scenario, &corpus, &built, Warehouse::Client)?;
     // The build's fsmonitor daemon stops before the template is copied: each copy runs its own.
@@ -673,35 +851,57 @@ pub fn count(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings
     let original = Root::of(template.root()).map_err(io)?;
     // Each copy starts byte-identical to the template, so scanning the template once scans every
     // copy before it is used.
-    if let Some(file) = recorded_root(template.root(), &[&original.given, &original.canonical]).map_err(io)? {
-        return Ok(Counting::NotRun(format!("path-bound: {} records the scratch area's root", file)));
+    if let Some(file) =
+        recorded_root(template.root(), &[&original.given, &original.canonical]).map_err(io)?
+    {
+        return Ok(Counting::NotRun(format!(
+            "path-bound: {} records the scratch area's root",
+            file
+        )));
     }
 
-    let label = template.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let counting = template.copy_to(Path::new(&format!("{}-count", template.root().display()))).map_err(|error| RunError::Io(error.to_string()))?;
+    let label = template
+        .root()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let counting = template
+        .copy_to(Path::new(&format!("{}-count", template.root().display())))
+        .map_err(|error| RunError::Io(error.to_string()))?;
     let counting_environment = environment_of(settings, &counting)?;
-    let counting_context = context_of(scenario, &corpus, programs, settings, &counting, &counting_environment, tool);
+    let counting_context =
+        context_of(scenario, &corpus, programs, settings, &counting, &counting_environment, tool);
     let counting_root = Root::of(counting.root()).map_err(io)?;
     let subject = subject_of(&counting_context)?;
     let daemon = daemon_of(&counting_context)?;
     let unscanned = if daemon.is_some() { daemon_owned(&counting) } else { Vec::new() };
     counting_context.write_snapshot(faulted)?;
     // Only the power loss reads the fixture, so a tree it cannot hold fails that lane alone.
-    let fixture = dumps.then(|| crate::power::scan_except(counting.root(), &unscanned).map_err(|error| error.to_string()));
+    let fixture = dumps.then(|| {
+        crate::power::scan_except(counting.root(), &unscanned).map_err(|error| error.to_string())
+    });
     let mut lines = Vec::new();
     let ops = counting_context.line_ops(faulted)?;
-    for (index, (arguments, op)) in counting_context.lines(faulted)?.into_iter().zip(ops).enumerate() {
+    for (index, (arguments, op)) in
+        counting_context.lines(faulted)?.into_iter().zip(ops).enumerate()
+    {
         let before = listing(counting.root());
-        let start = (dumps && index > 0).then(|| crate::power::scan_except(counting.root(), &unscanned).map_err(|error| error.to_string()));
+        let start = (dumps && index > 0).then(|| {
+            crate::power::scan_except(counting.root(), &unscanned)
+                .map_err(|error| error.to_string())
+        });
         let trace_path = settings.traces.join(format!("{}-count-{}.trace", label, index));
-        let extra = if dumps { vec!["-e".to_string(), "write=all".to_string()] } else { Vec::new() };
+        let extra =
+            if dumps { vec!["-e".to_string(), "write=all".to_string()] } else { Vec::new() };
         let line = strace_line(&trace_path, &extra, counting_context.program(), &arguments);
         let mut outcome = counting_context.run(settings.strace, line, counting.work())?;
         outcome.arguments = arguments.clone();
         if !outcome.succeeded() {
             return Err(RunError::BuildFailed {
-                arguments, exit: outcome.exit,
-                stderr: String::from_utf8_lossy(&outcome.stderr).into_owned(), stdout: String::from_utf8_lossy(&outcome.stdout).into_owned(),
+                arguments,
+                exit: outcome.exit,
+                stderr: String::from_utf8_lossy(&outcome.stderr).into_owned(),
+                stdout: String::from_utf8_lossy(&outcome.stdout).into_owned(),
             });
         }
         let text = std::fs::read_to_string(&trace_path).map_err(io)?;
@@ -717,25 +917,56 @@ pub fn count(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings
         lines.push(CountedLine { arguments, op, outcome, calls, before, start });
     }
     drop(daemon);
-    let path_bound = recorded_root(counting.root(), &[&original.given, &original.canonical, &counting_root.given, &counting_root.canonical]).map_err(io)?
-        .map(|file| format!("path-bound: the faulted command recorded the scratch area's root in {}", file));
-    Ok(Counting::Counted(Box::new(Counted { tool, subject, corpus, expected, faulted, label, counting, counting_root, original_root: original, fixture, lines, path_bound, unscanned })))
+    let path_bound = recorded_root(
+        counting.root(),
+        &[&original.given, &original.canonical, &counting_root.given, &counting_root.canonical],
+    )
+    .map_err(io)?
+    .map(|file| {
+        format!("path-bound: the faulted command recorded the scratch area's root in {}", file)
+    });
+    Ok(Counting::Counted(Box::new(Counted {
+        tool,
+        subject,
+        corpus,
+        expected,
+        faulted,
+        label,
+        counting,
+        counting_root,
+        original_root: original,
+        fixture,
+        lines,
+        path_bound,
+        unscanned,
+    })))
 }
 
 /// Why a counted line's faults cannot be graded because it left work running behind it, if it
 /// did: a git gc that wrote its pid file, or a traced process that went on after the line's own
 /// process exited. What such work does after the line is no fault's doing.
-fn background(calls: &[Call], counting: &Scratch, tool: Tool, arguments: &[String]) -> Option<String> {
+fn background(
+    calls: &[Call],
+    counting: &Scratch,
+    tool: Tool,
+    arguments: &[String],
+) -> Option<String> {
     if tool != Tool::Forklift && counting.work().join(".git").join("gc.pid").exists() {
         return Some(format!("background maintenance: `{}` left .git/gc.pid", arguments.join(" ")));
     }
-    trace::outlived(calls).then(|| format!("background maintenance: a process of `{}` ran on after it exited", arguments.join(" ")))
+    trace::outlived(calls).then(|| {
+        format!(
+            "background maintenance: a process of `{}` ran on after it exited",
+            arguments.join(" ")
+        )
+    })
 }
 
 /// Whether a scenario's kill rows pair on the data plate: git runs both its history and its
 /// faulted command, so a git subject's rows stand beside forklift's.
 pub(crate) fn paired(scenario: &Scenario) -> bool {
-    scenario.tools().len() > 1 && scenario.then.iter().all(|op| crate::scenario::bind(Tool::Git, op).is_some())
+    scenario.tools().len() > 1
+        && scenario.then.iter().all(|op| crate::scenario::bind(Tool::Git, op).is_some())
 }
 
 /// Whose processes a faulted command's points are, as `context` runs it: forklift's binary, or
@@ -747,7 +978,11 @@ fn subject_of(context: &Context) -> Result<Subject, RunError> {
     }
     let outcome = context.run(program, vec!["--exec-path".to_string()], context.scratch.work())?;
     if !outcome.succeeded() {
-        return Err(RunError::Io(format!("asking git for its exec path exited {:?}: {}", outcome.exit, String::from_utf8_lossy(&outcome.stderr))));
+        return Err(RunError::Io(format!(
+            "asking git for its exec path exited {:?}: {}",
+            outcome.exit,
+            String::from_utf8_lossy(&outcome.stderr)
+        )));
     }
     let folder = String::from_utf8_lossy(&outcome.stdout).trim().to_string();
     Ok(Subject::new(program, Some(Path::new(&folder))))
@@ -757,16 +992,25 @@ fn subject_of(context: &Context) -> Result<Subject, RunError> {
 /// outside every trace, since a command that finds none starts a detached one inside its own. The
 /// build turned the fsmonitor on, so a copy's config is left as the copy holds it.
 pub(crate) fn daemon_of(context: &Context) -> Result<Option<runner::FsmonitorDaemon>, RunError> {
-    daemon_over(context)?.map_err(|why| RunError::Io(format!("{}: {}", context.scratch.work().display(), why)))
+    daemon_over(context)?
+        .map_err(|why| RunError::Io(format!("{}: {}", context.scratch.work().display(), why)))
 }
 
 /// [`daemon_of`], with a daemon that exited before it watched told apart from what failed the
 /// harness: why it exited, for a copy whose state git may refuse.
-pub(crate) fn daemon_over(context: &Context) -> Result<Result<Option<runner::FsmonitorDaemon>, String>, RunError> {
+pub(crate) fn daemon_over(
+    context: &Context,
+) -> Result<Result<Option<runner::FsmonitorDaemon>, String>, RunError> {
     if context.tool != Tool::GitTuned || !runner::has_fsmonitor_daemon(context.program()) {
         return Ok(Ok(None));
     }
-    match runner::FsmonitorDaemon::watch_or_exit(context.program(), &context.scratch.work(), context.scratch, context.environment, context.limit) {
+    match runner::FsmonitorDaemon::watch_or_exit(
+        context.program(),
+        &context.scratch.work(),
+        context.scratch,
+        context.environment,
+        context.limit,
+    ) {
         Ok((daemon, _)) => Ok(Ok(Some(daemon))),
         Err(runner::Unwatched::Exited(why)) => Ok(Err(why)),
         Err(runner::Unwatched::Harness(error)) => Err(error),
@@ -780,14 +1024,19 @@ pub(crate) fn daemon_over(context: &Context) -> Result<Result<Option<runner::Fsm
 pub(crate) fn daemon_owned(scratch: &Scratch) -> Vec<String> {
     let work = scratch.work();
     let Ok(relative) = work.strip_prefix(scratch.root()) else { return Vec::new() };
-    let parts: Vec<String> = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    let parts: Vec<String> =
+        relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
     let git = parts.iter().map(String::as_str).chain([".git"]).collect::<Vec<_>>().join("/");
     vec![format!("{}/fsmonitor--daemon", git), format!("{}/fsmonitor--daemon.ipc", git)]
 }
 
 /// The command id of a line `tool` runs: forklift's as the schema names it, git's its subcommand,
 /// after any `-c` pairs.
-pub(crate) fn command_of(tool: Tool, schema: &crate::writeops::Schema, arguments: &[String]) -> Result<String, String> {
+pub(crate) fn command_of(
+    tool: Tool,
+    schema: &crate::writeops::Schema,
+    arguments: &[String],
+) -> Result<String, String> {
     if tool == Tool::Forklift {
         return command_id(schema, arguments);
     }
@@ -795,7 +1044,10 @@ pub(crate) fn command_of(tool: Tool, schema: &crate::writeops::Schema, arguments
     while arguments.get(at).map(String::as_str) == Some("-c") {
         at += 2;
     }
-    arguments.get(at).cloned().ok_or_else(|| format!("the git line {:?} names no subcommand", arguments))
+    arguments
+        .get(at)
+        .cloned()
+        .ok_or_else(|| format!("the git line {:?} names no subcommand", arguments))
 }
 
 /// Whether scenario `id` runs its kill points and its power loss, given the scenarios named for
@@ -810,7 +1062,10 @@ pub fn lanes(kill: &[String], power: &[String], id: &str) -> (bool, bool) {
 /// What stops a counted scenario before its faults run, as (refusals, not run): the trace's own
 /// refusals come first, since they fail the report, and only a sound trace that is path-bound is
 /// set aside as not run, which fails nothing.
-pub(crate) fn stopped(refusals: Vec<String>, path_bound: Option<&String>) -> Option<(Vec<String>, Option<String>)> {
+pub(crate) fn stopped(
+    refusals: Vec<String>,
+    path_bound: Option<&String>,
+) -> Option<(Vec<String>, Option<String>)> {
     if !refusals.is_empty() {
         Some((refusals, None))
     } else {
@@ -819,12 +1074,26 @@ pub(crate) fn stopped(refusals: Vec<String>, path_bound: Option<&String>) -> Opt
 }
 
 /// The kill points of every counted line, or what refused them.
-pub(crate) fn points_of(counted: &Counted, schema: &crate::writeops::Schema) -> (Vec<Point>, BTreeSet<String>, Vec<String>) {
+pub(crate) fn points_of(
+    counted: &Counted,
+    schema: &crate::writeops::Schema,
+) -> (Vec<Point>, BTreeSet<String>, Vec<String>) {
     let (mut points, mut children, mut refusals) = (Vec::new(), BTreeSet::new(), Vec::new());
     let counting_root = &counted.counting_root;
     let start = counted.counting.work().to_string_lossy().into_owned();
     for (index, line) in counted.lines.iter().enumerate() {
-        let existed = |path: &str| line.before.contains(path) || counting_root.rebase(path, &Root { given: counting_root.given.clone(), canonical: counting_root.given.clone() }).is_some_and(|given| line.before.contains(&given));
+        let existed = |path: &str| {
+            line.before.contains(path)
+                || counting_root
+                    .rebase(
+                        path,
+                        &Root {
+                            given: counting_root.given.clone(),
+                            canonical: counting_root.given.clone(),
+                        },
+                    )
+                    .is_some_and(|given| line.before.contains(&given))
+        };
         let command = match command_of(counted.tool, schema, &line.arguments) {
             Ok(command) => command,
             Err(refusal) => {
@@ -832,9 +1101,22 @@ pub(crate) fn points_of(counted: &Counted, schema: &crate::writeops::Schema) -> 
                 continue;
             }
         };
-        match enumerate(&line.calls, index, &command, &counted.subject, counting_root, &start, existed) {
+        match enumerate(
+            &line.calls,
+            index,
+            &command,
+            &counted.subject,
+            counting_root,
+            &start,
+            existed,
+        ) {
             Ok(enumerated) => {
-                points.extend(enumerated.points.into_iter().map(|point| Point { op: line.op.clone(), ..point }));
+                points.extend(
+                    enumerated
+                        .points
+                        .into_iter()
+                        .map(|point| Point { op: line.op.clone(), ..point }),
+                );
                 children.extend(enumerated.children);
             }
             Err(found) => refusals.extend(found),
@@ -846,8 +1128,20 @@ pub(crate) fn points_of(counted: &Counted, schema: &crate::writeops::Schema) -> 
 /// Runs every kill point of `scenario`'s faulted command, counted by [`count`] in `template`; every
 /// injected run works on a copy of the template beside it.
 /// `tool` is the subject `counting` ran as.
-pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, template: &Scratch, counting: &Counting, tool: Tool) -> Result<ScenarioKills, RunError> {
-    let mut kills = ScenarioKills { scenario: scenario.id.clone(), subject: tool, paired: paired(scenario), ..Default::default() };
+pub fn run(
+    scenario: &Scenario,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    counting: &Counting,
+    tool: Tool,
+) -> Result<ScenarioKills, RunError> {
+    let mut kills = ScenarioKills {
+        scenario: scenario.id.clone(),
+        subject: tool,
+        paired: paired(scenario),
+        ..Default::default()
+    };
     let counted = match counting {
         Counting::Counted(counted) => counted,
         Counting::NotRun(reason) => {
@@ -862,21 +1156,43 @@ pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, templa
         return Ok(kills);
     }
     let lines: Vec<Vec<String>> = counted.lines.iter().map(|line| line.arguments.clone()).collect();
-    let (corpus, expected, faulted, label, counting_root) = (&counted.corpus, &counted.expected, counted.faulted, &counted.label, &counted.counting_root);
+    let (corpus, expected, faulted, label, counting_root) = (
+        &counted.corpus,
+        &counted.expected,
+        counted.faulted,
+        &counted.label,
+        &counted.counting_root,
+    );
 
     // The injected runs, in parallel, each on its own copy.
-    let shared = Shared { scenario, corpus, programs, settings, template, label, lines: &lines, expected, faulted, counting_root, tool: counted.tool, subject: &counted.subject };
+    let shared = Shared {
+        scenario,
+        corpus,
+        programs,
+        settings,
+        template,
+        label,
+        lines: &lines,
+        expected,
+        faulted,
+        counting_root,
+        tool: counted.tool,
+        subject: &counted.subject,
+    };
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<(usize, Result<Killed, String>)>> = Mutex::new(Vec::new());
     let workers = settings.jobs.clamp(1, points.len().max(1));
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let at = next.fetch_add(1, Ordering::SeqCst);
-                let Some(point) = points.get(at) else { break };
-                let result = attempt(&shared, point, at)
-                    .map_err(|error| format!("{} {}#{}: {}", point.command, point.name, point.when, error));
-                results.lock().expect("no worker panics holding the lock").push((at, result));
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(point) = points.get(at) else { break };
+                    let result = attempt(&shared, point, at).map_err(|error| {
+                        format!("{} {}#{}: {}", point.command, point.name, point.when, error)
+                    });
+                    results.lock().expect("no worker panics holding the lock").push((at, result));
+                }
             });
         }
     });
@@ -908,12 +1224,37 @@ struct Shared<'a> {
     subject: &'a Subject,
 }
 
-pub(crate) fn environment_of(settings: &Settings, scratch: &Scratch) -> Result<Environment, RunError> {
-    Environment::scrubbed(scratch, settings.search_path.clone(), &BTreeMap::new()).map_err(|error| RunError::Io(error.to_string()))
+pub(crate) fn environment_of(
+    settings: &Settings,
+    scratch: &Scratch,
+) -> Result<Environment, RunError> {
+    Environment::scrubbed(scratch, settings.search_path.clone(), &BTreeMap::new())
+        .map_err(|error| RunError::Io(error.to_string()))
 }
 
-pub(crate) fn context_of<'a>(scenario: &'a Scenario, corpus: &'a Corpus, programs: &'a Programs, settings: &Settings, scratch: &'a Scratch, environment: &'a Environment, tool: Tool) -> Context<'a> {
-    Context { tool, corpus, programs, scratch, environment, limit: settings.limit, then: &scenario.then, url: None, host: None, scope: scenario.scope(), via_host: false, history: None }
+pub(crate) fn context_of<'a>(
+    scenario: &'a Scenario,
+    corpus: &'a Corpus,
+    programs: &'a Programs,
+    settings: &Settings,
+    scratch: &'a Scratch,
+    environment: &'a Environment,
+    tool: Tool,
+) -> Context<'a> {
+    Context {
+        tool,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit: settings.limit,
+        then: &scenario.then,
+        url: None,
+        host: None,
+        scope: scenario.scope(),
+        via_host: false,
+        history: None,
+    }
 }
 
 /// One injected run: a fresh copy, the lines before the point's run plainly, the point's line run
@@ -935,9 +1276,24 @@ fn attempt(shared: &Shared, point: &Point, at: usize) -> Result<Killed, RunError
 }
 
 fn inject(shared: &Shared, point: &Point, at: &str) -> Result<Killed, RunError> {
-    let Shared { scenario, corpus, programs, settings, template, label, lines, expected, faulted, counting_root, tool, subject } = *shared;
+    let Shared {
+        scenario,
+        corpus,
+        programs,
+        settings,
+        template,
+        label,
+        lines,
+        expected,
+        faulted,
+        counting_root,
+        tool,
+        subject,
+    } = *shared;
     let io = |error: std::io::Error| RunError::Io(error.to_string());
-    let copy = template.copy_to(Path::new(&format!("{}-kill-{}", template.root().display(), at))).map_err(|error| RunError::Io(error.to_string()))?;
+    let copy = template
+        .copy_to(Path::new(&format!("{}-kill-{}", template.root().display(), at)))
+        .map_err(|error| RunError::Io(error.to_string()))?;
     let environment = environment_of(settings, &copy)?;
     let context = context_of(scenario, corpus, programs, settings, &copy, &environment, tool);
     let root = Root::of(copy.root()).map_err(io)?;
@@ -950,25 +1306,45 @@ fn inject(shared: &Shared, point: &Point, at: &str) -> Result<Killed, RunError> 
         let succeeded = outcome.succeeded();
         steps.push(outcome);
         if !succeeded {
-            return Err(RunError::Io(format!("`{}` refused on a fresh copy, though it succeeded when counted", arguments.join(" "))));
+            return Err(RunError::Io(format!(
+                "`{}` refused on a fresh copy, though it succeeded when counted",
+                arguments.join(" ")
+            )));
         }
     }
     let mut filter = Vec::new();
     match &point.aim {
         Aim::Path { path } => {
             let aimed = if path.starts_with('/') {
-                counting_root.rebase(path, &root).ok_or_else(|| RunError::Io(format!("the aim {} is outside the counting run's root", path)))?
+                counting_root.rebase(path, &root).ok_or_else(|| {
+                    RunError::Io(format!("the aim {} is outside the counting run's root", path))
+                })?
             } else {
                 path.clone()
             };
-            filter.extend(["-P".to_string(), aimed, "-e".to_string(), format!("trace={}", point.name)]);
+            filter.extend([
+                "-P".to_string(),
+                aimed,
+                "-e".to_string(),
+                format!("trace={}", point.name),
+            ]);
         }
-        Aim::Position => filter.extend(["-e".to_string(), format!("trace={},execve,clone,clone3,fork,vfork", point.name)]),
+        Aim::Position => filter.extend([
+            "-e".to_string(),
+            format!("trace={},execve,clone,clone3,fork,vfork", point.name),
+        ]),
     }
-    filter.extend(["-e".to_string(), format!("inject={}:signal=KILL:when={}", point.name, point.when)]);
+    filter.extend([
+        "-e".to_string(),
+        format!("inject={}:signal=KILL:when={}", point.name, point.when),
+    ]);
     let trace_path = settings.traces.join(format!("{}-kill-{}.trace", label, at));
     let arguments = &lines[point.line];
-    let mut outcome = context.run(settings.strace, strace_line(&trace_path, &filter, context.program(), arguments), copy.work())?;
+    let mut outcome = context.run(
+        settings.strace,
+        strace_line(&trace_path, &filter, context.program(), arguments),
+        copy.work(),
+    )?;
     outcome.arguments = arguments.clone();
     let text = std::fs::read_to_string(&trace_path).map_err(io)?;
     let calls = trace::parse(&text).map_err(RunError::Io)?;
@@ -985,7 +1361,10 @@ fn inject(shared: &Shared, point: &Point, at: &str) -> Result<Killed, RunError> 
     drop(daemon);
     // A copy that graded well holds nothing to look at; one that did not is kept for diagnosis.
     if graded.as_ref().is_none_or(|graded| !graded.grade.is_failure()) {
-        #[allow(clippy::disallowed_methods, reason = "a scratch copy the harness made itself, under its own output directory")]
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a scratch copy the harness made itself, under its own output directory"
+        )]
         let _ = std::fs::remove_dir_all(copy.root());
     }
     Ok(Killed { point: point.clone(), landing, graded, attempts: 1 })
@@ -1042,12 +1421,20 @@ pub fn details_file_of(side: Side, subject: Tool, scenario: &str) -> String {
 /// traces is the run's, since the harness, not git, failed to look. The lane's cell is forklift's.
 pub fn summarize_as(kills: &[ScenarioKills], side: Side) -> Summary {
     // Forklift's checks stand even over no scenario, so an empty lane reads as unmeasured.
-    let mut subjects: Vec<Tool> = std::iter::once(Tool::Forklift).chain(kills.iter().map(|scenario| scenario.subject)).collect();
+    let mut subjects: Vec<Tool> = std::iter::once(Tool::Forklift)
+        .chain(kills.iter().map(|scenario| scenario.subject))
+        .collect();
     subjects.sort();
     subjects.dedup();
-    let mut summary = Summary { cell: Cell::not_run("no kill point was graded"), rows: Vec::new(), completeness: Vec::new(), not_reached: 0 };
+    let mut summary = Summary {
+        cell: Cell::not_run("no kill point was graded"),
+        rows: Vec::new(),
+        completeness: Vec::new(),
+        not_reached: 0,
+    };
     for subject in subjects {
-        let of: Vec<&ScenarioKills> = kills.iter().filter(|scenario| scenario.subject == subject).collect();
+        let of: Vec<&ScenarioKills> =
+            kills.iter().filter(|scenario| scenario.subject == subject).collect();
         let one = summarize_subject(&of, side, subject);
         // The lane's cell and its count of unreached points are forklift's; git's gaps are its
         // units check's.
@@ -1078,22 +1465,37 @@ fn summarize_subject(kills: &[&ScenarioKills], side: Side, subject: Tool) -> Sum
     };
     let mut rows = Vec::new();
     let mut units: BTreeMap<(String, String, String, String), bool> = BTreeMap::new();
-    let (mut refusals, mut errors, mut empty, mut not_run) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut refusals, mut errors, mut empty, mut not_run) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut not_reached = 0;
     let mut sampled = false;
     for scenario in kills {
         if let Some(reason) = &scenario.not_run {
-            not_run.push(Completeness { subject: Some(subject), check: named(format!("{} points of {}", prefix, scenario.scenario)), cell: Cell::not_run(reason), missing: vec![] });
+            not_run.push(Completeness {
+                subject: Some(subject),
+                check: named(format!("{} points of {}", prefix, scenario.scenario)),
+                cell: Cell::not_run(reason),
+                missing: vec![],
+            });
             continue;
         }
-        refusals.extend(scenario.refusals.iter().map(|refusal| format!("{}: {}", scenario.scenario, refusal)));
-        errors.extend(scenario.errors.iter().map(|error| format!("{}: {}", scenario.scenario, error)));
-        if side == Side::Client && scenario.refusals.is_empty() && scenario.killed.is_empty() && scenario.errors.is_empty() {
+        refusals.extend(
+            scenario.refusals.iter().map(|refusal| format!("{}: {}", scenario.scenario, refusal)),
+        );
+        errors.extend(
+            scenario.errors.iter().map(|error| format!("{}: {}", scenario.scenario, error)),
+        );
+        if side == Side::Client
+            && scenario.refusals.is_empty()
+            && scenario.killed.is_empty()
+            && scenario.errors.is_empty()
+        {
             empty.push(format!("{}: the faulted command made no call to kill", scenario.scenario));
         }
         for (index, killed) in scenario.killed.iter().enumerate() {
             let (command, name, base) = killed.point.unit();
-            let covered = units.entry((scenario.scenario.clone(), command, name, base)).or_default();
+            let covered =
+                units.entry((scenario.scenario.clone(), command, name, base)).or_default();
             let Some(graded) = &killed.graded else {
                 not_reached += 1;
                 continue;
@@ -1109,30 +1511,60 @@ fn summarize_subject(kills: &[&ScenarioKills], side: Side, subject: Tool) -> Sum
             }
             let point = &killed.point;
             let pairing = (scenario.paired && side == Side::Client).then(|| Pairing {
-                scenario: scenario.scenario.clone(), target: Target::Fault { lane: FaultLane::Kill, op: point.op.clone() }, directions: Vec::new(),
+                scenario: scenario.scenario.clone(),
+                target: Target::Fault { lane: FaultLane::Kill, op: point.op.clone() },
+                directions: Vec::new(),
             });
-            rows.push(Row { subject,
-                scenario: format!("{} {} {}#{} {}", scenario.scenario, point.command, point.name, point.when, point.base),
+            rows.push(Row {
+                subject,
+                scenario: format!(
+                    "{} {} {}#{} {}",
+                    scenario.scenario, point.command, point.name, point.when, point.base
+                ),
                 category,
                 binding: binding.to_string(),
                 grade: graded.grade,
                 recoverability: graded.recoverability.clone(),
                 note: (!notes.is_empty()).then(|| notes.join("; ")),
-                detail: Some(format!("{}#/killed/{}/graded", details_file_of(side, subject, &scenario.scenario), index)),
+                detail: Some(format!(
+                    "{}#/killed/{}/graded",
+                    details_file_of(side, subject, &scenario.scenario),
+                    index
+                )),
                 pairing,
             });
         }
     }
-    let mut missing: Vec<String> = units.into_iter().filter(|(_, covered)| !covered)
-        .map(|((scenario, command, name, base), _)| format!("{}: {} {} {}: no kill landed", scenario, command, name, base)).collect();
+    let mut missing: Vec<String> = units
+        .into_iter()
+        .filter(|(_, covered)| !covered)
+        .map(|((scenario, command, name, base), _)| {
+            format!("{}: {} {} {}: no kill landed", scenario, command, name, base)
+        })
+        .collect();
     missing.extend(empty);
     if kills.iter().all(|scenario| scenario.not_run.is_some()) {
         missing.push(format!("no scenario's {} points ran", prefix));
     }
     let mut completeness = vec![
-        Completeness { subject: Some(subject), check: named(format!("{}-point units", prefix)), cell: Cell::Run, missing },
-        Completeness { subject: harness, check: named(format!("{}-point soundness", prefix)), cell: Cell::Run, missing: refusals },
-        Completeness { subject: harness, check: named(format!("{} points ran", prefix)), cell: Cell::Run, missing: errors },
+        Completeness {
+            subject: Some(subject),
+            check: named(format!("{}-point units", prefix)),
+            cell: Cell::Run,
+            missing,
+        },
+        Completeness {
+            subject: harness,
+            check: named(format!("{}-point soundness", prefix)),
+            cell: Cell::Run,
+            missing: refusals,
+        },
+        Completeness {
+            subject: harness,
+            check: named(format!("{} points ran", prefix)),
+            cell: Cell::Run,
+            missing: errors,
+        },
     ];
     completeness.extend(not_run);
     let cell = if rows.is_empty() {
@@ -1165,7 +1597,10 @@ mod tests {
     fn an_unplaced_write_is_refused_not_dropped() {
         let calls = trace::parse("7 1731542400.000100 unlinkat(5, \"x\", 0) = 0\n7 1731542400.000200 unlinkat(AT_FDCWD</s>, \"y\", 0) = 0\n").unwrap();
         let (writes, refused) = writes(&calls, "/s");
-        assert_eq!(writes.iter().map(|write| write.path.as_str()).collect::<Vec<_>>(), vec!["/s/y"]);
+        assert_eq!(
+            writes.iter().map(|write| write.path.as_str()).collect::<Vec<_>>(),
+            vec!["/s/y"]
+        );
         assert_eq!(refused.len(), 1, "{:?}", refused);
         assert!(refused[0].contains("unlinkat"), "{:?}", refused);
     }
@@ -1199,20 +1634,65 @@ mod tests {
 60 write(3</o/s/0001-h-count/tmp/x>, \"abc\", 3) = 3
 ";
         let calls = trace::parse(text).unwrap();
-        let enumerated = enumerate(&calls, 1, "stack", &subject(), &root(), "/o/s/0001-h-count/work", |_| false).unwrap();
-        let points: Vec<(&str, &Aim, usize, &str, bool)> = enumerated.points.iter().map(|point| (point.name.as_str(), &point.aim, point.when, point.base.as_str(), point.sampled)).collect();
+        let enumerated =
+            enumerate(&calls, 1, "stack", &subject(), &root(), "/o/s/0001-h-count/work", |_| false)
+                .unwrap();
+        let points: Vec<(&str, &Aim, usize, &str, bool)> = enumerated
+            .points
+            .iter()
+            .map(|point| {
+                (point.name.as_str(), &point.aim, point.when, point.base.as_str(), point.sampled)
+            })
+            .collect();
         let pallets = Aim::Path { path: "/o/s/0001-h-count/work/.forklift/pallets".into() };
-        assert_eq!(points, vec![
-            ("openat", &Aim::Position, 2, "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>", true),
-            ("write", &Aim::Position, 1, "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>", true),
-            ("fsync", &Aim::Position, 1, "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>", false),
-            ("renameat", &Aim::Position, 1, "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>", false),
-            ("fsync", &pallets, 1, "<root>/work/.forklift/pallets", false),
-            ("openat", &Aim::Position, 1, "<root>/work/.forklift/objects/<hex>/<hex>.tmp~<pid>-<n>", true),
-        ]);
-        assert_eq!(enumerated.points[0].target, Identity {
-            detail: "O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC".into(), paths: vec![".forklift/pallets/main.tmp~<pid>-<n>".into()],
-        });
+        assert_eq!(
+            points,
+            vec![
+                (
+                    "openat",
+                    &Aim::Position,
+                    2,
+                    "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>",
+                    true
+                ),
+                (
+                    "write",
+                    &Aim::Position,
+                    1,
+                    "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>",
+                    true
+                ),
+                (
+                    "fsync",
+                    &Aim::Position,
+                    1,
+                    "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>",
+                    false
+                ),
+                (
+                    "renameat",
+                    &Aim::Position,
+                    1,
+                    "<root>/work/.forklift/pallets/main.tmp~<pid>-<n>",
+                    false
+                ),
+                ("fsync", &pallets, 1, "<root>/work/.forklift/pallets", false),
+                (
+                    "openat",
+                    &Aim::Position,
+                    1,
+                    "<root>/work/.forklift/objects/<hex>/<hex>.tmp~<pid>-<n>",
+                    true
+                ),
+            ]
+        );
+        assert_eq!(
+            enumerated.points[0].target,
+            Identity {
+                detail: "O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC".into(),
+                paths: vec![".forklift/pallets/main.tmp~<pid>-<n>".into()],
+            }
+        );
         assert_eq!(enumerated.children, BTreeSet::from(["write <root>/tmp/x".to_string()]));
         assert!(enumerated.points.iter().all(|point| point.line == 1 && point.command == "stack"));
     }
@@ -1247,12 +1727,32 @@ mod tests {
 75 write(3</o/s/0001-h-count/work/after-exec>, \"a\", 1) = 1
 ";
         let calls = trace::parse(text).unwrap();
-        let git = Subject { binary: "/usr/bin/git".into(), exec_path: Some("/usr/lib/git-core".into()) };
-        let enumerated = enumerate(&calls, 0, "commit", &git, &root(), "/o/s/0001-h-count/work", |_| false).unwrap();
+        let git =
+            Subject { binary: "/usr/bin/git".into(), exec_path: Some("/usr/lib/git-core".into()) };
+        let enumerated =
+            enumerate(&calls, 0, "commit", &git, &root(), "/o/s/0001-h-count/work", |_| false)
+                .unwrap();
         let bases: Vec<&str> = enumerated.points.iter().map(|point| point.base.as_str()).collect();
-        assert_eq!(bases, ["<root>/work/.git/gc.log", "<root>/work/.git/fork", "<root>/work/.git/before-exec"]);
-        assert_eq!(enumerated.children, BTreeSet::from(["write <root>/work/hook", "write <root>/work/hook-fork", "write <root>/work/after-exec"].map(str::to_string)));
-        let forklift = enumerate(&calls, 0, "commit", &subject(), &root(), "/o/s/0001-h-count/work", |_| false).unwrap();
+        assert_eq!(
+            bases,
+            ["<root>/work/.git/gc.log", "<root>/work/.git/fork", "<root>/work/.git/before-exec"]
+        );
+        assert_eq!(
+            enumerated.children,
+            BTreeSet::from(
+                [
+                    "write <root>/work/hook",
+                    "write <root>/work/hook-fork",
+                    "write <root>/work/after-exec"
+                ]
+                .map(str::to_string)
+            )
+        );
+        let forklift =
+            enumerate(&calls, 0, "commit", &subject(), &root(), "/o/s/0001-h-count/work", |_| {
+                false
+            })
+            .unwrap();
         assert!(forklift.points.is_empty(), "{:?}", forklift.points);
         assert_eq!(forklift.children.len(), 6);
     }
@@ -1271,11 +1771,17 @@ mod tests {
 ";
         let calls = trace::parse(text).unwrap();
         let unit = |call: &Call| match call.when {
-            Some(when) if when >= 1731542400000200 => ("serve second".to_string(), 1731542400000200),
+            Some(when) if when >= 1731542400000200 => {
+                ("serve second".to_string(), 1731542400000200)
+            }
             _ => ("serve first".to_string(), 0),
         };
         let enumerated = enumerate_served(&calls, 70, &unit, &root(), "/o/s/0001-h-count").unwrap();
-        let points: Vec<(&str, usize, bool)> = enumerated.points.iter().map(|point| (point.command.as_str(), point.when, point.sampled)).collect();
+        let points: Vec<(&str, usize, bool)> = enumerated
+            .points
+            .iter()
+            .map(|point| (point.command.as_str(), point.when, point.sampled))
+            .collect();
         assert_eq!(points, vec![("serve first", 1, true), ("serve second", 1, false)]);
         assert!(enumerated.children.is_empty(), "{:?}", enumerated.children);
     }
@@ -1292,9 +1798,19 @@ mod tests {
 70 1731542400.000200 mkdirat(AT_FDCWD</o/s/0001-h-count>, \"wh/b\", 0777) = 0
 ";
         let calls = trace::parse(text).unwrap();
-        let enumerated = enumerate_served(&calls, 70, &|_| ("serve".to_string(), 0), &root(), "/o/s/0001-h-count").unwrap();
+        let enumerated = enumerate_served(
+            &calls,
+            70,
+            &|_| ("serve".to_string(), 0),
+            &root(),
+            "/o/s/0001-h-count",
+        )
+        .unwrap();
         let aims: Vec<&Aim> = enumerated.points.iter().map(|point| &point.aim).collect();
-        assert_eq!(aims, vec![&Aim::Path { path: "/o/s/0001-h-count/wh/a".into() }, &Aim::Position]);
+        assert_eq!(
+            aims,
+            vec![&Aim::Path { path: "/o/s/0001-h-count/wh/a".into() }, &Aim::Position]
+        );
     }
 
     /// A fixed path counts only the calls -P would select, including a descriptor on the path's
@@ -1315,46 +1831,84 @@ mod tests {
 ";
         let calls = trace::parse(text).unwrap();
         let existed = |path: &str| path == "/o/s/0001-h-count/work/a";
-        let enumerated = enumerate(&calls, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", existed).unwrap();
-        let whens: Vec<(&str, usize)> = enumerated.points.iter().map(|point| (point.name.as_str(), point.when)).collect();
+        let enumerated =
+            enumerate(&calls, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", existed)
+                .unwrap();
+        let whens: Vec<(&str, usize)> =
+            enumerated.points.iter().map(|point| (point.name.as_str(), point.when)).collect();
         assert_eq!(whens, vec![("openat", 1), ("fsync", 1), ("unlinkat", 1), ("unlinkat", 2)]);
         // A directory that existed: -P on "d" also selects a call whose directory descriptor is it.
-        let under = trace::parse("\
+        let under = trace::parse(
+            "\
 50 execve(\"/b/forklift\", [], 0x1) = 0
 50 mkdirat(4</o/s/0001-h-count/work/d>, \"e\", 0777) = 0
 50 mkdirat(AT_FDCWD</o/s/0001-h-count/work>, \"d\", 0777) = -1 EEXIST (File exists)
-").unwrap();
+",
+        )
+        .unwrap();
         let existed = |path: &str| path == "/o/s/0001-h-count/work/d";
-        let points = enumerate(&under, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", existed).unwrap().points;
+        let points =
+            enumerate(&under, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", existed)
+                .unwrap()
+                .points;
         assert_eq!((&points[1].aim, points[1].when), (&Aim::Path { path: "d".into() }, 2));
         // strace resolves the -P string from its own folder, not the call's dirfd: "d" under the
         // descriptor of "src" adds the start folder's "d", so the call under src/d is not selected.
-        let dirfd = trace::parse("\
+        let dirfd = trace::parse(
+            "\
 50 execve(\"/b/forklift\", [], 0x1) = 0
 50 mkdirat(4</o/s/0001-h-count/work/src/d>, \"e\", 0777) = 0
 50 mkdirat(4</o/s/0001-h-count/work/src>, \"d\", 0777) = -1 EEXIST (File exists)
-").unwrap();
+",
+        )
+        .unwrap();
         let existed = |path: &str| path == "/o/s/0001-h-count/work/src/d";
-        let points = enumerate(&dirfd, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", existed).unwrap().points;
+        let points =
+            enumerate(&dirfd, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", existed)
+                .unwrap()
+                .points;
         assert_eq!((&points[1].aim, points[1].when), (&Aim::Path { path: "d".into() }, 1));
         assert_eq!(lexical_join("/w/x", "../y/./z"), "/w/y/z");
         assert_eq!(lexical_join("/w", "/abs"), "/abs");
 
         let outside = trace::parse("50 execve(\"/b/forklift\", [], 0x1) = 0\n50 mkdirat(AT_FDCWD</o/s/0001-h-count/work>, \"/etc/x\", 0777) = 0\n").unwrap();
-        let refused = enumerate(&outside, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", |_| false).unwrap_err();
+        let refused =
+            enumerate(&outside, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", |_| {
+                false
+            })
+            .unwrap_err();
         assert!(refused[0].contains("outside its scratch area: /etc/x"), "{:?}", refused);
-        let unknown = trace::parse("50 execve(\"/b/forklift\", [], 0x1) = 0\n51 frobnicate(1) = 0\n").unwrap();
-        assert!(enumerate(&unknown, 0, "load", &subject(), &root(), "/w", |_| false).unwrap_err()[0].contains("unclassified syscall frobnicate"));
+        let unknown =
+            trace::parse("50 execve(\"/b/forklift\", [], 0x1) = 0\n51 frobnicate(1) = 0\n")
+                .unwrap();
+        assert!(
+            enumerate(&unknown, 0, "load", &subject(), &root(), "/w", |_| false).unwrap_err()[0]
+                .contains("unclassified syscall frobnicate")
+        );
         // A legacy call relative to the working directory resolves through chdir.
         let legacy = trace::parse("50 execve(\"/b/forklift\", [], 0x1) = 0\n50 chdir(\"work\") = 0\n50 rename(\"x.tmp~50-0\", \"x\") = 0\n").unwrap();
-        let points = enumerate(&legacy, 0, "stack", &subject(), &root(), "/o/s/0001-h-count", |_| false).unwrap().points;
+        let points =
+            enumerate(&legacy, 0, "stack", &subject(), &root(), "/o/s/0001-h-count", |_| false)
+                .unwrap()
+                .points;
         assert_eq!(points[0].base, "<root>/work/x.tmp~<pid>-<n>");
     }
 
     fn point(name: &str, aim: Aim, when: usize, paths: &[&str], detail: &str) -> Point {
         Point {
-            line: 0, call: 0, command: "stack".into(), op: String::new(), name: name.into(), aim, when, base: String::new(), sampled: false,
-            target: Identity { detail: detail.into(), paths: paths.iter().map(|path| path.to_string()).collect() },
+            line: 0,
+            call: 0,
+            command: "stack".into(),
+            op: String::new(),
+            name: name.into(),
+            aim,
+            when,
+            base: String::new(),
+            sampled: false,
+            target: Identity {
+                detail: detail.into(),
+                paths: paths.iter().map(|path| path.to_string()).collect(),
+            },
         }
     }
 
@@ -1370,8 +1924,15 @@ mod tests {
     /// that cannot be placed → its kill reads as no call killed.
     #[test]
     fn a_kill_lands_only_on_its_target() {
-        let injected = Root { given: "/o/s/0001-h-kill-4".into(), canonical: "/o/s/0001-h-kill-4".into() };
-        let target = point("openat", Aim::Position, 2, &[".forklift/pallets/main.tmp~<pid>-<n>"], "O_WRONLY|O_CREAT");
+        let injected =
+            Root { given: "/o/s/0001-h-kill-4".into(), canonical: "/o/s/0001-h-kill-4".into() };
+        let target = point(
+            "openat",
+            Aim::Position,
+            2,
+            &[".forklift/pallets/main.tmp~<pid>-<n>"],
+            "O_WRONLY|O_CREAT",
+        );
         let landed = trace::parse("\
 70 execve(\"/b/forklift\", [], 0x1) = 0
 70 clone(child_stack=0x1, flags=CLONE_VM|CLONE_THREAD) = 71
@@ -1386,8 +1947,13 @@ mod tests {
 72 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \"b\", O_RDONLY) = 3</o/s/0001-h-kill-4/work/b>
 72 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \".forklift/objects/ab/cd.tmp~70-3\", O_WRONLY|O_CREAT) = ?
 ").unwrap();
-        assert!(matches!(landing(&stolen, &target, &injected, None, &subject()), Landing::NotReached { why } if why.contains("objects/ab/cd.tmp~<pid>-<n>")));
-        assert!(matches!(landing(&landed, &target, &injected, Some(0), &subject()), Landing::NotReached { .. }));
+        assert!(
+            matches!(landing(&stolen, &target, &injected, None, &subject()), Landing::NotReached { why } if why.contains("objects/ab/cd.tmp~<pid>-<n>"))
+        );
+        assert!(matches!(
+            landing(&landed, &target, &injected, Some(0), &subject()),
+            Landing::NotReached { .. }
+        ));
         let child = trace::parse("\
 70 execve(\"/b/forklift\", [], 0x1) = 0
 70 clone(child_stack=NULL, flags=SIGCHLD) = 80
@@ -1395,7 +1961,13 @@ mod tests {
 80 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \"x\", O_RDONLY) = 3</o/s/0001-h-kill-4/work/x>
 80 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \".forklift/pallets/main.tmp~80-0\", O_WRONLY|O_CREAT) = ?
 ").unwrap();
-        assert!(matches!(landing(&child, &target, &injected, None, &subject()), Landing::NotReached { .. }), "a child's call is never the target");
+        assert!(
+            matches!(
+                landing(&child, &target, &injected, None, &subject()),
+                Landing::NotReached { .. }
+            ),
+            "a child's call is never the target"
+        );
         // The same call by a git subject's process is its target.
         let git = Subject { binary: "/usr/bin/git".into(), exec_path: None };
         let forked = trace::parse("\
@@ -1404,7 +1976,11 @@ mod tests {
 80 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \"x\", O_RDONLY) = 3</o/s/0001-h-kill-4/work/x>
 80 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \".forklift/pallets/main.tmp~80-0\", O_WRONLY|O_CREAT) = ?
 ").unwrap();
-        assert_eq!(landing(&forked, &target, &injected, None, &git), Landing::Landed, "a fork of git is git");
+        assert_eq!(
+            landing(&forked, &target, &injected, None, &git),
+            Landing::Landed,
+            "a fork of git is git"
+        );
         // strace counts every process apart, so a kill that also stopped another's call at the
         // same count is two kills, not the point's.
         let twice = trace::parse("\
@@ -1414,27 +1990,61 @@ mod tests {
 70 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \".forklift/pallets/main.tmp~70-0\", O_WRONLY|O_CREAT) = ?
 81 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \"y\", O_RDONLY) = ?
 ").unwrap();
-        assert!(matches!(landing(&twice, &target, &injected, None, &git), Landing::NotReached { why } if why.contains("process 81")));
+        assert!(
+            matches!(landing(&twice, &target, &injected, None, &git), Landing::NotReached { why } if why.contains("process 81"))
+        );
         // A killed call whose place strace could not name is reported, not passed over.
-        let unplaced = trace::parse("70 openat(9, \".forklift/pallets/main.tmp~70-0\", O_WRONLY|O_CREAT) = ?\n").unwrap();
-        assert!(matches!(landing(&unplaced, &target, &injected, None, &subject()), Landing::NotReached { why } if why.contains("openat#1 openat of \".forklift/pallets/main.tmp~70-0\" is relative to a folder strace could not name")));
+        let unplaced = trace::parse(
+            "70 openat(9, \".forklift/pallets/main.tmp~70-0\", O_WRONLY|O_CREAT) = ?\n",
+        )
+        .unwrap();
+        assert!(
+            matches!(landing(&unplaced, &target, &injected, None, &subject()), Landing::NotReached { why } if why.contains("openat#1 openat of \".forklift/pallets/main.tmp~70-0\" is relative to a folder strace could not name"))
+        );
 
         // Another worker staging a sibling object of the same base stands for the targeted temp.
-        let object = point("openat", Aim::Position, 1, &[".forklift/objects/ab/0123456789abcdef0123.tmp~<pid>-<n>"], "O_WRONLY|O_CREAT");
+        let object = point(
+            "openat",
+            Aim::Position,
+            1,
+            &[".forklift/objects/ab/0123456789abcdef0123.tmp~<pid>-<n>"],
+            "O_WRONLY|O_CREAT",
+        );
         let sibling = trace::parse("\
 70 execve(\"/b/forklift\", [], 0x1) = 0
 70 clone(child_stack=0x1, flags=CLONE_VM|CLONE_THREAD) = 73
 73 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \".forklift/objects/cd/fedcba9876543210fedc.tmp~70-5\", O_WRONLY|O_CREAT) = ?
 ").unwrap();
         assert_eq!(landing(&sibling, &object, &injected, None, &subject()), Landing::Landed);
-        let fixed = point("openat", Aim::Path { path: ".forklift/objects/ab/0123456789abcdef0123".into() }, 1, &[".forklift/objects/ab/0123456789abcdef0123"], "O_WRONLY|O_CREAT");
+        let fixed = point(
+            "openat",
+            Aim::Path { path: ".forklift/objects/ab/0123456789abcdef0123".into() },
+            1,
+            &[".forklift/objects/ab/0123456789abcdef0123"],
+            "O_WRONLY|O_CREAT",
+        );
         let other = trace::parse("73 openat(AT_FDCWD</o/s/0001-h-kill-4/work>, \".forklift/objects/cd/fedcba9876543210fedc\", O_WRONLY|O_CREAT) = ?\n").unwrap();
-        assert!(matches!(landing(&other, &fixed, &injected, None, &subject()), Landing::NotReached { .. }), "a fixed path is its own target");
+        assert!(
+            matches!(
+                landing(&other, &fixed, &injected, None, &subject()),
+                Landing::NotReached { .. }
+            ),
+            "a fixed path is its own target"
+        );
 
-        let rebased = point("fsync", Aim::Path { path: "/o/s/0001-h-count/work/.forklift/pallets".into() }, 1, &["<root>/work/.forklift/pallets"], "");
-        let aimed = trace::parse("71 fsync(5</o/s/0001-h-kill-4/work/.forklift/pallets>) = ?\n").unwrap();
+        let rebased = point(
+            "fsync",
+            Aim::Path { path: "/o/s/0001-h-count/work/.forklift/pallets".into() },
+            1,
+            &["<root>/work/.forklift/pallets"],
+            "",
+        );
+        let aimed =
+            trace::parse("71 fsync(5</o/s/0001-h-kill-4/work/.forklift/pallets>) = ?\n").unwrap();
         assert_eq!(landing(&aimed, &rebased, &injected, Some(137), &subject()), Landing::Landed);
-        assert!(matches!(landing(&[], &rebased, &injected, Some(137), &subject()), Landing::NotReached { why } if why == "no call of the name was killed"));
+        assert!(
+            matches!(landing(&[], &rebased, &injected, Some(137), &subject()), Landing::NotReached { why } if why == "no call of the name was killed")
+        );
     }
 
     /// Naming one lane's scenarios leaves the other lane off; naming neither runs both everywhere.
@@ -1466,14 +2076,27 @@ mod tests {
         assert!(!records_root("work/.git/sharedindex.ab12", &index, &["/s/0001-h"]));
         // A crash can leave the lock git writes the next index into.
         assert!(!records_root("work/.git/index.lock", &index, &["/s/0001-h"]));
-        assert!(records_root("work/.forklift/index", &index, &["/s/0001-h"]), "only git's own index is git's to check");
-        assert!(records_root("work/.git/other.lock", &index, &["/s/0001-h"]), "only git's own index is git's to check");
+        assert!(
+            records_root("work/.forklift/index", &index, &["/s/0001-h"]),
+            "only git's own index is git's to check"
+        );
+        assert!(
+            records_root("work/.git/other.lock", &index, &["/s/0001-h"]),
+            "only git's own index is git's to check"
+        );
         let mut elsewhere = index.clone();
         elsewhere.extend_from_slice(b"/s/0001-h/x");
         assert!(records_root(at, &elsewhere, &["/s/0001-h"]));
-        assert!(records_root(at, &index[4..], &["/s/0001-h"]), "only an index's ident is git's to check");
-        let other: Vec<u8> = index.iter().map(|byte| if *byte == b'L' { b'l' } else { *byte }).collect();
-        assert!(records_root(at, &other, &["/s/0001-h"]), "only an ident of git's shape is skipped");
+        assert!(
+            records_root(at, &index[4..], &["/s/0001-h"]),
+            "only an index's ident is git's to check"
+        );
+        let other: Vec<u8> =
+            index.iter().map(|byte| if *byte == b'L' { b'l' } else { *byte }).collect();
+        assert!(
+            records_root(at, &other, &["/s/0001-h"]),
+            "only an ident of git's shape is skipped"
+        );
         // A tracked path that spells the extension's name comes first.
         let mut named = b"DIRC\0\0\0\x02docs/UNTRUSTED.txt\0".to_vec();
         named.extend_from_slice(&index[12..]);
@@ -1493,7 +2116,10 @@ mod tests {
     #[test]
     fn refusals_outrank_a_path_bound_copy() {
         let bound = "path-bound: x".to_string();
-        assert_eq!(stopped(vec!["unsound".into()], Some(&bound)), Some((vec!["unsound".to_string()], None)));
+        assert_eq!(
+            stopped(vec!["unsound".into()], Some(&bound)),
+            Some((vec!["unsound".to_string()], None))
+        );
         assert_eq!(stopped(Vec::new(), Some(&bound)), Some((Vec::new(), Some(bound.clone()))));
         assert_eq!(stopped(Vec::new(), None), None);
     }
@@ -1508,8 +2134,13 @@ mod tests {
         assert!(holds_root(b"/o/s/0001-h", b"/o/s/0001-h"));
         assert!(!holds_root(b"/o/s/0001-h-kill-3/work", b"/o/s/0001-h"));
         assert!(!holds_root(b"/o/s/0001-hx", b"/o/s/0001-h"));
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("proof-load-kill-scan-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "proof-load-kill-scan-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::write(dir.join("a/b/bay"), b"root=/o/s/0001-h/work\n").unwrap();
         std::fs::write(dir.join("a/other"), b"/o/s/0001-h-count").unwrap();
@@ -1522,13 +2153,23 @@ mod tests {
         point.base = base.into();
         point.sampled = sampled;
         let graded = Graded {
-            grade: crate::oracle::Grade::Healed, evidence: Default::default(), recoverability: Default::default(),
-            steps: vec![], readbacks: vec![], probes: vec![], unextractable: vec![],
+            grade: crate::oracle::Grade::Healed,
+            evidence: Default::default(),
+            recoverability: Default::default(),
+            steps: vec![],
+            readbacks: vec![],
+            probes: vec![],
+            unextractable: vec![],
         };
         Killed {
             point,
-            landing: if landed { Landing::Landed } else { Landing::NotReached { why: "stolen".into() } },
-            graded: landed.then_some(graded), attempts: 1,
+            landing: if landed {
+                Landing::Landed
+            } else {
+                Landing::NotReached { why: "stolen".into() }
+            },
+            graded: landed.then_some(graded),
+            attempts: 1,
         }
     }
 
@@ -1542,26 +2183,84 @@ mod tests {
     /// the lane reads not run.
     #[test]
     fn each_subjects_kills_summarize_apart() {
-        let landed = |op: &str| Killed { point: Point { op: op.into(), ..killed("fsync", "<root>/b", true, false).point }, ..killed("fsync", "<root>/b", true, false) };
+        let landed = |op: &str| Killed {
+            point: Point { op: op.into(), ..killed("fsync", "<root>/b", true, false).point },
+            ..killed("fsync", "<root>/b", true, false)
+        };
         let kills = vec![
-            ScenarioKills { scenario: "history".into(), paired: true, killed: vec![landed("record")], ..Default::default() },
-            ScenarioKills { scenario: "solo".into(), killed: vec![landed("record")], ..Default::default() },
-            ScenarioKills { scenario: "history".into(), subject: Tool::Git, paired: true, killed: vec![Killed { point: Point { sampled: true, ..landed("park").point }, ..landed("park") }, killed("write", "<root>/c", false, false)],
-                refusals: vec!["unclassified syscall frobnicate".into()], ..Default::default() },
-            ScenarioKills { scenario: "compacted".into(), subject: Tool::Git, not_run: Some("no git binding for the faulted command".into()), ..Default::default() },
+            ScenarioKills {
+                scenario: "history".into(),
+                paired: true,
+                killed: vec![landed("record")],
+                ..Default::default()
+            },
+            ScenarioKills {
+                scenario: "solo".into(),
+                killed: vec![landed("record")],
+                ..Default::default()
+            },
+            ScenarioKills {
+                scenario: "history".into(),
+                subject: Tool::Git,
+                paired: true,
+                killed: vec![
+                    Killed {
+                        point: Point { sampled: true, ..landed("park").point },
+                        ..landed("park")
+                    },
+                    killed("write", "<root>/c", false, false),
+                ],
+                refusals: vec!["unclassified syscall frobnicate".into()],
+                ..Default::default()
+            },
+            ScenarioKills {
+                scenario: "compacted".into(),
+                subject: Tool::Git,
+                not_run: Some("no git binding for the faulted command".into()),
+                ..Default::default()
+            },
         ];
         let summary = summarize(&kills);
         assert_eq!(summary.cell, Cell::Run);
-        let rows: Vec<(Tool, &str, Option<&Pairing>)> = summary.rows.iter().map(|row| (row.subject, row.binding.as_str(), row.pairing.as_ref())).collect();
-        let fault = |op: &str| Pairing { scenario: "history".into(), target: Target::Fault { lane: FaultLane::Kill, op: op.into() }, directions: vec![] };
-        assert_eq!(rows, [(Tool::Forklift, "forklift", Some(&fault("record"))), (Tool::Forklift, "forklift", None), (Tool::Git, "git", Some(&fault("park")))]);
-        assert_eq!(summary.rows[2].detail.as_deref(), Some("git-kills-history.json#/killed/0/graded"));
-        let checks: Vec<(Option<Tool>, &str, usize)> = summary.completeness.iter().map(|check| (check.subject, check.check.as_str(), check.missing.len())).collect();
-        assert_eq!(checks, [
-            (Some(Tool::Forklift), "kill-point units", 0), (Some(Tool::Forklift), "kill-point soundness", 0), (Some(Tool::Forklift), "kill points ran", 0),
-            (Some(Tool::Git), "kill-point units, git", 1), (None, "kill-point soundness, git", 1), (None, "kill points ran, git", 0),
-            (Some(Tool::Git), "kill points of compacted, git", 0),
-        ]);
+        let rows: Vec<(Tool, &str, Option<&Pairing>)> = summary
+            .rows
+            .iter()
+            .map(|row| (row.subject, row.binding.as_str(), row.pairing.as_ref()))
+            .collect();
+        let fault = |op: &str| Pairing {
+            scenario: "history".into(),
+            target: Target::Fault { lane: FaultLane::Kill, op: op.into() },
+            directions: vec![],
+        };
+        assert_eq!(
+            rows,
+            [
+                (Tool::Forklift, "forklift", Some(&fault("record"))),
+                (Tool::Forklift, "forklift", None),
+                (Tool::Git, "git", Some(&fault("park")))
+            ]
+        );
+        assert_eq!(
+            summary.rows[2].detail.as_deref(),
+            Some("git-kills-history.json#/killed/0/graded")
+        );
+        let checks: Vec<(Option<Tool>, &str, usize)> = summary
+            .completeness
+            .iter()
+            .map(|check| (check.subject, check.check.as_str(), check.missing.len()))
+            .collect();
+        assert_eq!(
+            checks,
+            [
+                (Some(Tool::Forklift), "kill-point units", 0),
+                (Some(Tool::Forklift), "kill-point soundness", 0),
+                (Some(Tool::Forklift), "kill points ran", 0),
+                (Some(Tool::Git), "kill-point units, git", 1),
+                (None, "kill-point soundness, git", 1),
+                (None, "kill points ran, git", 0),
+                (Some(Tool::Git), "kill points of compacted, git", 0),
+            ]
+        );
         assert_eq!(summary.not_reached, 0, "git's unreached point is its units check's");
     }
 
@@ -1572,7 +2271,12 @@ mod tests {
     #[test]
     fn kill_rows_pair_only_where_git_runs_the_faulted_command() {
         let scenarios = crate::scenario::catalog();
-        let of = |id: &str| scenarios.iter().find(|scenario| scenario.id == id).unwrap_or_else(|| panic!("{} is in the catalog", id));
+        let of = |id: &str| {
+            scenarios
+                .iter()
+                .find(|scenario| scenario.id == id)
+                .unwrap_or_else(|| panic!("{} is in the catalog", id))
+        };
         assert!(paired(of("history")));
         assert!(of("compacted").tools().len() > 1, "the history git binds");
         assert!(!paired(of("compacted")));
@@ -1585,7 +2289,14 @@ mod tests {
     fn a_git_lines_command_id_is_its_subcommand() {
         let schema = crate::writeops::Schema::default();
         let line = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(command_of(Tool::GitTuned, &schema, &line("-c core.fsync=all -c fetch.fsckObjects=true commit -q -m r1")), Ok("commit".to_string()));
+        assert_eq!(
+            command_of(
+                Tool::GitTuned,
+                &schema,
+                &line("-c core.fsync=all -c fetch.fsckObjects=true commit -q -m r1")
+            ),
+            Ok("commit".to_string())
+        );
         assert_eq!(command_of(Tool::Git, &schema, &line("gc -q")), Ok("gc".to_string()));
         assert!(command_of(Tool::Git, &schema, &line("-c a=b")).is_err());
     }
@@ -1598,11 +2309,21 @@ mod tests {
     #[test]
     fn a_unit_no_kill_landed_on_is_missing() {
         let kills = vec![
-            ScenarioKills { scenario: "history".into(), killed: vec![
-                killed("openat", "<root>/a", false, false), killed("openat", "<root>/a", true, true), killed("fsync", "<root>/b", false, false),
-            ], ..Default::default() },
+            ScenarioKills {
+                scenario: "history".into(),
+                killed: vec![
+                    killed("openat", "<root>/a", false, false),
+                    killed("openat", "<root>/a", true, true),
+                    killed("fsync", "<root>/b", false, false),
+                ],
+                ..Default::default()
+            },
             ScenarioKills { scenario: "quiet".into(), ..Default::default() },
-            ScenarioKills { scenario: "lifted".into(), not_run: Some("hosted".into()), ..Default::default() },
+            ScenarioKills {
+                scenario: "lifted".into(),
+                not_run: Some("hosted".into()),
+                ..Default::default()
+            },
         ];
         let summary = summarize(&kills);
         assert_eq!(summary.cell, Cell::Sampled);
@@ -1610,10 +2331,18 @@ mod tests {
         assert_eq!(summary.rows.len(), 1);
         assert_eq!(summary.rows[0].note.as_deref(), Some("sampled"));
         let units = &summary.completeness[0];
-        assert_eq!(units.missing, vec![
-            "history: stack fsync <root>/b: no kill landed".to_string(), "quiet: the faulted command made no call to kill".to_string(),
-        ]);
-        let lifted = summary.completeness.iter().find(|check| check.check == "kill points of lifted").unwrap();
+        assert_eq!(
+            units.missing,
+            vec![
+                "history: stack fsync <root>/b: no kill landed".to_string(),
+                "quiet: the faulted command made no call to kill".to_string(),
+            ]
+        );
+        let lifted = summary
+            .completeness
+            .iter()
+            .find(|check| check.check == "kill points of lifted")
+            .unwrap();
         assert!(lifted.missing.is_empty() && matches!(lifted.cell, Cell::NotRun { .. }));
     }
 
@@ -1624,11 +2353,22 @@ mod tests {
     /// temps on the full path → the fixed path is aimed by position.
     #[test]
     fn neither_anonymous_memory_nor_the_root_name_misleads() {
-        let memfd = trace::parse("50 execve(\"/b/forklift\", [], 0x1) = 0\n50 write(3</memfd:x>, \"a\", 1) = 1\n").unwrap();
-        assert!(enumerate(&memfd, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", |_| false).unwrap().points.is_empty());
+        let memfd = trace::parse(
+            "50 execve(\"/b/forklift\", [], 0x1) = 0\n50 write(3</memfd:x>, \"a\", 1) = 1\n",
+        )
+        .unwrap();
+        assert!(
+            enumerate(&memfd, 0, "load", &subject(), &root(), "/o/s/0001-h-count/work", |_| false)
+                .unwrap()
+                .points
+                .is_empty()
+        );
         let named = Root { given: "/o/run-50-1".into(), canonical: "/o/run-50-1".into() };
         let fixed = trace::parse("50 execve(\"/b/forklift\", [], 0x1) = 0\n50 openat(AT_FDCWD</o/run-50-1/work>, \"/o/run-50-1/work/a\", O_WRONLY) = 3</o/run-50-1/work/a>\n").unwrap();
-        let points = enumerate(&fixed, 0, "load", &subject(), &named, "/o/run-50-1/work", |_| false).unwrap().points;
+        let points =
+            enumerate(&fixed, 0, "load", &subject(), &named, "/o/run-50-1/work", |_| false)
+                .unwrap()
+                .points;
         assert!(matches!(points[0].aim, Aim::Path { .. }), "{:?}", points[0].aim);
     }
 
@@ -1640,8 +2380,16 @@ mod tests {
     fn a_summary_with_no_graded_kill_is_not_run() {
         for kills in [
             vec![],
-            vec![ScenarioKills { scenario: "lifted".into(), not_run: Some("hosted".into()), ..Default::default() }],
-            vec![ScenarioKills { scenario: "history".into(), killed: vec![killed("fsync", "<root>/b", false, false)], ..Default::default() }],
+            vec![ScenarioKills {
+                scenario: "lifted".into(),
+                not_run: Some("hosted".into()),
+                ..Default::default()
+            }],
+            vec![ScenarioKills {
+                scenario: "history".into(),
+                killed: vec![killed("fsync", "<root>/b", false, false)],
+                ..Default::default()
+            }],
         ] {
             let summary = summarize(&kills);
             assert!(matches!(summary.cell, Cell::NotRun { .. }), "{:?}", summary.cell);

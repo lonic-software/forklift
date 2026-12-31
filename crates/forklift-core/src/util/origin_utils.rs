@@ -16,11 +16,11 @@
 //! missing one is recorded again. A full warehouse
 //! has none: it holds its whole closure and may talk to any remote.
 
-use std::path::{Path, PathBuf};
 use crate::error::{CoreError, RefusalCode};
 use crate::globals;
 use crate::util::lock_utils::RefLock;
 use crate::util::{config_utils, file_utils, origin_move, record_utils, scope_utils};
+use std::path::{Path, PathBuf};
 
 /// The record's file name in the shared forklift root, and its [`record_utils`] kind and version.
 pub const FILE_NAME: &str = "origin";
@@ -48,15 +48,20 @@ pub fn read_origin() -> Result<Option<String>, String> {
         CoreError::refusal(RefusalCode::OriginDamaged, message, "forklift remote move <url>").into()
     };
 
-    let entries = record_utils::from_bytes(&bytes, RECORD, VERSION)
-        .map_err(|e| damaged(format!("The file \"{}\" {}", path.to_string_lossy(), e.describe())))?;
+    let entries = record_utils::from_bytes(&bytes, RECORD, VERSION).map_err(|e| {
+        damaged(format!("The file \"{}\" {}", path.to_string_lossy(), e.describe()))
+    })?;
 
     match <[String; 1]>::try_from(entries) {
         Ok([url]) if !url.is_empty() => Ok(Some(url)),
-        Ok(_) => Err(damaged(format!("The file \"{}\" records an empty origin.", path.to_string_lossy()))),
+        Ok(_) => Err(damaged(format!(
+            "The file \"{}\" records an empty origin.",
+            path.to_string_lossy()
+        ))),
         Err(entries) => Err(damaged(format!(
             "The file \"{}\" holds {} entries where it should hold one, the origin's URL.",
-            path.to_string_lossy(), entries.len()
+            path.to_string_lossy(),
+            entries.len()
         ))),
     }
 }
@@ -72,13 +77,19 @@ pub(crate) fn write_origin(forklift: &Path, url: &str) -> Result<(), String> {
     let path = record_path(forklift);
 
     file_utils::replace_file_atomically(&path, &record_utils::to_bytes(RECORD, VERSION, [url]))
-        .map_err(|e| format!("Error while recording the origin \"{}\": {}", path.to_string_lossy(), e))
+        .map_err(|e| {
+            format!("Error while recording the origin \"{}\": {}", path.to_string_lossy(), e)
+        })
 }
 
 /// Rewrite the origin of the warehouse in scope as `url`, for the move that owns the recorded
 /// intent once it is rewriting to `url` ([`origin_move::require_rewriting`]): the only writer
 /// after `prepare_warehouse`.
-pub fn write_locked(lock: &RefLock, token: &origin_move::MoveToken, url: &str) -> Result<(), String> {
+pub fn write_locked(
+    lock: &RefLock,
+    token: &origin_move::MoveToken,
+    url: &str,
+) -> Result<(), String> {
     origin_move::require_rewriting(lock, token, url)?;
     write_origin(&globals::forklift_root(), url)
 }
@@ -112,17 +123,23 @@ pub fn checked_remote() -> Result<(String, Option<String>), CoreError> {
 /// * `Ok((url, token))` - The remote to dial.
 /// * `Err(CoreError)`   - As for [`checked_remote`], with the marker read instead of the scope.
 pub fn checked_remote_by_mode() -> Result<(String, Option<String>), CoreError> {
-    checked_remote_for(|| Ok(crate::util::warehouse_utils::warehouse_mode()? != crate::util::warehouse_utils::WarehouseMode::Full))
+    checked_remote_for(|| {
+        Ok(crate::util::warehouse_utils::warehouse_mode()?
+            != crate::util::warehouse_utils::WarehouseMode::Full)
+    })
 }
 
 /// [`checked_remote`], with `partial` saying whether the warehouse may lack content. With no remote
 /// configured, it is read only to name the recorded origin, and a failure to read it names none.
-fn checked_remote_for(partial: impl FnOnce() -> Result<bool, String>) -> Result<(String, Option<String>), CoreError> {
+fn checked_remote_for(
+    partial: impl FnOnce() -> Result<bool, String>,
+) -> Result<(String, Option<String>), CoreError> {
     // A move of the origin is checking the new server against what this warehouse holds, or has
     // started rewriting which remote that is: no client talks to either until it finishes.
     origin_move::ensure_none_pending()?;
 
-    let configured = config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.map(|(value, _)| value);
+    let configured =
+        config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.map(|(value, _)| value);
 
     let Some(url) = configured else {
         // A partial warehouse whose origin reads can name the one remote it may be pointed at.
@@ -161,7 +178,11 @@ pub fn non_origin_remote_refusal(origin: &str, other: &str) -> CoreError {
     let next_step = format!(
         "Point \"{}\" back at \"{}\" with \"forklift config set {} {}\", or clone \"{}\" into a new \
         directory.",
-        config_utils::KEY_REMOTE_URL, origin, config_utils::KEY_REMOTE_URL, origin, other
+        config_utils::KEY_REMOTE_URL,
+        origin,
+        config_utils::KEY_REMOTE_URL,
+        origin,
+        other
     );
 
     CoreError::refusal(
@@ -214,7 +235,8 @@ pub fn missing_origin_refusal(configured: Option<&str>) -> CoreError {
 /// * `configured` - The configured `remote.url`, which the next step names when set.
 pub fn damaged_origin_refusal(why: &str, configured: Option<&str>) -> CoreError {
     // The record's own refusal, by its words alone: this one names the step.
-    let why = crate::error::deframe(why).map_or_else(|| why.to_string(), |(_, human, _)| human.into_owned());
+    let why = crate::error::deframe(why)
+        .map_or_else(|| why.to_string(), |(_, human, _)| human.into_owned());
     CoreError::refusal(
         RefusalCode::NonOriginRemote,
         format!(
@@ -243,7 +265,8 @@ mod tests {
     use crate::util::warehouse_utils::{self, WarehouseMode};
 
     fn scratch(name: &str) -> (PathBuf, globals::StorageRootScope) {
-        let root = std::env::temp_dir().join(format!("forklift-origin-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-origin-{}-{}", name, std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = globals::StorageRootScope::enter(&root);
@@ -278,7 +301,8 @@ mod tests {
         std::fs::write(&path, b"http://origin.example\n").unwrap();
         assert!(read_origin().unwrap_err().contains("no format header"));
 
-        std::fs::write(&path, record_utils::to_bytes(RECORD, VERSION, ["http://a", "http://b"])).unwrap();
+        std::fs::write(&path, record_utils::to_bytes(RECORD, VERSION, ["http://a", "http://b"]))
+            .unwrap();
         assert!(read_origin().unwrap_err().contains("holds 2 entries"));
 
         std::fs::write(&path, record_utils::to_bytes(RECORD, VERSION, [""])).unwrap();
@@ -290,10 +314,19 @@ mod tests {
         let damaged = read_origin().unwrap_err();
         let (code, _, step) = crate::error::deframe(&damaged).expect("framed");
         assert_eq!((code, step), ("origin_damaged", "forklift remote move <url>"));
-        let CoreError::Refusal { code, message, .. } = damaged_origin_refusal(&damaged, None) else { panic!() };
+        let CoreError::Refusal { code, message, .. } = damaged_origin_refusal(&damaged, None)
+        else {
+            panic!()
+        };
         assert_eq!(code, RefusalCode::NonOriginRemote);
-        assert!(message.contains("records an empty origin") && !message.contains("origin_damaged")
-            && !message.contains("null") && !message.contains("forklift remote move <url>"), "{}", message);
+        assert!(
+            message.contains("records an empty origin")
+                && !message.contains("origin_damaged")
+                && !message.contains("null")
+                && !message.contains("forklift remote move <url>"),
+            "{}",
+            message
+        );
 
         file_utils::remove_dir_all(&root).ok();
     }
@@ -312,27 +345,43 @@ mod tests {
         for mode in [WarehouseMode::Cache, WarehouseMode::Sparse] {
             warehouse_utils::mark_for_test(mode);
             if mode == WarehouseMode::Sparse {
-                scope_utils::set_fetch_scope(&scope_utils::PathScope::from_prefixes(["docs"])).unwrap();
+                scope_utils::set_fetch_scope(&scope_utils::PathScope::from_prefixes(["docs"]))
+                    .unwrap();
             }
 
             set_url("http://origin.example");
             let _ = file_utils::remove_file(&path);
-            assert_eq!(refusal_code(checked_remote().unwrap_err()), RefusalCode::NonOriginRemote, "{:?}: missing", mode);
+            assert_eq!(
+                refusal_code(checked_remote().unwrap_err()),
+                RefusalCode::NonOriginRemote,
+                "{:?}: missing",
+                mode
+            );
 
             write_for_tests("http://origin.example");
             assert_eq!(checked_remote().unwrap().0, "http://origin.example", "{:?}", mode);
 
             set_url("http://origin.example/");
-            assert_eq!(checked_remote().unwrap().0, "http://origin.example/", "{:?}: a trailing slash names the same remote", mode);
+            assert_eq!(
+                checked_remote().unwrap().0,
+                "http://origin.example/",
+                "{:?}: a trailing slash names the same remote",
+                mode
+            );
 
             set_url("http://other.example");
             let error = checked_remote().unwrap_err();
             let text = String::from(error.clone());
             assert_eq!(refusal_code(error), RefusalCode::NonOriginRemote, "{:?}: other", mode);
-            assert!(text.contains("http://origin.example") && text.contains("http://other.example"), "{}", text);
+            assert!(
+                text.contains("http://origin.example") && text.contains("http://other.example"),
+                "{}",
+                text
+            );
         }
 
-        file_utils::remove_file(globals::forklift_root().join("config").join("fetch-scope")).unwrap();
+        file_utils::remove_file(globals::forklift_root().join("config").join("fetch-scope"))
+            .unwrap();
         warehouse_utils::mark_for_test(WarehouseMode::Full);
         assert_eq!(checked_remote().unwrap().0, "http://other.example");
         let _ = file_utils::remove_file(&path);

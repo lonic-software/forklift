@@ -8,11 +8,11 @@
 //! export. Everything it keeps is history the remote can serve again, so deleting the record
 //! loses no data; it costs a later fetch and re-export.
 
+use crate::globals::forklift_root;
+use crate::util::taint_utils::DurablePath;
+use crate::util::{file_utils, object_utils, pallet_utils, record_utils};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use crate::globals::forklift_root;
-use crate::util::{file_utils, object_utils, pallet_utils, record_utils};
-use crate::util::taint_utils::DurablePath;
 
 /// The record's file name, at the shared `.forklift` root: every bay mirrors into one place.
 pub const FILE_NAME_MIRROR_ROOTS: &str = "mirror-roots";
@@ -98,11 +98,15 @@ impl RootsWrite {
         match self {
             RootsWrite::AlreadyRead | RootsWrite::Landed => None,
             RootsWrite::NotDurable(failed) => Some(format!(
-                "The mirror record holds what this run wrote, but it may not be on disk durably yet ({}).", failed
+                "The mirror record holds what this run wrote, but it may not be on disk durably yet ({}).",
+                failed
             )),
-            RootsWrite::Failed(failed) => Some(format!("The mirror record could not be written: {}", failed)),
+            RootsWrite::Failed(failed) => {
+                Some(format!("The mirror record could not be written: {}", failed))
+            }
             RootsWrite::Unknown { failed, unread } => Some(format!(
-                "Whether the mirror record was written is not known: {} It could not be read back: {}", failed, unread
+                "Whether the mirror record was written is not known: {} It could not be read back: {}",
+                failed, unread
             )),
             RootsWrite::Unread(unread) => Some(unread.clone()),
         }
@@ -129,13 +133,19 @@ impl RootsWrite {
             RootsWrite::AlreadyRead => "The mirror record reads as put back.".to_string(),
             RootsWrite::Landed => "The mirror record was put back.".to_string(),
             RootsWrite::NotDurable(failed) => format!(
-                "The mirror record reads as put back, but it may not be on disk durably yet ({}).", failed
+                "The mirror record reads as put back, but it may not be on disk durably yet ({}).",
+                failed
             ),
-            RootsWrite::Failed(failed) => format!("The mirror record could not be put back: {}", failed),
+            RootsWrite::Failed(failed) => {
+                format!("The mirror record could not be put back: {}", failed)
+            }
             RootsWrite::Unknown { failed, unread } => format!(
-                "Whether the mirror record was put back is not known: {} It could not be read back: {}", failed, unread
+                "Whether the mirror record was put back is not known: {} It could not be read back: {}",
+                failed, unread
             ),
-            RootsWrite::Unread(unread) => format!("Whether the mirror record was put back is not known: {}", unread),
+            RootsWrite::Unread(unread) => {
+                format!("Whether the mirror record was put back is not known: {}", unread)
+            }
         }
     }
 }
@@ -225,10 +235,16 @@ fn parse(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
 
     let mut roots = BTreeMap::new();
     for line in &lines {
-        let (pallet, parcel) = line.split_once(' ')
-            .filter(|(pallet, parcel)| pallet_utils::validate_pallet_name(pallet).is_ok()
-                && object_utils::is_object_hash(parcel))
-            .ok_or(format!("the line \"{}\" is not a pallet name and a parcel hash", line.escape_debug()))?;
+        let (pallet, parcel) = line
+            .split_once(' ')
+            .filter(|(pallet, parcel)| {
+                pallet_utils::validate_pallet_name(pallet).is_ok()
+                    && object_utils::is_object_hash(parcel)
+            })
+            .ok_or(format!(
+                "the line \"{}\" is not a pallet name and a parcel hash",
+                line.escape_debug()
+            ))?;
 
         if roots.insert(pallet.to_string(), parcel.to_string()).is_some() {
             return Err(format!("it names the pallet \"{}\" twice", pallet));
@@ -242,7 +258,8 @@ fn unreadable(reason: &str) -> String {
     format!(
         "The git mirror's roots record \"{}\" cannot be read ({}). It only keeps history the remote \
         can serve again, so deleting it loses no data: delete it, then run this command again.",
-        mirror_roots_path().display(), reason
+        mirror_roots_path().display(),
+        reason
     )
 }
 
@@ -258,7 +275,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-mirror-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-mirror-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
@@ -286,7 +307,12 @@ mod tests {
         assert_eq!(
             std::fs::read(mirror_roots_path()).unwrap(),
             record_utils::with_digest(
-                format!("/forklift-mirror-roots 2\nmain {}\nrel/x {}\n", "a1".repeat(32), "b2".repeat(32)).into_bytes()
+                format!(
+                    "/forklift-mirror-roots 2\nmain {}\nrel/x {}\n",
+                    "a1".repeat(32),
+                    "b2".repeat(32)
+                )
+                .into_bytes()
             )
         );
         assert_eq!(read_mirror_roots().unwrap(), roots);
@@ -300,7 +326,9 @@ mod tests {
     /// record keeps the step's entry, and the message says it could not be put back → red.
     #[test]
     fn a_refused_step_puts_the_record_back_under_a_taint_recorded_since_it_was_written() {
-        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::activate();
         let _scratch = Scratch::new("put-back-under-taint");
 
@@ -315,10 +343,16 @@ mod tests {
         std::fs::write(
             taint_dir.join("taint-99999-0"),
             crate::util::taint_utils::taint_file_bytes(["objects/zz/recorded-elsewhere"]),
-        ).unwrap();
+        )
+        .unwrap();
 
-        let ordinary = write_mirror_roots(&stepped).expect_err("an ordinary write of the record is refused under the taint");
-        assert!(ordinary.contains(crate::util::taint_utils::GATE_TAINT_MARKER), "got: {}", ordinary);
+        let ordinary = write_mirror_roots(&stepped)
+            .expect_err("an ordinary write of the record is refused under the taint");
+        assert!(
+            ordinary.contains(crate::util::taint_utils::GATE_TAINT_MARKER),
+            "got: {}",
+            ordinary
+        );
 
         assert_eq!(put_back_mirror_roots(&before), RootsWrite::Landed);
         assert_eq!(read_mirror_roots().unwrap(), before, "the record is put back");
@@ -333,9 +367,19 @@ mod tests {
 
         // The run's last write leaves a record that already holds what it would write alone, and
         // still refuses one that would change it.
-        assert_eq!(update_mirror_roots(&before), RootsWrite::AlreadyRead, "an unchanged record is not rewritten");
-        let changed = update_mirror_roots(&stepped).failure().expect("a changed record is still refused under the taint");
-        assert!(changed.starts_with("The mirror record could not be written: "), "got: {}", changed);
+        assert_eq!(
+            update_mirror_roots(&before),
+            RootsWrite::AlreadyRead,
+            "an unchanged record is not rewritten"
+        );
+        let changed = update_mirror_roots(&stepped)
+            .failure()
+            .expect("a changed record is still refused under the taint");
+        assert!(
+            changed.starts_with("The mirror record could not be written: "),
+            "got: {}",
+            changed
+        );
         assert!(changed.contains(crate::util::taint_utils::GATE_TAINT_MARKER), "got: {}", changed);
         assert_eq!(read_mirror_roots().unwrap(), before);
     }
@@ -348,7 +392,9 @@ mod tests {
     /// only memory holds lands → red.
     #[test]
     fn an_owed_put_back_lands_under_a_taint_and_changes_only_the_owed_entries() {
-        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::activate();
         let _scratch = Scratch::new("owed-put-back");
 
@@ -372,13 +418,17 @@ mod tests {
         std::fs::write(
             taint_dir.join("taint-99999-0"),
             crate::util::taint_utils::taint_file_bytes(["objects/zz/recorded-during-the-run"]),
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(put_back_owed_roots(&record, &owed), RootsWrite::Landed);
-        assert_eq!(read_mirror_roots().unwrap(), BTreeMap::from([
-            ("main".to_string(), "a1".repeat(32)),
-            ("feat".to_string(), "c3".repeat(32)),
-        ]));
+        assert_eq!(
+            read_mirror_roots().unwrap(),
+            BTreeMap::from([
+                ("main".to_string(), "a1".repeat(32)),
+                ("feat".to_string(), "c3".repeat(32)),
+            ])
+        );
 
         // Already put back: nothing rewritten.
         assert_eq!(put_back_owed_roots(&record, &owed), RootsWrite::AlreadyRead);
@@ -400,7 +450,9 @@ mod tests {
             (RootsWrite::Landed, None, true, "The mirror record was put back."),
             (
                 RootsWrite::NotDurable(failed()),
-                Some("The mirror record holds what this run wrote, but it may not be on disk durably yet (Disk full.)."),
+                Some(
+                    "The mirror record holds what this run wrote, but it may not be on disk durably yet (Disk full.).",
+                ),
                 true,
                 "The mirror record reads as put back, but it may not be on disk durably yet (Disk full.).",
             ),
@@ -412,7 +464,9 @@ mod tests {
             ),
             (
                 RootsWrite::Unknown { failed: failed(), unread: "Unreadable.".to_string() },
-                Some("Whether the mirror record was written is not known: Disk full. It could not be read back: Unreadable."),
+                Some(
+                    "Whether the mirror record was written is not known: Disk full. It could not be read back: Unreadable.",
+                ),
                 false,
                 "Whether the mirror record was put back is not known: Disk full. It could not be read back: Unreadable.",
             ),
@@ -441,14 +495,38 @@ mod tests {
         let digested = |text: String| record_utils::with_digest(text.into_bytes());
         for (content, reason) in [
             (Vec::new(), "no format header".to_string()),
-            (format!("forklift mirror roots 1\nmain {}\n", hash).into_bytes(), "no format header".to_string()),
-            (digested(format!("/forklift-mirror-roots 3\nmain {}\n", hash)), "/forklift-mirror-roots 3".to_string()),
-            (format!("/forklift-mirror-roots 1\nmain {}\n", hash).into_bytes(), "/forklift-mirror-roots 1".to_string()),
-            (format!("/forklift-mirror-roots 2\nmain {}\n", hash).into_bytes(), "damaged".to_string()),
-            (digested(format!("/forklift-mirror-roots 2\nmain {}\nmain {}\n", hash, hash)), "twice".to_string()),
-            (digested("/forklift-mirror-roots 2\nmain not-a-hash\n".to_string()), "main not-a-hash".to_string()),
-            (digested(format!("/forklift-mirror-roots 2\nBad {}\n", hash)), format!("Bad {}", hash)),
-            (digested(format!("/forklift-mirror-roots 2\nmain{}\n", hash)), format!("main{}", hash)),
+            (
+                format!("forklift mirror roots 1\nmain {}\n", hash).into_bytes(),
+                "no format header".to_string(),
+            ),
+            (
+                digested(format!("/forklift-mirror-roots 3\nmain {}\n", hash)),
+                "/forklift-mirror-roots 3".to_string(),
+            ),
+            (
+                format!("/forklift-mirror-roots 1\nmain {}\n", hash).into_bytes(),
+                "/forklift-mirror-roots 1".to_string(),
+            ),
+            (
+                format!("/forklift-mirror-roots 2\nmain {}\n", hash).into_bytes(),
+                "damaged".to_string(),
+            ),
+            (
+                digested(format!("/forklift-mirror-roots 2\nmain {}\nmain {}\n", hash, hash)),
+                "twice".to_string(),
+            ),
+            (
+                digested("/forklift-mirror-roots 2\nmain not-a-hash\n".to_string()),
+                "main not-a-hash".to_string(),
+            ),
+            (
+                digested(format!("/forklift-mirror-roots 2\nBad {}\n", hash)),
+                format!("Bad {}", hash),
+            ),
+            (
+                digested(format!("/forklift-mirror-roots 2\nmain{}\n", hash)),
+                format!("main{}", hash),
+            ),
         ] {
             std::fs::write(mirror_roots_path(), &content).unwrap();
             let error = read_mirror_roots().expect_err(&String::from_utf8_lossy(&content));
@@ -457,7 +535,11 @@ mod tests {
             assert!(error.contains("delete it"), "{}", error);
         }
 
-        std::fs::write(mirror_roots_path(), record_utils::with_digest(b"/forklift-mirror-roots 2\n\xff\n".to_vec())).unwrap();
+        std::fs::write(
+            mirror_roots_path(),
+            record_utils::with_digest(b"/forklift-mirror-roots 2\n\xff\n".to_vec()),
+        )
+        .unwrap();
         assert!(read_mirror_roots().unwrap_err().contains("not valid UTF-8"));
     }
 }

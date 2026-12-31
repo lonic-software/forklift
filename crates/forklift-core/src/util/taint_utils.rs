@@ -72,14 +72,14 @@
 //! [`recovery_utils`](crate::util::recovery_utils), built on top of
 //! [`heal_utils::heal_if_tainted`](crate::util::heal_utils::heal_if_tainted)'s refusal.
 
+use crate::globals::forklift_root;
+use crate::util::{file_utils, record_utils};
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::globals::forklift_root;
-use crate::util::{file_utils, record_utils};
 
 /// The folder under a storage root that holds taint files.
 const FOLDER_NAME_TAINT: &str = "taint";
@@ -118,7 +118,8 @@ pub const GATE_TAINT_MARKER: &str = "a durability taint is standing";
 pub(crate) fn gate_standing_message(root: &Path) -> String {
     format!(
         "{} under \"{}\"; existence cannot be trusted here until it is healed.",
-        GATE_TAINT_MARKER, root.to_string_lossy()
+        GATE_TAINT_MARKER,
+        root.to_string_lossy()
     )
 }
 
@@ -290,102 +291,275 @@ enum Part {
 use Part::{Extension, FanOut, Hex, HexSignature, Is, MetaPalletName, Name, Names};
 use VanishedDisposition as Disposition;
 
-const fn shape(description: &'static str, disposition: Option<VanishedDisposition>, pattern: &'static [Part]) -> TaintShape {
+const fn shape(
+    description: &'static str,
+    disposition: Option<VanishedDisposition>,
+    pattern: &'static [Part],
+) -> TaintShape {
     TaintShape { description, disposition, pattern }
 }
 
 // Each shape is a named static so that [`WriterShape::entry`] can name the one its writer
 // produces; [`TAINT_SHAPES`] lists them in match order.
-static PALLET_REF: TaintShape = shape("a pallet ref", Some(Disposition::Ref), &[Is(crate::util::pallet_utils::FOLDER_NAME_PALLETS_ROOT), Names]);
-static PALLET_COPY: TaintShape = shape("a pallet ref's copy", Some(Disposition::Ref),
-    &[Is(crate::util::pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT), Names]);
-static KEEPSAKE: TaintShape = shape("a removed ref's keepsake", Some(Disposition::Keepsake),
-    &[Is(crate::util::ref_heal::FOLDER_NAME_REMOVED_REFS), Names]);
-static META_REF: TaintShape = shape("a meta pallet ref", Some(Disposition::MetaRef), &[Is(crate::util::pallet_utils::FOLDER_NAME_META_ROOT), MetaPalletName]);
-static META_FOLDER_STRAY: TaintShape = shape("a ref in the meta folder that is no meta pallet's", None,
-    &[Is(crate::util::pallet_utils::FOLDER_NAME_META_ROOT), Name]);
-static META_COPY: TaintShape = shape("a meta pallet ref's copy", Some(Disposition::MetaCopy),
-    &[Is(crate::util::pallet_utils::FOLDER_NAME_META_COPY_ROOT), MetaPalletName]);
-static META_COPY_STRAY: TaintShape = shape("a copy of a ref that is no meta pallet's", None,
-    &[Is(crate::util::pallet_utils::FOLDER_NAME_META_COPY_ROOT), Name]);
+static PALLET_REF: TaintShape = shape(
+    "a pallet ref",
+    Some(Disposition::Ref),
+    &[Is(crate::util::pallet_utils::FOLDER_NAME_PALLETS_ROOT), Names],
+);
+static PALLET_COPY: TaintShape = shape(
+    "a pallet ref's copy",
+    Some(Disposition::Ref),
+    &[Is(crate::util::pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT), Names],
+);
+static KEEPSAKE: TaintShape = shape(
+    "a removed ref's keepsake",
+    Some(Disposition::Keepsake),
+    &[Is(crate::util::ref_heal::FOLDER_NAME_REMOVED_REFS), Names],
+);
+static META_REF: TaintShape = shape(
+    "a meta pallet ref",
+    Some(Disposition::MetaRef),
+    &[Is(crate::util::pallet_utils::FOLDER_NAME_META_ROOT), MetaPalletName],
+);
+static META_FOLDER_STRAY: TaintShape = shape(
+    "a ref in the meta folder that is no meta pallet's",
+    None,
+    &[Is(crate::util::pallet_utils::FOLDER_NAME_META_ROOT), Name],
+);
+static META_COPY: TaintShape = shape(
+    "a meta pallet ref's copy",
+    Some(Disposition::MetaCopy),
+    &[Is(crate::util::pallet_utils::FOLDER_NAME_META_COPY_ROOT), MetaPalletName],
+);
+static META_COPY_STRAY: TaintShape = shape(
+    "a copy of a ref that is no meta pallet's",
+    None,
+    &[Is(crate::util::pallet_utils::FOLDER_NAME_META_COPY_ROOT), Name],
+);
 
-static LOOSE_OBJECT: TaintShape = shape("a loose object", Some(Disposition::Loose),
-    &[Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT), FanOut, Hex]);
-static LOOSE_SIGNATURE: TaintShape = shape("a loose object's signature", Some(Disposition::Signature),
-    &[Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT), FanOut, HexSignature]);
-static PACK: TaintShape = shape("a pack", Some(Disposition::PackData), &[Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT),
-    Is(crate::util::pack_utils::FOLDER_NAME_PACK), Extension(crate::util::pack_utils::FILE_EXTENSION_PACK_DATA)]);
-static PACK_INDEX: TaintShape = shape("a pack index", Some(Disposition::PackIndex), &[Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT),
-    Is(crate::util::pack_utils::FOLDER_NAME_PACK), Extension(crate::util::pack_utils::FILE_EXTENSION_PACK_INDEX)]);
-static SIGNATURE_TABLE: TaintShape = shape("a signature table", Some(Disposition::SignatureTable),
-    &[Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT), Is(crate::util::pack_utils::FOLDER_NAME_PACK),
-        Extension(crate::util::signature_table::FILE_EXTENSION_SIGNATURE_TABLE)]);
-static SHARD: TaintShape = shape("a staged inventory shard", Some(Disposition::Shard),
-    &[Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT), Names, Is(file_utils::FILE_NAME_INVENTORY_DATA)]);
-static BAY_SHARD: TaintShape = shape("a bay's staged inventory shard", Some(Disposition::Shard),
-    &[Is(crate::globals::FOLDER_NAME_BAYS_ROOT), Name, Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT), Names, Is(file_utils::FILE_NAME_INVENTORY_DATA)]);
+static LOOSE_OBJECT: TaintShape = shape(
+    "a loose object",
+    Some(Disposition::Loose),
+    &[Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT), FanOut, Hex],
+);
+static LOOSE_SIGNATURE: TaintShape = shape(
+    "a loose object's signature",
+    Some(Disposition::Signature),
+    &[Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT), FanOut, HexSignature],
+);
+static PACK: TaintShape = shape(
+    "a pack",
+    Some(Disposition::PackData),
+    &[
+        Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT),
+        Is(crate::util::pack_utils::FOLDER_NAME_PACK),
+        Extension(crate::util::pack_utils::FILE_EXTENSION_PACK_DATA),
+    ],
+);
+static PACK_INDEX: TaintShape = shape(
+    "a pack index",
+    Some(Disposition::PackIndex),
+    &[
+        Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT),
+        Is(crate::util::pack_utils::FOLDER_NAME_PACK),
+        Extension(crate::util::pack_utils::FILE_EXTENSION_PACK_INDEX),
+    ],
+);
+static SIGNATURE_TABLE: TaintShape = shape(
+    "a signature table",
+    Some(Disposition::SignatureTable),
+    &[
+        Is(crate::globals::FOLDER_NAME_OBJECTS_ROOT),
+        Is(crate::util::pack_utils::FOLDER_NAME_PACK),
+        Extension(crate::util::signature_table::FILE_EXTENSION_SIGNATURE_TABLE),
+    ],
+);
+static SHARD: TaintShape = shape(
+    "a staged inventory shard",
+    Some(Disposition::Shard),
+    &[
+        Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT),
+        Names,
+        Is(file_utils::FILE_NAME_INVENTORY_DATA),
+    ],
+);
+static BAY_SHARD: TaintShape = shape(
+    "a bay's staged inventory shard",
+    Some(Disposition::Shard),
+    &[
+        Is(crate::globals::FOLDER_NAME_BAYS_ROOT),
+        Name,
+        Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT),
+        Names,
+        Is(file_utils::FILE_NAME_INVENTORY_DATA),
+    ],
+);
 
-static LOAD_MARKER: TaintShape = shape("the incomplete-load marker", Some(Disposition::LoadMarker),
-    &[Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT), Is(crate::util::load_guard_utils::FILE_NAME_INCOMPLETE_LOAD_MARKER)]);
-static POSITION: TaintShape = shape("the checkout position", Some(Disposition::Position),
-    &[Is(crate::util::pallet_utils::FILE_NAME_POSITION)]);
-static POSITION_COPY: TaintShape = shape("the checkout position's copy", Some(Disposition::PositionCopy),
-    &[Is(crate::util::pallet_utils::FILE_NAME_POSITION_COPY)]);
-static SCOPE: TaintShape = shape("the checkout scope", Some(Disposition::Scope),
-    &[Is(crate::util::scope_utils::FILE_NAME_BAY_SCOPE)]);
-static SCOPE_COPY: TaintShape = shape("the checkout scope's copy", Some(Disposition::ScopeCopy),
-    &[Is(crate::util::scope_utils::FILE_NAME_SCOPE_COPY)]);
-static CONSOLIDATION: TaintShape = shape("the consolidation state", Some(Disposition::MergeRecord),
-    &[Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION)]);
-static CONSOLIDATION_COPY: TaintShape = shape("the consolidation state's copy", Some(Disposition::MergeRecordCopy),
-    &[Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION_COPY)]);
-static SKELETON: TaintShape = shape("the consolidation skeleton", Some(Disposition::MergeRecord),
-    &[Is(crate::util::merge_utils::FILE_NAME_SKELETON)]);
-static SKELETON_COPY: TaintShape = shape("the consolidation skeleton's copy", Some(Disposition::MergeRecordCopy),
-    &[Is(crate::util::merge_utils::FILE_NAME_SKELETON_COPY)]);
-static JOURNAL: TaintShape = shape("the journal", Some(Disposition::Journal), &[Is(crate::util::journal_utils::FILE_NAME_JOURNAL)]);
+static LOAD_MARKER: TaintShape = shape(
+    "the incomplete-load marker",
+    Some(Disposition::LoadMarker),
+    &[
+        Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT),
+        Is(crate::util::load_guard_utils::FILE_NAME_INCOMPLETE_LOAD_MARKER),
+    ],
+);
+static POSITION: TaintShape = shape(
+    "the checkout position",
+    Some(Disposition::Position),
+    &[Is(crate::util::pallet_utils::FILE_NAME_POSITION)],
+);
+static POSITION_COPY: TaintShape = shape(
+    "the checkout position's copy",
+    Some(Disposition::PositionCopy),
+    &[Is(crate::util::pallet_utils::FILE_NAME_POSITION_COPY)],
+);
+static SCOPE: TaintShape = shape(
+    "the checkout scope",
+    Some(Disposition::Scope),
+    &[Is(crate::util::scope_utils::FILE_NAME_BAY_SCOPE)],
+);
+static SCOPE_COPY: TaintShape = shape(
+    "the checkout scope's copy",
+    Some(Disposition::ScopeCopy),
+    &[Is(crate::util::scope_utils::FILE_NAME_SCOPE_COPY)],
+);
+static CONSOLIDATION: TaintShape = shape(
+    "the consolidation state",
+    Some(Disposition::MergeRecord),
+    &[Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION)],
+);
+static CONSOLIDATION_COPY: TaintShape = shape(
+    "the consolidation state's copy",
+    Some(Disposition::MergeRecordCopy),
+    &[Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION_COPY)],
+);
+static SKELETON: TaintShape = shape(
+    "the consolidation skeleton",
+    Some(Disposition::MergeRecord),
+    &[Is(crate::util::merge_utils::FILE_NAME_SKELETON)],
+);
+static SKELETON_COPY: TaintShape = shape(
+    "the consolidation skeleton's copy",
+    Some(Disposition::MergeRecordCopy),
+    &[Is(crate::util::merge_utils::FILE_NAME_SKELETON_COPY)],
+);
+static JOURNAL: TaintShape = shape(
+    "the journal",
+    Some(Disposition::Journal),
+    &[Is(crate::util::journal_utils::FILE_NAME_JOURNAL)],
+);
 
-static BAY_LOAD_MARKER: TaintShape = shape("a bay's incomplete-load marker", Some(Disposition::LoadMarker),
-    &[Is(crate::globals::FOLDER_NAME_BAYS_ROOT), Name, Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT), Is(crate::util::load_guard_utils::FILE_NAME_INCOMPLETE_LOAD_MARKER)]);
-static BAY_POSITION: TaintShape = shape("a bay's checkout position", Some(Disposition::Position),
-    &[Is("bays"), Name, Is(crate::util::pallet_utils::FILE_NAME_POSITION)]);
-static BAY_POSITION_COPY: TaintShape = shape("a bay's checkout position's copy", Some(Disposition::PositionCopy),
-    &[Is("bays"), Name, Is(crate::util::pallet_utils::FILE_NAME_POSITION_COPY)]);
-static BAY_SCOPE: TaintShape = shape("a bay's checkout scope", Some(Disposition::Scope),
-    &[Is("bays"), Name, Is(crate::util::scope_utils::FILE_NAME_BAY_SCOPE)]);
-static BAY_SCOPE_COPY: TaintShape = shape("a bay's checkout scope's copy", Some(Disposition::ScopeCopy),
-    &[Is("bays"), Name, Is(crate::util::scope_utils::FILE_NAME_SCOPE_COPY)]);
-static BAY_CONSOLIDATION: TaintShape = shape("a bay's consolidation state", Some(Disposition::MergeRecord),
-    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION)]);
-static BAY_CONSOLIDATION_COPY: TaintShape = shape("a bay's consolidation state's copy", Some(Disposition::MergeRecordCopy),
-    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION_COPY)]);
-static BAY_SKELETON: TaintShape = shape("a bay's consolidation skeleton", Some(Disposition::MergeRecord),
-    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_SKELETON)]);
-static BAY_SKELETON_COPY: TaintShape = shape("a bay's consolidation skeleton's copy", Some(Disposition::MergeRecordCopy),
-    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_SKELETON_COPY)]);
-static BAY_JOURNAL: TaintShape = shape("a bay's journal", Some(Disposition::Journal),
-    &[Is("bays"), Name, Is(crate::util::journal_utils::FILE_NAME_JOURNAL)]);
-static BAY_PATH: TaintShape = shape("a bay's path record", Some(Disposition::BayPath),
-    &[Is("bays"), Name, Is(crate::util::bay_utils::FILE_NAME_BAY_PATH)]);
-static BAY_CHERRY_PICK: TaintShape = shape("a bay's cherry-pick state", Some(Disposition::MergeRecord),
-    &[Is("bays"), Name, Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK)]);
-static BAY_CHERRY_PICK_COPY: TaintShape = shape("a bay's cherry-pick state's copy", Some(Disposition::MergeRecordCopy),
-    &[Is("bays"), Name, Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK_COPY)]);
+static BAY_LOAD_MARKER: TaintShape = shape(
+    "a bay's incomplete-load marker",
+    Some(Disposition::LoadMarker),
+    &[
+        Is(crate::globals::FOLDER_NAME_BAYS_ROOT),
+        Name,
+        Is(crate::globals::FOLDER_NAME_INVENTORY_ROOT),
+        Is(crate::util::load_guard_utils::FILE_NAME_INCOMPLETE_LOAD_MARKER),
+    ],
+);
+static BAY_POSITION: TaintShape = shape(
+    "a bay's checkout position",
+    Some(Disposition::Position),
+    &[Is("bays"), Name, Is(crate::util::pallet_utils::FILE_NAME_POSITION)],
+);
+static BAY_POSITION_COPY: TaintShape = shape(
+    "a bay's checkout position's copy",
+    Some(Disposition::PositionCopy),
+    &[Is("bays"), Name, Is(crate::util::pallet_utils::FILE_NAME_POSITION_COPY)],
+);
+static BAY_SCOPE: TaintShape = shape(
+    "a bay's checkout scope",
+    Some(Disposition::Scope),
+    &[Is("bays"), Name, Is(crate::util::scope_utils::FILE_NAME_BAY_SCOPE)],
+);
+static BAY_SCOPE_COPY: TaintShape = shape(
+    "a bay's checkout scope's copy",
+    Some(Disposition::ScopeCopy),
+    &[Is("bays"), Name, Is(crate::util::scope_utils::FILE_NAME_SCOPE_COPY)],
+);
+static BAY_CONSOLIDATION: TaintShape = shape(
+    "a bay's consolidation state",
+    Some(Disposition::MergeRecord),
+    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION)],
+);
+static BAY_CONSOLIDATION_COPY: TaintShape = shape(
+    "a bay's consolidation state's copy",
+    Some(Disposition::MergeRecordCopy),
+    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_CONSOLIDATION_COPY)],
+);
+static BAY_SKELETON: TaintShape = shape(
+    "a bay's consolidation skeleton",
+    Some(Disposition::MergeRecord),
+    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_SKELETON)],
+);
+static BAY_SKELETON_COPY: TaintShape = shape(
+    "a bay's consolidation skeleton's copy",
+    Some(Disposition::MergeRecordCopy),
+    &[Is("bays"), Name, Is(crate::util::merge_utils::FILE_NAME_SKELETON_COPY)],
+);
+static BAY_JOURNAL: TaintShape = shape(
+    "a bay's journal",
+    Some(Disposition::Journal),
+    &[Is("bays"), Name, Is(crate::util::journal_utils::FILE_NAME_JOURNAL)],
+);
+static BAY_PATH: TaintShape = shape(
+    "a bay's path record",
+    Some(Disposition::BayPath),
+    &[Is("bays"), Name, Is(crate::util::bay_utils::FILE_NAME_BAY_PATH)],
+);
+static BAY_CHERRY_PICK: TaintShape = shape(
+    "a bay's cherry-pick state",
+    Some(Disposition::MergeRecord),
+    &[Is("bays"), Name, Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK)],
+);
+static BAY_CHERRY_PICK_COPY: TaintShape = shape(
+    "a bay's cherry-pick state's copy",
+    Some(Disposition::MergeRecordCopy),
+    &[Is("bays"), Name, Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK_COPY)],
+);
 
-static CHERRY_PICK: TaintShape = shape("the cherry-pick state", Some(Disposition::MergeRecord),
-    &[Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK)]);
-static CHERRY_PICK_COPY: TaintShape = shape("the cherry-pick state's copy", Some(Disposition::MergeRecordCopy),
-    &[Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK_COPY)]);
-static FETCH_SCOPE: TaintShape = shape("the fetch scope", Some(Disposition::FetchScope),
-    &[Is(crate::util::config_utils::FOLDER_NAME_CONFIG_ROOT), Is(crate::util::scope_utils::FILE_NAME_FETCH_SCOPE)]);
-static FETCH_LEDGER: TaintShape = shape("the fetch ledger", Some(Disposition::FetchLedger), &[Is(crate::util::fetch_ledger::FILE_NAME_LEDGER)]);
-static HELD_HEADS: TaintShape = shape("the held-heads record", None, &[Is(crate::util::held_heads::FILE_NAME)]);
-static MIRROR_ROOTS: TaintShape = shape("the mirror roots record", Some(Disposition::MirrorRoots), &[Is(crate::util::mirror_utils::FILE_NAME_MIRROR_ROOTS)]);
-static SERVED: TaintShape = shape("the served record", None, &[Is(crate::util::tombstone_utils::FILE_NAME_SERVED)]);
-static TOMBSTONES: TaintShape = shape("the tombstones record", None, &[Is(crate::util::tombstone_utils::FILE_NAME_TOMBSTONES)]);
-static UNVOUCHED_HEADS: TaintShape = shape("the unvouched-heads record", None, &[Is(crate::util::take_utils::FILE_NAME_UNVOUCHED)]);
-static TRUST: TaintShape = shape("the trust anchor", None, &[Is(crate::util::office_utils::FILE_NAME_TRUST)]);
-static TRUST_COPY: TaintShape = shape("the trust anchor's copy", None, &[Is(crate::util::office_utils::FILE_NAME_TRUST_COPY)]);
+static CHERRY_PICK: TaintShape = shape(
+    "the cherry-pick state",
+    Some(Disposition::MergeRecord),
+    &[Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK)],
+);
+static CHERRY_PICK_COPY: TaintShape = shape(
+    "the cherry-pick state's copy",
+    Some(Disposition::MergeRecordCopy),
+    &[Is(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK_COPY)],
+);
+static FETCH_SCOPE: TaintShape = shape(
+    "the fetch scope",
+    Some(Disposition::FetchScope),
+    &[
+        Is(crate::util::config_utils::FOLDER_NAME_CONFIG_ROOT),
+        Is(crate::util::scope_utils::FILE_NAME_FETCH_SCOPE),
+    ],
+);
+static FETCH_LEDGER: TaintShape = shape(
+    "the fetch ledger",
+    Some(Disposition::FetchLedger),
+    &[Is(crate::util::fetch_ledger::FILE_NAME_LEDGER)],
+);
+static HELD_HEADS: TaintShape =
+    shape("the held-heads record", None, &[Is(crate::util::held_heads::FILE_NAME)]);
+static MIRROR_ROOTS: TaintShape = shape(
+    "the mirror roots record",
+    Some(Disposition::MirrorRoots),
+    &[Is(crate::util::mirror_utils::FILE_NAME_MIRROR_ROOTS)],
+);
+static SERVED: TaintShape =
+    shape("the served record", None, &[Is(crate::util::tombstone_utils::FILE_NAME_SERVED)]);
+static TOMBSTONES: TaintShape =
+    shape("the tombstones record", None, &[Is(crate::util::tombstone_utils::FILE_NAME_TOMBSTONES)]);
+static UNVOUCHED_HEADS: TaintShape =
+    shape("the unvouched-heads record", None, &[Is(crate::util::take_utils::FILE_NAME_UNVOUCHED)]);
+static TRUST: TaintShape =
+    shape("the trust anchor", None, &[Is(crate::util::office_utils::FILE_NAME_TRUST)]);
+static TRUST_COPY: TaintShape =
+    shape("the trust anchor's copy", None, &[Is(crate::util::office_utils::FILE_NAME_TRUST_COPY)]);
 
 /// Every shape a taint record may name, in match order; the first match wins. The pallets/,
 /// pallets-copy/, removed-refs/, meta/ and meta-copy/ entries come first, so a ref, a copy or a
@@ -394,15 +568,54 @@ static TRUST_COPY: TaintShape = shape("the trust anchor's copy", None, &[Is(crat
 /// checked in a debug build, where a [`DurablePath`] built for a variant must classify as the
 /// shape it names.
 static TAINT_SHAPES: &[&TaintShape] = &[
-    &PALLET_REF, &PALLET_COPY, &KEEPSAKE, &META_REF, &META_FOLDER_STRAY, &META_COPY, &META_COPY_STRAY,
-    &LOOSE_OBJECT, &LOOSE_SIGNATURE, &PACK, &PACK_INDEX, &SIGNATURE_TABLE, &SHARD, &BAY_SHARD,
-    &LOAD_MARKER, &POSITION, &POSITION_COPY, &SCOPE, &SCOPE_COPY, &CONSOLIDATION, &CONSOLIDATION_COPY,
-    &SKELETON, &SKELETON_COPY, &JOURNAL,
-    &BAY_LOAD_MARKER, &BAY_POSITION, &BAY_POSITION_COPY, &BAY_SCOPE, &BAY_SCOPE_COPY, &BAY_CONSOLIDATION,
-    &BAY_CONSOLIDATION_COPY, &BAY_SKELETON, &BAY_SKELETON_COPY, &BAY_JOURNAL, &BAY_PATH, &BAY_CHERRY_PICK,
+    &PALLET_REF,
+    &PALLET_COPY,
+    &KEEPSAKE,
+    &META_REF,
+    &META_FOLDER_STRAY,
+    &META_COPY,
+    &META_COPY_STRAY,
+    &LOOSE_OBJECT,
+    &LOOSE_SIGNATURE,
+    &PACK,
+    &PACK_INDEX,
+    &SIGNATURE_TABLE,
+    &SHARD,
+    &BAY_SHARD,
+    &LOAD_MARKER,
+    &POSITION,
+    &POSITION_COPY,
+    &SCOPE,
+    &SCOPE_COPY,
+    &CONSOLIDATION,
+    &CONSOLIDATION_COPY,
+    &SKELETON,
+    &SKELETON_COPY,
+    &JOURNAL,
+    &BAY_LOAD_MARKER,
+    &BAY_POSITION,
+    &BAY_POSITION_COPY,
+    &BAY_SCOPE,
+    &BAY_SCOPE_COPY,
+    &BAY_CONSOLIDATION,
+    &BAY_CONSOLIDATION_COPY,
+    &BAY_SKELETON,
+    &BAY_SKELETON_COPY,
+    &BAY_JOURNAL,
+    &BAY_PATH,
+    &BAY_CHERRY_PICK,
     &BAY_CHERRY_PICK_COPY,
-    &CHERRY_PICK, &CHERRY_PICK_COPY, &FETCH_SCOPE, &FETCH_LEDGER, &HELD_HEADS, &MIRROR_ROOTS, &SERVED, &TOMBSTONES,
-    &UNVOUCHED_HEADS, &TRUST, &TRUST_COPY,
+    &CHERRY_PICK,
+    &CHERRY_PICK_COPY,
+    &FETCH_SCOPE,
+    &FETCH_LEDGER,
+    &HELD_HEADS,
+    &MIRROR_ROOTS,
+    &SERVED,
+    &TOMBSTONES,
+    &UNVOUCHED_HEADS,
+    &TRUST,
+    &TRUST_COPY,
 ];
 
 /// The declared shape of a root-relative path, or `None` for a path no entry of the registry
@@ -437,17 +650,22 @@ fn pattern_matches(pattern: &[Part], names: &[&std::ffi::OsStr]) -> bool {
         Is(expected) => *name == std::ffi::OsStr::new(expected),
         Name => true,
         Names => unreachable!("handled above"),
-        FanOut => text.is_some_and(|text| text.len() == file_utils::OBJECT_HASH_FOLDER_PATH_CHARACTERS
-            && file_utils::is_lowercase_hex(text)),
+        FanOut => text.is_some_and(|text| {
+            text.len() == file_utils::OBJECT_HASH_FOLDER_PATH_CHARACTERS
+                && file_utils::is_lowercase_hex(text)
+        }),
         Hex => text.is_some_and(file_utils::is_lowercase_hex),
-        HexSignature => text.and_then(|text| text.strip_suffix(crate::util::sign_utils::FILE_SUFFIX_SIGNATURE))
+        HexSignature => text
+            .and_then(|text| text.strip_suffix(crate::util::sign_utils::FILE_SUFFIX_SIGNATURE))
             .is_some_and(file_utils::is_lowercase_hex),
         Extension(extension) => {
             let name = Path::new(name);
             name.extension() == Some(std::ffi::OsStr::new(extension))
                 && name.file_stem().is_some_and(|stem| !stem.is_empty())
         }
-        MetaPalletName => crate::util::meta_tree::META_PALLET_NAMES.iter().any(|known| *name == std::ffi::OsStr::new(known)),
+        MetaPalletName => crate::util::meta_tree::META_PALLET_NAMES
+            .iter()
+            .any(|known| *name == std::ffi::OsStr::new(known)),
     };
 
     fits && pattern_matches(rest, names)
@@ -476,7 +694,9 @@ impl Checkout {
     fn place(&self, main: WriterShape, bay: WriterShape, file: &Path) -> (WriterShape, PathBuf) {
         match self {
             Checkout::Main => (main, file.to_path_buf()),
-            Checkout::Bay(name) => (bay, Path::new(crate::globals::FOLDER_NAME_BAYS_ROOT).join(name).join(file)),
+            Checkout::Bay(name) => {
+                (bay, Path::new(crate::globals::FOLDER_NAME_BAYS_ROOT).join(name).join(file))
+            }
         }
     }
 }
@@ -617,7 +837,9 @@ impl DurablePath {
             assert!(
                 found.is_some_and(|found| std::ptr::eq(found, shape.entry())),
                 "a {:?} writer built \"{}\", which is {}, not {}",
-                shape, taint_record_line(&relative), found.map_or("no declared shape", |found| found.description),
+                shape,
+                taint_record_line(&relative),
+                found.map_or("no declared shape", |found| found.description),
                 shape.entry().description
             );
         }
@@ -632,7 +854,8 @@ impl DurablePath {
             assert!(
                 resolve_root_for(&[&path]).is_none(),
                 "an out-of-warehouse write names \"{}\", which is under the warehouse folder \"{}\"",
-                path.to_string_lossy(), forklift_root().to_string_lossy()
+                path.to_string_lossy(),
+                forklift_root().to_string_lossy()
             );
         }
         DurablePath(path)
@@ -641,154 +864,232 @@ impl DurablePath {
     /// User pallet `name`'s ref, each `/`-separated part of the name a folder, as
     /// [`get_pallet_ref_path`](crate::util::pallet_utils::get_pallet_ref_path) spells it.
     pub fn pallet_ref(name: &str) -> DurablePath {
-        Self::declared(WriterShape::PalletRef, name_under(crate::util::pallet_utils::FOLDER_NAME_PALLETS_ROOT, name))
+        Self::declared(
+            WriterShape::PalletRef,
+            name_under(crate::util::pallet_utils::FOLDER_NAME_PALLETS_ROOT, name),
+        )
     }
 
     /// The copy of user pallet `name`'s ref, spelled as [`DurablePath::pallet_ref`] spells the
     /// ref, under the pallets-copy folder.
     pub fn pallet_copy(name: &str) -> DurablePath {
-        Self::declared(WriterShape::PalletCopy, name_under(crate::util::pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT, name))
+        Self::declared(
+            WriterShape::PalletCopy,
+            name_under(crate::util::pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT, name),
+        )
     }
 
     /// The keepsake of a removed ref, by its slot's file name in the removed-refs folder.
     pub fn keepsake(file_name: &str) -> DurablePath {
-        Self::declared(WriterShape::Keepsake, Path::new(crate::util::ref_heal::FOLDER_NAME_REMOVED_REFS).join(file_name))
+        Self::declared(
+            WriterShape::Keepsake,
+            Path::new(crate::util::ref_heal::FOLDER_NAME_REMOVED_REFS).join(file_name),
+        )
     }
 
     pub fn meta_ref(name: &str) -> DurablePath {
-        Self::declared(WriterShape::MetaRef, name_under(crate::util::pallet_utils::FOLDER_NAME_META_ROOT, name))
+        Self::declared(
+            WriterShape::MetaRef,
+            name_under(crate::util::pallet_utils::FOLDER_NAME_META_ROOT, name),
+        )
     }
 
     pub fn meta_copy(name: &str) -> DurablePath {
-        Self::declared(WriterShape::MetaCopy, name_under(crate::util::pallet_utils::FOLDER_NAME_META_COPY_ROOT, name))
+        Self::declared(
+            WriterShape::MetaCopy,
+            name_under(crate::util::pallet_utils::FOLDER_NAME_META_COPY_ROOT, name),
+        )
     }
 
     /// A loose object, by its full hash, at its fan-out folder. `Err` for a hash too short to
     /// split or not all lowercase hex.
     pub fn loose_object(hash: &str) -> Result<DurablePath, String> {
         let (fan_out, rest) = split_object_hash(hash)?;
-        Ok(Self::declared(WriterShape::LooseObject, Path::new(crate::globals::FOLDER_NAME_OBJECTS_ROOT).join(fan_out).join(rest)))
+        Ok(Self::declared(
+            WriterShape::LooseObject,
+            Path::new(crate::globals::FOLDER_NAME_OBJECTS_ROOT).join(fan_out).join(rest),
+        ))
     }
 
     /// A loose object's signature, beside the object.
     pub fn loose_signature(hash: &str) -> Result<DurablePath, String> {
         let (fan_out, rest) = split_object_hash(hash)?;
         let file_name = format!("{}{}", rest, crate::util::sign_utils::FILE_SUFFIX_SIGNATURE);
-        Ok(Self::declared(WriterShape::LooseSignature, Path::new(crate::globals::FOLDER_NAME_OBJECTS_ROOT).join(fan_out).join(file_name)))
+        Ok(Self::declared(
+            WriterShape::LooseSignature,
+            Path::new(crate::globals::FOLDER_NAME_OBJECTS_ROOT).join(fan_out).join(file_name),
+        ))
     }
 
     pub fn pack(id: &str) -> DurablePath {
-        Self::declared(WriterShape::Pack, pack_folder_file(id, crate::util::pack_utils::FILE_EXTENSION_PACK_DATA))
+        Self::declared(
+            WriterShape::Pack,
+            pack_folder_file(id, crate::util::pack_utils::FILE_EXTENSION_PACK_DATA),
+        )
     }
 
     pub fn pack_index(id: &str) -> DurablePath {
-        Self::declared(WriterShape::PackIndex, pack_folder_file(id, crate::util::pack_utils::FILE_EXTENSION_PACK_INDEX))
+        Self::declared(
+            WriterShape::PackIndex,
+            pack_folder_file(id, crate::util::pack_utils::FILE_EXTENSION_PACK_INDEX),
+        )
     }
 
     pub fn signature_table(id: &str) -> DurablePath {
-        Self::declared(WriterShape::SignatureTable,
-            pack_folder_file(id, crate::util::signature_table::FILE_EXTENSION_SIGNATURE_TABLE))
+        Self::declared(
+            WriterShape::SignatureTable,
+            pack_folder_file(id, crate::util::signature_table::FILE_EXTENSION_SIGNATURE_TABLE),
+        )
     }
 
     /// The staged inventory shard of the directory whose warehouse path key is `key`, at its
     /// shard address in the checkout's inventory. `Err` when that inventory's metadata names
     /// another format version, as [`file_utils::get_inventory_data_path_for_key`] refuses it.
     pub fn shard(checkout: &Checkout, key: &str) -> Result<DurablePath, String> {
-        let (_, inventory) = checkout.place(WriterShape::Shard, WriterShape::BayShard,
-            Path::new(crate::globals::FOLDER_NAME_INVENTORY_ROOT));
+        let (_, inventory) = checkout.place(
+            WriterShape::Shard,
+            WriterShape::BayShard,
+            Path::new(crate::globals::FOLDER_NAME_INVENTORY_ROOT),
+        );
         file_utils::gate_inventory_layout(&forklift_root().join(&inventory))?;
 
-        let file = Path::new(crate::globals::FOLDER_NAME_INVENTORY_ROOT).join(file_utils::shard_folder_relative(key))
+        let file = Path::new(crate::globals::FOLDER_NAME_INVENTORY_ROOT)
+            .join(file_utils::shard_folder_relative(key))
             .join(file_utils::FILE_NAME_INVENTORY_DATA);
         let (shape, relative) = checkout.place(WriterShape::Shard, WriterShape::BayShard, &file);
         Ok(Self::declared(shape, relative))
     }
 
     pub fn load_marker(checkout: &Checkout) -> DurablePath {
-        let file = Path::new(crate::globals::FOLDER_NAME_INVENTORY_ROOT).join(crate::util::load_guard_utils::FILE_NAME_INCOMPLETE_LOAD_MARKER);
-        let (shape, relative) = checkout.place(WriterShape::LoadMarker, WriterShape::BayLoadMarker, &file);
+        let file = Path::new(crate::globals::FOLDER_NAME_INVENTORY_ROOT)
+            .join(crate::util::load_guard_utils::FILE_NAME_INCOMPLETE_LOAD_MARKER);
+        let (shape, relative) =
+            checkout.place(WriterShape::LoadMarker, WriterShape::BayLoadMarker, &file);
         Self::declared(shape, relative)
     }
 
     pub fn position(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::Position, WriterShape::BayPosition,
-            Path::new(crate::util::pallet_utils::FILE_NAME_POSITION));
+        let (shape, relative) = checkout.place(
+            WriterShape::Position,
+            WriterShape::BayPosition,
+            Path::new(crate::util::pallet_utils::FILE_NAME_POSITION),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn position_copy(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::PositionCopy, WriterShape::BayPositionCopy,
-            Path::new(crate::util::pallet_utils::FILE_NAME_POSITION_COPY));
+        let (shape, relative) = checkout.place(
+            WriterShape::PositionCopy,
+            WriterShape::BayPositionCopy,
+            Path::new(crate::util::pallet_utils::FILE_NAME_POSITION_COPY),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn scope(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::Scope, WriterShape::BayScope,
-            Path::new(crate::util::scope_utils::FILE_NAME_BAY_SCOPE));
+        let (shape, relative) = checkout.place(
+            WriterShape::Scope,
+            WriterShape::BayScope,
+            Path::new(crate::util::scope_utils::FILE_NAME_BAY_SCOPE),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn scope_copy(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::ScopeCopy, WriterShape::BayScopeCopy,
-            Path::new(crate::util::scope_utils::FILE_NAME_SCOPE_COPY));
+        let (shape, relative) = checkout.place(
+            WriterShape::ScopeCopy,
+            WriterShape::BayScopeCopy,
+            Path::new(crate::util::scope_utils::FILE_NAME_SCOPE_COPY),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn consolidation(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::Consolidation, WriterShape::BayConsolidation,
-            Path::new(crate::util::merge_utils::FILE_NAME_CONSOLIDATION));
+        let (shape, relative) = checkout.place(
+            WriterShape::Consolidation,
+            WriterShape::BayConsolidation,
+            Path::new(crate::util::merge_utils::FILE_NAME_CONSOLIDATION),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn consolidation_copy(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::ConsolidationCopy, WriterShape::BayConsolidationCopy,
-            Path::new(crate::util::merge_utils::FILE_NAME_CONSOLIDATION_COPY));
+        let (shape, relative) = checkout.place(
+            WriterShape::ConsolidationCopy,
+            WriterShape::BayConsolidationCopy,
+            Path::new(crate::util::merge_utils::FILE_NAME_CONSOLIDATION_COPY),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn skeleton(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::Skeleton, WriterShape::BaySkeleton,
-            Path::new(crate::util::merge_utils::FILE_NAME_SKELETON));
+        let (shape, relative) = checkout.place(
+            WriterShape::Skeleton,
+            WriterShape::BaySkeleton,
+            Path::new(crate::util::merge_utils::FILE_NAME_SKELETON),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn skeleton_copy(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::SkeletonCopy, WriterShape::BaySkeletonCopy,
-            Path::new(crate::util::merge_utils::FILE_NAME_SKELETON_COPY));
+        let (shape, relative) = checkout.place(
+            WriterShape::SkeletonCopy,
+            WriterShape::BaySkeletonCopy,
+            Path::new(crate::util::merge_utils::FILE_NAME_SKELETON_COPY),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn journal(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::Journal, WriterShape::BayJournal,
-            Path::new(crate::util::journal_utils::FILE_NAME_JOURNAL));
+        let (shape, relative) = checkout.place(
+            WriterShape::Journal,
+            WriterShape::BayJournal,
+            Path::new(crate::util::journal_utils::FILE_NAME_JOURNAL),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn cherry_pick(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::CherryPick, WriterShape::BayCherryPick,
-            Path::new(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK));
+        let (shape, relative) = checkout.place(
+            WriterShape::CherryPick,
+            WriterShape::BayCherryPick,
+            Path::new(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK),
+        );
         Self::declared(shape, relative)
     }
 
     pub fn cherry_pick_copy(checkout: &Checkout) -> DurablePath {
-        let (shape, relative) = checkout.place(WriterShape::CherryPickCopy, WriterShape::BayCherryPickCopy,
-            Path::new(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK_COPY));
+        let (shape, relative) = checkout.place(
+            WriterShape::CherryPickCopy,
+            WriterShape::BayCherryPickCopy,
+            Path::new(crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK_COPY),
+        );
         Self::declared(shape, relative)
     }
 
     /// A bay's path record, which names the bay's working directory.
     pub fn bay_path(name: &str) -> DurablePath {
-        Self::declared(WriterShape::BayPath,
-            Path::new(crate::globals::FOLDER_NAME_BAYS_ROOT).join(name).join(crate::util::bay_utils::FILE_NAME_BAY_PATH))
+        Self::declared(
+            WriterShape::BayPath,
+            Path::new(crate::globals::FOLDER_NAME_BAYS_ROOT)
+                .join(name)
+                .join(crate::util::bay_utils::FILE_NAME_BAY_PATH),
+        )
     }
 
     pub fn fetch_scope() -> DurablePath {
-        Self::declared(WriterShape::FetchScope,
-            Path::new(crate::util::config_utils::FOLDER_NAME_CONFIG_ROOT).join(crate::util::scope_utils::FILE_NAME_FETCH_SCOPE))
+        Self::declared(
+            WriterShape::FetchScope,
+            Path::new(crate::util::config_utils::FOLDER_NAME_CONFIG_ROOT)
+                .join(crate::util::scope_utils::FILE_NAME_FETCH_SCOPE),
+        )
     }
 
     pub fn fetch_ledger() -> DurablePath {
-        Self::declared(WriterShape::FetchLedger, PathBuf::from(crate::util::fetch_ledger::FILE_NAME_LEDGER))
+        Self::declared(
+            WriterShape::FetchLedger,
+            PathBuf::from(crate::util::fetch_ledger::FILE_NAME_LEDGER),
+        )
     }
 
     pub fn held_heads() -> DurablePath {
@@ -796,27 +1097,45 @@ impl DurablePath {
     }
 
     pub fn mirror_roots() -> DurablePath {
-        Self::declared(WriterShape::MirrorRoots, PathBuf::from(crate::util::mirror_utils::FILE_NAME_MIRROR_ROOTS))
+        Self::declared(
+            WriterShape::MirrorRoots,
+            PathBuf::from(crate::util::mirror_utils::FILE_NAME_MIRROR_ROOTS),
+        )
     }
 
     pub fn served() -> DurablePath {
-        Self::declared(WriterShape::Served, PathBuf::from(crate::util::tombstone_utils::FILE_NAME_SERVED))
+        Self::declared(
+            WriterShape::Served,
+            PathBuf::from(crate::util::tombstone_utils::FILE_NAME_SERVED),
+        )
     }
 
     pub fn tombstones() -> DurablePath {
-        Self::declared(WriterShape::Tombstones, PathBuf::from(crate::util::tombstone_utils::FILE_NAME_TOMBSTONES))
+        Self::declared(
+            WriterShape::Tombstones,
+            PathBuf::from(crate::util::tombstone_utils::FILE_NAME_TOMBSTONES),
+        )
     }
 
     pub fn unvouched_heads() -> DurablePath {
-        Self::declared(WriterShape::UnvouchedHeads, PathBuf::from(crate::util::take_utils::FILE_NAME_UNVOUCHED))
+        Self::declared(
+            WriterShape::UnvouchedHeads,
+            PathBuf::from(crate::util::take_utils::FILE_NAME_UNVOUCHED),
+        )
     }
 
     pub fn trust() -> DurablePath {
-        Self::declared(WriterShape::Trust, PathBuf::from(crate::util::office_utils::FILE_NAME_TRUST))
+        Self::declared(
+            WriterShape::Trust,
+            PathBuf::from(crate::util::office_utils::FILE_NAME_TRUST),
+        )
     }
 
     pub fn trust_copy() -> DurablePath {
-        Self::declared(WriterShape::TrustCopy, PathBuf::from(crate::util::office_utils::FILE_NAME_TRUST_COPY))
+        Self::declared(
+            WriterShape::TrustCopy,
+            PathBuf::from(crate::util::office_utils::FILE_NAME_TRUST_COPY),
+        )
     }
 }
 
@@ -842,7 +1161,8 @@ fn name_under(folder: &str, name: &str) -> PathBuf {
 
 /// `<id>.<extension>` in the pack folder, root-relative.
 fn pack_folder_file(id: &str, extension: &str) -> PathBuf {
-    Path::new(crate::globals::FOLDER_NAME_OBJECTS_ROOT).join(crate::util::pack_utils::FOLDER_NAME_PACK)
+    Path::new(crate::globals::FOLDER_NAME_OBJECTS_ROOT)
+        .join(crate::util::pack_utils::FOLDER_NAME_PACK)
         .join(format!("{}.{}", id, extension))
 }
 
@@ -851,7 +1171,8 @@ fn pack_folder_file(id: &str, extension: &str) -> PathBuf {
 /// infallible in practice; `filter_map` is used defensively rather than to signal a real partial
 /// case.
 fn to_root_relative(root: &Path, final_paths: &[&Path]) -> BTreeSet<PathBuf> {
-    final_paths.iter()
+    final_paths
+        .iter()
         .filter_map(|path| path.strip_prefix(root).ok().map(Path::to_path_buf))
         .collect()
 }
@@ -862,10 +1183,7 @@ fn to_root_relative(root: &Path, final_paths: &[&Path]) -> BTreeSet<PathBuf> {
 /// blanket `\`-to-`/` replace: a blanket replace would corrupt a Unix filename that legitimately
 /// contains a literal backslash, which is a valid path component on that platform.
 fn taint_record_line(path: &Path) -> String {
-    path.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+    path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
 /// The taint's own write routine — deliberately not [`file_utils::write_file_atomically`] (see
@@ -884,7 +1202,11 @@ fn write_taint_file(root: &Path, relative_paths: &BTreeSet<PathBuf>) -> Result<(
 
     if let Err(e) = handle.write_all(&content) {
         let _ = file_utils::remove_file(&candidate);
-        return Err(format!("Error while writing taint file \"{}\": {}", candidate.to_string_lossy(), e));
+        return Err(format!(
+            "Error while writing taint file \"{}\": {}",
+            candidate.to_string_lossy(),
+            e
+        ));
     }
 
     if let Err(e) = sync_taint_file(&handle, &candidate) {
@@ -903,8 +1225,9 @@ fn write_taint_file(root: &Path, relative_paths: &BTreeSet<PathBuf>) -> Result<(
     // The folders above: the failure being recorded may be one of theirs, so the record is kept
     // either way (one whose folder entry is not yet durable still gates every later command,
     // where a removed one gates nothing), and the failure is returned beside it.
-    file_utils::sync_ancestors_to_storage_root(&taint_dir)
-        .map_err(|e| format!("the taint is recorded, but its folder may not survive a power loss: {}", e))
+    file_utils::sync_ancestors_to_storage_root(&taint_dir).map_err(|e| {
+        format!("the taint is recorded, but its folder may not survive a power loss: {}", e)
+    })
 }
 
 /// The process-global, never-reset source of the `<counter>` suffix in every taint filename this
@@ -959,15 +1282,20 @@ fn create_taint_file(taint_dir: &Path) -> Result<(std::fs::File, PathBuf), Strin
         match OpenOptions::new().write(true).create_new(true).open(&candidate) {
             Ok(handle) => return Ok((handle, candidate)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!(
-                "Error while creating taint file \"{}\": {}", candidate.to_string_lossy(), e
-            )),
+            Err(e) => {
+                return Err(format!(
+                    "Error while creating taint file \"{}\": {}",
+                    candidate.to_string_lossy(),
+                    e
+                ));
+            }
         }
     }
 
     Err(format!(
         "Could not find a free taint file name under \"{}\" after {} attempts.",
-        taint_dir.to_string_lossy(), TAINT_FILENAME_SANITY_CAP
+        taint_dir.to_string_lossy(),
+        TAINT_FILENAME_SANITY_CAP
     ))
 }
 
@@ -1003,7 +1331,9 @@ impl TaintFaultGuard {
     fn recording() -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = file_utils::real_syncs();
-        TAINT_WRITE_FAULT.with(|f| *f.borrow_mut() = TaintFaultState { attempted: Vec::new(), fail_needle: None });
+        TAINT_WRITE_FAULT.with(|f| {
+            *f.borrow_mut() = TaintFaultState { attempted: Vec::new(), fail_needle: None }
+        });
         TaintFaultGuard { _syncs: syncs }
     }
 
@@ -1012,9 +1342,9 @@ impl TaintFaultGuard {
     fn failing(needle: &str) -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = file_utils::real_syncs();
-        TAINT_WRITE_FAULT.with(|f| *f.borrow_mut() = TaintFaultState {
-            attempted: Vec::new(),
-            fail_needle: Some(needle.to_string()),
+        TAINT_WRITE_FAULT.with(|f| {
+            *f.borrow_mut() =
+                TaintFaultState { attempted: Vec::new(), fail_needle: Some(needle.to_string()) }
         });
         TaintFaultGuard { _syncs: syncs }
     }
@@ -1023,7 +1353,9 @@ impl TaintFaultGuard {
 #[cfg(test)]
 impl Drop for TaintFaultGuard {
     fn drop(&mut self) {
-        TAINT_WRITE_FAULT.with(|f| *f.borrow_mut() = TaintFaultState { attempted: Vec::new(), fail_needle: None });
+        TAINT_WRITE_FAULT.with(|f| {
+            *f.borrow_mut() = TaintFaultState { attempted: Vec::new(), fail_needle: None }
+        });
     }
 }
 
@@ -1044,7 +1376,8 @@ fn sync_taint_file(handle: &std::fs::File, path: &Path) -> Result<(), String> {
     if let Some(injected) = TAINT_WRITE_FAULT.with(|f| {
         let mut f = f.borrow_mut();
         f.attempted.push(path.to_path_buf());
-        f.fail_needle.as_deref()
+        f.fail_needle
+            .as_deref()
             .filter(|needle| path.to_string_lossy().contains(needle))
             .map(|_| format!("injected taint-write failure for \"{}\"", path.to_string_lossy()))
     }) {
@@ -1052,8 +1385,9 @@ fn sync_taint_file(handle: &std::fs::File, path: &Path) -> Result<(), String> {
     }
 
     if file_utils::fsync_enabled() {
-        handle.sync_all()
-            .map_err(|e| format!("Error while syncing taint file \"{}\": {}", path.to_string_lossy(), e))?;
+        handle.sync_all().map_err(|e| {
+            format!("Error while syncing taint file \"{}\": {}", path.to_string_lossy(), e)
+        })?;
     }
 
     Ok(())
@@ -1239,19 +1573,26 @@ pub fn read_taints(root: &Path) -> Result<TaintState, String> {
 
     let mut state = TaintState::default();
 
-    let entries = std::fs::read_dir(&taint_dir)
-        .map_err(|e| format!("Error while reading taint directory \"{}\": {}", taint_dir.to_string_lossy(), e))?;
+    let entries = std::fs::read_dir(&taint_dir).map_err(|e| {
+        format!("Error while reading taint directory \"{}\": {}", taint_dir.to_string_lossy(), e)
+    })?;
 
     for entry in entries {
-        let entry = entry
-            .map_err(|e| format!("Error while reading taint directory \"{}\": {}", taint_dir.to_string_lossy(), e))?;
+        let entry = entry.map_err(|e| {
+            format!(
+                "Error while reading taint directory \"{}\": {}",
+                taint_dir.to_string_lossy(),
+                e
+            )
+        })?;
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
 
-        let bytes = std::fs::read(&path)
-            .map_err(|e| format!("Error while reading taint file \"{}\": {}", path.to_string_lossy(), e))?;
+        let bytes = std::fs::read(&path).map_err(|e| {
+            format!("Error while reading taint file \"{}\": {}", path.to_string_lossy(), e)
+        })?;
 
         let (file_recorded, file_torn) = parse_taint_content(&bytes);
         state.recorded.extend(file_recorded);
@@ -1284,7 +1625,9 @@ fn parse_taint_content(bytes: &[u8]) -> (BTreeSet<PathBuf>, bool) {
     // A torn file's lines are trusted only when whole: a trailing fragment with no closing `\n`
     // is exactly the debris a crash mid-write-of-a-line would leave, and a line that is not UTF-8
     // or does not unescape cannot be trusted either. The digest line is not a path.
-    let (entries, _) = record_utils::salvage(record_utils::without_digest_line(bytes), |line| Some(line.to_string()));
+    let (entries, _) = record_utils::salvage(record_utils::without_digest_line(bytes), |line| {
+        Some(line.to_string())
+    });
 
     (entries.into_iter().filter_map(path).collect(), true)
 }
@@ -1301,7 +1644,13 @@ fn delete_snapshot_and_sync(root: &Path, files: &[PathBuf]) -> Result<(), String
         match file_utils::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Error while removing taint file \"{}\": {}", path.to_string_lossy(), e)),
+            Err(e) => {
+                return Err(format!(
+                    "Error while removing taint file \"{}\": {}",
+                    path.to_string_lossy(),
+                    e
+                ));
+            }
         }
     }
 
@@ -1464,12 +1813,18 @@ fn any_taint_file_present(root: &Path) -> Result<bool, String> {
         return Ok(false);
     }
 
-    let entries = std::fs::read_dir(&taint_dir)
-        .map_err(|e| format!("Error while reading taint directory \"{}\": {}", taint_dir.to_string_lossy(), e))?;
+    let entries = std::fs::read_dir(&taint_dir).map_err(|e| {
+        format!("Error while reading taint directory \"{}\": {}", taint_dir.to_string_lossy(), e)
+    })?;
 
     for entry in entries {
-        let entry = entry
-            .map_err(|e| format!("Error while reading taint directory \"{}\": {}", taint_dir.to_string_lossy(), e))?;
+        let entry = entry.map_err(|e| {
+            format!(
+                "Error while reading taint directory \"{}\": {}",
+                taint_dir.to_string_lossy(),
+                e
+            )
+        })?;
         if entry.path().is_file() {
             return Ok(true);
         }
@@ -1506,8 +1861,10 @@ mod tests {
     /// Revert: drop the `bays/<name>/cherry-pick` entry → the pair disagrees → red.
     #[test]
     fn every_bay_record_is_declared_for_a_bay_as_for_the_main_tree() {
-        let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/format/WAREHOUSE_FORMAT.md");
-        let spec = std::fs::read_to_string(&spec).unwrap_or_else(|e| panic!("read {}: {}", spec.display(), e));
+        let spec =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/format/WAREHOUSE_FORMAT.md");
+        let spec = std::fs::read_to_string(&spec)
+            .unwrap_or_else(|e| panic!("read {}: {}", spec.display(), e));
 
         let mut declared_for_both = 0;
         let mut mismatched = Vec::new();
@@ -1520,7 +1877,11 @@ mod tests {
                 if path.ends_with('/') {
                     continue;
                 }
-                let rest = path.strip_prefix("{bay}").unwrap().replace("<xx>", "ab").replace("<hash>", "cd");
+                let rest = path
+                    .strip_prefix("{bay}")
+                    .unwrap()
+                    .replace("<xx>", "ab")
+                    .replace("<hash>", "cd");
                 let main_tree = taint_shape(Path::new(&rest)).is_some();
                 let bay = taint_shape(&Path::new("bays").join("side").join(&rest)).is_some();
                 if main_tree != bay {
@@ -1531,13 +1892,25 @@ mod tests {
             }
         }
 
-        assert_eq!(mismatched, Vec::<(String, bool, bool)>::new(), "(path, declared for the main tree, for a bay)");
-        assert!(declared_for_both >= 10, "sanity: the spec's bay rows were read: {}", declared_for_both);
+        assert_eq!(
+            mismatched,
+            Vec::<(String, bool, bool)>::new(),
+            "(path, declared for the main tree, for a bay)"
+        );
+        assert!(
+            declared_for_both >= 10,
+            "sanity: the spec's bay rows were read: {}",
+            declared_for_both
+        );
     }
 
     /// An absolute storage root, entered on this thread; nothing is created under it.
     fn absolute_root(name: &str) -> (StorageRootScope, PathBuf) {
-        let root = std::env::temp_dir().join(format!("forklift-taint-utils-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-taint-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         assert!(root.is_absolute(), "sanity: the root is absolute: {}", root.display());
         (StorageRootScope::enter(&root), root)
     }
@@ -1619,32 +1992,76 @@ mod tests {
             (WriterShape::Pack, "objects/pack/p1.pack", "a pack"),
             (WriterShape::PackIndex, "objects/pack/p1.idx", "a pack index"),
             (WriterShape::SignatureTable, "objects/pack/p1.sigs", "a signature table"),
-            (WriterShape::Shard, "inventory/inv_/32/ae56798cd16a1f7d10d50387731aaceed83ae94f48bcf50fc30b7444c43191/data", "a staged inventory shard"),
-            (WriterShape::BayShard, "bays/side/inventory/inv_/32/ae56798cd16a1f7d10d50387731aaceed83ae94f48bcf50fc30b7444c43191/data", "a bay's staged inventory shard"),
+            (
+                WriterShape::Shard,
+                "inventory/inv_/32/ae56798cd16a1f7d10d50387731aaceed83ae94f48bcf50fc30b7444c43191/data",
+                "a staged inventory shard",
+            ),
+            (
+                WriterShape::BayShard,
+                "bays/side/inventory/inv_/32/ae56798cd16a1f7d10d50387731aaceed83ae94f48bcf50fc30b7444c43191/data",
+                "a bay's staged inventory shard",
+            ),
             (WriterShape::LoadMarker, "inventory/incomplete-load", "the incomplete-load marker"),
-            (WriterShape::BayLoadMarker, "bays/side/inventory/incomplete-load", "a bay's incomplete-load marker"),
+            (
+                WriterShape::BayLoadMarker,
+                "bays/side/inventory/incomplete-load",
+                "a bay's incomplete-load marker",
+            ),
             (WriterShape::Position, "position", "the checkout position"),
             (WriterShape::BayPosition, "bays/side/position", "a bay's checkout position"),
             (WriterShape::PositionCopy, "position-copy", "the checkout position's copy"),
-            (WriterShape::BayPositionCopy, "bays/side/position-copy", "a bay's checkout position's copy"),
+            (
+                WriterShape::BayPositionCopy,
+                "bays/side/position-copy",
+                "a bay's checkout position's copy",
+            ),
             (WriterShape::Scope, "scope", "the checkout scope"),
             (WriterShape::BayScope, "bays/side/scope", "a bay's checkout scope"),
             (WriterShape::ScopeCopy, "scope-copy", "the checkout scope's copy"),
             (WriterShape::BayScopeCopy, "bays/side/scope-copy", "a bay's checkout scope's copy"),
             (WriterShape::Consolidation, "consolidation", "the consolidation state"),
-            (WriterShape::BayConsolidation, "bays/side/consolidation", "a bay's consolidation state"),
-            (WriterShape::ConsolidationCopy, "consolidation-copy", "the consolidation state's copy"),
-            (WriterShape::BayConsolidationCopy, "bays/side/consolidation-copy", "a bay's consolidation state's copy"),
+            (
+                WriterShape::BayConsolidation,
+                "bays/side/consolidation",
+                "a bay's consolidation state",
+            ),
+            (
+                WriterShape::ConsolidationCopy,
+                "consolidation-copy",
+                "the consolidation state's copy",
+            ),
+            (
+                WriterShape::BayConsolidationCopy,
+                "bays/side/consolidation-copy",
+                "a bay's consolidation state's copy",
+            ),
             (WriterShape::Skeleton, "consolidation-skeleton", "the consolidation skeleton"),
-            (WriterShape::BaySkeleton, "bays/side/consolidation-skeleton", "a bay's consolidation skeleton"),
-            (WriterShape::SkeletonCopy, "consolidation-skeleton-copy", "the consolidation skeleton's copy"),
-            (WriterShape::BaySkeletonCopy, "bays/side/consolidation-skeleton-copy", "a bay's consolidation skeleton's copy"),
+            (
+                WriterShape::BaySkeleton,
+                "bays/side/consolidation-skeleton",
+                "a bay's consolidation skeleton",
+            ),
+            (
+                WriterShape::SkeletonCopy,
+                "consolidation-skeleton-copy",
+                "the consolidation skeleton's copy",
+            ),
+            (
+                WriterShape::BaySkeletonCopy,
+                "bays/side/consolidation-skeleton-copy",
+                "a bay's consolidation skeleton's copy",
+            ),
             (WriterShape::Journal, "journal.json", "the journal"),
             (WriterShape::BayJournal, "bays/side/journal.json", "a bay's journal"),
             (WriterShape::CherryPick, "cherry-pick", "the cherry-pick state"),
             (WriterShape::BayCherryPick, "bays/side/cherry-pick", "a bay's cherry-pick state"),
             (WriterShape::CherryPickCopy, "cherry-pick-copy", "the cherry-pick state's copy"),
-            (WriterShape::BayCherryPickCopy, "bays/side/cherry-pick-copy", "a bay's cherry-pick state's copy"),
+            (
+                WriterShape::BayCherryPickCopy,
+                "bays/side/cherry-pick-copy",
+                "a bay's cherry-pick state's copy",
+            ),
             (WriterShape::BayPath, "bays/side/path", "a bay's path record"),
             (WriterShape::FetchScope, "config/fetch-scope", "the fetch scope"),
             (WriterShape::FetchLedger, "fetched-heads", "the fetch ledger"),
@@ -1656,7 +2073,10 @@ mod tests {
             (WriterShape::Trust, "trust", "the trust anchor"),
             (WriterShape::TrustCopy, "trust-copy", "the trust anchor's copy"),
         ];
-        let heal_only = ["a ref in the meta folder that is no meta pallet's", "a copy of a ref that is no meta pallet's"];
+        let heal_only = [
+            "a ref in the meta folder that is no meta pallet's",
+            "a copy of a ref that is no meta pallet's",
+        ];
 
         let mut named = BTreeSet::new();
         for &(shape, relative, description) in rows {
@@ -1666,21 +2086,36 @@ mod tests {
             // the readers' path builders push it, never one joined inside a component.
             assert_eq!(built.as_path().as_os_str(), expected.as_os_str(), "{:?}", shape);
             let found = taint_shape(Path::new(relative)).map(|found| found.description);
-            assert_eq!((found, shape.entry().description), (Some(description), description), "{:?}", shape);
+            assert_eq!(
+                (found, shape.entry().description),
+                (Some(description), description),
+                "{:?}",
+                shape
+            );
             assert!(named.insert(description), "{:?} names an entry another row names", shape);
         }
 
-        let unnamed: Vec<&str> = TAINT_SHAPES.iter().map(|entry| entry.description)
-            .filter(|description| !named.contains(description)).collect();
+        let unnamed: Vec<&str> = TAINT_SHAPES
+            .iter()
+            .map(|entry| entry.description)
+            .filter(|description| !named.contains(description))
+            .collect();
         assert_eq!(unnamed, heal_only);
-        assert_eq!(named.len() + heal_only.len(), TAINT_SHAPES.len(), "sanity: every entry was read");
+        assert_eq!(
+            named.len() + heal_only.len(),
+            TAINT_SHAPES.len(),
+            "sanity: every entry was read"
+        );
 
         let outside = root.join("elsewhere").join("record");
         assert_eq!(DurablePath::outside_warehouse(outside.clone()).as_path(), outside);
 
         // The main tree's shard is the path the reader of that key opens.
         let read = file_utils::get_inventory_data_path_for_key("src/lib").unwrap();
-        assert_eq!(DurablePath::shard(&Checkout::Main, "src/lib").unwrap().as_path(), Path::new(&read));
+        assert_eq!(
+            DurablePath::shard(&Checkout::Main, "src/lib").unwrap().as_path(),
+            Path::new(&read)
+        );
     }
 
     /// A constructor refuses what its writer's own path builder refuses today: a hash that is not
@@ -1694,22 +2129,43 @@ mod tests {
         let _ = file_utils::remove_dir_all(&root);
 
         for hash in ["ZZ1234", "../../etc/x", "AB12CD"] {
-            assert!(file_utils::get_path_for_object(hash).is_err(), "sanity: the writer refuses {}", hash);
-            assert_eq!(DurablePath::loose_object(hash), Err(format!("\"{}\" is not a valid object hash.", hash)));
-            assert_eq!(DurablePath::loose_signature(hash), Err(format!("\"{}\" is not a valid object hash.", hash)));
+            assert!(
+                file_utils::get_path_for_object(hash).is_err(),
+                "sanity: the writer refuses {}",
+                hash
+            );
+            assert_eq!(
+                DurablePath::loose_object(hash),
+                Err(format!("\"{}\" is not a valid object hash.", hash))
+            );
+            assert_eq!(
+                DurablePath::loose_signature(hash),
+                Err(format!("\"{}\" is not a valid object hash.", hash))
+            );
         }
 
         let bay = Checkout::Bay("side".to_string());
-        for (checkout, inventory) in [(&Checkout::Main, Path::new("inventory")), (&bay, Path::new("bays/side/inventory"))] {
+        for (checkout, inventory) in
+            [(&Checkout::Main, Path::new("inventory")), (&bay, Path::new("bays/side/inventory"))]
+        {
             // Each inventory is a root the gate has not passed in this process.
             let inventory = forklift_root().join(inventory);
             std::fs::create_dir_all(&inventory).unwrap();
-            let newer = record_utils::to_bytes(file_utils::INVENTORY_METADATA_RECORD,
-                file_utils::INVENTORY_METADATA_VERSION + 1, ["./"]);
-            std::fs::write(inventory.join(file_utils::FILE_NAME_INVENTORY_METADATA), newer).unwrap();
+            let newer = record_utils::to_bytes(
+                file_utils::INVENTORY_METADATA_RECORD,
+                file_utils::INVENTORY_METADATA_VERSION + 1,
+                ["./"],
+            );
+            std::fs::write(inventory.join(file_utils::FILE_NAME_INVENTORY_METADATA), newer)
+                .unwrap();
 
             let refused = DurablePath::shard(checkout, "src/lib");
-            assert!(refused.as_ref().is_err_and(|e| e.contains("does not know")), "{:?}: {:?}", checkout, refused);
+            assert!(
+                refused.as_ref().is_err_and(|e| e.contains("does not know")),
+                "{:?}: {:?}",
+                checkout,
+                refused
+            );
         }
         file_utils::remove_dir_all(&root).ok();
     }
@@ -1719,7 +2175,9 @@ mod tests {
     /// matches.
     /// Revert: drop the check in `declared` → no panic → red.
     #[test]
-    #[should_panic(expected = "a MetaCopy writer built \"meta-copy/main\", which is a copy of a ref that is no meta pallet's, not a meta pallet ref's copy")]
+    #[should_panic(
+        expected = "a MetaCopy writer built \"meta-copy/main\", which is a copy of a ref that is no meta pallet's, not a meta pallet ref's copy"
+    )]
     fn a_constructor_refuses_a_path_of_another_entry_in_a_debug_build() {
         let (_scope, _root) = absolute_root("writer-mismatch");
 
@@ -1780,7 +2238,11 @@ mod tests {
         fn note_fn(&mut self, sig: &syn::Signature) {
             if mentions_durable_path(&sig.output, self.in_durable_impl()) {
                 let name = sig.ident.to_string();
-                self.returned_by.insert(if self.in_durable_impl() { name } else { format!("{} (outside impl DurablePath)", name) });
+                self.returned_by.insert(if self.in_durable_impl() {
+                    name
+                } else {
+                    format!("{} (outside impl DurablePath)", name)
+                });
             }
         }
     }
@@ -1870,31 +2332,52 @@ mod tests {
     #[test]
     fn a_durable_path_is_built_only_by_its_constructors() {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/util/taint_utils.rs");
-        let source = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("read {}: {}", file.display(), e));
+        let source = std::fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("read {}: {}", file.display(), e));
         let parsed = syn::parse_file(&source).unwrap();
 
-        let definition = parsed.items.iter().find_map(|item| match item {
-            syn::Item::Struct(definition) if definition.ident == "DurablePath" => Some(definition),
-            _ => None,
-        }).expect("the type is defined in this file");
+        let definition = parsed
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Struct(definition) if definition.ident == "DurablePath" => {
+                    Some(definition)
+                }
+                _ => None,
+            })
+            .expect("the type is defined in this file");
         let mut derived = Vec::new();
-        for attribute in definition.attrs.iter().filter(|attribute| !attribute.path().is_ident("doc")) {
-            assert!(attribute.path().is_ident("derive"), "an attribute other than a derive: {:?}", attribute.path().get_ident());
-            attribute.parse_nested_meta(|meta| {
-                derived.push(meta.path.get_ident().map(|ident| ident.to_string()).unwrap_or_default());
-                Ok(())
-            }).unwrap();
+        for attribute in
+            definition.attrs.iter().filter(|attribute| !attribute.path().is_ident("doc"))
+        {
+            assert!(
+                attribute.path().is_ident("derive"),
+                "an attribute other than a derive: {:?}",
+                attribute.path().get_ident()
+            );
+            attribute
+                .parse_nested_meta(|meta| {
+                    derived.push(
+                        meta.path.get_ident().map(|ident| ident.to_string()).unwrap_or_default(),
+                    );
+                    Ok(())
+                })
+                .unwrap();
         }
         assert_eq!(derived, ["Clone", "Debug", "PartialEq", "Eq"]);
 
         let mut constructions = Constructions::default();
         syn::visit::Visit::visit_file(&mut constructions, &parsed);
-        assert_eq!(constructions.built_in, BTreeSet::from(["declared".to_string(), "outside_warehouse".to_string()]));
+        assert_eq!(
+            constructions.built_in,
+            BTreeSet::from(["declared".to_string(), "outside_warehouse".to_string()])
+        );
 
         struct Called(BTreeSet<String>);
         impl<'ast> syn::visit::Visit<'ast> for Called {
             fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
-                let segments: Vec<String> = expr.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+                let segments: Vec<String> =
+                    expr.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
                 if let [ty, function] = segments.as_slice() {
                     if ty == "DurablePath" {
                         self.0.insert(function.clone());
@@ -1902,23 +2385,45 @@ mod tests {
                 }
             }
         }
-        let example = parsed.items.iter().find_map(|item| match item {
-            syn::Item::Mod(module) if module.ident == "tests" => module.content.as_ref(),
-            _ => None,
-        }).and_then(|(_, items)| items.iter().find_map(|item| match item {
-            syn::Item::Fn(function) if function.sig.ident == "writer_shape_example" => Some(function),
-            _ => None,
-        })).expect("the writer-shape example is in the tests module");
+        let example = parsed
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Mod(module) if module.ident == "tests" => module.content.as_ref(),
+                _ => None,
+            })
+            .and_then(|(_, items)| {
+                items.iter().find_map(|item| match item {
+                    syn::Item::Fn(function) if function.sig.ident == "writer_shape_example" => {
+                        Some(function)
+                    }
+                    _ => None,
+                })
+            })
+            .expect("the writer-shape example is in the tests module");
         let mut called = Called(BTreeSet::new());
         syn::visit::Visit::visit_item_fn(&mut called, example);
-        assert!(called.0.len() >= 30, "sanity: the example's constructors were read: {:?}", called.0);
+        assert!(
+            called.0.len() >= 30,
+            "sanity: the example's constructors were read: {:?}",
+            called.0
+        );
 
-        let allowed: BTreeSet<String> = called.0.iter().cloned()
-            .chain(["declared".to_string(), "outside_warehouse".to_string()]).collect();
-        let unlisted: Vec<&String> = constructions.returned_by.iter().filter(|name| !allowed.contains(*name)).collect();
+        let allowed: BTreeSet<String> = called
+            .0
+            .iter()
+            .cloned()
+            .chain(["declared".to_string(), "outside_warehouse".to_string()])
+            .collect();
+        let unlisted: Vec<&String> =
+            constructions.returned_by.iter().filter(|name| !allowed.contains(*name)).collect();
         assert_eq!(unlisted, Vec::<&String>::new());
-        assert!(constructions.returned_by.contains("position") && constructions.returned_by.contains("loose_object"),
-            "sanity: returns were read, bare and inside a Result: {:?}", constructions.returned_by);
+        assert!(
+            constructions.returned_by.contains("position")
+                && constructions.returned_by.contains("loose_object"),
+            "sanity: returns were read, bare and inside a Result: {:?}",
+            constructions.returned_by
+        );
     }
 
     /// What the constructor census reads, over literal sources: a trait's method that returns or
@@ -1936,23 +2441,40 @@ mod tests {
             syn::visit::Visit::visit_file(&mut constructions, &syn::parse_file(source).unwrap());
             (constructions.built_in, constructions.returned_by)
         };
-        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<BTreeSet<String>>();
+        let names = |names: &[&str]| {
+            names.iter().map(|name| name.to_string()).collect::<BTreeSet<String>>()
+        };
 
-        assert_eq!(read("trait T { fn f() -> DurablePath { DurablePath(p) } }"),
-            (names(&["f"]), names(&["f (outside impl DurablePath)"])));
-        assert_eq!(read("impl DurablePath { #[cfg(test)] fn t() -> Self { Self(p) } fn u() -> Self { Self(p) } }"),
-            (names(&["u"]), names(&["u"])));
-        assert_eq!(read("impl DurablePath { fn m() { trait T { fn f() -> Self { Self(p) } } } }"),
-            (names(&[]), names(&[])));
-        assert_eq!(read("trait T { #[cfg(test)] fn t() -> DurablePath { DurablePath(p) } }"),
-            (names(&[]), names(&[])));
-        assert_eq!(read("#[cfg(test)] trait T { fn t() -> DurablePath { DurablePath(p) } }"),
-            (names(&[]), names(&[])));
+        assert_eq!(
+            read("trait T { fn f() -> DurablePath { DurablePath(p) } }"),
+            (names(&["f"]), names(&["f (outside impl DurablePath)"]))
+        );
+        assert_eq!(
+            read(
+                "impl DurablePath { #[cfg(test)] fn t() -> Self { Self(p) } fn u() -> Self { Self(p) } }"
+            ),
+            (names(&["u"]), names(&["u"]))
+        );
+        assert_eq!(
+            read("impl DurablePath { fn m() { trait T { fn f() -> Self { Self(p) } } } }"),
+            (names(&[]), names(&[]))
+        );
+        assert_eq!(
+            read("trait T { #[cfg(test)] fn t() -> DurablePath { DurablePath(p) } }"),
+            (names(&[]), names(&[]))
+        );
+        assert_eq!(
+            read("#[cfg(test)] trait T { fn t() -> DurablePath { DurablePath(p) } }"),
+            (names(&[]), names(&[]))
+        );
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-taint-utils-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-taint-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1972,7 +2494,11 @@ mod tests {
 
         let line = taint_record_line(relative);
 
-        assert!(!line.contains('\\'), "taint record line must never contain a backslash, got {:?}", line);
+        assert!(
+            !line.contains('\\'),
+            "taint record line must never contain a backslash, got {:?}",
+            line
+        );
         assert_eq!(line, "objects/ab/cdef0123456789abcdef0123456789abcdef01");
     }
 
@@ -1989,8 +2515,10 @@ mod tests {
 
         let line = taint_record_line(relative);
 
-        assert_eq!(line, r"objects/weird\name",
-            "a literal backslash inside a Unix path component must survive verbatim");
+        assert_eq!(
+            line, r"objects/weird\name",
+            "a literal backslash inside a Unix path component must survive verbatim"
+        );
     }
 
     #[test]
@@ -2014,7 +2542,9 @@ mod tests {
         let expected: BTreeSet<PathBuf> = [
             PathBuf::from("objects/ab/cdef1234567890"),
             PathBuf::from("objects/cd/00112233445566"),
-        ].into_iter().collect();
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(state.recorded, expected);
     }
 
@@ -2024,10 +2554,17 @@ mod tests {
     /// single process-global counter shared (and already advanced) by every other test in this
     /// binary that has recorded a taint before this one ran.
     fn only_taint_filename(taint_dir: &Path) -> String {
-        let names: Vec<String> = std::fs::read_dir(taint_dir).unwrap()
+        let names: Vec<String> = std::fs::read_dir(taint_dir)
+            .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names.len(), 1, "expected exactly one taint file under {:?}, found {:?}", taint_dir, names);
+        assert_eq!(
+            names.len(),
+            1,
+            "expected exactly one taint file under {:?}, found {:?}",
+            taint_dir,
+            names
+        );
         names.into_iter().next().unwrap()
     }
 
@@ -2054,11 +2591,13 @@ mod tests {
         // "taint-<pid>-<nonce_hex>-<counter>": split off the counter to learn the exact value this
         // process just drew, so the very next draw (a single global, monotonic counter) can be
         // preempted deterministically.
-        let (prefix, counter_str) = first_name.rsplit_once('-').expect("well-formed taint filename");
+        let (prefix, counter_str) =
+            first_name.rsplit_once('-').expect("well-formed taint filename");
         let counter: u64 = counter_str.parse().expect("counter suffix must be numeric");
 
         let survivor_path = taint_dir.join(format!("{}-{}", prefix, counter + 1));
-        let survivor_content = String::from_utf8(taint_file_bytes(["objects/aa/survivor"])).unwrap();
+        let survivor_content =
+            String::from_utf8(taint_file_bytes(["objects/aa/survivor"])).unwrap();
         std::fs::write(&survivor_path, &survivor_content).unwrap();
 
         let second_object = forklift.join("objects").join("22").join("33445566");
@@ -2069,14 +2608,21 @@ mod tests {
 
         // The fresh write must have skipped the occupied counter and landed at the next one.
         let next_path = taint_dir.join(format!("{}-{}", prefix, counter + 2));
-        assert!(next_path.exists(), "the next counter value must be used when the immediate next candidate exists");
+        assert!(
+            next_path.exists(),
+            "the next counter value must be used when the immediate next candidate exists"
+        );
 
         let state = read_taints(&forklift).unwrap();
         assert!(!state.torn);
-        assert!(state.recorded.contains(&PathBuf::from("objects/aa/survivor")),
-            "the survivor's own recorded path must still be read back");
-        assert!(state.recorded.contains(&PathBuf::from("objects/22/33445566")),
-            "the fresh write's recorded path must be read back alongside the survivor");
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/aa/survivor")),
+            "the survivor's own recorded path must still be read back"
+        );
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/22/33445566")),
+            "the fresh write's recorded path must be read back alongside the survivor"
+        );
     }
 
     #[test]
@@ -2105,8 +2651,10 @@ mod tests {
         record_taint(&[object_b.as_path()]).unwrap();
         let second_name = only_taint_filename(&taint_dir);
 
-        assert_ne!(first_name, second_name,
-            "a filename this process has already used must never be reissued, even after deletion");
+        assert_ne!(
+            first_name, second_name,
+            "a filename this process has already used must never be reissued, even after deletion"
+        );
     }
 
     #[test]
@@ -2120,12 +2668,19 @@ mod tests {
         let forklift = root.join(".forklift");
         let taint_dir = forklift.join(FOLDER_NAME_TAINT);
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\nobjects/c").unwrap();
+        std::fs::write(
+            taint_dir.join("taint-99999-0"),
+            b"/forklift-taint 2\nobjects/ab/cdef\nobjects/c",
+        )
+        .unwrap();
 
         let state = read_taints(&forklift).unwrap();
         assert!(state.torn, "a taint file without its digest must read as torn");
-        assert_eq!(state.recorded, BTreeSet::from([PathBuf::from("objects/ab/cdef")]),
-            "the parseable prefix must still be recorded even though the file is torn");
+        assert_eq!(
+            state.recorded,
+            BTreeSet::from([PathBuf::from("objects/ab/cdef")]),
+            "the parseable prefix must still be recorded even though the file is torn"
+        );
     }
 
     #[test]
@@ -2146,7 +2701,8 @@ mod tests {
     }
 
     #[test]
-    fn a_taint_file_without_its_header_or_with_a_bad_escape_is_torn_and_trusts_nothing_unreadable() {
+    fn a_taint_file_without_its_header_or_with_a_bad_escape_is_torn_and_trusts_nothing_unreadable()
+    {
         let _serial = lock_activation();
         activate();
 
@@ -2163,13 +2719,15 @@ mod tests {
         assert!(state.recorded.is_empty(), "{:?}", state.recorded);
 
         // A file of the version before the digest, whole as it was written: torn, trusting nothing.
-        std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 1\nobjects/cd\nEND\n").unwrap();
+        std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 1\nobjects/cd\nEND\n")
+            .unwrap();
         let state = read_taints(&forklift).unwrap();
         assert!(state.torn, "an older version's taint file must read as torn");
         assert!(state.recorded.is_empty(), "{:?}", state.recorded);
 
         // A line no writer produces makes a file torn, even under a digest that matches it.
-        let bad = record_utils::with_digest(b"/forklift-taint 2\nobjects/ab\\x\nobjects/cd\n".to_vec());
+        let bad =
+            record_utils::with_digest(b"/forklift-taint 2\nobjects/ab\\x\nobjects/cd\n".to_vec());
         std::fs::write(taint_dir.join("taint-99999-0"), bad).unwrap();
         let state = read_taints(&forklift).unwrap();
         assert!(state.torn, "a badly escaped line must make the file torn");
@@ -2200,8 +2758,12 @@ mod tests {
             std::fs::write(taint_dir.join("taint-99999-0"), bytes).unwrap();
             let state = read_taints(&forklift).unwrap();
             assert!(state.torn, "{} must make the taint file torn", shape);
-            assert!(!state.recorded.iter().any(|path| path.to_string_lossy().starts_with("digest")),
-                "{}: the digest line is not a path: {:?}", shape, state.recorded);
+            assert!(
+                !state.recorded.iter().any(|path| path.to_string_lossy().starts_with("digest")),
+                "{}: the digest line is not a path: {:?}",
+                shape,
+                state.recorded
+            );
         }
     }
 
@@ -2219,20 +2781,33 @@ mod tests {
         let object_path = forklift.join("objects").join("22").join("33445566");
 
         record_taint(&[object_path.as_path()]).unwrap();
-        assert!(!forklift.join(FOLDER_NAME_TAINT).exists(),
-            "an unactivated process must create no taint directory at all");
-        assert!(gate_check(&forklift).is_ok(), "the gate must never trip in an unactivated process");
-        assert!(read_taints(&forklift).unwrap().recorded.is_empty(),
-            "an unactivated read must see nothing recorded");
+        assert!(
+            !forklift.join(FOLDER_NAME_TAINT).exists(),
+            "an unactivated process must create no taint directory at all"
+        );
+        assert!(
+            gate_check(&forklift).is_ok(),
+            "the gate must never trip in an unactivated process"
+        );
+        assert!(
+            read_taints(&forklift).unwrap().recorded.is_empty(),
+            "an unactivated read must see nothing recorded"
+        );
 
         activate();
 
         record_taint(&[object_path.as_path()]).unwrap();
-        let gate_error = gate_check(&forklift).expect_err("once activated, a recorded taint must trip the gate");
-        assert!(gate_error.contains(GATE_TAINT_MARKER),
-            "a gate refusal must contain the machine-recognizable marker, got {:?}", gate_error);
-        assert!(!read_taints(&forklift).unwrap().recorded.is_empty(),
-            "once activated, the write must actually be readable");
+        let gate_error =
+            gate_check(&forklift).expect_err("once activated, a recorded taint must trip the gate");
+        assert!(
+            gate_error.contains(GATE_TAINT_MARKER),
+            "a gate refusal must contain the machine-recognizable marker, got {:?}",
+            gate_error
+        );
+        assert!(
+            !read_taints(&forklift).unwrap().recorded.is_empty(),
+            "once activated, the write must actually be readable"
+        );
 
         clear_gate(&forklift);
         assert!(gate_check(&forklift).is_ok(), "clearing the gate must restore a passing check");
@@ -2256,8 +2831,10 @@ mod tests {
 
         // Built independently of the scope machinery, but denoting the exact same root.
         let same_root_independently_built = root_a.join(".forklift");
-        assert!(gate_check(&same_root_independently_built).is_err(),
-            "the gate must trip when checked against the same resolved root, however it was built");
+        assert!(
+            gate_check(&same_root_independently_built).is_err(),
+            "the gate must trip when checked against the same resolved root, however it was built"
+        );
 
         {
             let _scope_b = StorageRootScope::enter(&root_b);
@@ -2266,7 +2843,10 @@ mod tests {
         }
 
         clear_gate(&forklift_a);
-        assert!(gate_check(&forklift_a).is_ok(), "clearing must restore the exact root it was asked to clear");
+        assert!(
+            gate_check(&forklift_a).is_ok(),
+            "clearing must restore the exact root it was asked to clear"
+        );
     }
 
     #[test]
@@ -2286,18 +2866,30 @@ mod tests {
 
         let fault = TaintFaultGuard::failing("taint-");
         let result = record_taint(&[object_path.as_path()]);
-        assert!(result.is_err(), "an injected failure during the taint's own write must surface as an error");
-        assert_eq!(taint_write_attempts().len(), 1,
-            "the fault must have fired exactly once — no recursion back into tainting");
+        assert!(
+            result.is_err(),
+            "an injected failure during the taint's own write must surface as an error"
+        );
+        assert_eq!(
+            taint_write_attempts().len(),
+            1,
+            "the fault must have fired exactly once — no recursion back into tainting"
+        );
         drop(fault);
 
         let taint_dir = forklift.join(FOLDER_NAME_TAINT);
-        let leftovers: Vec<_> = std::fs::read_dir(&taint_dir).unwrap().filter_map(|e| e.ok()).collect();
-        assert!(leftovers.is_empty(), "a failed taint write must leave no taint file behind, found {:?}",
-            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+        let leftovers: Vec<_> =
+            std::fs::read_dir(&taint_dir).unwrap().filter_map(|e| e.ok()).collect();
+        assert!(
+            leftovers.is_empty(),
+            "a failed taint write must leave no taint file behind, found {:?}",
+            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+        );
 
-        assert!(gate_check(&forklift).is_err(),
-            "the process must gate itself even though the durable write failed (ordering: gate before write)");
+        assert!(
+            gate_check(&forklift).is_err(),
+            "the process must gate itself even though the durable write failed (ordering: gate before write)"
+        );
     }
 
     #[test]
@@ -2312,13 +2904,15 @@ mod tests {
         let _scope = StorageRootScope::enter(&root);
         let forklift = forklift_root();
 
-        let unrelated = std::env::temp_dir()
-            .join(format!("forklift-taint-unrelated-{}", std::process::id()));
+        let unrelated =
+            std::env::temp_dir().join(format!("forklift-taint-unrelated-{}", std::process::id()));
 
         let result = record_taint(&[unrelated.as_path()]);
         assert!(result.is_ok(), "an unresolvable root must be tolerated, not errored");
-        assert!(!forklift.join(FOLDER_NAME_TAINT).exists(),
-            "nothing may be written when a path cannot be resolved against the storage root");
+        assert!(
+            !forklift.join(FOLDER_NAME_TAINT).exists(),
+            "nothing may be written when a path cannot be resolved against the storage root"
+        );
     }
 
     #[test]
@@ -2340,8 +2934,10 @@ mod tests {
         remove_taint_files(&forklift, &state.files).unwrap();
 
         let state = read_taints(&forklift).unwrap();
-        assert!(state.recorded.is_empty() && !state.torn,
-            "every snapshotted taint file must be gone after a clean removal");
+        assert!(
+            state.recorded.is_empty() && !state.torn,
+            "every snapshotted taint file must be gone after a clean removal"
+        );
     }
 
     #[test]
@@ -2373,15 +2969,24 @@ mod tests {
 
         remove_taint_files(&forklift, &snapshot.files).unwrap();
 
-        let remaining: Vec<_> = std::fs::read_dir(&taint_dir).unwrap().filter_map(|e| e.ok()).collect();
-        assert_eq!(remaining.len(), 1, "exactly the concurrently-recorded taint must survive, found {:?}",
-            remaining.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+        let remaining: Vec<_> =
+            std::fs::read_dir(&taint_dir).unwrap().filter_map(|e| e.ok()).collect();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "exactly the concurrently-recorded taint must survive, found {:?}",
+            remaining.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+        );
 
         let state = read_taints(&forklift).unwrap();
-        assert!(!state.recorded.contains(&PathBuf::from("objects/11/aa112233")),
-            "T1, named in the snapshot, must be gone after the snapshot-scoped removal");
-        assert!(state.recorded.contains(&PathBuf::from("objects/22/bb223344")),
-            "F2, recorded after the snapshot, must survive the removal completely untouched");
+        assert!(
+            !state.recorded.contains(&PathBuf::from("objects/11/aa112233")),
+            "T1, named in the snapshot, must be gone after the snapshot-scoped removal"
+        );
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/22/bb223344")),
+            "F2, recorded after the snapshot, must survive the removal completely untouched"
+        );
     }
 
     #[test]
@@ -2409,13 +3014,19 @@ mod tests {
 
         let _guard = file_utils::SyncDirFaultGuard::recording();
         let result = remove_taint_files(&forklift, &snapshot.files);
-        assert!(result.is_ok(), "a file already gone from the snapshot must not be an error, got {:?}", result);
+        assert!(
+            result.is_ok(),
+            "a file already gone from the snapshot must not be an error, got {:?}",
+            result
+        );
         // `sync_dir` is a documented no-op on non-Unix (`file_utils::sync_dir`), so the fault-
         // recording rig behind `sync_dir_attempts` never records there — this assertion only
         // holds on Unix.
         #[cfg(unix)]
-        assert!(file_utils::sync_dir_attempts().contains(&forklift.join(FOLDER_NAME_TAINT)),
-            "the taint directory must still be synced even when every snapshotted file was already gone");
+        assert!(
+            file_utils::sync_dir_attempts().contains(&forklift.join(FOLDER_NAME_TAINT)),
+            "the taint directory must still be synced even when every snapshotted file was already gone"
+        );
     }
 
     #[test]
@@ -2441,16 +3052,23 @@ mod tests {
         let object_f2 = forklift.join("objects").join("55").join("ee556677");
         record_taint(&[object_f2.as_path()]).unwrap();
 
-        let remainder: BTreeSet<PathBuf> = [PathBuf::from("objects/99/still-dangling")].into_iter().collect();
+        let remainder: BTreeSet<PathBuf> =
+            [PathBuf::from("objects/99/still-dangling")].into_iter().collect();
         resolve_taints(&forklift, &remainder, &snapshot.files).unwrap();
 
         let state = read_taints(&forklift).unwrap();
-        assert!(!state.recorded.contains(&PathBuf::from("objects/44/dd445566")),
-            "T1, named in the snapshot, must be superseded by the replacement");
-        assert!(state.recorded.contains(&PathBuf::from("objects/99/still-dangling")),
-            "the new remainder must be recorded");
-        assert!(state.recorded.contains(&PathBuf::from("objects/55/ee556677")),
-            "F2, recorded after the snapshot, must survive the replacement completely untouched");
+        assert!(
+            !state.recorded.contains(&PathBuf::from("objects/44/dd445566")),
+            "T1, named in the snapshot, must be superseded by the replacement"
+        );
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/99/still-dangling")),
+            "the new remainder must be recorded"
+        );
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/55/ee556677")),
+            "F2, recorded after the snapshot, must survive the replacement completely untouched"
+        );
     }
 
     #[test]
@@ -2479,8 +3097,10 @@ mod tests {
 
         let state = read_taints(&forklift).unwrap();
         assert!(!state.recorded.contains(&PathBuf::from("objects/66/ff667788")), "T1 must be gone");
-        assert!(state.recorded.contains(&PathBuf::from("objects/77/00778899")),
-            "F2, recorded after the snapshot, must survive an empty-remainder replacement untouched");
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/77/00778899")),
+            "F2, recorded after the snapshot, must survive an empty-remainder replacement untouched"
+        );
     }
 
     #[test]
@@ -2541,11 +3161,15 @@ mod tests {
 
         resolve_taints(&forklift, &BTreeSet::new(), &snapshot.files).unwrap();
 
-        assert!(gate_check(&forklift).is_err(),
-            "T2's taint file is still standing on disk, so the gate must still be standing too");
+        assert!(
+            gate_check(&forklift).is_err(),
+            "T2's taint file is still standing on disk, so the gate must still be standing too"
+        );
         let state = read_taints(&forklift).unwrap();
-        assert!(state.recorded.contains(&PathBuf::from("objects/bb/55667788")),
-            "T2 must survive the snapshot-scoped removal completely untouched");
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/bb/55667788")),
+            "T2 must survive the snapshot-scoped removal completely untouched"
+        );
     }
 
     #[test]
@@ -2578,14 +3202,21 @@ mod tests {
         record_taint(&[object_path.as_path()]).unwrap_err();
         drop(fault);
 
-        assert!(gate_check(&forklift).is_err(), "sanity: the gate is standing with nothing on disk");
-        assert!(read_taints(&forklift).unwrap().recorded.is_empty(),
-            "sanity: the failed write left no taint file behind");
+        assert!(
+            gate_check(&forklift).is_err(),
+            "sanity: the gate is standing with nothing on disk"
+        );
+        assert!(
+            read_taints(&forklift).unwrap().recorded.is_empty(),
+            "sanity: the failed write left no taint file behind"
+        );
 
         resolve_taints(&forklift, &BTreeSet::new(), &[]).unwrap();
 
-        assert!(gate_check(&forklift).is_ok(),
-            "the gate must clear despite never having been set by a successful record");
+        assert!(
+            gate_check(&forklift).is_ok(),
+            "the gate must clear despite never having been set by a successful record"
+        );
     }
 
     #[test]
@@ -2609,16 +3240,27 @@ mod tests {
         record_taint(&[object_path.as_path()]).unwrap_err();
         drop(fault);
 
-        assert!(gate_check(&forklift).is_err(), "sanity: the gate is standing with nothing on disk");
-        assert!(read_taints(&forklift).unwrap().recorded.is_empty(),
+        assert!(
+            gate_check(&forklift).is_err(),
+            "sanity: the gate is standing with nothing on disk"
+        );
+        assert!(
+            read_taints(&forklift).unwrap().recorded.is_empty(),
             "sanity: `run` must see an empty recorded set, the same empty-state shape \
-            `heal_if_tainted_is_a_cheap_ok_when_nothing_is_recorded` fixtures directly");
+            `heal_if_tainted_is_a_cheap_ok_when_nothing_is_recorded` fixtures directly"
+        );
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(crate::util::recovery_utils::run(None));
-        assert!(outcome.is_ok(), "an empty-but-stray-gated root must still report a clean 'nothing to heal'");
+        assert!(
+            outcome.is_ok(),
+            "an empty-but-stray-gated root must still report a clean 'nothing to heal'"
+        );
 
-        assert!(gate_check(&forklift).is_ok(), "the stray gate must be cleared by run's early return");
+        assert!(
+            gate_check(&forklift).is_ok(),
+            "the stray gate must be cleared by run's early return"
+        );
     }
 
     #[test]
@@ -2638,14 +3280,19 @@ mod tests {
         record_taint(&[object_path.as_path()]).unwrap_err();
         drop(fault);
 
-        assert!(gate_check(&forklift).is_err(), "sanity: the gate is standing with nothing on disk");
+        assert!(
+            gate_check(&forklift).is_err(),
+            "sanity: the gate is standing with nothing on disk"
+        );
         assert!(read_taints(&forklift).unwrap().recorded.is_empty());
 
         crate::util::heal_utils::heal_if_tainted()
             .expect("an empty-but-stray-gated root must still report ok");
 
-        assert!(gate_check(&forklift).is_ok(),
-            "the stray gate must be cleared by heal_if_tainted's own early return");
+        assert!(
+            gate_check(&forklift).is_ok(),
+            "the stray gate must be cleared by heal_if_tainted's own early return"
+        );
     }
 
     #[test]
@@ -2688,10 +3335,15 @@ mod tests {
         // "not a directory" error — a different, already-covered failure mode, not the one this
         // test targets.
         let result = resolve_taints(&forklift, &BTreeSet::new(), &[]);
-        assert!(result.is_err(), "a directory-read error must surface as an error, not be swallowed");
+        assert!(
+            result.is_err(),
+            "a directory-read error must surface as an error, not be swallowed"
+        );
 
-        assert!(gate_check(&forklift).is_err(),
-            "the gate must be left exactly as it was — still standing — never guessed clear");
+        assert!(
+            gate_check(&forklift).is_err(),
+            "the gate must be left exactly as it was — still standing — never guessed clear"
+        );
 
         file_utils::remove_file(&taint_dir).unwrap();
     }
@@ -2733,7 +3385,11 @@ mod tests {
 
         let root = scratch("gate-count-self");
         set_gate(&root);
-        assert_eq!(GATE_COUNT.load(Ordering::Relaxed), 1, "a fresh set_gate must increment the count exactly once");
+        assert_eq!(
+            GATE_COUNT.load(Ordering::Relaxed),
+            1,
+            "a fresh set_gate must increment the count exactly once"
+        );
         assert!(gate_check(&root).is_err(), "a standing gate for this exact root must still trip");
     }
 
@@ -2750,7 +3406,10 @@ mod tests {
         set_gate(&root_a);
         assert_eq!(GATE_COUNT.load(Ordering::Relaxed), 1);
 
-        assert!(gate_check(&root_b).is_ok(), "a disjoint root must pass even while another root is gated");
+        assert!(
+            gate_check(&root_b).is_ok(),
+            "a disjoint root must pass even while another root is gated"
+        );
         assert!(gate_check(&root_a).is_err(), "the gated root itself must still trip");
     }
 
@@ -2764,8 +3423,15 @@ mod tests {
         let root = scratch("gate-count-clear");
         set_gate(&root);
         clear_gate(&root);
-        assert_eq!(GATE_COUNT.load(Ordering::Relaxed), 0, "clearing the only standing gate must bring the count back to zero");
-        assert!(gate_check(&root).is_ok(), "clearing the only standing gate must restore a passing check");
+        assert_eq!(
+            GATE_COUNT.load(Ordering::Relaxed),
+            0,
+            "clearing the only standing gate must bring the count back to zero"
+        );
+        assert!(
+            gate_check(&root).is_ok(),
+            "clearing the only standing gate must restore a passing check"
+        );
     }
 
     #[test]
@@ -2784,12 +3450,18 @@ mod tests {
         let root = scratch("gate-count-double-set");
         set_gate(&root);
         set_gate(&root);
-        assert_eq!(GATE_COUNT.load(Ordering::Relaxed), 1,
-            "a duplicate set_gate on an already-set root must not inflate the count");
+        assert_eq!(
+            GATE_COUNT.load(Ordering::Relaxed),
+            1,
+            "a duplicate set_gate on an already-set root must not inflate the count"
+        );
 
         clear_gate(&root);
-        assert_eq!(GATE_COUNT.load(Ordering::Relaxed), 0,
-            "the single real clear must bring the count back to zero, proving the duplicate set never incremented it");
+        assert_eq!(
+            GATE_COUNT.load(Ordering::Relaxed),
+            0,
+            "the single real clear must bring the count back to zero, proving the duplicate set never incremented it"
+        );
         assert!(gate_check(&root).is_ok());
     }
 
@@ -2807,7 +3479,11 @@ mod tests {
         let root = scratch("gate-count-double-clear");
         clear_gate(&root);
         clear_gate(&root);
-        assert_eq!(GATE_COUNT.load(Ordering::Relaxed), 0, "clearing an unset root must never decrement the count");
+        assert_eq!(
+            GATE_COUNT.load(Ordering::Relaxed),
+            0,
+            "clearing an unset root must never decrement the count"
+        );
         assert!(gate_check(&root).is_ok());
     }
 
@@ -2828,8 +3504,14 @@ mod tests {
         set_gate(&root_a);
         clear_gate(&root_b_never_set);
 
-        assert_eq!(GATE_COUNT.load(Ordering::Relaxed), 1,
-            "clearing a root that was never gated must not erode a different root's standing gate");
-        assert!(gate_check(&root_a).is_err(), "the genuinely standing gate must still trip, not be skipped via the fast path");
+        assert_eq!(
+            GATE_COUNT.load(Ordering::Relaxed),
+            1,
+            "clearing a root that was never gated must not erode a different root's standing gate"
+        );
+        assert!(
+            gate_check(&root_a).is_err(),
+            "the genuinely standing gate must still trip, not be skipped via the fast path"
+        );
     }
 }

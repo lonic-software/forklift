@@ -13,11 +13,11 @@
 //! path of the binary it resolved. The document is therefore not a runnable manifest on its
 //! own: some command words (`diff`, `audit`) name host programs.
 
+use crate::cli::Cli;
+use crate::output::{self, CommandOutput};
 use clap::{Arg, ArgAction, Command, CommandFactory};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use crate::cli::Cli;
-use crate::output::{self, CommandOutput};
 
 /// The Pult manifest version the document is written in. Pult refuses a version above the
 /// one it supports, so a future change of shape fails loudly there.
@@ -26,12 +26,26 @@ const MANIFEST_VERSION: u32 = 1;
 /// Command ids Pult reserves for its own verbs (its resolver's `RESERVED_IDS`, pult 0.5.1).
 /// Pult refuses a manifest command with one of them, so the emitter refuses it first.
 const RESERVED_IDS: &[&str] = &[
-    "includes", "registry", "module", "update", "self", "init", "trust", "cache", "ui",
-    "events", "x", "tap", "registries", "serve", "doctor",
+    "includes",
+    "registry",
+    "module",
+    "update",
+    "self",
+    "init",
+    "trust",
+    "cache",
+    "ui",
+    "events",
+    "x",
+    "tap",
+    "registries",
+    "serve",
+    "doctor",
 ];
 
 /// Param names Pult reserves (its resolver's `RESERVED_PARAMS`, pult 0.5.1).
-const RESERVED_PARAMS: &[&str] = &["trust", "print", "params-json", "run-id", "help", "json", "var"];
+const RESERVED_PARAMS: &[&str] =
+    &["trust", "print", "params-json", "run-id", "help", "json", "var"];
 
 /// What separates the members of a collapsed run of positionals in its param's description.
 const RUN_SEPARATOR: &str = " | ";
@@ -44,7 +58,15 @@ const RUN_MARK: char = '|';
 /// [`Tables::not_secret`]. This catches a new credential by its name; one hiding behind an
 /// innocent name is beyond any name check.
 const CREDENTIAL_WORDS: &[&str] = &[
-    "token", "secret", "password", "passphrase", "key", "credential", "bearer", "cookie", "private",
+    "token",
+    "secret",
+    "password",
+    "passphrase",
+    "key",
+    "credential",
+    "bearer",
+    "cookie",
+    "private",
 ];
 
 /// What the emitter needs to know that clap cannot hold. Every entry is checked against the
@@ -68,11 +90,14 @@ const FORKLIFT: Tables = Tables {
         ("help", "clap meta: it repeats the descriptions this document already carries"),
         ("mcp", "a long-running stdio JSON-RPC server, not a one-shot invocation"),
         ("self schema", "the describer itself"),
-        ("haul review", "its verdict is exactly one of three switches, which no Pult param can require"),
+        (
+            "haul review",
+            "its verdict is exactly one of three switches, which no Pult param can require",
+        ),
     ],
     secret: &[
-        ("clone", "token"),     // the bearer token, remembered as remote.token
-        ("config set", "value"), // a configuration value may be that token
+        ("clone", "token"),       // the bearer token, remembered as remote.token
+        ("config set", "value"),  // a configuration value may be that token
         ("remote move", "token"), // the new origin's bearer token, remembered as remote.token
     ],
     not_secret: &[
@@ -325,7 +350,8 @@ impl Walk<'_> {
     /// subcommand, then each visible subcommand; a leaf contributes itself.
     fn command(&mut self, command: &Command, path: Vec<&str>) -> Result<(), String> {
         let full = path.join(" ");
-        if let Some(index) = self.tables.excluded.iter().position(|(excluded, _)| *excluded == full) {
+        if let Some(index) = self.tables.excluded.iter().position(|(excluded, _)| *excluded == full)
+        {
             self.excluded_used[index] = true;
             return Ok(());
         }
@@ -335,7 +361,9 @@ impl Walk<'_> {
             // are allowed only where the CLI's BARE_ONLY_ARGS says the parse refuses them with a
             // subcommand: then they are the bare form's.
             let shown = path.join(" ");
-            let bare_only = |arg: &&Arg| crate::cli::BARE_ONLY_ARGS.contains(&(shown.as_str(), arg.get_id().as_str()));
+            let bare_only = |arg: &&Arg| {
+                crate::cli::BARE_ONLY_ARGS.contains(&(shown.as_str(), arg.get_id().as_str()))
+            };
             if let Some(arg) = command.get_arguments().find(|arg| !bare_only(arg)) {
                 return Err(refusal(&path, arg, "it belongs to a group that has subcommands"));
             }
@@ -367,7 +395,8 @@ impl Walk<'_> {
                 continue;
             }
 
-            let long = arg.get_long()
+            let long = arg
+                .get_long()
                 .ok_or_else(|| refusal(path, arg, "it has no long name for Pult to pass"))?;
             let kind = match arg.get_action() {
                 ArgAction::SetTrue => {
@@ -388,7 +417,13 @@ impl Walk<'_> {
                         secret,
                     })
                 }
-                other => return Err(refusal(path, arg, &format!("its action {other:?} has no Pult param"))),
+                other => {
+                    return Err(refusal(
+                        path,
+                        arg,
+                        &format!("its action {other:?} has no Pult param"),
+                    ));
+                }
             };
             named.0.push((long.to_string(), Param { kind, description: help(path, arg)? }));
         }
@@ -414,14 +449,24 @@ impl Walk<'_> {
     }
 
     /// Validate and record one command.
-    fn push(&mut self, command: &Command, path: &[&str], params: Params, run: String) -> Result<(), String> {
+    fn push(
+        &mut self,
+        command: &Command,
+        path: &[&str],
+        params: Params,
+        run: String,
+    ) -> Result<(), String> {
         let id = path.join("-");
         let shown = path.join(" ");
         if RESERVED_IDS.contains(&id.as_str()) {
-            return Err(format!("self schema: `forklift {shown}` would have the id `{id}`, which Pult reserves"));
+            return Err(format!(
+                "self schema: `forklift {shown}` would have the id `{id}`, which Pult reserves"
+            ));
         }
         if self.commands.iter().any(|command| command.id == id) {
-            return Err(format!("self schema: `forklift {shown}` would have the id `{id}`, which another command already has"));
+            return Err(format!(
+                "self schema: `forklift {shown}` would have the id `{id}`, which another command already has"
+            ));
         }
 
         let mut keys = std::collections::HashSet::new();
@@ -429,10 +474,14 @@ impl Walk<'_> {
             let valid = !key.is_empty()
                 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
             if !valid {
-                return Err(format!("self schema: `forklift {shown}` has a param `{key}` whose name Pult does not accept"));
+                return Err(format!(
+                    "self schema: `forklift {shown}` has a param `{key}` whose name Pult does not accept"
+                ));
             }
             if RESERVED_PARAMS.contains(&key.as_str()) {
-                return Err(format!("self schema: `forklift {shown}` has a param `{key}`, a name Pult reserves"));
+                return Err(format!(
+                    "self schema: `forklift {shown}` has a param `{key}`, a name Pult reserves"
+                ));
             }
             if !keys.insert(key.as_str()) {
                 return Err(format!(
@@ -443,7 +492,8 @@ impl Walk<'_> {
         }
 
         let title = about(command, path)?;
-        let long_about = command.get_long_about()
+        let long_about = command
+            .get_long_about()
             .map(|text| text.to_string())
             .filter(|text| !text.trim().is_empty());
         // Pult substitutes `${...}` in a command's title and description as it does in a
@@ -479,10 +529,13 @@ impl Walk<'_> {
         let shown = path.join(" ");
         let id = arg.get_id().as_str();
         let secret = self.tables.secret.iter().position(|(p, i)| *p == shown && *i == id);
-        let not_secret = self.tables.not_secret.iter().position(|(p, i, _)| *p == shown && *i == id);
+        let not_secret =
+            self.tables.not_secret.iter().position(|(p, i, _)| *p == shown && *i == id);
 
         match (secret, not_secret) {
-            (Some(_), Some(_)) => Err(refusal(path, arg, "it is on both the secret and the not-secret list")),
+            (Some(_), Some(_)) => {
+                Err(refusal(path, arg, "it is on both the secret and the not-secret list"))
+            }
             (Some(index), None) => {
                 self.secret_used[index] = true;
                 Ok(true)
@@ -499,7 +552,8 @@ impl Walk<'_> {
                 });
                 if looks_secret {
                     return Err(refusal(
-                        path, arg,
+                        path,
+                        arg,
                         "its name looks like a credential; classify it on the secret or the \
                          not-secret list",
                     ));
@@ -525,7 +579,9 @@ fn command_settings(path: &[&str], command: &Command) -> Result<(), String> {
         "it accepts commands it does not declare"
     } else if command.is_args_override_self() {
         "its options override themselves"
-    } else if command.is_subcommand_precedence_over_arg_set() || command.is_subcommand_negates_reqs_set() {
+    } else if command.is_subcommand_precedence_over_arg_set()
+        || command.is_subcommand_negates_reqs_set()
+    {
         "its subcommands change how its arguments bind"
     } else if command.is_multicall_set() {
         "it is a multicall command"
@@ -541,10 +597,13 @@ fn command_settings(path: &[&str], command: &Command) -> Result<(), String> {
 
 /// A command's one-line description, which Pult requires as its title.
 fn about(command: &Command, path: &[&str]) -> Result<String, String> {
-    command.get_about()
+    command
+        .get_about()
         .map(|text| text.to_string())
         .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| format!("self schema: `forklift {}` has no one-line description", path.join(" ")))
+        .ok_or_else(|| {
+            format!("self schema: `forklift {}` has no one-line description", path.join(" "))
+        })
 }
 
 /// The refusal for an argument outside the whitelist.
@@ -567,8 +626,14 @@ fn positional(path: &[&str], arg: &Arg, secret: bool) -> Result<Positional, Stri
 
     let variadic = match (arg.get_action(), arg.get_num_args()) {
         (ArgAction::Set, None) => false,
-        (ArgAction::Set, Some(range)) if range.min_values() == 1 && range.max_values() == 1 => false,
-        (ArgAction::Append, Some(range)) if range.min_values() == 1 && range.max_values() == usize::MAX => true,
+        (ArgAction::Set, Some(range)) if range.min_values() == 1 && range.max_values() == 1 => {
+            false
+        }
+        (ArgAction::Append, Some(range))
+            if range.min_values() == 1 && range.max_values() == usize::MAX =>
+        {
+            true
+        }
         _ => return Err(refusal(path, arg, "its value count has no Pult param")),
     };
 
@@ -586,11 +651,17 @@ fn positional(path: &[&str], arg: &Arg, secret: bool) -> Result<Positional, Stri
 /// when it has neither, since Pult treats an empty description as absent anyway. Refuses a
 /// help with `${`, which Pult reads as a variable reference in a description.
 fn help(path: &[&str], arg: &Arg) -> Result<Option<String>, String> {
-    let help = arg.get_help().or_else(|| arg.get_long_help())
+    let help = arg
+        .get_help()
+        .or_else(|| arg.get_long_help())
         .map(|text| text.to_string())
         .filter(|text| !text.trim().is_empty());
     if help.as_deref().is_some_and(|text| text.contains("${")) {
-        return Err(refusal(path, arg, "its help contains `${`, which Pult would read as a variable"));
+        return Err(refusal(
+            path,
+            arg,
+            "its help contains `${`, which Pult would read as a variable",
+        ));
     }
     Ok(help)
 }
@@ -626,7 +697,10 @@ fn switch_refusals(path: &[&str], arg: &Arg) -> Result<(), String> {
 /// check would refuse every switch.)
 fn common_refusals(path: &[&str], arg: &Arg) -> Result<(), String> {
     switch_refusals(path, arg)?;
-    let why = if arg.is_trailing_var_arg_set() || arg.is_allow_hyphen_values_set() || arg.is_allow_negative_numbers_set() {
+    let why = if arg.is_trailing_var_arg_set()
+        || arg.is_allow_hyphen_values_set()
+        || arg.is_allow_negative_numbers_set()
+    {
         "it accepts values beginning with `-`"
     } else if arg.is_require_equals_set() {
         "it requires `--name=value`, which Pult does not render"
@@ -651,7 +725,10 @@ fn layout(path: &[&str], positionals: Vec<Positional>) -> Result<Vec<(String, Pa
 
     for (index, positional) in positionals.iter().enumerate() {
         if positional.variadic && index + 1 != positionals.len() {
-            return Err(format!("self schema: `forklift {shown}` has a variadic positional `{}` before another", positional.key));
+            return Err(format!(
+                "self schema: `forklift {shown}` has a variadic positional `{}` before another",
+                positional.key
+            ));
         }
     }
 
@@ -681,7 +758,8 @@ fn layout(path: &[&str], positionals: Vec<Positional>) -> Result<Vec<(String, Pa
         } else {
             Some(u32::try_from(optional.len()).expect("a handful of positionals"))
         };
-        let key = optional.iter().map(|positional| positional.key.as_str()).collect::<Vec<_>>().join("-");
+        let key =
+            optional.iter().map(|positional| positional.key.as_str()).collect::<Vec<_>>().join("-");
         let secret = optional.iter().any(|positional| positional.secret);
         // One param stands for the whole run, so every member is named by its key, in the
         // order the values fill them, with its help when it has one. Neither a key nor a
@@ -694,10 +772,15 @@ fn layout(path: &[&str], positionals: Vec<Positional>) -> Result<Vec<(String, Pa
                 let mut parts = Vec::new();
                 for positional in run {
                     match &positional.help {
-                        Some(help) if help.contains(RUN_MARK) => return Err(refusal_of(
-                            path, &positional.id,
-                            &format!("its help contains `{RUN_MARK}`, which separates the members of its run"),
-                        )),
+                        Some(help) if help.contains(RUN_MARK) => {
+                            return Err(refusal_of(
+                                path,
+                                &positional.id,
+                                &format!(
+                                    "its help contains `{RUN_MARK}`, which separates the members of its run"
+                                ),
+                            ));
+                        }
                         Some(help) => parts.push(format!("{}: {help}", positional.key)),
                         None => parts.push(positional.key.clone()),
                     }
@@ -715,9 +798,7 @@ fn layout(path: &[&str], positionals: Vec<Positional>) -> Result<Vec<(String, Pa
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<SelfSchema>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<SelfSchema>()]
 }
 
 #[cfg(test)]
@@ -747,7 +828,8 @@ mod tests {
             return 1;
         }
         let bare = usize::from(!command.is_subcommand_required_set());
-        bare + command.get_subcommands()
+        bare + command
+            .get_subcommands()
             .filter(|sub| !sub.is_hide_set())
             .map(|sub| runnable(sub, &format!("{path} {}", sub.get_name()), left_out))
             .sum::<usize>()
@@ -762,7 +844,8 @@ mod tests {
 
         // Written out rather than read from the table, so a wrong table entry shows up here.
         let left_out = ["help", "mcp", "self schema", "haul review"];
-        let expected: usize = root.get_subcommands()
+        let expected: usize = root
+            .get_subcommands()
             .filter(|command| !command.is_hide_set())
             .map(|command| runnable(command, command.get_name(), &left_out))
             .sum();
@@ -779,15 +862,33 @@ mod tests {
             for (key, param) in &command.params.0 {
                 // Absence is legal (an argument with no help), but none is absent today; a new
                 // undocumented argument would ship an unexplained prompt in Pult.
-                assert!(param.description.is_some(), "{}: param {key} has no description", command.id);
-                assert!(key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
-                assert!(!RESERVED_PARAMS.contains(&key.as_str()), "{}: reserved param {key}", command.id);
+                assert!(
+                    param.description.is_some(),
+                    "{}: param {key} has no description",
+                    command.id
+                );
+                assert!(
+                    key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                );
+                assert!(
+                    !RESERVED_PARAMS.contains(&key.as_str()),
+                    "{}: reserved param {key}",
+                    command.id
+                );
                 assert!(keys.insert(key.as_str()), "{}: duplicate param {key}", command.id);
             }
         }
 
         // A family member is left out by its path alone: its siblings are still described.
-        for anchor in ["office", "office-admit", "config", "diff", "self-update", "self-alias", "self-alias-install"] {
+        for anchor in [
+            "office",
+            "office-admit",
+            "config",
+            "diff",
+            "self-update",
+            "self-alias",
+            "self-alias-install",
+        ] {
             assert!(ids.contains(anchor), "missing {anchor}");
         }
         for excluded in ["help", "mcp", "self-schema", "self"] {
@@ -818,7 +919,12 @@ mod tests {
 
         // A configuration value may be a token; its key is a name, never key material.
         let config = json("config-set");
-        assert!(config.contains(r#""value":{"input":{"secret":true},"description":"The value to set the key to"}"#), "{config}");
+        assert!(
+            config.contains(
+                r#""value":{"input":{"secret":true},"description":"The value to set the key to"}"#
+            ),
+            "{config}"
+        );
         assert!(config.contains(r#""key":{"input":{},"#), "{config}");
         assert!(config.contains(r#""run":"config set {global} -- {key} {value}""#), "{config}");
 
@@ -835,7 +941,10 @@ mod tests {
         assert!(franchise.contains(r#""run":"clone {pallet} {token} {only} {cache} {repair} {expect} -- {url} {directory}""#), "{franchise}");
 
         let office = json("office");
-        assert!(office.contains(r#""category":"office""#) && office.contains(r#""params":{}"#), "{office}");
+        assert!(
+            office.contains(r#""category":"office""#) && office.contains(r#""params":{}"#),
+            "{office}"
+        );
         assert!(office.contains(r#""run":"office""#), "{office}");
         assert!(json("office-admit").contains(r#""category":"office""#));
         assert!(!json("diff").contains("category"));
@@ -851,40 +960,86 @@ mod tests {
     }
 
     #[derive(Clone, clap::ValueEnum)]
-    enum Shade { Light, Dark }
+    enum Shade {
+        Light,
+        Dark,
+    }
 
     #[derive(Subcommand)]
     enum Probe {
         /// Count
-        Count { #[arg(long, action = ArgAction::Count)] loud: u8 },
+        Count {
+            #[arg(long, action = ArgAction::Count)]
+            loud: u8,
+        },
         /// SetFalse
-        SetFalse { #[arg(long, action = ArgAction::SetFalse)] lit: bool },
+        SetFalse {
+            #[arg(long, action = ArgAction::SetFalse)]
+            lit: bool,
+        },
         /// Possible values
-        Enum { #[arg(long, value_enum)] shade: Option<Shade> },
+        Enum {
+            #[arg(long, value_enum)]
+            shade: Option<Shade>,
+        },
         /// Hidden
-        Hidden { #[arg(long, hide = true)] quiet: Option<String> },
+        Hidden {
+            #[arg(long, hide = true)]
+            quiet: Option<String>,
+        },
         /// Last
-        Last { #[arg(last = true)] rest: Vec<String> },
+        Last {
+            #[arg(last = true)]
+            rest: Vec<String>,
+        },
         /// Two values
-        Pair { #[arg(long, num_args = 2)] pair: Vec<String> },
+        Pair {
+            #[arg(long, num_args = 2)]
+            pair: Vec<String>,
+        },
         /// Optional value
-        Maybe { #[arg(long)] maybe: Option<Option<String>> },
+        Maybe {
+            #[arg(long)]
+            maybe: Option<Option<String>>,
+        },
         /// Short only
-        Short { #[arg(short = 's')] small: Option<String> },
+        Short {
+            #[arg(short = 's')]
+            small: Option<String>,
+        },
         /// Optional before required
         Order { first: Option<String>, second: String },
         /// Positional beside an option of its name
-        Clash { #[arg(long = "x")] x_option: Option<String>, x: String },
+        Clash {
+            #[arg(long = "x")]
+            x_option: Option<String>,
+            x: String,
+        },
         /// Plain
-        Plain { #[arg(long)] label: Option<String> },
+        Plain {
+            #[arg(long)]
+            label: Option<String>,
+        },
         /// Credential
-        Creds { #[arg(long)] api_token: Option<String> },
+        Creds {
+            #[arg(long)]
+            api_token: Option<String>,
+        },
         /// Credential-named switch
-        Switch { #[arg(long)] no_token: bool },
+        Switch {
+            #[arg(long)]
+            no_token: bool,
+        },
         /// Hidden switch
-        HiddenSwitch { #[arg(long, hide = true)] dump: bool },
+        HiddenSwitch {
+            #[arg(long, hide = true)]
+            dump: bool,
+        },
         /// Global switch on a leaf
-        GlobalSwitch { #[arg(long, global = true)] loudly: bool },
+        GlobalSwitch {
+            #[arg(long, global = true)]
+            loudly: bool,
+        },
         /// A trailing positional that swallows options
         #[command(trailing_var_arg = true)]
         Swallow { rest: Vec<String> },
@@ -960,9 +1115,13 @@ mod tests {
             ("dollar-long", "has a description containing `${`"),
             ("piped", "`either` of `forklift piped`: its help contains `|`"),
         ] {
-            let error = describe(&probe(name), &NO_TABLES).err()
+            let error = describe(&probe(name), &NO_TABLES)
+                .err()
                 .unwrap_or_else(|| panic!("probe {name} was accepted"));
-            assert!(error.contains(needle) && error.contains(&format!("`forklift {name}`")), "{name}: {error}");
+            assert!(
+                error.contains(needle) && error.contains(&format!("`forklift {name}`")),
+                "{name}: {error}"
+            );
         }
     }
 
@@ -1017,7 +1176,11 @@ mod tests {
 
     /// The argv for `command` with `values`, option items written in `form`: Pult's render
     /// rules for each kind, substituted into the run, after the program name.
-    fn render(command: &SchemaCommand, values: &BTreeMap<String, Value>, form: Form) -> Vec<String> {
+    fn render(
+        command: &SchemaCommand,
+        values: &BTreeMap<String, Value>,
+        form: Form,
+    ) -> Vec<String> {
         let mut argv = vec!["forklift".to_string()];
         for word in command.run.split_whitespace() {
             let Some(key) = word.strip_prefix('{').and_then(|word| word.strip_suffix('}')) else {
@@ -1036,7 +1199,9 @@ mod tests {
                 (Kind::Repeat(repeat), Some(Value::List(items))) => {
                     for item in items {
                         match (&repeat.arg, form) {
-                            (Some(arg), Form::Tool) if arg.starts_with("--") && item.starts_with('-') => {
+                            (Some(arg), Form::Tool)
+                                if arg.starts_with("--") && item.starts_with('-') =>
+                            {
                                 argv.push(format!("{arg}={item}"))
                             }
                             (Some(arg), _) => argv.extend([arg.clone(), item.clone()]),
@@ -1059,7 +1224,11 @@ mod tests {
 
     /// The command path a run starts with.
     fn path(command: &SchemaCommand) -> Vec<&str> {
-        command.run.split_whitespace().take_while(|word| !word.starts_with('{') && *word != "--").collect()
+        command
+            .run
+            .split_whitespace()
+            .take_while(|word| !word.starts_with('{') && *word != "--")
+            .collect()
     }
 
     /// The built leaf for `command`: built, so its positionals carry their indices, which
@@ -1095,7 +1264,11 @@ mod tests {
         } else if parser == TypeId::of::<usize>() {
             (7 + n).to_string()
         } else {
-            panic!("{}: argument `{}` has a value type this test does not know", command.id, arg.get_id())
+            panic!(
+                "{}: argument `{}` has a value type this test does not know",
+                command.id,
+                arg.get_id()
+            )
         }
     }
 
@@ -1110,7 +1283,9 @@ mod tests {
         for (key, param) in &command.params.0 {
             match (&param.kind, values.get(key)) {
                 (Kind::Input(_), Some(Value::Text(text))) => words.push(text.clone()),
-                (Kind::Repeat(Repeat { arg: None, .. }), Some(Value::List(items))) => words.extend(items.iter().cloned()),
+                (Kind::Repeat(Repeat { arg: None, .. }), Some(Value::List(items))) => {
+                    words.extend(items.iter().cloned())
+                }
                 _ => {}
             }
         }
@@ -1120,12 +1295,20 @@ mod tests {
     /// What clap must record for `values`, derived from the built leaf alone: positional words
     /// fill the positionals by index, a variadic taking the rest; option values and switches
     /// bind to the argument with that long name.
-    fn expectation(leaf: &Command, command: &SchemaCommand, values: &BTreeMap<String, Value>) -> BTreeMap<String, Bound> {
+    fn expectation(
+        leaf: &Command,
+        command: &SchemaCommand,
+        values: &BTreeMap<String, Value>,
+    ) -> BTreeMap<String, Bound> {
         let mut expected = BTreeMap::new();
 
         let mut words = positional_words(command, values).into_iter();
         for arg in positionals(leaf) {
-            let taken: Vec<String> = if variadic(arg) { words.by_ref().collect() } else { words.next().into_iter().collect() };
+            let taken: Vec<String> = if variadic(arg) {
+                words.by_ref().collect()
+            } else {
+                words.next().into_iter().collect()
+            };
             if !taken.is_empty() {
                 expected.insert(arg.get_id().to_string(), Bound::Values(taken));
             }
@@ -1138,7 +1321,8 @@ mod tests {
                 Kind::Repeat(Repeat { arg: Some(arg), .. }) => arg,
                 _ => continue,
             };
-            let arg = own_args(leaf).find(|arg| arg.get_long() == long.strip_prefix("--")).expect(long);
+            let arg =
+                own_args(leaf).find(|arg| arg.get_long() == long.strip_prefix("--")).expect(long);
             match values.get(key) {
                 Some(Value::Switch(true)) => {
                     expected.insert(arg.get_id().to_string(), Bound::On);
@@ -1155,19 +1339,29 @@ mod tests {
     /// Parse `values` rendered for `command` the way `main` does. `Ok` means clap accepted the
     /// line and every value landed exactly where expected (anything else panics); `Err` is
     /// clap's refusal.
-    fn parse(built: &Command, command: &SchemaCommand, values: &BTreeMap<String, Value>) -> Result<(), clap::Error> {
+    fn parse(
+        built: &Command,
+        command: &SchemaCommand,
+        values: &BTreeMap<String, Value>,
+    ) -> Result<(), clap::Error> {
         parse_as(built, command, values, Form::Tool)
     }
 
     /// `parse`, with the option items written in `form`.
-    fn parse_as(built: &Command, command: &SchemaCommand, values: &BTreeMap<String, Value>, form: Form) -> Result<(), clap::Error> {
+    fn parse_as(
+        built: &Command,
+        command: &SchemaCommand,
+        values: &BTreeMap<String, Value>,
+        form: Form,
+    ) -> Result<(), clap::Error> {
         let argv = render(command, values, form);
         let mut matches = built.clone().try_get_matches_from(&argv)?;
         Cli::from_arg_matches_mut(&mut matches.clone())?;
 
         let at = &mut matches;
         for name in path(command) {
-            let (got, sub) = at.remove_subcommand().unwrap_or_else(|| panic!("{argv:?}: no subcommand {name}"));
+            let (got, sub) =
+                at.remove_subcommand().unwrap_or_else(|| panic!("{argv:?}: no subcommand {name}"));
             assert_eq!(got, name, "{argv:?}");
             *at = sub;
         }
@@ -1195,9 +1389,14 @@ mod tests {
             let long = global.get_long().map(|long| format!("--{long}"));
             assert!(
                 !command.run.split_whitespace().any(|word| Some(word) == long.as_deref()),
-                "{}: the run carries the global {id}", command.id
+                "{}: the run carries the global {id}",
+                command.id
             );
-            assert_ne!(at.value_source(id), Some(ValueSource::CommandLine), "{argv:?}: set the global {id}");
+            assert_ne!(
+                at.value_source(id),
+                Some(ValueSource::CommandLine),
+                "{argv:?}: set the global {id}"
+            );
         }
         assert_eq!(bound, expectation(leaf, command, values), "{argv:?}");
         Ok(())
@@ -1212,20 +1411,25 @@ mod tests {
         for (key, param) in &command.params.0 {
             match &param.kind {
                 Kind::Input(_) => {
-                    values.insert(key.clone(), Value::Text(valid_value(command, slots[slot], slot)));
+                    values
+                        .insert(key.clone(), Value::Text(valid_value(command, slots[slot], slot)));
                     slot += 1;
                 }
                 Kind::Repeat(Repeat { arg: None, max, .. }) => {
                     let count = max.unwrap_or(2) as usize;
-                    let items = (0..count).map(|offset| {
-                        let arg = slots[(slot + offset).min(slots.len() - 1)];
-                        valid_value(command, arg, slot + offset)
-                    }).collect();
+                    let items = (0..count)
+                        .map(|offset| {
+                            let arg = slots[(slot + offset).min(slots.len() - 1)];
+                            valid_value(command, arg, slot + offset)
+                        })
+                        .collect();
                     values.insert(key.clone(), Value::List(items));
                     slot += count;
                 }
                 Kind::Repeat(Repeat { arg: Some(long), min, .. }) if *min > 0 => {
-                    let arg = own_args(leaf).find(|arg| arg.get_long() == long.strip_prefix("--")).expect(long);
+                    let arg = own_args(leaf)
+                        .find(|arg| arg.get_long() == long.strip_prefix("--"))
+                        .expect(long);
                     values.insert(key.clone(), Value::List(vec![valid_value(command, arg, 0)]));
                 }
                 _ => {}
@@ -1238,7 +1442,13 @@ mod tests {
     /// conflict (`peek --inventory` with a hash), `base` with
     /// optional positional words dropped from the end until it parses. Whatever base is
     /// returned, `value` was parsed on it and landed; any other refusal fails the test.
-    fn fit(built: &Command, command: &SchemaCommand, base: &BTreeMap<String, Value>, key: &str, value: Value) -> BTreeMap<String, Value> {
+    fn fit(
+        built: &Command,
+        command: &SchemaCommand,
+        base: &BTreeMap<String, Value>,
+        key: &str,
+        value: Value,
+    ) -> BTreeMap<String, Value> {
         let mut base = base.clone();
         loop {
             let mut values = base.clone();
@@ -1247,10 +1457,11 @@ mod tests {
                 Ok(()) => return base,
                 Err(error) => error,
             };
-            let optional = command.params.0.iter().rev().find_map(|(name, param)| match &param.kind {
-                Kind::Repeat(Repeat { arg: None, min: 0, .. }) => Some(name),
-                _ => None,
-            });
+            let optional =
+                command.params.0.iter().rev().find_map(|(name, param)| match &param.kind {
+                    Kind::Repeat(Repeat { arg: None, min: 0, .. }) => Some(name),
+                    _ => None,
+                });
             let dropped = match optional.and_then(|name| base.get_mut(name)) {
                 Some(Value::List(items)) => items.pop().is_some(),
                 _ => false,
@@ -1277,10 +1488,16 @@ mod tests {
                 Kind::Repeat(Repeat { arg: None, max: Some(max), .. }) => *max as usize,
                 Kind::Repeat(Repeat { arg: None, max: None, .. }) => positionals.len() - slot,
             };
-            let ids: Vec<String> = positionals[slot..slot + covered].iter()
+            let ids: Vec<String> = positionals[slot..slot + covered]
+                .iter()
                 .map(|arg| arg.get_id().as_str().replace('_', "-"))
                 .collect();
-            assert_eq!(*key, ids.join("-"), "{}: a positional param named for the wrong argument", command.id);
+            assert_eq!(
+                *key,
+                ids.join("-"),
+                "{}: a positional param named for the wrong argument",
+                command.id
+            );
             slot += covered;
         }
         assert_eq!(slot, positionals.len(), "{}: positionals without a param", command.id);
@@ -1293,7 +1510,12 @@ mod tests {
     }
 
     /// Replace the `index`th positional word of `values` with `word`.
-    fn with_positional(command: &SchemaCommand, values: &BTreeMap<String, Value>, index: usize, word: &str) -> BTreeMap<String, Value> {
+    fn with_positional(
+        command: &SchemaCommand,
+        values: &BTreeMap<String, Value>,
+        index: usize,
+        word: &str,
+    ) -> BTreeMap<String, Value> {
         let mut values = values.clone();
         let mut at = 0;
         for (key, param) in &command.params.0 {
@@ -1330,11 +1552,15 @@ mod tests {
             let leaf = leaf(&built, command);
             assert_keys(leaf, command);
             let base = base(leaf, command);
-            parse(&built, command, &base).unwrap_or_else(|error| panic!("{}: base: {error}", command.id));
+            parse(&built, command, &base)
+                .unwrap_or_else(|error| panic!("{}: base: {error}", command.id));
 
             // The words a value could be mistaken for: this command's own options and switches,
             // the globals, an unknown short flag, the empty word and the terminator itself.
-            let mut hostile: Vec<String> = own_args(leaf).filter_map(|arg| arg.get_long()).map(|long| format!("--{long}")).collect();
+            let mut hostile: Vec<String> = own_args(leaf)
+                .filter_map(|arg| arg.get_long())
+                .map(|long| format!("--{long}"))
+                .collect();
             hostile.extend(["--json", "--verbose", "--no-pager", "-x", "--"].map(String::from));
 
             // A positional value after `--` lands verbatim, whatever it spells.
@@ -1345,8 +1571,9 @@ mod tests {
                 }
                 for word in hostile.iter().map(String::as_str).chain([""]) {
                     let values = with_positional(command, &base, index, word);
-                    parse(&built, command, &values)
-                        .unwrap_or_else(|error| panic!("{}: positional {word:?}: {error}", command.id));
+                    parse(&built, command, &values).unwrap_or_else(|error| {
+                        panic!("{}: positional {word:?}: {error}", command.id)
+                    });
                 }
             }
 
@@ -1356,12 +1583,15 @@ mod tests {
                         fit(&built, command, &base, key, Value::Switch(true));
                     }
                     Kind::Repeat(Repeat { arg: Some(long), max, .. }) => {
-                        let arg = own_args(leaf).find(|arg| arg.get_long() == long.strip_prefix("--")).expect(long);
+                        let arg = own_args(leaf)
+                            .find(|arg| arg.get_long() == long.strip_prefix("--"))
+                            .expect(long);
                         let valid = valid_value(command, arg, 0);
 
                         // Checked on a base it does not conflict with, so a conflict cannot
                         // stand in for the refusal of a hostile value.
-                        let base = fit(&built, command, &base, key, Value::List(vec![valid.clone()]));
+                        let base =
+                            fit(&built, command, &base, key, Value::List(vec![valid.clone()]));
                         let mut good = vec![vec![valid.clone()]];
                         if is_string(arg) {
                             good.push(vec![String::new()]);
@@ -1375,8 +1605,9 @@ mod tests {
                             let mut values = base.clone();
                             values.insert(key.clone(), Value::List(items.clone()));
                             for form in [Form::Tool, Form::Split] {
-                                parse_as(&built, command, &values, form)
-                                    .unwrap_or_else(|error| panic!("{}: --{key} {items:?}: {error}", command.id));
+                                parse_as(&built, command, &values, form).unwrap_or_else(|error| {
+                                    panic!("{}: --{key} {items:?}: {error}", command.id)
+                                });
                             }
                         }
 
@@ -1396,7 +1627,8 @@ mod tests {
                                 // blames varies (`--` ends the options, so a neighbour is).
                                 assert!(
                                     parse_as(&built, command, &values, Form::Split).is_err(),
-                                    "{}: --{key} {items:?} split in two was accepted", command.id
+                                    "{}: --{key} {items:?} split in two was accepted",
+                                    command.id
                                 );
 
                                 // Riding inside its option, it binds there verbatim; where the
@@ -1404,19 +1636,37 @@ mod tests {
                                 // never reads it as a flag.
                                 let result = parse(&built, command, &values);
                                 if !is_string(arg) {
-                                    let error = result.err()
-                                        .unwrap_or_else(|| panic!("{}: --{key} {items:?} was accepted", command.id));
+                                    let error = result.err().unwrap_or_else(|| {
+                                        panic!("{}: --{key} {items:?} was accepted", command.id)
+                                    });
                                     let context = |kind| match error.get(kind) {
                                         Some(ContextValue::String(text)) => text.clone(),
                                         _ => String::new(),
                                     };
-                                    assert_eq!(error.kind(), ErrorKind::ValueValidation, "{}: --{key} {items:?}: {error}", command.id);
-                                    assert!(context(ContextKind::InvalidArg).starts_with(&format!("--{key} ")), "{}: {error}", command.id);
-                                    assert_eq!(context(ContextKind::InvalidValue), *word, "{}: {error}", command.id);
+                                    assert_eq!(
+                                        error.kind(),
+                                        ErrorKind::ValueValidation,
+                                        "{}: --{key} {items:?}: {error}",
+                                        command.id
+                                    );
+                                    assert!(
+                                        context(ContextKind::InvalidArg)
+                                            .starts_with(&format!("--{key} ")),
+                                        "{}: {error}",
+                                        command.id
+                                    );
+                                    assert_eq!(
+                                        context(ContextKind::InvalidValue),
+                                        *word,
+                                        "{}: {error}",
+                                        command.id
+                                    );
                                     refused_by_type += 1;
                                     continue;
                                 }
-                                result.unwrap_or_else(|error| panic!("{}: --{key} {items:?}: {error}", command.id));
+                                result.unwrap_or_else(|error| {
+                                    panic!("{}: --{key} {items:?}: {error}", command.id)
+                                });
                                 if items.len() == 1 {
                                     bound_alone += 1;
                                 } else {
@@ -1438,12 +1688,19 @@ mod tests {
 
     #[test]
     fn credentials_are_marked_and_unclassified_ones_refused() {
-        let error = describe(&probe("creds"), &NO_TABLES).err().expect("an unclassified credential is refused");
+        let error = describe(&probe("creds"), &NO_TABLES)
+            .err()
+            .expect("an unclassified credential is refused");
         assert!(error.contains("`api_token`") && error.contains("credential"), "{error}");
 
-        const CLASSIFIED: Tables = Tables { excluded: &[], secret: &[("creds", "api_token")], not_secret: &[] };
+        const CLASSIFIED: Tables =
+            Tables { excluded: &[], secret: &[("creds", "api_token")], not_secret: &[] };
         let doc = describe(&probe("creds"), &CLASSIFIED).unwrap();
-        assert!(serde_json::to_string(&doc).unwrap().contains(r#""api-token":{"repeat":{"arg":"--api-token","max":1,"secret":true}}"#));
+        assert!(
+            serde_json::to_string(&doc)
+                .unwrap()
+                .contains(r#""api-token":{"repeat":{"arg":"--api-token","max":1,"secret":true}}"#)
+        );
 
         // A switch carries no value, so its name is not a credential.
         describe(&probe("switch"), &NO_TABLES).unwrap();
@@ -1461,25 +1718,37 @@ mod tests {
 
     #[test]
     fn an_exclusion_is_a_command_path() {
-        let root = Command::new("probe").about("Probe")
-            .subcommand(Command::new("fam").about("Fam").subcommand_required(true)
-                .subcommand(Command::new("keep").about("Keep"))
-                .subcommand(Command::new("drop").about("Drop").alias("dr")))
+        let root = Command::new("probe")
+            .about("Probe")
+            .subcommand(
+                Command::new("fam")
+                    .about("Fam")
+                    .subcommand_required(true)
+                    .subcommand(Command::new("keep").about("Keep"))
+                    .subcommand(Command::new("drop").about("Drop").alias("dr")),
+            )
             .subcommand(Command::new("drop").about("Drop at the top"))
             .subcommand(Command::new("secret").about("Hidden").hide(true));
         let ids = |tables: &Tables| -> Vec<String> {
-            describe(&root, tables).unwrap().commands.into_iter().map(|command| command.id).collect()
+            describe(&root, tables)
+                .unwrap()
+                .commands
+                .into_iter()
+                .map(|command| command.id)
+                .collect()
         };
 
         assert_eq!(ids(&NO_TABLES), ["fam-keep", "fam-drop", "drop"]);
-        const NESTED: Tables = Tables { excluded: &[("fam drop", "")], secret: &[], not_secret: &[] };
+        const NESTED: Tables =
+            Tables { excluded: &[("fam drop", "")], secret: &[], not_secret: &[] };
         assert_eq!(ids(&NESTED), ["fam-keep", "drop"]);
         const TOP: Tables = Tables { excluded: &[("drop", "")], secret: &[], not_secret: &[] };
         assert_eq!(ids(&TOP), ["fam-keep", "fam-drop"]);
         const FAMILY: Tables = Tables { excluded: &[("fam", "")], secret: &[], not_secret: &[] };
         assert_eq!(ids(&FAMILY), ["drop"]);
 
-        const STALE: Tables = Tables { excluded: &[("fam gone", "")], secret: &[], not_secret: &[] };
+        const STALE: Tables =
+            Tables { excluded: &[("fam gone", "")], secret: &[], not_secret: &[] };
         assert!(describe(&root, &STALE).err().unwrap().contains("`fam gone`"));
         // The walk matches visible commands by name, so neither an alias nor a hidden command
         // would ever be left out: naming one is as stale as naming nothing.
@@ -1496,14 +1765,17 @@ mod tests {
         const EXCLUDED: Tables = Tables { excluded: &[("gone", "")], secret: &[], not_secret: &[] };
         assert!(describe(&probe("plain"), &EXCLUDED).err().unwrap().contains("`gone`"));
 
-        const SECRET: Tables = Tables { excluded: &[], secret: &[("plain", "gone")], not_secret: &[] };
+        const SECRET: Tables =
+            Tables { excluded: &[], secret: &[("plain", "gone")], not_secret: &[] };
         assert!(describe(&probe("plain"), &SECRET).err().unwrap().contains("`gone`"));
 
-        const NOT_SECRET: Tables = Tables { excluded: &[], secret: &[], not_secret: &[("plain", "gone", "")] };
+        const NOT_SECRET: Tables =
+            Tables { excluded: &[], secret: &[], not_secret: &[("plain", "gone", "")] };
         assert!(describe(&probe("plain"), &NOT_SECRET).err().unwrap().contains("`gone`"));
 
         // A secret entry must name a value-taking argument, not a switch.
-        const SWITCH: Tables = Tables { excluded: &[], secret: &[("switch", "no_token")], not_secret: &[] };
+        const SWITCH: Tables =
+            Tables { excluded: &[], secret: &[("switch", "no_token")], not_secret: &[] };
         assert!(describe(&probe("switch"), &SWITCH).err().unwrap().contains("`no_token`"));
     }
 }

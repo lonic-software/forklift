@@ -60,7 +60,9 @@ impl PositionRebuilt {
         let from = match self.from {
             PositionSource::Copy => "from its copy",
             PositionSource::Operation => "from where the operation left unfinished began",
-            PositionSource::Chosen => "as --position chose; the files are taken as standing on that head, and \"forklift stocktake\" shows how they differ from it",
+            PositionSource::Chosen => {
+                "as --position chose; the files are taken as standing on that head, and \"forklift stocktake\" shows how they differ from it"
+            }
         };
         format!("Rebuilt the bay's position on pallet \"{}\" at {}, {}.", self.pallet, at, from)
     }
@@ -76,7 +78,10 @@ impl PositionRebuilt {
 ///                                 and nothing was chosen; a refusal of `--position` on a position
 ///                                 that reads, or of a pallet it cannot stand on; or a failed
 ///                                 read or write. Nothing was changed but what a write says.
-pub fn repair(chosen: Option<&str>, notes: &mut Vec<String>) -> Result<Option<PositionRebuilt>, String> {
+pub fn repair(
+    chosen: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Result<Option<PositionRebuilt>, String> {
     let checkout = Checkout::active();
     let durable = DurablePath::position(&checkout);
     let path = durable.as_path();
@@ -84,22 +89,29 @@ pub fn repair(chosen: Option<&str>, notes: &mut Vec<String>) -> Result<Option<Po
     let unread = match std::fs::read(path) {
         Ok(bytes) => match pallet_utils::decode_position(&bytes) {
             Ok(position) => return keep(&checkout, position, chosen, notes),
-            Err(PositionUnread::Newer(reason)) => return match chosen {
-                Some(_) => Err(format!(
-                    "The bay position file \"{}\" {} This version of Forklift never writes over it, so \
+            Err(PositionUnread::Newer(reason)) => {
+                return match chosen {
+                    Some(_) => Err(format!(
+                        "The bay position file \"{}\" {} This version of Forklift never writes over it, so \
                     --position was not applied.",
-                    path.to_string_lossy(), reason
-                )),
-                None => Ok(None),
-            },
+                        path.to_string_lossy(),
+                        reason
+                    )),
+                    None => Ok(None),
+                };
+            }
             Err(PositionUnread::Damaged(reason)) => reason,
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "is missing.".to_string(),
         // A position that is there but cannot be read now (permissions, a busy device) may be
         // sound: nothing is written over it.
-        Err(e) => return Err(format!(
-            "The bay position file \"{}\" cannot be read: {}. Nothing was changed.", path.to_string_lossy(), e
-        )),
+        Err(e) => {
+            return Err(format!(
+                "The bay position file \"{}\" cannot be read: {}. Nothing was changed.",
+                path.to_string_lossy(),
+                e
+            ));
+        }
     };
 
     let copy = pallet_utils::read_position_copy_for(&checkout);
@@ -109,7 +121,10 @@ pub fn repair(chosen: Option<&str>, notes: &mut Vec<String>) -> Result<Option<Po
     if let PositionCopy::Unreadable(reason) = &copy {
         return Err(format!(
             "The bay position file \"{}\" {} Its copy \"{}\" cannot be read: {}. Nothing was changed.",
-            path.to_string_lossy(), unread, copy_path.as_path().to_string_lossy(), reason
+            path.to_string_lossy(),
+            unread,
+            copy_path.as_path().to_string_lossy(),
+            reason
         ));
     }
 
@@ -118,15 +133,21 @@ pub fn repair(chosen: Option<&str>, notes: &mut Vec<String>) -> Result<Option<Po
         return Err(format!(
             "The bay position file \"{}\" {} Its copy \"{}\" {} This version of Forklift never \
             writes over it, so nothing was changed.",
-            path.to_string_lossy(), unread, copy_path.as_path().to_string_lossy(), reason
+            path.to_string_lossy(),
+            unread,
+            copy_path.as_path().to_string_lossy(),
+            reason
         ));
     }
 
     let evidence = match (copy, operation_utils::read()?) {
         // While an operation stands, the copy is its witness only if it is where that operation
         // began or was going: a copy left stale by an earlier crash is not.
-        (PositionCopy::Reads(copy), Some(operation)) if copy != operation.source && copy != operation.target =>
-            Some((operation.source, PositionSource::Operation)),
+        (PositionCopy::Reads(copy), Some(operation))
+            if copy != operation.source && copy != operation.target =>
+        {
+            Some((operation.source, PositionSource::Operation))
+        }
         (PositionCopy::Reads(copy), _) => Some((copy, PositionSource::Copy)),
         (_, Some(operation)) => Some((operation.source, PositionSource::Operation)),
         (_, None) => None,
@@ -135,14 +156,16 @@ pub fn repair(chosen: Option<&str>, notes: &mut Vec<String>) -> Result<Option<Po
     let (position, from) = match (evidence, chosen) {
         // Exact evidence outranks a guess: recovery of a standing operation needs the bay where
         // that operation left it, and a copy says where it stood.
-        (Some((_, from)), Some(_)) => return Err(format!(
-            "The bay's position can be rebuilt {}, so --position was not applied and nothing was \
+        (Some((_, from)), Some(_)) => {
+            return Err(format!(
+                "The bay's position can be rebuilt {}, so --position was not applied and nothing was \
             changed.",
-            match from {
-                PositionSource::Operation => "from the operation left unfinished",
-                _ => "from its copy",
-            }
-        )),
+                match from {
+                    PositionSource::Operation => "from the operation left unfinished",
+                    _ => "from its copy",
+                }
+            ));
+        }
         (Some(evidence), None) => evidence,
         (None, Some(pallet)) => (chosen_position(pallet)?, PositionSource::Chosen),
         (None, None) => return Err(no_evidence(path, &unread)),
@@ -160,21 +183,29 @@ pub fn sets_chosen() -> Result<bool, String> {
     let checkout = Checkout::active();
 
     match std::fs::read(DurablePath::position(&checkout).as_path()) {
-        Ok(bytes) => if !matches!(pallet_utils::decode_position(&bytes), Err(PositionUnread::Damaged(_))) {
-            return Ok(false);
-        },
+        Ok(bytes) => {
+            if !matches!(pallet_utils::decode_position(&bytes), Err(PositionUnread::Damaged(_))) {
+                return Ok(false);
+            }
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Ok(false),
     }
 
-    Ok(matches!(pallet_utils::read_position_copy_for(&checkout), PositionCopy::Unusable) && operation_utils::read()?.is_none())
+    Ok(matches!(pallet_utils::read_position_copy_for(&checkout), PositionCopy::Unusable)
+        && operation_utils::read()?.is_none())
 }
 
 /// A position that reads: `--position` is refused over it, and its copy is rewritten if it does
 /// not match. A copy that holds another position is a false witness, so it is removed when it
 /// cannot be rewritten; one that holds nothing usable witnesses nothing, so failing to rewrite it
 /// blocks no other repair and is a note. A copy a newer version wrote is kept.
-fn keep(checkout: &Checkout, position: BayPosition, chosen: Option<&str>, notes: &mut Vec<String>) -> Result<Option<PositionRebuilt>, String> {
+fn keep(
+    checkout: &Checkout,
+    position: BayPosition,
+    chosen: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Result<Option<PositionRebuilt>, String> {
     if chosen.is_some() {
         return Err(format!(
             "The bay's position reads: it stands on pallet \"{}\". --position sets only a position that \
@@ -192,11 +223,15 @@ fn keep(checkout: &Checkout, position: BayPosition, chosen: Option<&str>, notes:
                 match file_utils::remove_file(path.as_path()) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(removed) => return Err(format!(
-                        "The bay position copy \"{}\" holds another position than the bay's, and could \
+                    Err(removed) => {
+                        return Err(format!(
+                            "The bay position copy \"{}\" holds another position than the bay's, and could \
                         neither be rewritten ({}) nor removed ({}).",
-                        path.as_path().to_string_lossy(), written.trim_end_matches('.'), removed
-                    )),
+                            path.as_path().to_string_lossy(),
+                            written.trim_end_matches('.'),
+                            removed
+                        ));
+                    }
                 }
             }
         }
@@ -224,16 +259,25 @@ fn chosen_position(pallet: &str) -> Result<BayPosition, String> {
     // refusal whose own way out is heal names `--ref`: the others (a link on the way, something
     // that is not a file at the ref's path, a path that cannot be read) are not damage `--ref`
     // admits, so they keep their own step.
-    let head = pallet_utils::get_pallet_head(pallet).map_err(|error| match CoreError::from(error) {
-        CoreError::Refusal { code: RefusalCode::RefDamaged, message, next_step, details } if next_step == pallet_utils::HEAL_STEP => {
-            let next = format!("forklift heal --position {} --ref {}=<parcel>", pallet, pallet);
-            match details {
-                Some(details) => CoreError::refusal_with_details(RefusalCode::RefDamaged, message, next, details),
-                None => CoreError::refusal(RefusalCode::RefDamaged, message, next),
-            }.into()
-        }
-        other => String::from(other),
-    })?;
+    let head =
+        pallet_utils::get_pallet_head(pallet).map_err(|error| match CoreError::from(error) {
+            CoreError::Refusal { code: RefusalCode::RefDamaged, message, next_step, details }
+                if next_step == pallet_utils::HEAL_STEP =>
+            {
+                let next = format!("forklift heal --position {} --ref {}=<parcel>", pallet, pallet);
+                match details {
+                    Some(details) => CoreError::refusal_with_details(
+                        RefusalCode::RefDamaged,
+                        message,
+                        next,
+                        details,
+                    ),
+                    None => CoreError::refusal(RefusalCode::RefDamaged, message, next),
+                }
+                .into()
+            }
+            other => String::from(other),
+        })?;
 
     match head {
         Some(head) => Ok(BayPosition::new(pallet, Some(head))),
@@ -241,7 +285,8 @@ fn chosen_position(pallet: &str) -> Result<BayPosition, String> {
         None => Err(format!(
             "Pallet \"{}\" does not exist, so the bay cannot be put on it; nothing was changed. The \
             pallets are: {}.",
-            pallet, quoted(&pallet_utils::list_pallets()?)
+            pallet,
+            quoted(&pallet_utils::list_pallets()?)
         )),
     }
 }
@@ -271,10 +316,14 @@ fn no_evidence(path: &std::path::Path, reason: &str) -> String {
         format!(
             "The bay position file \"{}\" {} It has no readable copy and no operation was left \
             unfinished, so where the bay stood cannot be told; nothing was changed.{}{}",
-            path.to_string_lossy(), reason, known, hint
+            path.to_string_lossy(),
+            reason,
+            known,
+            hint
         ),
         "forklift heal --position <pallet>",
-    ).into()
+    )
+    .into()
 }
 
 /// `names`, each quoted, comma-separated.
@@ -285,7 +334,7 @@ fn quoted(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::globals::{forklift_root, StorageRootScope};
+    use crate::globals::{StorageRootScope, forklift_root};
     use crate::util::taint_utils;
 
     /// A copy that holds another position and cannot be rewritten is removed, and the position
@@ -294,29 +343,45 @@ mod tests {
     /// stands → red.
     #[test]
     fn a_false_copy_that_cannot_be_rewritten_is_removed_and_the_position_kept() {
-        let root = std::env::temp_dir().join(format!("forklift-position-heal-false-copy-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-position-heal-false-copy-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let position = BayPosition::new("main", None);
         pallet_utils::write_position_for(&Checkout::Main, &position).unwrap();
-        pallet_utils::write_position_copy_for(&Checkout::Main, &BayPosition::new("other", None)).unwrap();
+        pallet_utils::write_position_copy_for(&Checkout::Main, &BayPosition::new("other", None))
+            .unwrap();
         let dir = forklift_root();
-        assert!(matches!(pallet_utils::read_position_copy_for(&Checkout::Main), PositionCopy::Reads(copy) if copy.pallet == "other"));
+        assert!(
+            matches!(pallet_utils::read_position_copy_for(&Checkout::Main), PositionCopy::Reads(copy) if copy.pallet == "other")
+        );
 
         // A taint standing in this warehouse refuses every write before its rename; a removal
         // still runs.
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         std::fs::create_dir_all(dir.join("taint")).unwrap();
-        std::fs::write(dir.join("taint").join("taint-99999-0"), taint_utils::taint_file_bytes(["objects"])).unwrap();
+        std::fs::write(
+            dir.join("taint").join("taint-99999-0"),
+            taint_utils::taint_file_bytes(["objects"]),
+        )
+        .unwrap();
         taint_utils::activate();
 
         assert_eq!(repair(None, &mut Vec::new()), Ok(None));
 
         let copy = std::fs::symlink_metadata(dir.join(pallet_utils::FILE_NAME_POSITION_COPY));
-        assert!(matches!(copy, Err(ref e) if e.kind() == std::io::ErrorKind::NotFound), "the copy stands: {:?}", copy);
+        assert!(
+            matches!(copy, Err(ref e) if e.kind() == std::io::ErrorKind::NotFound),
+            "the copy stands: {:?}",
+            copy
+        );
         let kept = std::fs::read(dir.join(pallet_utils::FILE_NAME_POSITION)).unwrap();
         assert_eq!(pallet_utils::decode_position(&kept).ok(), Some(position));
 
@@ -333,14 +398,21 @@ mod tests {
     #[test]
     fn a_chosen_position_is_set_only_where_nothing_witnesses_the_position() {
         #[derive(Debug)]
-        enum File<'a> { Absent, Bytes(&'a [u8]), Folder }
+        enum File<'a> {
+            Absent,
+            Bytes(&'a [u8]),
+            Folder,
+        }
 
-        let root = std::env::temp_dir().join(format!("forklift-position-heal-sets-chosen-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-position-heal-sets-chosen-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         let dir = root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let main = BayPosition::new("main", None);
         pallet_utils::write_position_for(&Checkout::Main, &main).unwrap();
         let sound = std::fs::read(dir.join("position")).unwrap();
@@ -372,10 +444,22 @@ mod tests {
             }
             let _ = file_utils::remove_file(dir.join(operation_utils::FILE_NAME_OPERATION));
             if marker {
-                let operation = operation_utils::Operation::new(operation_utils::OperationKind::Shift, main.clone(), None, main.clone());
+                let operation = operation_utils::Operation::new(
+                    operation_utils::OperationKind::Shift,
+                    main.clone(),
+                    None,
+                    main.clone(),
+                );
                 operation_utils::raise_in(&dir, &operation).unwrap();
             }
-            assert_eq!(sets_chosen(), Ok(sets), "position {:?}, copy {:?}, marker {}", position, copy, marker);
+            assert_eq!(
+                sets_chosen(),
+                Ok(sets),
+                "position {:?}, copy {:?}, marker {}",
+                position,
+                copy,
+                marker
+            );
         }
 
         let _ = file_utils::remove_dir_all(&root);
@@ -398,12 +482,15 @@ mod ref_step_for_a_link {
     fn a_link_refusal_keeps_its_own_step() {
         // Resolved, so the planted links are the only ones on the way (macOS reaches its
         // temporary folder through /var, a link).
-        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+        let root = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
             .join(format!("forklift-position-heal-ref-step-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -414,11 +501,15 @@ mod ref_step_for_a_link {
         }
 
         for (pallet, step) in [
-            ("a/b", "Put a folder where the link stands, moving the link aside (with what it points to copied into the \
-                folder, if it belongs to this warehouse), then run the command again."),
+            (
+                "a/b",
+                "Put a folder where the link stands, moving the link aside (with what it points to copied into the \
+                folder, if it belongs to this warehouse), then run the command again.",
+            ),
             ("b", "Move aside what stands at the ref's path, then run the command again."),
         ] {
-            let refused = chosen_position(pallet).expect_err("a ref at or behind a link is refused");
+            let refused =
+                chosen_position(pallet).expect_err("a ref at or behind a link is refused");
             let (code, _, next) = crate::error::deframe(&refused).unwrap();
             assert_eq!(code, "ref_damaged", "{}", pallet);
             assert_eq!(next, step, "{}", pallet);
@@ -427,13 +518,19 @@ mod ref_step_for_a_link {
         // A ref path that cannot be read keeps its own step too. Mutation: keep only the
         // link-on-the-way and blocked steps and name `--ref` for the rest → red here.
         use std::os::unix::fs::PermissionsExt;
-        let pallets = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "c").parent().unwrap().to_path_buf();
+        let pallets = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "c")
+            .parent()
+            .unwrap()
+            .to_path_buf();
         std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
         let refused = chosen_position("c").expect_err("a ref that cannot be read is refused");
         std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (code, _, next) = crate::error::deframe(&refused).unwrap();
         assert_eq!(code, "ref_damaged");
-        assert_eq!(next, "Make the ref's file and the folders on the way to it readable, then run the command again.");
+        assert_eq!(
+            next,
+            "Make the ref's file and the folders on the way to it readable, then run the command again."
+        );
         let _ = file_utils::remove_dir_all(&root);
     }
 
@@ -442,20 +539,24 @@ mod ref_step_for_a_link {
     // empty → "has no pallets yet", red.
     #[test]
     fn a_listing_that_fails_is_never_read_as_no_pallets() {
-        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+        let root = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
             .join(format!("forklift-position-heal-no-evidence-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         let dir = root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         std::fs::write(dir.join(pallet_utils::FILE_NAME_POSITION), b"not a position\n").unwrap();
         let main = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main");
         std::fs::create_dir_all(main.parent().unwrap()).unwrap();
         std::fs::write(&main, b"garbage\n").unwrap();
 
         let refusal = |error: String| crate::error::deframe(&error).unwrap().1.into_owned();
-        let listed = refusal(repair(None, &mut Vec::new()).expect_err("nothing says where the bay stood"));
+        let listed =
+            refusal(repair(None, &mut Vec::new()).expect_err("nothing says where the bay stood"));
         assert!(listed.contains(" The pallets are: \"main\"."), "{}", listed);
 
         // Root reads a folder whatever its mode, so the failing listing runs only as another user.

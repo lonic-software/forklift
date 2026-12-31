@@ -1,13 +1,17 @@
+use crate::output::{self, CommandOutput};
 use chrono::Utc;
-use serde::Serialize;
-use forklift_core::error::{self, sanitize, CoreError, RefusalCode};
+use forklift_core::error::{self, CoreError, RefusalCode, sanitize};
 use forklift_core::model::operator::Operator;
-use forklift_core::util::office_utils::{IdentityClass, OfficeState, RevocationReason, Role, TrustAnchor, UserRecord};
 use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
-use forklift_core::util::pallet_utils::{AnchorPrecondition, BoundaryScope, PalletsPrecondition, RefPreconditions};
+use forklift_core::util::office_utils::{
+    IdentityClass, OfficeState, RevocationReason, Role, TrustAnchor, UserRecord,
+};
+use forklift_core::util::pallet_utils::{
+    AnchorPrecondition, BoundaryScope, PalletsPrecondition, RefPreconditions,
+};
 use forklift_core::util::remote_utils::{self, RemoteClient};
 use forklift_core::util::{config_utils, office_utils, pallet_utils, sign_utils, trust_utils};
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 // The office command — the warehouse office manages the personnel records: users and
 // keys as tracked metadata on the "@office" meta pallet. One public
@@ -31,11 +35,10 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
         if pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.is_none() {
             return Err(office_utils::office_unborn_refusal("Nothing was changed."));
         }
-        return Err(
-            "Trust is already established for this warehouse. Ask an enrolled operator \
+        return Err("Trust is already established for this warehouse. Ask an enrolled operator \
             to admit you: generate a keypair with \"forklift profile keygen\" and hand them the \
-            public key.".to_string()
-        );
+            public key."
+            .to_string());
     }
 
     // Everything reachable from the current pallet heads is the pre-trust history:
@@ -49,7 +52,8 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
         }
     }
 
-    for name in pallet_utils::list_meta_pallets()?.iter().filter(|name| *name != OFFICE_PALLET_NAME) {
+    for name in pallet_utils::list_meta_pallets()?.iter().filter(|name| *name != OFFICE_PALLET_NAME)
+    {
         if let Some(head) = pallet_utils::get_meta_pallet_head(name)? {
             if !boundary.contains(&head) {
                 boundary.push(head);
@@ -60,8 +64,7 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
     #[cfg(test)]
     tests::AFTER_BOUNDARY_READ.with(|seam| seam.take().map(|seam| seam()));
 
-    let has_remote =
-        config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.is_some();
+    let has_remote = config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.is_some();
 
     if has_remote && !offline {
         let client = RemoteClient::for_warehouse()?;
@@ -76,7 +79,8 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
         if info.trust.is_some() {
             return Err(
                 "The remote already has trust established. \"forklift lower\" to adopt its \
-                office, then ask an enrolled operator to admit you.".to_string()
+                office, then ask an enrolled operator to admit you."
+                    .to_string(),
             );
         }
 
@@ -98,7 +102,8 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
     // every other key. The record carries only the opaque operator id — no display
     // data goes on-chain.
     let pop = office_utils::sign_key_pop(&key_id, &public_key, &operator.identifier)?;
-    let root_key = office_utils::endorse_key(&public_key, &operator.identifier, &key_id, &pop, now)?;
+    let root_key =
+        office_utils::endorse_key(&public_key, &operator.identifier, &key_id, &pop, now)?;
 
     let state = OfficeState {
         users: vec![UserRecord {
@@ -117,7 +122,11 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
 
     let description = format!("Enrolled operator \"{}\" (genesis).", operator.identifier);
     let genesis = office_utils::build_and_sign_office_parcel(
-        &state, &operator, description, &key_id, Vec::new(),
+        &state,
+        &operator,
+        description,
+        &key_id,
+        Vec::new(),
     )?;
 
     // The anchor and the genesis land together, and only while no other bay moved a pallet — a
@@ -136,7 +145,10 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
         office: None,
         new_office: Some(&genesis),
         served: None,
-        pallets: PalletsPrecondition::WithinBoundary { boundary, scope: BoundaryScope::AllButOffice },
+        pallets: PalletsPrecondition::WithinBoundary {
+            boundary,
+            scope: BoundaryScope::AllButOffice,
+        },
         mode: office_utils::TrustReadMode::Checked,
     })?;
 
@@ -157,15 +169,18 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
 /// key-authorization equals the scope of the authorizer's authority, §8.6). The record
 /// carries only the opaque operator id — no display data goes on-chain.
 #[allow(clippy::too_many_arguments)]
-pub fn admit(operator_id: &str,
-             public_key: &str,
-             pop: &str,
-             role: &str,
-             pallets: Vec<String>,
-             class: IdentityClass,
-             supervisor: Option<String>) -> Result<(), String> {
+pub fn admit(
+    operator_id: &str,
+    public_key: &str,
+    pop: &str,
+    role: &str,
+    pallets: Vec<String>,
+    class: IdentityClass,
+    supervisor: Option<String>,
+) -> Result<(), String> {
     let actor = config_utils::get_operator()?;
-    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } = require_signing_actor(&actor)?;
+    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } =
+        require_signing_actor(&actor)?;
     require_admin(&state, &actor_id)?;
 
     let role = Role::parse(role)?;
@@ -180,13 +195,19 @@ pub fn admit(operator_id: &str,
 
     if let Some(supervisor) = &supervisor {
         match state.find_user(supervisor) {
-            None => return Err(format!(
-                "The supervisor \"{}\" is not enrolled in this office.", supervisor
-            )),
-            Some(user) if user.class != IdentityClass::Human => return Err(format!(
-                "The supervisor \"{}\" is a {}, not a human; only a human can supervise.",
-                supervisor, user.class.as_str()
-            )),
+            None => {
+                return Err(format!(
+                    "The supervisor \"{}\" is not enrolled in this office.",
+                    supervisor
+                ));
+            }
+            Some(user) if user.class != IdentityClass::Human => {
+                return Err(format!(
+                    "The supervisor \"{}\" is a {}, not a human; only a human can supervise.",
+                    supervisor,
+                    user.class.as_str()
+                ));
+            }
             Some(_) => {}
         }
     }
@@ -218,7 +239,13 @@ pub fn admit(operator_id: &str,
 
     // This key becomes the identity root the office pins; the admin's endorsement
     // authorizes it here, the proof-of-possession proves the operator holds it.
-    let key = office_utils::endorse_key(&public_key, operator_id, &signing_key_id, &pop.to_lowercase(), now)?;
+    let key = office_utils::endorse_key(
+        &public_key,
+        operator_id,
+        &signing_key_id,
+        &pop.to_lowercase(),
+        now,
+    )?;
 
     state.users.push(UserRecord {
         identifier: operator_id.to_string(),
@@ -235,16 +262,28 @@ pub fn admit(operator_id: &str,
 
     let description = format!(
         "Admitted operator \"{}\" as {}{} (identity root {}), by \"{}\".",
-        operator_id, role.as_str(), marked, key_id, actor_id
+        operator_id,
+        role.as_str(),
+        marked,
+        key_id,
+        actor_id
     );
     let parcel = office_utils::stack_office_parcel(
-        &state, &actor, description, &signing_key_id, office_head.as_deref(),
+        &state,
+        &actor,
+        description,
+        &signing_key_id,
+        office_head.as_deref(),
         &office_change_preconditions(&anchor_bytes, PalletsPrecondition::NotConsumed),
     )?;
 
     output::message(format!(
         "Admitted \"{}\" as {}{} with identity root {} (office parcel {}).",
-        operator_id, role.as_str(), marked, key_id, parcel
+        operator_id,
+        role.as_str(),
+        marked,
+        key_id,
+        parcel
     ));
 
     Ok(())
@@ -269,7 +308,8 @@ fn describe_class(class: IdentityClass, supervisor: Option<&str>) -> String {
 /// endorsing key.
 pub fn link(public_key: &str, pop: &str) -> Result<(), String> {
     let actor = config_utils::get_operator()?;
-    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } = require_signing_actor(&actor)?;
+    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } =
+        require_signing_actor(&actor)?;
 
     // Typed input: either case is accepted here, and the record stores the one spelling.
     let public_key = public_key.to_lowercase();
@@ -291,22 +331,28 @@ pub fn link(public_key: &str, pop: &str) -> Result<(), String> {
     // The proof-of-possession binds the new key to the operator id, so it only
     // verifies when the other device is configured with the same operator id
     // (or the same profile).
-    let key = office_utils::endorse_key(&public_key, &actor_id, &signing_key_id, &pop.to_lowercase(), now)?;
+    let key = office_utils::endorse_key(
+        &public_key,
+        &actor_id,
+        &signing_key_id,
+        &pop.to_lowercase(),
+        now,
+    )?;
 
     state.keys.push(key);
 
-    let description = format!(
-        "Linked key {} to \"{}\" (endorsed by key {}).",
-        key_id, actor_id, signing_key_id
-    );
+    let description =
+        format!("Linked key {} to \"{}\" (endorsed by key {}).", key_id, actor_id, signing_key_id);
     let parcel = office_utils::stack_office_parcel(
-        &state, &actor, description, &signing_key_id, office_head.as_deref(),
+        &state,
+        &actor,
+        description,
+        &signing_key_id,
+        office_head.as_deref(),
         &office_change_preconditions(&anchor_bytes, PalletsPrecondition::NotConsumed),
     )?;
 
-    output::message(format!(
-        "Linked key {} to your identity (office parcel {}).", key_id, parcel
-    ));
+    output::message(format!("Linked key {} to your identity (office parcel {}).", key_id, parcel));
 
     Ok(())
 }
@@ -317,12 +363,14 @@ pub fn link(public_key: &str, pop: &str) -> Result<(), String> {
 /// one can be attributed a key they do not hold).
 pub fn authorize(operator_id: &str, public_key: &str, pop: &str) -> Result<(), String> {
     let actor = config_utils::get_operator()?;
-    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } = require_signing_actor(&actor)?;
+    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } =
+        require_signing_actor(&actor)?;
 
     if operator_id == actor_id {
         return Err(
             "That is your own identity; link your own devices with \"forklift office link\" — \
-            it endorses the key with your existing key instead of an admin's.".to_string()
+            it endorses the key with your existing key instead of an admin's."
+                .to_string(),
         );
     }
 
@@ -354,16 +402,24 @@ pub fn authorize(operator_id: &str, public_key: &str, pop: &str) -> Result<(), S
 
     // Cross-identity endorsement: valid because the authorizer is an admin here (the
     // audit enforces the same scope rule on every copy, the remote included).
-    let key = office_utils::endorse_key(&public_key, operator_id, &signing_key_id, &pop.to_lowercase(), now)?;
+    let key = office_utils::endorse_key(
+        &public_key,
+        operator_id,
+        &signing_key_id,
+        &pop.to_lowercase(),
+        now,
+    )?;
 
     state.keys.push(key);
 
-    let description = format!(
-        "Authorized key {} for \"{}\", by admin \"{}\".",
-        key_id, operator_id, actor_id
-    );
+    let description =
+        format!("Authorized key {} for \"{}\", by admin \"{}\".", key_id, operator_id, actor_id);
     let parcel = office_utils::stack_office_parcel(
-        &state, &actor, description, &signing_key_id, office_head.as_deref(),
+        &state,
+        &actor,
+        description,
+        &signing_key_id,
+        office_head.as_deref(),
         &office_change_preconditions(&anchor_bytes, PalletsPrecondition::NotConsumed),
     )?;
 
@@ -379,7 +435,8 @@ pub fn authorize(operator_id: &str, public_key: &str, pop: &str) -> Result<(), S
 /// lockout protection: the office must always retain at least one admin.
 pub fn role(identifier: &str, role: &str, pallets: Vec<String>) -> Result<(), String> {
     let actor = config_utils::get_operator()?;
-    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } = require_signing_actor(&actor)?;
+    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } =
+        require_signing_actor(&actor)?;
     require_admin(&state, &actor_id)?;
 
     let role = Role::parse(role)?;
@@ -392,15 +449,16 @@ pub fn role(identifier: &str, role: &str, pallets: Vec<String>) -> Result<(), St
         return Err(format!("\"{}\" is not enrolled.", identifier));
     }
 
-    let remaining_admins = state.users.iter()
+    let remaining_admins = state
+        .users
+        .iter()
         .filter(|user| user.role == Role::Admin && user.identifier != identifier)
         .count();
 
     if role != Role::Admin && remaining_admins == 0 {
-        return Err(
-            "This would leave the office without an admin; no one could manage users \
-            or keys anymore. Promote another admin first.".to_string()
-        );
+        return Err("This would leave the office without an admin; no one could manage users \
+            or keys anymore. Promote another admin first."
+            .to_string());
     }
 
     for user in state.users.iter_mut() {
@@ -412,15 +470,24 @@ pub fn role(identifier: &str, role: &str, pallets: Vec<String>) -> Result<(), St
 
     let description = format!(
         "Changed the role of \"{}\" to {}, by \"{}\".",
-        identifier, role.as_str(), actor_id
+        identifier,
+        role.as_str(),
+        actor_id
     );
     let parcel = office_utils::stack_office_parcel(
-        &state, &actor, description, &signing_key_id, office_head.as_deref(),
+        &state,
+        &actor,
+        description,
+        &signing_key_id,
+        office_head.as_deref(),
         &office_change_preconditions(&anchor_bytes, PalletsPrecondition::NotConsumed),
     )?;
 
     output::message(format!(
-        "\"{}\" is now a(n) {} (office parcel {}).", identifier, role.as_str(), parcel
+        "\"{}\" is now a(n) {} (office parcel {}).",
+        identifier,
+        role.as_str(),
+        parcel
     ));
 
     Ok(())
@@ -433,7 +500,8 @@ pub fn role(identifier: &str, role: &str, pallets: Vec<String>) -> Result<(), St
 /// so the old keys cannot silently sign anything new.
 pub async fn rotate(offline: bool, passphrase: bool) -> Result<(), String> {
     let actor = config_utils::get_operator()?;
-    let SigningActor { mut state, office_head, signing_key_id: old_key_id, actor_id, anchor_bytes } = require_signing_actor(&actor)?;
+    let SigningActor { mut state, office_head, signing_key_id: old_key_id, actor_id, anchor_bytes } =
+        require_signing_actor(&actor)?;
 
     let boundary = revocation_boundary(offline).await?;
 
@@ -455,21 +523,25 @@ pub async fn rotate(offline: bool, passphrase: bool) -> Result<(), String> {
 
     state.keys.push(new_key);
 
-    let description = format!(
-        "Rotated the keys of \"{}\": {} replaces {}.",
-        actor_id, new_key_id, old_key_id
-    );
+    let description =
+        format!("Rotated the keys of \"{}\": {} replaces {}.", actor_id, new_key_id, old_key_id);
     // Written only while every user pallet head is still one the boundary vouches for: a parcel
     // the retired key signed in another bay meanwhile would stand outside it.
     let parcel = office_utils::stack_office_parcel(
-        &state, &actor, description, &old_key_id, office_head.as_deref(),
+        &state,
+        &actor,
+        description,
+        &old_key_id,
+        office_head.as_deref(),
         &office_change_preconditions(
-            &anchor_bytes, PalletsPrecondition::WithinBoundary { boundary, scope: BoundaryScope::UserPallets },
+            &anchor_bytes,
+            PalletsPrecondition::WithinBoundary { boundary, scope: BoundaryScope::UserPallets },
         ),
     )?;
 
     output::message(format!(
-        "Rotated keys (office parcel {}).\nNew key id: {}", parcel, new_key_id
+        "Rotated keys (office parcel {}).\nNew key id: {}",
+        parcel, new_key_id
     ));
 
     Ok(())
@@ -482,7 +554,8 @@ pub async fn rotate(offline: bool, passphrase: bool) -> Result<(), String> {
 /// a shifted clock changes nothing.
 pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<(), String> {
     let actor = config_utils::get_operator()?;
-    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } = require_signing_actor(&actor)?;
+    let SigningActor { mut state, office_head, signing_key_id, actor_id, anchor_bytes } =
+        require_signing_actor(&actor)?;
 
     let Some(target) = state.find_key(key_id) else {
         return Err(format!("No key {} is tracked.", key_id));
@@ -502,21 +575,17 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
     let own_active_count = state.active_keys_of(&actor_id).len();
 
     if is_own && own_active_count == 1 {
-        return Err(
-            "This is your only active key; retiring it would lock you out. Use \
-            \"forklift office rotate\" instead.".to_string()
-        );
+        return Err("This is your only active key; retiring it would lock you out. Use \
+            \"forklift office rotate\" instead."
+            .to_string());
     }
 
     let target_operator = target.operator.clone();
     let boundary = revocation_boundary(offline).await?;
     let now = Utc::now().timestamp();
 
-    let reason = if compromised {
-        RevocationReason::Compromise
-    } else {
-        RevocationReason::Retirement
-    };
+    let reason =
+        if compromised { RevocationReason::Compromise } else { RevocationReason::Retirement };
 
     for key in state.keys.iter_mut() {
         if key.key_id == key_id {
@@ -528,32 +597,41 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
 
     // Never sign a retirement with the key being retired (it may be compromised).
     let signing_key_id = if signing_key_id == key_id {
-        state.signing_key_of(&actor_id)
-            .map(|key| key.key_id.clone())
-            .ok_or("No other active key of yours is present on this machine to sign with.".to_string())?
+        state.signing_key_of(&actor_id).map(|key| key.key_id.clone()).ok_or(
+            "No other active key of yours is present on this machine to sign with.".to_string(),
+        )?
     } else {
         signing_key_id
     };
 
     let description = format!(
         "Revoked key {} of \"{}\" ({}), by \"{}\".",
-        key_id, target_operator, reason.as_str(), actor_id
+        key_id,
+        target_operator,
+        reason.as_str(),
+        actor_id
     );
     // Written only while every user pallet head is still one the boundary vouches for (see rotate).
     let parcel = office_utils::stack_office_parcel(
-        &state, &actor, description, &signing_key_id, office_head.as_deref(),
+        &state,
+        &actor,
+        description,
+        &signing_key_id,
+        office_head.as_deref(),
         &office_change_preconditions(
-            &anchor_bytes, PalletsPrecondition::WithinBoundary { boundary, scope: BoundaryScope::UserPallets },
+            &anchor_bytes,
+            PalletsPrecondition::WithinBoundary { boundary, scope: BoundaryScope::UserPallets },
         ),
     )?;
 
-    let mut report = format!("Revoked key {} ({}; office parcel {}).", key_id, reason.as_str(), parcel);
+    let mut report =
+        format!("Revoked key {} ({}; office parcel {}).", key_id, reason.as_str(), parcel);
 
     if compromised {
         report.push_str(
             "\nAnything this key signed beyond the current pallet heads will fail audit \
             from now on; review what sits inside the boundary too — the compromise may \
-            predate this revocation."
+            predate this revocation.",
         );
     }
 
@@ -576,7 +654,8 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
 ///                    ends the sentence naming it.
 fn boundary_handshake_failed(why: String, needed: &str, offline_when: &str) -> String {
     let advice = format!(
-        "{} Run this again once this failure is resolved, or pass --offline{}.", needed, offline_when
+        "{} Run this again once this failure is resolved, or pass --offline{}.",
+        needed, offline_when
     );
 
     match CoreError::from(why) {
@@ -600,8 +679,7 @@ async fn revocation_boundary(offline: bool) -> Result<Vec<String>, String> {
     #[cfg(test)]
     tests::AFTER_BOUNDARY_READ.with(|seam| seam.take().map(|seam| seam()));
 
-    let has_remote =
-        config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.is_some();
+    let has_remote = config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.is_some();
 
     if has_remote && !offline {
         let client = RemoteClient::for_warehouse()?;
@@ -637,28 +715,35 @@ pub async fn list() -> Result<(), String> {
     // best-effort; the pseudonymous identifiers stand alone otherwise.
     let names = remote_utils::resolve_office_display_names().await;
 
-    let users = state.users.iter().map(|user| {
-        let keys = state.keys.iter()
-            .filter(|key| key.operator == user.identifier)
-            .map(|key| OfficeKey {
-                key_id: key.key_id.clone(),
-                retired: key.retired_at.is_some(),
-                on_this_machine: key.retired_at.is_none() && sign_utils::has_private_key(&key.key_id),
-                protected: sign_utils::is_key_encrypted(&key.key_id),
-                identity_root: user.identity_root == key.key_id,
-            })
-            .collect();
+    let users = state
+        .users
+        .iter()
+        .map(|user| {
+            let keys = state
+                .keys
+                .iter()
+                .filter(|key| key.operator == user.identifier)
+                .map(|key| OfficeKey {
+                    key_id: key.key_id.clone(),
+                    retired: key.retired_at.is_some(),
+                    on_this_machine: key.retired_at.is_none()
+                        && sign_utils::has_private_key(&key.key_id),
+                    protected: sign_utils::is_key_encrypted(&key.key_id),
+                    identity_root: user.identity_root == key.key_id,
+                })
+                .collect();
 
-        OfficeUser {
-            identifier: user.identifier.clone(),
-            name: names.get(&user.identifier).cloned(),
-            role: user.role.as_str().to_string(),
-            class: user.class.as_str().to_string(),
-            supervisor: user.supervisor.clone(),
-            pallets: user.pallets.clone(),
-            keys,
-        }
-    }).collect();
+            OfficeUser {
+                identifier: user.identifier.clone(),
+                name: names.get(&user.identifier).cloned(),
+                role: user.role.as_str().to_string(),
+                class: user.class.as_str().to_string(),
+                supervisor: user.supervisor.clone(),
+                pallets: user.pallets.clone(),
+                keys,
+            }
+        })
+        .collect();
 
     output::emit(&OfficeListing { enrolled: true, users });
 
@@ -765,7 +850,8 @@ impl CommandOutput for OfficeListing {
                     "active"
                 };
 
-                let protected = if key.on_this_machine && key.protected { ", protected" } else { "" };
+                let protected =
+                    if key.on_this_machine && key.protected { ", protected" } else { "" };
                 let root = if key.identity_root { ", identity root" } else { "" };
 
                 println!("  key {} ({}{}{})", sanitize(&key.key_id), status, protected, root);
@@ -785,10 +871,9 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
     let operator = config_utils::get_operator()?;
 
     let Some((old_anchor, old_anchor_bytes)) = office_utils::read_trust_anchor_with_bytes()? else {
-        return Err(
-            "Trust is not established for this warehouse; there is nothing to reset. \
-            Use \"forklift office enroll\".".to_string()
-        );
+        return Err("Trust is not established for this warehouse; there is nothing to reset. \
+            Use \"forklift office enroll\"."
+            .to_string());
     };
 
     let Some(old_office_head) = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)? else {
@@ -802,12 +887,11 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
 
     if let Some(user) = state.find_user(&operator.identifier) {
         if user.role == Role::Admin && state.signing_key_of(&operator.identifier).is_some() {
-            return Err(
-                "You are an admin with a usable key: manage the office with \"rotate\", \
+            return Err("You are an admin with a usable key: manage the office with \"rotate\", \
                 \"link\", \"admit\" and \"retire\". A re-genesis is the recovery for a \
                 chain nobody can extend, and it forces every holder of the current \
-                anchor to re-accept trust.".to_string()
-            );
+                anchor to re-accept trust."
+                .to_string());
         }
     }
 
@@ -817,7 +901,10 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
         crate::human!("  current genesis:  {}", old_anchor.genesis);
         crate::human!("  office head:      {} (pinned as attested history)", old_office_head);
         crate::human!();
-        crate::human!("A new trust root is created for operator \"{}\". Prior history stays", operator.identifier);
+        crate::human!(
+            "A new trust root is created for operator \"{}\". Prior history stays",
+            operator.identifier
+        );
         crate::human!("readable but degrades from verified to attested; all enrolled operators");
         crate::human!("and keys are gone from the new office; every clone of this warehouse will");
         crate::human!("refuse to sync until its holder consciously re-accepts the new anchor.");
@@ -848,7 +935,8 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
     let now = Utc::now().timestamp();
     let (key_id, public_key) = sign_utils::generate_keypair(&operator.identifier)?;
     let pop = office_utils::sign_key_pop(&key_id, &public_key, &operator.identifier)?;
-    let root_key = office_utils::endorse_key(&public_key, &operator.identifier, &key_id, &pop, now)?;
+    let root_key =
+        office_utils::endorse_key(&public_key, &operator.identifier, &key_id, &pop, now)?;
 
     let new_state = OfficeState {
         users: vec![UserRecord {
@@ -870,7 +958,13 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
     );
     // A parentless genesis: the new chain must not descend from the old one, which the anchor's
     // `adopts` pins instead of extending.
-    let genesis = office_utils::build_and_sign_office_parcel(&new_state, &operator, description, &key_id, Vec::new())?;
+    let genesis = office_utils::build_and_sign_office_parcel(
+        &new_state,
+        &operator,
+        description,
+        &key_id,
+        Vec::new(),
+    )?;
 
     // The new anchor and the new office land together, and only while the old ones and every
     // pallet head the boundary vouches for still stand: no other bay ever sees the new anchor
@@ -888,7 +982,10 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
         office: Some(&old_office_head),
         new_office: Some(&genesis),
         served: None,
-        pallets: PalletsPrecondition::WithinBoundary { boundary, scope: BoundaryScope::AllButOffice },
+        pallets: PalletsPrecondition::WithinBoundary {
+            boundary,
+            scope: BoundaryScope::AllButOffice,
+        },
         mode: office_utils::TrustReadMode::Checked,
     })?;
 
@@ -918,11 +1015,15 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
 /// # Arguments
 /// * `confirm`     - The new genesis being accepted, or `None` to only describe the reset.
 /// * `drop_office` - The local office head to drop, which the new anchor does not adopt.
-pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<String>) -> Result<(), String> {
+pub async fn accept_regenesis(
+    confirm: Option<String>,
+    drop_office: Option<String>,
+) -> Result<(), String> {
     // Checked here rather than by the parser, so that every flag still parses on its own.
     if confirm.is_none() && drop_office.is_some() {
         return Err(
-            "--drop-office takes effect only with --confirm <genesis>. Nothing was accepted.".to_string()
+            "--drop-office takes effect only with --confirm <genesis>. Nothing was accepted."
+                .to_string(),
         );
     }
 
@@ -930,8 +1031,11 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
 
     let Some(confirmed) = confirm else {
         let remote_utils::RegenesisState::Pending { local, remote: remote_trust, .. } =
-            remote_utils::pending_regenesis(&client).await? else {
-            output::message("The remote's trust anchor matches this warehouse's; nothing to accept.");
+            remote_utils::pending_regenesis(&client).await?
+        else {
+            output::message(
+                "The remote's trust anchor matches this warehouse's; nothing to accept.",
+            );
 
             return Ok(());
         };
@@ -941,15 +1045,28 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         // says too.
         let behind = !names_prior && local.as_reset_of(&remote_trust.genesis).is_some();
 
-        crate::human!("The remote's trust anchor {}:", if behind { "is BEHIND this warehouse's" } else { "CHANGED" });
+        crate::human!(
+            "The remote's trust anchor {}:",
+            if behind { "is BEHIND this warehouse's" } else { "CHANGED" }
+        );
         crate::human!("  your pinned genesis: {}", local.genesis);
         crate::human!("  remote genesis:      {}", remote_trust.genesis);
-        crate::human!("  names as its prior:  {}", remote_trust.prior_genesis.as_deref().unwrap_or("(none)"));
-        crate::human!("  adopts office head:  {}", remote_trust.adopts.as_deref().unwrap_or("(none)"));
+        crate::human!(
+            "  names as its prior:  {}",
+            remote_trust.prior_genesis.as_deref().unwrap_or("(none)")
+        );
+        crate::human!(
+            "  adopts office head:  {}",
+            remote_trust.adopts.as_deref().unwrap_or("(none)")
+        );
         crate::human!();
         if names_prior {
-            crate::human!("Accepting means trusting whoever performed the reset as the new root of");
-            crate::human!("this warehouse. Verify that out-of-band (ask the operators you know), then");
+            crate::human!(
+                "Accepting means trusting whoever performed the reset as the new root of"
+            );
+            crate::human!(
+                "this warehouse. Verify that out-of-band (ask the operators you know), then"
+            );
             crate::human!("re-run with --confirm and the remote genesis above.");
             crate::human!();
         }
@@ -957,19 +1074,30 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         // The refusal's own next step says whether there is anything to confirm: a re-genesis
         // names the value, an unrelated anchor has no override.
         return Err(trust_utils::anchor_changed(
-            client.url(), &local, remote_trust, "Nothing was accepted."
-        ).into());
+            client.url(),
+            &local,
+            remote_trust,
+            "Nothing was accepted.",
+        )
+        .into());
     };
 
     // Said whenever the consent went unused, so that a stale belief about the office shows.
     let not_dropped = "No office head was dropped by this run.";
 
-    let acceptance = match remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? {
-        remote_utils::RegenesisAnswer::Accepted(acceptance) => acceptance,
-        remote_utils::RegenesisAnswer::InSync(copy) => return in_sync_answer(copy, drop_office.is_some(), not_dropped),
-    };
+    let acceptance =
+        match remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? {
+            remote_utils::RegenesisAnswer::Accepted(acceptance) => acceptance,
+            remote_utils::RegenesisAnswer::InSync(copy) => {
+                return in_sync_answer(copy, drop_office.is_some(), not_dropped);
+            }
+        };
 
-    let (accepted, mut message) = acceptance_said(acceptance.installed, &acceptance.replaced.genesis, &acceptance.adopted.genesis);
+    let (accepted, mut message) = acceptance_said(
+        acceptance.installed,
+        &acceptance.replaced.genesis,
+        &acceptance.adopted.genesis,
+    );
 
     match (&acceptance.dropped_office_head, &drop_office) {
         (Some(dropped), _) => message = format!("{}\nDropped office head: {}", message, dropped),
@@ -982,7 +1110,9 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
     }
 
     output::emit(&RegenesisAcceptance {
-        accepted, dropped_office_head: acceptance.dropped_office_head.clone(), message,
+        accepted,
+        dropped_office_head: acceptance.dropped_office_head.clone(),
+        message,
     });
     output::warn_pallets_unvouched(&acceptance.unvouched);
 
@@ -992,7 +1122,11 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
 /// Whether an acceptance's own install (`installed`) accepted the re-genesis from `old` to `new`,
 /// and what it says: when another run installed it first, also what was done with the trust file's
 /// copy.
-fn acceptance_said(installed: office_utils::TrustInstalled, old: &str, new: &str) -> (bool, String) {
+fn acceptance_said(
+    installed: office_utils::TrustInstalled,
+    old: &str,
+    new: &str,
+) -> (bool, String) {
     let (accepted, opening, copy) = match installed {
         office_utils::TrustInstalled::Written => (true, "Accepted the re-genesis.", None),
         office_utils::TrustInstalled::AlreadyInPlace(copy) => (
@@ -1018,8 +1152,13 @@ fn acceptance_said(installed: office_utils::TrustInstalled, old: &str, new: &str
 /// What `office accept-regenesis --confirm` says when the confirmed re-genesis is already accepted:
 /// nothing to accept, plus what was done with the trust file's copy (`copy`), and, when
 /// `--drop-office` was given (`drop_office`), that it went unused (`not_dropped`).
-fn in_sync_answer(copy: office_utils::TrustCopyLevel, drop_office: bool, not_dropped: &str) -> Result<(), String> {
-    let mut message = "The remote's trust anchor matches this warehouse's; nothing to accept.".to_string();
+fn in_sync_answer(
+    copy: office_utils::TrustCopyLevel,
+    drop_office: bool,
+    not_dropped: &str,
+) -> Result<(), String> {
+    let mut message =
+        "The remote's trust anchor matches this warehouse's; nothing to accept.".to_string();
     if let Some(copy) = copy_line(copy) {
         message = format!("{}\n{}", message, copy);
     }
@@ -1086,7 +1225,10 @@ impl CommandOutput for RegenesisAcceptance {
 /// # Returns
 /// * `Ok((String, String))` - The key id and public key (hex).
 /// * `Err(String)`          - If the passphrase could not be read, or the key stored.
-pub(crate) fn generate_operator_key(owner: &str, passphrase: bool) -> Result<(String, String), String> {
+pub(crate) fn generate_operator_key(
+    owner: &str,
+    passphrase: bool,
+) -> Result<(String, String), String> {
     if passphrase {
         let passphrase = crate::passphrase::prompt_new()?;
         sign_utils::generate_keypair_encrypted(owner, &passphrase)
@@ -1116,7 +1258,10 @@ pub(crate) struct SigningActor {
 
 /// The preconditions of an office parcel judged under the trust file's `anchor_bytes`: the
 /// anchor still those bytes, and the boundary it records, if any.
-fn office_change_preconditions(anchor_bytes: &[u8], pallets: PalletsPrecondition) -> RefPreconditions {
+fn office_change_preconditions(
+    anchor_bytes: &[u8],
+    pallets: PalletsPrecondition,
+) -> RefPreconditions {
     RefPreconditions {
         anchor: AnchorPrecondition::Bytes(anchor_bytes.to_vec()),
         pallets,
@@ -1144,20 +1289,22 @@ pub(crate) fn require_signing_actor(actor: &Operator) -> Result<SigningActor, St
 }
 
 /// The operator's identifier in `state` and their active key present on this machine.
-pub(crate) fn signing_key_in(state: &OfficeState, actor: &Operator) -> Result<(String, String), String> {
-    let Some(actor_id) = state.find_user(&actor.identifier).map(|user| user.identifier.clone()) else {
+pub(crate) fn signing_key_in(
+    state: &OfficeState,
+    actor: &Operator,
+) -> Result<(String, String), String> {
+    let Some(actor_id) = state.find_user(&actor.identifier).map(|user| user.identifier.clone())
+    else {
         return Err(format!(
             "\"{}\" is not enrolled; ask an enrolled operator to admit you.",
             actor.identifier
         ));
     };
 
-    let signing_key_id = state.signing_key_of(&actor_id)
+    let signing_key_id = state
+        .signing_key_of(&actor_id)
         .map(|key| key.key_id.clone())
-        .ok_or(format!(
-            "No active key of \"{}\" is present on this machine.",
-            actor_id
-        ))?;
+        .ok_or(format!("No active key of \"{}\" is present on this machine.", actor_id))?;
 
     Ok((actor_id, signing_key_id))
 }
@@ -1166,9 +1313,7 @@ pub(crate) fn signing_key_in(state: &OfficeState, actor: &Operator) -> Result<(S
 /// The remote enforces the same rule on every office lift, so this is the early,
 /// friendly version of a refusal that would otherwise arrive at lift time.
 fn require_admin(state: &OfficeState, actor_id: &str) -> Result<(), String> {
-    let is_admin = state.find_user(actor_id)
-        .map(|user| user.role == Role::Admin)
-        .unwrap_or(false);
+    let is_admin = state.find_user(actor_id).map(|user| user.role == Role::Admin).unwrap_or(false);
 
     if is_admin {
         Ok(())
@@ -1184,9 +1329,9 @@ fn require_admin(state: &OfficeState, actor_id: &str) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::test_support::{self, Warehouse};
     use std::cell::Cell;
     use std::sync::{Mutex, MutexGuard};
-    use crate::test_support::{self, Warehouse};
 
     thread_local! {
         /// Run after a trust write's boundary is read from the local pallet heads, before the
@@ -1204,20 +1349,48 @@ pub(crate) mod tests {
 
         for (installed, accepted, opening, ending) in [
             (TrustInstalled::Written, true, "Accepted the re-genesis.", next),
-            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::Unchanged), false, "The re-genesis was already accepted", next),
-            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::Written), false, "The re-genesis was already accepted",
-                "and was written from it."),
-            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::LeftForHeal), false, "The re-genesis was already accepted",
-                "run \"forklift heal\" to see what stands."),
-            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::Unread("Why it did not read.".to_string())), false,
+            (
+                TrustInstalled::AlreadyInPlace(TrustCopyLevel::Unchanged),
+                false,
                 "The re-genesis was already accepted",
-                "not checked or written: Why it did not read. Once that is fixed, run \"forklift heal\" to check it."),
+                next,
+            ),
+            (
+                TrustInstalled::AlreadyInPlace(TrustCopyLevel::Written),
+                false,
+                "The re-genesis was already accepted",
+                "and was written from it.",
+            ),
+            (
+                TrustInstalled::AlreadyInPlace(TrustCopyLevel::LeftForHeal),
+                false,
+                "The re-genesis was already accepted",
+                "run \"forklift heal\" to see what stands.",
+            ),
+            (
+                TrustInstalled::AlreadyInPlace(TrustCopyLevel::Unread(
+                    "Why it did not read.".to_string(),
+                )),
+                false,
+                "The re-genesis was already accepted",
+                "not checked or written: Why it did not read. Once that is fixed, run \"forklift heal\" to check it.",
+            ),
         ] {
             let (said_accepted, message) = acceptance_said(installed.clone(), "old", "new");
 
             assert_eq!(said_accepted, accepted, "{:?}", installed);
-            assert!(message.starts_with(opening) && message.ends_with(ending), "{:?}: {}", installed, message);
-            assert!(message.contains("Old genesis: old\nNew genesis: new\n"), "{:?}: {}", installed, message);
+            assert!(
+                message.starts_with(opening) && message.ends_with(ending),
+                "{:?}: {}",
+                installed,
+                message
+            );
+            assert!(
+                message.contains("Old genesis: old\nNew genesis: new\n"),
+                "{:?}: {}",
+                installed,
+                message
+            );
         }
     }
 
@@ -1247,12 +1420,23 @@ pub(crate) mod tests {
 
         /// Arm the boundary seam to stack on "main" the way another bay would.
         fn stack_after_boundary_read(&self) -> String {
-            let elsewhere = test_support::store_parcel(&test_support::store_tree("a.txt", b"b\n"), &[&self.main]);
+            let elsewhere = test_support::store_parcel(
+                &test_support::store_tree("a.txt", b"b\n"),
+                &[&self.main],
+            );
             let (from, to) = (self.main.clone(), elsewhere.clone());
 
-            AFTER_BOUNDARY_READ.with(|seam| seam.set(Some(Box::new(move || {
-                pallet_utils::update_pallet_head("main", Some(&from), &to, &RefPreconditions::NONE).unwrap();
-            }))));
+            AFTER_BOUNDARY_READ.with(|seam| {
+                seam.set(Some(Box::new(move || {
+                    pallet_utils::update_pallet_head(
+                        "main",
+                        Some(&from),
+                        &to,
+                        &RefPreconditions::NONE,
+                    )
+                    .unwrap();
+                })))
+            });
 
             elsewhere
         }
@@ -1276,14 +1460,21 @@ pub(crate) mod tests {
         let office = Office::new("office-enroll-moved");
         let elsewhere = office.stack_after_boundary_read();
 
-        let error = office.enroll().expect_err("a pallet moved after the boundary read must refuse the enroll");
+        let error = office
+            .enroll()
+            .expect_err("a pallet moved after the boundary read must refuse the enroll");
 
         assert_eq!(office_utils::read_trust_anchor().unwrap(), None, "no anchor may be written");
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), None, "the office must stay unborn");
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            None,
+            "the office must stay unborn"
+        );
         assert!(error.contains("moved pallet \"main\""), "{}", error);
 
         office.enroll().expect("a re-run reads the moved head into its boundary");
-        let anchor = office_utils::read_trust_anchor().unwrap().expect("the re-run establishes trust");
+        let anchor =
+            office_utils::read_trust_anchor().unwrap().expect("the re-run establishes trust");
         assert_eq!(anchor.boundary, vec![elsewhere]);
     }
 
@@ -1293,11 +1484,16 @@ pub(crate) mod tests {
     fn an_enroll_whose_metadata_moved_writes_nothing() {
         let office = Office::new("office-enroll-meta-moved");
         let tags = test_support::store_parcel(&test_support::store_tree("t", b"t\n"), &[]);
-        AFTER_BOUNDARY_READ.with(|seam| seam.set(Some(Box::new(move || {
-            pallet_utils::update_meta_pallet_head("tags", None, &tags, &RefPreconditions::NONE).unwrap();
-        }))));
+        AFTER_BOUNDARY_READ.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                pallet_utils::update_meta_pallet_head("tags", None, &tags, &RefPreconditions::NONE)
+                    .unwrap();
+            })))
+        });
 
-        let error = office.enroll().expect_err("a meta pallet moved after the boundary read must refuse the enroll");
+        let error = office
+            .enroll()
+            .expect_err("a meta pallet moved after the boundary read must refuse the enroll");
 
         assert_eq!(office_utils::read_trust_anchor().unwrap(), None, "no anchor may be written");
         assert!(error.contains("moved pallet \"@tags\""), "{}", error);
@@ -1315,7 +1511,11 @@ pub(crate) mod tests {
         let error = test_support::block_on(rotate(true, false))
             .expect_err("a pallet moved after the boundary read must refuse the rotation");
 
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), before, "the office must not move");
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            before,
+            "the office must not move"
+        );
         assert!(error.contains("moved pallet \"main\""), "{}", error);
     }
 
@@ -1330,16 +1530,26 @@ pub(crate) mod tests {
 
         // A recovering operator: not the admin whose usable key would refuse a re-genesis.
         config_utils::set_value(
-            config_utils::KEY_OPERATOR_IDENTIFIER, "recoverer", forklift_core::enums::config_scope::ConfigScope::Warehouse,
-        ).unwrap();
+            config_utils::KEY_OPERATOR_IDENTIFIER,
+            "recoverer",
+            forklift_core::enums::config_scope::ConfigScope::Warehouse,
+        )
+        .unwrap();
         office.stack_after_boundary_read();
 
-        let error = regenesis(true).expect_err("a pallet moved after the boundary read must refuse the re-genesis");
+        let error = regenesis(true)
+            .expect_err("a pallet moved after the boundary read must refuse the re-genesis");
 
-        assert_eq!(office_utils::read_trust_anchor_with_bytes().unwrap().map(|(_, bytes)| bytes), Some(anchor_before),
-            "the old anchor must stand");
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), office_before,
-            "the old office must stand");
+        assert_eq!(
+            office_utils::read_trust_anchor_with_bytes().unwrap().map(|(_, bytes)| bytes),
+            Some(anchor_before),
+            "the old anchor must stand"
+        );
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            office_before,
+            "the old office must stand"
+        );
         assert!(error.contains("moved pallet \"main\""), "{}", error);
 
         regenesis(true).expect("a re-run reads the moved head into its boundary");

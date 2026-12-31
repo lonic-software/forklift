@@ -21,11 +21,11 @@
 //! components on a path's way are judged by one function, [`AliasCheck::judge`] and
 //! [`AliasCheck::put_back`] both start from it, and a caller sees only their verdicts.
 
+use crate::enums::inventory_item_state::InventoryItemState;
+use crate::util::{file_utils, inventory_utils, tree_utils};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
-use crate::enums::inventory_item_state::InventoryItemState;
-use crate::util::{file_utils, inventory_utils, tree_utils};
 
 /// A file's identity as the file system reports it without following a symlink: the same pair the
 /// inventory records (see [`file_utils::get_device_and_inode`]).
@@ -70,8 +70,14 @@ fn resolved_identity(path: &Path) -> Result<Option<Identity>, String> {
     use std::io::ErrorKind;
 
     match std::fs::symlink_metadata(path) {
-        Err(error) if matches!(error.kind(),
-            ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename) => Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename
+            ) =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(format!("Could not read {:?} to identify it: {}", path, error)),
         Ok(_) => identity(path)
             .map(Some)
@@ -87,8 +93,8 @@ pub fn listed_alias<'a>(parent: &Path, name: &str, listing: &'a [String]) -> Opt
     let target = identity(&parent.join(name))?;
     let fold = fold_key(name);
 
-    let (candidates, rest): (Vec<&String>, Vec<&String>) = listing.iter()
-        .partition(|listed| fold_key(listed) == fold);
+    let (candidates, rest): (Vec<&String>, Vec<&String>) =
+        listing.iter().partition(|listed| fold_key(listed) == fold);
 
     candidates.into_iter().chain(rest).find(|listed| identity(&parent.join(listed)) == Some(target))
 }
@@ -237,7 +243,8 @@ fn first_kept(key: &str, removals: &dyn Removals) -> Result<Option<String>, Stri
         .map_err(|e| format!("Error while reading directory \"{}\": {}", key, e))?;
 
     for entry in entries {
-        let entry = entry.map_err(|e| format!("Error while reading directory \"{}\": {}", key, e))?;
+        let entry =
+            entry.map_err(|e| format!("Error while reading directory \"{}\": {}", key, e))?;
         let name = match entry.file_name().into_string() {
             Ok(name) => name,
             Err(name) => return Ok(Some(format!("{}/{}", key, name.to_string_lossy()))),
@@ -309,7 +316,12 @@ impl<'l> AliasCheck<'l> {
     }
 
     fn over_ledger(ledger: inventory_utils::LazyLedger<'l>) -> AliasCheck<'l> {
-        AliasCheck { listings: HashMap::new(), directories: HashMap::new(), kept: HashMap::new(), ledger }
+        AliasCheck {
+            listings: HashMap::new(),
+            directories: HashMap::new(),
+            kept: HashMap::new(),
+            ledger,
+        }
     }
 
     /// The registered set this check judges by (read on first use, or lent by the caller).
@@ -328,12 +340,15 @@ impl<'l> AliasCheck<'l> {
         self.listings
             .entry(dir_key.to_string())
             .or_insert_with(|| {
-                let fs_path = if dir_key.is_empty() { PathBuf::from(".") } else { PathBuf::from(dir_key) };
+                let fs_path =
+                    if dir_key.is_empty() { PathBuf::from(".") } else { PathBuf::from(dir_key) };
                 let entries = std::fs::read_dir(fs_path).ok()?;
 
-                Some(entries
-                    .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-                    .collect())
+                Some(
+                    entries
+                        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                        .collect(),
+                )
             })
             .as_ref()
     }
@@ -352,19 +367,27 @@ impl<'l> AliasCheck<'l> {
         let mut names = path.split('/').peekable();
 
         while let Some(name) = names.next() {
-            let key = if parent.is_empty() { name.to_string() } else { format!("{}/{}", parent, name) };
+            let key =
+                if parent.is_empty() { name.to_string() } else { format!("{}/{}", parent, name) };
 
             let is_dir = match std::fs::symlink_metadata(&key) {
                 Ok(metadata) => metadata.is_dir(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Occupancy::Vacant),
-                Err(e) => return Err(format!("Error while getting metadata for path \"{}\": {}", key, e)),
+                Err(e) => {
+                    return Err(format!(
+                        "Error while getting metadata for path \"{}\": {}",
+                        key, e
+                    ));
+                }
             };
 
             let listed = self.listing(&parent).is_some_and(|names| names.contains(name));
 
             if !listed {
                 return Ok(match self.find_occupant(&parent, name) {
-                    Some((occupant, occupant_is_dir)) => Occupancy::Alias { component: key, occupant, occupant_is_dir },
+                    Some((occupant, occupant_is_dir)) => {
+                        Occupancy::Alias { component: key, occupant, occupant_is_dir }
+                    }
                     None => Occupancy::Unidentified { component: key },
                 });
             }
@@ -415,9 +438,20 @@ impl<'l> AliasCheck<'l> {
             let key = join(&resolved, name);
 
             let is_dir = match std::fs::symlink_metadata(&key) {
-                Err(error) if matches!(error.kind(),
-                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename) => return Ok(None),
-                Err(error) => return Err(format!("Error while getting metadata for path \"{}\": {}", key, error)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "Error while getting metadata for path \"{}\": {}",
+                        key, error
+                    ));
+                }
                 Ok(metadata) => metadata.is_dir(),
             };
 
@@ -434,11 +468,14 @@ impl<'l> AliasCheck<'l> {
             let Some((occupant, _)) = self.find_occupant(&resolved, name) else {
                 return Err(format!(
                     "\"{}\" opens an entry that \"{}\" lists under no name Forklift can identify it as.",
-                    key, if resolved.is_empty() { "." } else { &resolved }
+                    key,
+                    if resolved.is_empty() { "." } else { &resolved }
                 ));
             };
 
-            if !std::fs::symlink_metadata(&occupant).is_ok_and(|metadata| metadata.is_dir()) && names.peek().is_some() {
+            if !std::fs::symlink_metadata(&occupant).is_ok_and(|metadata| metadata.is_dir())
+                && names.peek().is_some()
+            {
                 return Ok(None);
             }
             resolved = occupant;
@@ -464,17 +501,25 @@ impl<'l> AliasCheck<'l> {
 
         if first == second
             || first_names.len() != second_names.len()
-            || first_names.iter().zip(&second_names).any(|(a, b)| fold_key(a) != fold_key(b)) {
+            || first_names.iter().zip(&second_names).any(|(a, b)| fold_key(a) != fold_key(b))
+        {
             return Ok(false);
         }
 
         match (self.resolve(first)?, self.resolve(second)?) {
             (Some(first_listed), Some(second_listed)) => Ok(first_listed == second_listed),
             (None, None) => {
-                let differ = first_names.iter().zip(&second_names).position(|(a, b)| a != b)
+                let differ = first_names
+                    .iter()
+                    .zip(&second_names)
+                    .position(|(a, b)| a != b)
                     .expect("distinct paths of equal length differ in some component");
 
-                probe_aliases(&first_names[..differ].join("/"), first_names[differ], second_names[differ])
+                probe_aliases(
+                    &first_names[..differ].join("/"),
+                    first_names[differ],
+                    second_names[differ],
+                )
             }
             _ => Ok(false),
         }
@@ -491,13 +536,18 @@ impl<'l> AliasCheck<'l> {
     /// * `Err(String)`                  - If the disk could not be read.
     ///
     /// [`resolve`]: AliasCheck::resolve
-    pub fn pair_along(&mut self, path: &str, nodes: &Nodes) -> Result<Option<(String, String)>, String> {
+    pub fn pair_along(
+        &mut self,
+        path: &str,
+        nodes: &Nodes,
+    ) -> Result<Option<(String, String)>, String> {
         let mut parent = String::new();
 
         for name in path.split('/').filter(|name| !name.is_empty()) {
             let prefix = join(&parent, name);
             let fold = fold_key(name);
-            let siblings: Vec<String> = nodes.children(&parent)
+            let siblings: Vec<String> = nodes
+                .children(&parent)
                 .filter(|(sibling, _)| *sibling != name && fold_key(sibling) == fold)
                 .map(|(sibling, _)| join(&parent, sibling))
                 .collect();
@@ -527,7 +577,9 @@ impl<'l> AliasCheck<'l> {
     /// [`one_entry`]: AliasCheck::one_entry
     pub fn first_pair(&mut self, nodes: &Nodes) -> Result<Option<(String, String)>, String> {
         let mut parents: Vec<&String> = nodes.children.keys().collect();
-        parents.sort_by_key(|parent| if parent.is_empty() { 0 } else { parent.matches('/').count() + 1 });
+        parents.sort_by_key(
+            |parent| if parent.is_empty() { 0 } else { parent.matches('/').count() + 1 },
+        );
 
         for parent in parents {
             let mut classes: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -560,9 +612,8 @@ impl<'l> AliasCheck<'l> {
     pub fn remedy(&mut self, first: &str, second: &str, nodes: &Nodes) -> Result<Remedy, String> {
         let (parent, name) = first.rsplit_once('/').unwrap_or(("", first));
         let fold = fold_key(name);
-        let candidates: Vec<(&str, bool)> = nodes.children(parent)
-            .filter(|(member, _)| fold_key(member) == fold)
-            .collect();
+        let candidates: Vec<(&str, bool)> =
+            nodes.children(parent).filter(|(member, _)| fold_key(member) == fold).collect();
 
         // Sharing a key only proposes a member: one the volume keeps apart is another file, and
         // its own work is not this pair's to stage.
@@ -577,8 +628,9 @@ impl<'l> AliasCheck<'l> {
             Some(listed) => Some(listed),
             None => self.resolve(second)?,
         };
-        let listed_is_dir = listed.as_ref()
-            .is_some_and(|listed| std::fs::symlink_metadata(listed).is_ok_and(|metadata| metadata.is_dir()));
+        let listed_is_dir = listed.as_ref().is_some_and(|listed| {
+            std::fs::symlink_metadata(listed).is_ok_and(|metadata| metadata.is_dir())
+        });
 
         let nearest = self.nearest_listed(parent);
 
@@ -587,7 +639,8 @@ impl<'l> AliasCheck<'l> {
         }
 
         let listing = self.listing(parent).cloned().unwrap_or_default();
-        let removes = members.iter()
+        let removes = members
+            .iter()
             .filter(|(member, _)| !listing.contains(*member))
             .map(|(member, _)| join(parent, member))
             .collect();
@@ -616,7 +669,8 @@ impl<'l> AliasCheck<'l> {
         let names: Vec<String> = self.listing(parent)?.iter().cloned().collect();
         let listed = listed_alias(Path::new(parent), name, &names)?;
 
-        let listed_key = if parent.is_empty() { listed.clone() } else { format!("{}/{}", parent, listed) };
+        let listed_key =
+            if parent.is_empty() { listed.clone() } else { format!("{}/{}", parent, listed) };
         let is_dir = std::fs::symlink_metadata(&listed_key).is_ok_and(|metadata| metadata.is_dir());
 
         Some((listed_key, is_dir))
@@ -635,22 +689,31 @@ impl<'l> AliasCheck<'l> {
         Ok(match self.way(path, removals)? {
             Way::Free => Verdict::Proceed,
             Way::Leaf(Leaf::Listed) => Verdict::Exists,
-            Way::Blocked(WayBlock::Unidentified { component }) | Way::Leaf(Leaf::Unidentified { component }) => {
+            Way::Blocked(WayBlock::Unidentified { component })
+            | Way::Leaf(Leaf::Unidentified { component }) => {
                 Verdict::Refuse(Collision::Untracked(component))
             }
-            Way::Blocked(WayBlock::NotAFolder { occupant }) => Verdict::Refuse(self.collision(path, occupant, false)?),
-            Way::Blocked(WayBlock::Respelled { folder, .. }) => Verdict::Refuse(self.collision(path, folder, true)?),
-            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: false }) => match removals.removes_file(&occupant) {
-                true => Verdict::Proceed,
-                false => Verdict::Refuse(self.collision(path, occupant, false)?),
-            },
-            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: true }) => match self.directory(&occupant, removals)? {
-                (_, true) => Verdict::Proceed,
-                (tracked, false) => Verdict::Refuse(match tracked {
-                    true => Collision::Alias { path: path.to_string(), occupant },
-                    false => Collision::Untracked(occupant),
-                }),
-            },
+            Way::Blocked(WayBlock::NotAFolder { occupant }) => {
+                Verdict::Refuse(self.collision(path, occupant, false)?)
+            }
+            Way::Blocked(WayBlock::Respelled { folder, .. }) => {
+                Verdict::Refuse(self.collision(path, folder, true)?)
+            }
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: false }) => {
+                match removals.removes_file(&occupant) {
+                    true => Verdict::Proceed,
+                    false => Verdict::Refuse(self.collision(path, occupant, false)?),
+                }
+            }
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: true }) => {
+                match self.directory(&occupant, removals)? {
+                    (_, true) => Verdict::Proceed,
+                    (tracked, false) => Verdict::Refuse(match tracked {
+                        true => Collision::Alias { path: path.to_string(), occupant },
+                        false => Collision::Untracked(occupant),
+                    }),
+                }
+            }
         })
     }
 
@@ -672,32 +735,46 @@ impl<'l> AliasCheck<'l> {
     /// * `Err(String)`         - If the disk or the inventory could not be read.
     ///
     /// [`judge`]: AliasCheck::judge
-    pub fn put_back(&mut self, path: &str, removals: &dyn Removals) -> Result<Option<PutBack>, String> {
+    pub fn put_back(
+        &mut self,
+        path: &str,
+        removals: &dyn Removals,
+    ) -> Result<Option<PutBack>, String> {
         let kept_folder = |check: &mut Self, folder: String| -> Result<Option<PutBack>, String> {
             Ok(check.kept(&folder, removals)?.map(|kept| PutBack::KeptFolder { folder, kept }))
         };
 
         Ok(match self.way(path, removals)? {
             Way::Free => None,
-            Way::Blocked(WayBlock::NotAFolder { occupant }) => Some(PutBack::NotAFolder { occupant }),
-            Way::Blocked(WayBlock::Respelled { component, folder, kept }) => Some(PutBack::Respelled { component, folder, kept }),
-            Way::Blocked(WayBlock::Unidentified { component }) | Way::Leaf(Leaf::Unidentified { component }) => {
+            Way::Blocked(WayBlock::NotAFolder { occupant }) => {
+                Some(PutBack::NotAFolder { occupant })
+            }
+            Way::Blocked(WayBlock::Respelled { component, folder, kept }) => {
+                Some(PutBack::Respelled { component, folder, kept })
+            }
+            Way::Blocked(WayBlock::Unidentified { component })
+            | Way::Leaf(Leaf::Unidentified { component }) => {
                 Some(PutBack::Unidentified { component })
             }
             Way::Leaf(Leaf::Listed) => {
-                let metadata = std::fs::symlink_metadata(path)
-                    .map_err(|e| format!("Error while getting metadata for path \"{}\": {}", path, e))?;
+                let metadata = std::fs::symlink_metadata(path).map_err(|e| {
+                    format!("Error while getting metadata for path \"{}\": {}", path, e)
+                })?;
 
                 match metadata.is_dir() {
                     true => kept_folder(self, path.to_string())?,
                     false => None,
                 }
             }
-            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: true }) => kept_folder(self, occupant)?,
-            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: false }) => match removals.removes_file(&occupant) {
-                true => None,
-                false => Some(PutBack::RespelledFile { occupant }),
-            },
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: true }) => {
+                kept_folder(self, occupant)?
+            }
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: false }) => {
+                match removals.removes_file(&occupant) {
+                    true => None,
+                    false => Some(PutBack::RespelledFile { occupant }),
+                }
+            }
         })
     }
 
@@ -713,7 +790,9 @@ impl<'l> AliasCheck<'l> {
     /// [`judge`]: AliasCheck::judge
     pub fn obstacle(&mut self, path: &str) -> Result<Option<Obstacle>, String> {
         Ok(match self.occupancy(path)? {
-            Occupancy::Alias { occupant, .. } | Occupancy::Unidentified { component: occupant } => Some(Obstacle::Alias { occupant }),
+            Occupancy::Alias { occupant, .. } | Occupancy::Unidentified { component: occupant } => {
+                Some(Obstacle::Alias { occupant })
+            }
             Occupancy::NonDirectory { occupant } => Some(Obstacle::NotADirectory { occupant }),
             Occupancy::Vacant | Occupancy::Listed => None,
         })
@@ -735,24 +814,38 @@ impl<'l> AliasCheck<'l> {
             Occupancy::Alias { component, occupant, occupant_is_dir } if component == path => {
                 Way::Leaf(Leaf::Alias { occupant, occupant_is_dir })
             }
-            Occupancy::Unidentified { component } if component == path => Way::Leaf(Leaf::Unidentified { component }),
-            Occupancy::NonDirectory { occupant } | Occupancy::Alias { occupant, occupant_is_dir: false, .. } => {
+            Occupancy::Unidentified { component } if component == path => {
+                Way::Leaf(Leaf::Unidentified { component })
+            }
+            Occupancy::NonDirectory { occupant }
+            | Occupancy::Alias { occupant, occupant_is_dir: false, .. } => {
                 match removals.removes_file(&occupant) {
                     true => Way::Free,
                     false => Way::Blocked(WayBlock::NotAFolder { occupant }),
                 }
             }
-            Occupancy::Alias { component, occupant, occupant_is_dir: true } => match self.kept(&occupant, removals)? {
-                None => Way::Free,
-                Some(kept) => Way::Blocked(WayBlock::Respelled { component, folder: occupant, kept }),
-            },
-            Occupancy::Unidentified { component } => Way::Blocked(WayBlock::Unidentified { component }),
+            Occupancy::Alias { component, occupant, occupant_is_dir: true } => {
+                match self.kept(&occupant, removals)? {
+                    None => Way::Free,
+                    Some(kept) => {
+                        Way::Blocked(WayBlock::Respelled { component, folder: occupant, kept })
+                    }
+                }
+            }
+            Occupancy::Unidentified { component } => {
+                Way::Blocked(WayBlock::Unidentified { component })
+            }
         })
     }
 
     /// The collision for `path`, refused for the entry `occupant` that stays: an alias when the
     /// inventory tracks the occupant, untracked content otherwise.
-    fn collision(&mut self, path: &str, occupant: String, occupant_is_dir: bool) -> Result<Collision, String> {
+    fn collision(
+        &mut self,
+        path: &str,
+        occupant: String,
+        occupant_is_dir: bool,
+    ) -> Result<Collision, String> {
         let tracked = match occupant_is_dir {
             true => self.ledger.get()?.holds(&occupant),
             false => self.tracked_file(&occupant)?,
@@ -804,7 +897,9 @@ impl<'l> AliasCheck<'l> {
             Verdict::Proceed => false,
             Verdict::Refuse(_) => true,
             // Never following a symlink: a link to a directory is a file the operation may remove.
-            Verdict::Exists if std::fs::symlink_metadata(key).is_ok_and(|metadata| metadata.is_dir()) => {
+            Verdict::Exists
+                if std::fs::symlink_metadata(key).is_ok_and(|metadata| metadata.is_dir()) =>
+            {
                 !self.directory(key, removals)?.1
             }
             Verdict::Exists => !removals.removes_file(key),
@@ -828,9 +923,11 @@ impl<'l> AliasCheck<'l> {
     ///
     /// [`judge`]: AliasCheck::judge
     /// [`stays`]: AliasCheck::stays
-    pub fn created_pairs<'a>(&mut self,
-                             created: impl IntoIterator<Item = &'a str>,
-                             removals: &dyn Removals) -> Result<Vec<Collision>, String> {
+    pub fn created_pairs<'a>(
+        &mut self,
+        created: impl IntoIterator<Item = &'a str>,
+        removals: &dyn Removals,
+    ) -> Result<Vec<Collision>, String> {
         let mut by_parent: BTreeMap<&str, BTreeMap<String, BTreeSet<&str>>> = BTreeMap::new();
 
         for path in created {
@@ -840,7 +937,12 @@ impl<'l> AliasCheck<'l> {
                 let parent = if start == 0 { "" } else { &path[..start - 1] };
                 let name = &path[start..index];
 
-                by_parent.entry(parent).or_default().entry(fold_key(name)).or_default().insert(name);
+                by_parent
+                    .entry(parent)
+                    .or_default()
+                    .entry(fold_key(name))
+                    .or_default()
+                    .insert(name);
                 start = index + 1;
             }
         }
@@ -860,7 +962,8 @@ impl<'l> AliasCheck<'l> {
                         }
 
                         if probe_aliases(parent, first, second)? {
-                            collisions.push(Collision::Alias { path: second_key, occupant: first_key });
+                            collisions
+                                .push(Collision::Alias { path: second_key, occupant: first_key });
                         }
                     }
                 }
@@ -892,7 +995,10 @@ impl Nodes {
 
     /// The nodes of these live file entry paths, and of `directories`: directory keys that hold a
     /// live entry somewhere beneath them, whatever is beneath them is not listed.
-    pub fn from_live<'a>(files: BTreeSet<String>, directories: impl IntoIterator<Item = &'a str>) -> Nodes {
+    pub fn from_live<'a>(
+        files: BTreeSet<String>,
+        directories: impl IntoIterator<Item = &'a str>,
+    ) -> Nodes {
         let mut nodes = Nodes { files: BTreeSet::new(), children: BTreeMap::new() };
 
         for file in &files {
@@ -912,7 +1018,12 @@ impl Nodes {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         let known = self.children.contains_key(parent);
 
-        *self.children.entry(parent.to_string()).or_default().entry(name.to_string()).or_insert(false) |= is_dir;
+        *self
+            .children
+            .entry(parent.to_string())
+            .or_default()
+            .entry(name.to_string())
+            .or_insert(false) |= is_dir;
 
         if !known && !parent.is_empty() {
             self.add(parent, true);
@@ -921,7 +1032,11 @@ impl Nodes {
 
     /// The node names directly under `parent`, each with whether it is a directory node.
     fn children<'a>(&'a self, parent: &str) -> impl Iterator<Item = (&'a str, bool)> + 'a {
-        self.children.get(parent).into_iter().flatten().map(|(name, is_dir)| (name.as_str(), *is_dir))
+        self.children
+            .get(parent)
+            .into_iter()
+            .flatten()
+            .map(|(name, is_dir)| (name.as_str(), *is_dir))
     }
 }
 
@@ -963,7 +1078,8 @@ impl Remedy {
     /// [`instructions`]: Remedy::instructions
     fn instructions_when(&self, windows: bool) -> String {
         let mut unquoted = Vec::new();
-        let mut command = |verb: &str, path: &str| match tree_utils::remedy_path_when(path, windows) {
+        let mut command = |verb: &str, path: &str| match tree_utils::remedy_path_when(path, windows)
+        {
             Some(quoted) => format!("\"forklift {} {}\"", verb, quoted),
             None => {
                 unquoted.push(format!("\"{}\"", path));
@@ -972,9 +1088,12 @@ impl Remedy {
         };
 
         let instructions = match self {
-            Remedy::Load(path) => format!("To load it, run {} from the working tree's root.", command("load", path)),
+            Remedy::Load(path) => {
+                format!("To load it, run {} from the working tree's root.", command("load", path))
+            }
             Remedy::PairScoped { removes, load } => {
-                let mut commands: Vec<String> = removes.iter().map(|path| command("remove", path)).collect();
+                let mut commands: Vec<String> =
+                    removes.iter().map(|path| command("remove", path)).collect();
                 commands.extend(load.iter().map(|path| command("load", path)));
 
                 format!("From the working tree's root, run {}.", commands.join(", then "))
@@ -990,7 +1109,8 @@ impl Remedy {
                     "From the working tree's root, run {}. That stages every change in {}, not only this \
                     one, unstaged edits and untracked files included: check \"forklift stocktake\" before \
                     stacking.",
-                    command("load", target), scope
+                    command("load", target),
+                    scope
                 )
             }
         };
@@ -998,8 +1118,11 @@ impl Remedy {
         if unquoted.is_empty() {
             instructions
         } else {
-            format!("{} In place of each <path>, put {}, in that order, quoted for your shell.",
-                instructions, unquoted.join(", then "))
+            format!(
+                "{} In place of each <path>, put {}, in that order, quoted for your shell.",
+                instructions,
+                unquoted.join(", then ")
+            )
         }
     }
 }
@@ -1029,13 +1152,20 @@ fn probe_aliases(parent: &str, first: &str, second: &str) -> Result<bool, String
 
     let mut last_error = None;
     let Some(probe_dir) = (0..16).find_map(|attempt| {
-        let candidate = base.join(format!(".forklift-alias-probe-{}-{}", std::process::id(), attempt));
-        std::fs::create_dir(&candidate).inspect_err(|e| last_error = Some(e.to_string())).ok().map(|()| candidate)
+        let candidate =
+            base.join(format!(".forklift-alias-probe-{}-{}", std::process::id(), attempt));
+        std::fs::create_dir(&candidate)
+            .inspect_err(|e| last_error = Some(e.to_string()))
+            .ok()
+            .map(|()| candidate)
     }) else {
         return Err(format!(
             "Could not tell whether \"{}\" and \"{}\" name one file here: no probe directory could be \
             made in \"{}\" ({}).",
-            join(parent, first), join(parent, second), base.display(), last_error.unwrap_or_default()
+            join(parent, first),
+            join(parent, second),
+            base.display(),
+            last_error.unwrap_or_default()
         ));
     };
 
@@ -1044,7 +1174,8 @@ fn probe_aliases(parent: &str, first: &str, second: &str) -> Result<bool, String
         .create_new(true)
         .open(probe_dir.join(first))
         .is_ok()
-        && identity(&probe_dir.join(second)).is_some_and(|id| identity(&probe_dir.join(first)) == Some(id));
+        && identity(&probe_dir.join(second))
+            .is_some_and(|id| identity(&probe_dir.join(first)) == Some(id));
 
     let _ = file_utils::remove_dir_all(&probe_dir);
 
@@ -1062,7 +1193,9 @@ pub fn tracked_file(ledger: &inventory_utils::ShardLedger, key: &str) -> Result<
         return Ok(false);
     };
 
-    Ok(matches!(inventory.get_item_by_name(name), Some(item) if item.state != InventoryItemState::Deleted))
+    Ok(
+        matches!(inventory.get_item_by_name(name), Some(item) if item.state != InventoryItemState::Deleted),
+    )
 }
 
 /// Render collisions for a refusal: untracked occupants under their on-disk names, aliases as
@@ -1076,10 +1209,16 @@ pub fn split_collisions(collisions: &[Collision]) -> (Vec<String>, Vec<String>) 
 
     for collision in collisions {
         match collision {
-            Collision::Untracked(key) => if !untracked.contains(key) { untracked.push(key.clone()) },
+            Collision::Untracked(key) => {
+                if !untracked.contains(key) {
+                    untracked.push(key.clone())
+                }
+            }
             Collision::Alias { path, occupant } => {
                 let line = format!("{} and {}", occupant, path);
-                if !aliases.contains(&line) { aliases.push(line) }
+                if !aliases.contains(&line) {
+                    aliases.push(line)
+                }
             }
         }
     }
@@ -1134,9 +1273,14 @@ mod tests {
         std::fs::write(root.join("file"), "content\n").unwrap();
 
         assert!(same_entry(&root.join("file"), &root.join("file")).unwrap());
-        assert!(!same_entry(&root.join("absent"), &root.join("file")).unwrap(), "nothing is no entry");
-        assert!(!same_entry(&root.join("file").join("below"), &root.join("file")).unwrap(),
-            "a path under a file resolves to nothing");
+        assert!(
+            !same_entry(&root.join("absent"), &root.join("file")).unwrap(),
+            "nothing is no entry"
+        );
+        assert!(
+            !same_entry(&root.join("file").join("below"), &root.join("file")).unwrap(),
+            "a path under a file resolves to nothing"
+        );
 
         std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
         let sealed_read = std::fs::symlink_metadata(sealed.join("inside"));
@@ -1145,7 +1289,8 @@ mod tests {
         file_utils::remove_dir_all(&root).unwrap();
 
         // Root reads through a sealed directory, so there is nothing to refuse.
-        if !matches!(sealed_read, Err(ref error) if error.kind() == std::io::ErrorKind::PermissionDenied) {
+        if !matches!(sealed_read, Err(ref error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+        {
             return;
         }
         assert!(verdict.is_err(), "an unreadable entry was answered with a guess: {:?}", verdict);
@@ -1160,15 +1305,21 @@ mod tests {
             load: Some("my notes".to_string()),
         };
 
-        assert_eq!(pair.instructions_when(false),
+        assert_eq!(
+            pair.instructions_when(false),
             "From the working tree's root, run \"forklift remove 'My Notes'\", then \"forklift remove ./-x\", \
-            then \"forklift load 'my notes'\".");
-        assert_eq!(pair.instructions_when(true),
+            then \"forklift load 'my notes'\"."
+        );
+        assert_eq!(
+            pair.instructions_when(true),
             "From the working tree's root, run \"forklift remove -- <path>\", then \"forklift remove ./-x\", \
             then \"forklift load -- <path>\". In place of each <path>, put \"My Notes\", then \"my notes\", in \
-            that order, quoted for your shell.");
-        assert_eq!(Remedy::Load("a b".to_string()).instructions_when(false),
-            "To load it, run \"forklift load 'a b'\" from the working tree's root.");
+            that order, quoted for your shell."
+        );
+        assert_eq!(
+            Remedy::Load("a b".to_string()).instructions_when(false),
+            "To load it, run \"forklift load 'a b'\" from the working tree's root."
+        );
         assert!(Remedy::LoadDirectory("a b".to_string()).instructions_when(false)
             .starts_with("From the working tree's root, run \"forklift load 'a b'\". That stages every change in \"a b\""));
         assert!(Remedy::LoadDirectory(String::new()).instructions_when(true)

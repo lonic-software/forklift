@@ -31,8 +31,7 @@ pub fn compress_delta(base: &[u8], target: &[u8]) -> Result<Vec<u8>, String> {
     let mut compressor = zstd::bulk::Compressor::with_dictionary(DELTA_LEVEL, base)
         .map_err(|e| format!("Error while preparing the delta compressor: {}", e))?;
 
-    compressor.compress(target)
-        .map_err(|e| format!("Error while compressing a delta: {}", e))
+    compressor.compress(target).map_err(|e| format!("Error while compressing a delta: {}", e))
 }
 
 /// The largest target a delta may reconstruct — and, symmetrically, the largest object a
@@ -87,7 +86,10 @@ pub fn decompress_delta(base: &[u8], payload: &[u8], capacity: usize) -> Result<
 
     // Read one byte past the declared length: producing it is what proves the frame lied.
     let mut output = Vec::new();
-    decoder.by_ref().take(capacity as u64 + 1).read_to_end(&mut output)
+    decoder
+        .by_ref()
+        .take(capacity as u64 + 1)
+        .read_to_end(&mut output)
         .map_err(|e| format!("Error while decompressing a delta: {}", e))?;
 
     // Exactly, not at most: the length is the record's own claim about the object, so a frame

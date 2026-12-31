@@ -20,10 +20,13 @@ struct TestWarehouse {
 
 impl TestWarehouse {
     fn new(name: &str) -> TestWarehouse {
-        let root = std::env::temp_dir()
-            .join(format!("forklift-test-{}-{}", name, std::process::id()));
-        let home = std::env::temp_dir()
-            .join(format!("forklift-test-{}-{}-home", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-test-{}-{}", name, std::process::id()));
+        let home = std::env::temp_dir().join(format!(
+            "forklift-test-{}-{}-home",
+            name,
+            std::process::id()
+        ));
 
         // A leftover directory from a previous run must not leak state into this one.
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
@@ -72,7 +75,8 @@ impl TestWarehouse {
     fn run_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut command = forklift_command();
 
-        command.args(args)
+        command
+            .args(args)
             .current_dir(&self.root)
             .env("FORKLIFT_GLOBAL_CONFIG", self.home.join("global-config.toml"))
             .env("FORKLIFT_KEYS_DIR", self.home.join("test-keys"));
@@ -150,7 +154,13 @@ fn assert_the_import_is_clean(warehouse: &TestWarehouse) {
 /// Configure the operator identity (in the test-scoped global configuration), which
 /// stacking parcels requires.
 fn configure_operator(warehouse: &TestWarehouse) {
-    assert_success(&warehouse.run(&["config", "set", "--global", "operator.identifier", "test@forklift"]));
+    assert_success(&warehouse.run(&[
+        "config",
+        "set",
+        "--global",
+        "operator.identifier",
+        "test@forklift",
+    ]));
 }
 
 /// Read the operator id from the test-scoped global configuration (set explicitly by
@@ -169,7 +179,8 @@ fn keygen_admit_args(warehouse: &TestWarehouse, operator_id: &str) -> Vec<String
     let keygen = stdout(&warehouse.run(&["profile", "keygen"]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "test@forklift"]));
 
-    keygen.lines()
+    keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -181,7 +192,9 @@ fn keygen_admit_args(warehouse: &TestWarehouse, operator_id: &str) -> Vec<String
 /// Extract the parcel hash from the output of a successful "stack" run.
 fn extract_parcel_hash(stack_output: &Output) -> String {
     let text = stdout(stack_output);
-    let line = text.lines().find(|line| line.contains("Stacked parcel"))
+    let line = text
+        .lines()
+        .find(|line| line.contains("Stacked parcel"))
         .unwrap_or_else(|| panic!("no 'Stacked parcel' line in: {}", text));
 
     line.split_whitespace().nth(2).unwrap().to_string()
@@ -356,7 +369,9 @@ fn reloading_stages_deleted_directories_and_files_for_removal() {
 
     let src = stdout(&warehouse.run(&["store", "peek", "--inventory", "src"]));
     assert!(src.contains("keep.txt"));
-    let gone_file_line = src.lines().find(|line| line.contains("gone_file.txt"))
+    let gone_file_line = src
+        .lines()
+        .find(|line| line.contains("gone_file.txt"))
         .expect("deleted file's entry must be kept as a staged removal");
     assert!(gone_file_line.contains("Staged for removal"));
     let keep_line = src.lines().find(|line| line.contains("keep.txt")).unwrap();
@@ -392,16 +407,16 @@ fn unchanged_files_are_not_rehashed_on_reload() {
     // never read); if the file changes, the fallback path must re-store it.
     let peek = stdout(&warehouse.run(&["store", "peek", "--inventory", "src"]));
     let hash = peek.split_whitespace().nth(1).expect("peek line: <state> <hash> <name>");
-    let object_path = warehouse.root
-        .join(".forklift/objects")
-        .join(&hash[0..2])
-        .join(&hash[2..]);
+    let object_path = warehouse.root.join(".forklift/objects").join(&hash[0..2]).join(&hash[2..]);
 
     assert!(object_path.exists(), "blob must exist after the first load");
     forklift_core::util::file_utils::remove_file(&object_path).unwrap();
 
     assert_success(&warehouse.run(&["load", "src"]));
-    assert!(!object_path.exists(), "unchanged file must be reused via the stat cache, not rehashed");
+    assert!(
+        !object_path.exists(),
+        "unchanged file must be reused via the stat cache, not rehashed"
+    );
 
     // Rewriting the file (same content, fresh timestamps) must take the full path again: its
     // fresh mtime proves nothing, so the entry records it as unproven and the reload rehashes.
@@ -420,8 +435,20 @@ fn config_values_are_scoped_and_the_warehouse_overrides_the_global_scope() {
     assert!(warehouse.root.join(".forklift/config/warehouse.toml").exists());
 
     // Global values work without a warehouse and act as the fallback.
-    assert_success(&warehouse.run(&["config", "set", "--global", "remote.url", "https://global.example"]));
-    assert_success(&warehouse.run(&["config", "set", "--global", "operator.identifier", "global@id"]));
+    assert_success(&warehouse.run(&[
+        "config",
+        "set",
+        "--global",
+        "remote.url",
+        "https://global.example",
+    ]));
+    assert_success(&warehouse.run(&[
+        "config",
+        "set",
+        "--global",
+        "operator.identifier",
+        "global@id",
+    ]));
 
     let effective_url = warehouse.run(&["config", "get", "remote.url"]);
     assert_success(&effective_url);
@@ -439,9 +466,8 @@ fn config_values_are_scoped_and_the_warehouse_overrides_the_global_scope() {
     assert_eq!(stdout(&global_url).trim(), "https://global.example");
 
     // The template's comments survive a value being set.
-    let warehouse_config = std::fs::read_to_string(
-        warehouse.root.join(".forklift/config/warehouse.toml")
-    ).unwrap();
+    let warehouse_config =
+        std::fs::read_to_string(warehouse.root.join(".forklift/config/warehouse.toml")).unwrap();
     assert!(warehouse_config.contains("# Forklift warehouse configuration."));
     assert!(warehouse_config.contains("https://warehouse.example"));
 
@@ -458,7 +484,8 @@ fn config_values_are_scoped_and_the_warehouse_overrides_the_global_scope() {
     assert!(stderr(&unknown).contains("Unknown configuration key"));
 
     // An unset key is an error on read.
-    forklift_core::util::file_utils::remove_file(warehouse.home.join("global-config.toml")).unwrap();
+    forklift_core::util::file_utils::remove_file(warehouse.home.join("global-config.toml"))
+        .unwrap();
     assert_success(&warehouse.run(&["config", "get", "remote.url"]));
     let unset = warehouse.run(&["config", "get", "operator.identifier"]);
     assert!(!unset.status.success());
@@ -478,7 +505,11 @@ fn a_config_file_that_sets_a_name_is_refused() {
     let name = "\"operator.name\" is not a known configuration key";
     for (file, content, key) in [
         (&global, "[operator]\nidentifier = \"op-1\"\nname = \"Ada\"\n", name),
-        (&global, "[profile.work]\nidentifier = \"op-2\"\nname = \"Work\"\n", "\"profile.work.name\" is not a known profile field"),
+        (
+            &global,
+            "[profile.work]\nidentifier = \"op-2\"\nname = \"Work\"\n",
+            "\"profile.work.name\" is not a known profile field",
+        ),
         (&local, "[operator]\nname = \"Ada\"\n", name),
     ] {
         std::fs::write(&global, "").unwrap();
@@ -527,30 +558,39 @@ fn a_configuration_file_either_parses_completely_or_every_read_of_it_refuses() {
     std::fs::write(
         warehouse.home.join("global-config.toml"),
         "[operator]\nidentifier = \"global@id\"\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     // A hand-edited, unquoted warehouse identifier: valid TOML, wrong type for the key.
     std::fs::write(
         warehouse.root.join(".forklift/config/warehouse.toml"),
         "[operator]\nidentifier = 12345\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let identifier = warehouse.run(&["config", "get", "operator.identifier"]);
     let url = warehouse.run(&["config", "get", "remote.url"]);
 
     assert_eq!(
-        identifier.status.code(), url.status.code(),
+        identifier.status.code(),
+        url.status.code(),
         "one broken file must produce one answer, not a different one per key.\n\
          operator.identifier: {:?} / {}\nremote.url: {:?} / {}",
-        identifier.status.code(), stderr(&identifier),
-        url.status.code(), stderr(&url)
+        identifier.status.code(),
+        stderr(&identifier),
+        url.status.code(),
+        stderr(&url)
     );
     assert!(!identifier.status.success(), "a read of an unparseable file must not succeed");
 
     for output in [&identifier, &url] {
         let error = stderr(output);
         assert!(error.contains("warehouse.toml"), "the refusal must name the file: {}", error);
-        assert!(!error.contains("is not set"), "a broken file must not be reported as unset: {}", error);
+        assert!(
+            !error.contains("is not set"),
+            "a broken file must not be reported as unset: {}",
+            error
+        );
     }
 
     // And nothing leaked the global value the user was not asking about.
@@ -585,7 +625,8 @@ fn a_write_that_repairs_the_offending_entry_is_allowed_where_one_that_leaves_it_
     assert_success(&warehouse.run(&["config", "set", "remote.tor", "on"]));
     assert!(
         std::fs::read_to_string(&config).unwrap().contains("tor = \"on\""),
-        "the corrected value must be on disk: {}", std::fs::read_to_string(&config).unwrap()
+        "the corrected value must be on disk: {}",
+        std::fs::read_to_string(&config).unwrap()
     );
 
     // 2. And the file is ordinary again afterwards.
@@ -607,7 +648,8 @@ fn a_write_that_repairs_the_offending_entry_is_allowed_where_one_that_leaves_it_
     assert!(error.contains("remote.tor"), "the refusal must name the offending key: {}", error);
     assert!(error.contains("onn"), "the refusal must quote what was written: {}", error);
     assert_eq!(
-        std::fs::read_to_string(&config).unwrap(), broken,
+        std::fs::read_to_string(&config).unwrap(),
+        broken,
         "a refused write must leave the file byte-identical"
     );
 }
@@ -640,7 +682,8 @@ fn a_malformed_remote_tor_refuses_instead_of_silently_dialling_the_remote_direct
     std::fs::write(
         warehouse.root.join(".forklift/config/warehouse.toml"),
         "[remote]\nurl = \"http://127.0.0.1:9/\"\ntor = true\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let lower = warehouse.run(&["lower"]);
 
@@ -650,7 +693,8 @@ fn a_malformed_remote_tor_refuses_instead_of_silently_dialling_the_remote_direct
     assert!(error.contains("warehouse.toml"), "the refusal must name the file: {}", error);
     assert!(
         !error.to_lowercase().contains("connect"),
-        "the command must refuse before it dials anything: {}", error
+        "the command must refuse before it dials anything: {}",
+        error
     );
 }
 
@@ -677,7 +721,8 @@ fn unreadable_maintenance_settings_are_announced_rather_than_silently_disabling_
     std::fs::write(
         warehouse.root.join(".forklift/config/warehouse.toml"),
         "[maintenance]\nloose = 12345\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let load = warehouse.run(&["--json", "load", "."]);
     assert_success(&load);
@@ -691,7 +736,8 @@ fn unreadable_maintenance_settings_are_announced_rather_than_silently_disabling_
     assert_eq!(warning["warning"], "maintenance_unavailable", "unexpected warning: {}", warning);
     assert!(
         warning["message"].as_str().unwrap_or_default().contains("maintenance.loose"),
-        "the warning must name the key: {}", warning
+        "the warning must name the key: {}",
+        warning
     );
 
     // `docs/MACHINE_INTERFACE.md` promises four fields on every stderr warning, and `next_step`
@@ -705,21 +751,29 @@ fn unreadable_maintenance_settings_are_announced_rather_than_silently_disabling_
     let next_step = warning["next_step"].as_str().unwrap_or_default();
     assert!(
         next_step.contains("Resolve") && next_step.contains("cause"),
-        "next_step must point at an action, not describe the state: {}", warning
+        "next_step must point at an action, not describe the state: {}",
+        warning
     );
     assert!(
         !next_step.contains("message"),
-        "next_step reaches human readers too, so it must not name an envelope field: {}", warning
+        "next_step reaches human readers too, so it must not name an envelope field: {}",
+        warning
     );
     assert_eq!(
-        (&warning["lonic_json"], &warning["tool"]), (&serde_json::json!(1), &serde_json::json!("forklift")),
-        "the warning carries the same envelope header as stdout: {}", warning
+        (&warning["lonic_json"], &warning["tool"]),
+        (&serde_json::json!(1), &serde_json::json!("forklift")),
+        "the warning carries the same envelope header as stdout: {}",
+        warning
     );
 
     // And the command that exists to report the store's health refuses outright rather than
     // reporting a default threshold the tool is not actually using.
     let store = warehouse.run(&["store"]);
-    assert!(!store.status.success(), "store must refuse on a config it cannot read: {}", stdout(&store));
+    assert!(
+        !store.status.success(),
+        "store must refuse on a config it cannot read: {}",
+        stdout(&store)
+    );
     assert!(stderr(&store).contains("maintenance.loose"), "unexpected refusal: {}", stderr(&store));
 }
 
@@ -735,8 +789,8 @@ fn a_mistyped_maintenance_value_is_refused_rather_than_read_as_a_default() {
 
     for (content, key) in [
         ("[maintenance]\nauto = \"flase\"\n", "maintenance.auto"),
-        ("[maintenance]\nloose = \"10k\"\n",  "maintenance.loose"),
-        ("[maintenance]\npacks = \"-1\"\n",   "maintenance.packs"),
+        ("[maintenance]\nloose = \"10k\"\n", "maintenance.loose"),
+        ("[maintenance]\npacks = \"-1\"\n", "maintenance.packs"),
     ] {
         std::fs::write(&config, content).unwrap();
 
@@ -744,7 +798,8 @@ fn a_mistyped_maintenance_value_is_refused_rather_than_read_as_a_default() {
         assert!(!store.status.success(), "store must refuse {content:?}: {}", stdout(&store));
         assert!(
             stderr(&store).contains(&format!("is not a valid value for {key}")),
-            "the refusal must name the key and say why: {}", stderr(&store)
+            "the refusal must name the key and say why: {}",
+            stderr(&store)
         );
     }
 
@@ -753,9 +808,17 @@ fn a_mistyped_maintenance_value_is_refused_rather_than_read_as_a_default() {
     for (key, value) in [("maintenance.auto", "flase"), ("maintenance.loose", "10k")] {
         let set = warehouse.run(&["config", "set", key, value]);
         assert!(!set.status.success(), "config must refuse {key} = {value:?}");
-        assert!(stderr(&set).contains(&format!("is not a valid value for {key}")), "{}", stderr(&set));
+        assert!(
+            stderr(&set).contains(&format!("is not a valid value for {key}")),
+            "{}",
+            stderr(&set)
+        );
     }
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), "", "a refused set must not touch the file");
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        "",
+        "a refused set must not touch the file"
+    );
 
     // The documented spellings are accepted, and stored the documented way.
     assert_success(&warehouse.run(&["config", "set", "maintenance.auto", " OFF "]));
@@ -770,7 +833,13 @@ fn a_mistyped_maintenance_value_is_refused_rather_than_read_as_a_default() {
 fn a_dangling_warehouse_config_link_is_an_error_not_a_fallback_to_global() {
     let warehouse = TestWarehouse::new("config-dangling-link");
     assert_success(&warehouse.run(&["prepare"]));
-    assert_success(&warehouse.run(&["config", "set", "--global", "remote.url", "http://global.example/"]));
+    assert_success(&warehouse.run(&[
+        "config",
+        "set",
+        "--global",
+        "remote.url",
+        "http://global.example/",
+    ]));
 
     let config = warehouse.root.join(".forklift/config/warehouse.toml");
     let _ = forklift_core::util::file_utils::remove_file(&config);
@@ -779,20 +848,30 @@ fn a_dangling_warehouse_config_link_is_an_error_not_a_fallback_to_global() {
     let read = warehouse.run(&["config", "get", "remote.url"]);
     assert!(
         !read.status.success(),
-        "a dangling warehouse config must refuse, not answer with the global value: {}", stdout(&read)
+        "a dangling warehouse config must refuse, not answer with the global value: {}",
+        stdout(&read)
     );
-    assert!(stderr(&read).contains("warehouse.toml"), "the refusal must name the file: {}", stderr(&read));
+    assert!(
+        stderr(&read).contains("warehouse.toml"),
+        "the refusal must name the file: {}",
+        stderr(&read)
+    );
     assert!(stderr(&read).contains("symbolic link"), "the refusal must say why: {}", stderr(&read));
     let named = stderr(&read).split('"').nth(1).unwrap_or_default().to_string();
     assert!(
         std::path::Path::new(&named).is_absolute(),
-        "the refusal must name the file by its full path, not {named:?}: {}", stderr(&read)
+        "the refusal must name the file by its full path, not {named:?}: {}",
+        stderr(&read)
     );
 
     // A link to a link whose target is gone is dangling too — the whole chain is followed, not
     // one level of it.
     forklift_core::util::file_utils::remove_file(&config).unwrap();
-    std::os::unix::fs::symlink(warehouse.root.join("gone.toml"), warehouse.root.join("middle.toml")).unwrap();
+    std::os::unix::fs::symlink(
+        warehouse.root.join("gone.toml"),
+        warehouse.root.join("middle.toml"),
+    )
+    .unwrap();
     std::os::unix::fs::symlink(warehouse.root.join("middle.toml"), &config).unwrap();
 
     let read = warehouse.run(&["config", "get", "remote.url"]);
@@ -810,7 +889,8 @@ fn a_dangling_warehouse_config_link_is_an_error_not_a_fallback_to_global() {
     let read = warehouse.run(&["config", "get", "remote.url"]);
     assert!(
         !read.status.success(),
-        "a dangling config folder must refuse, not answer with the global value: {}", stdout(&read)
+        "a dangling config folder must refuse, not answer with the global value: {}",
+        stdout(&read)
     );
     assert!(stderr(&read).contains("symbolic link"), "the refusal must say why: {}", stderr(&read));
 
@@ -860,7 +940,8 @@ fn identity_is_zero_configuration_an_id_is_minted_on_first_use() {
     assert_eq!(
         groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
         vec![8, 4, 4, 4, 12],
-        "the minted id must be a UUID: {}", minted
+        "the minted id must be a UUID: {}",
+        minted
     );
 
     let peek = stdout(&warehouse.run(&["store", "peek", &extract_parcel_hash(&stacked)]));
@@ -888,7 +969,8 @@ fn stack_creates_a_parcel_and_advances_the_pallet_head() {
     let first_hash = extract_parcel_hash(&first_stack);
 
     // The current pallet ("main") now points at the new parcel.
-    let ref_content = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let ref_content =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
     assert_eq!(ref_content.trim(), first_hash);
 
     // The parcel records the tree, the stacking operator and the description.
@@ -988,7 +1070,10 @@ fn stocktake_leaves_an_ignored_tracked_directory_alone_instead_of_reporting_it_r
     let unstaged_paths = |warehouse: &TestWarehouse| -> Vec<String> {
         let out = warehouse.run(&["--json", "stocktake"]);
         assert_success(&out);
-        json(&out)["data"]["unstaged"].as_array().cloned().unwrap_or_default()
+        json(&out)["data"]["unstaged"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
             .iter()
             .filter_map(|change| change["path"].as_str().map(str::to_string))
             .collect()
@@ -1022,9 +1107,17 @@ fn changes(warehouse: &TestWarehouse, section: &str) -> Vec<(String, String)> {
     assert!(matches!(section, "staged" | "unstaged"), "stocktake has no section {:?}", section);
     let out = warehouse.run(&["--json", "stocktake"]);
     assert_success(&out);
-    json(&out)["data"][section].as_array().cloned().unwrap_or_default()
+    json(&out)["data"][section]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
         .iter()
-        .map(|change| (change["kind"].as_str().unwrap().to_string(), change["path"].as_str().unwrap().to_string()))
+        .map(|change| {
+            (
+                change["kind"].as_str().unwrap().to_string(),
+                change["path"].as_str().unwrap().to_string(),
+            )
+        })
         .collect()
 }
 
@@ -1059,8 +1152,11 @@ fn an_edit_to_a_tracked_file_a_rule_covers_stays_visible_and_blocks_shift() {
     warehouse.write_file(".forkliftignore", "/notes.txt\n");
     warehouse.write_file("notes.txt", "local edit\n");
 
-    assert!(changes(&warehouse, "unstaged").contains(&("modified".to_string(), "notes.txt".to_string())),
-        "an edit to a tracked file must stay visible whatever the rules say");
+    assert!(
+        changes(&warehouse, "unstaged")
+            .contains(&("modified".to_string(), "notes.txt".to_string())),
+        "an edit to a tracked file must stay visible whatever the rules say"
+    );
 
     let shift = warehouse.run(&["shift", "feature"]);
     assert!(!shift.status.success(), "shift must refuse over the edit: {}", stdout(&shift));
@@ -1079,26 +1175,37 @@ impl ExfatVolume {
     /// Create and attach the image, or `None` where `hdiutil` cannot (outside CI only: on CI the
     /// macOS leg must reach the volume, or the test it serves would pass without running).
     fn attach(name: &str) -> Option<ExfatVolume> {
-        let base = std::env::temp_dir().join(format!("forklift-test-{}-{}", name, std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("forklift-test-{}-{}", name, std::process::id()));
         ExfatVolume::attach_at(name, base.with_extension("mnt"))
     }
 
     /// [`Self::attach`], mounted at `mount`.
     fn attach_at(name: &str, mount: PathBuf) -> Option<ExfatVolume> {
-        let image = std::env::temp_dir().join(format!("forklift-test-{}-{}.dmg", name, std::process::id()));
-        let _ = std::process::Command::new("hdiutil").args(["detach", "-force"]).arg(&mount).output();
+        let image =
+            std::env::temp_dir().join(format!("forklift-test-{}-{}.dmg", name, std::process::id()));
+        let _ =
+            std::process::Command::new("hdiutil").args(["detach", "-force"]).arg(&mount).output();
         let _ = forklift_core::util::file_utils::remove_file(&image);
         let _ = forklift_core::util::file_utils::remove_dir_all(&mount);
 
         let created = std::process::Command::new("hdiutil")
-            .args(["create", "-size", "32m", "-fs", "ExFAT", "-volname", "FKEXFAT", "-quiet"]).arg(&image)
+            .args(["create", "-size", "32m", "-fs", "ExFAT", "-volname", "FKEXFAT", "-quiet"])
+            .arg(&image)
             .status();
-        let attached = created.is_ok_and(|status| status.success()) && std::process::Command::new("hdiutil")
-            .args(["attach", "-nobrowse", "-quiet", "-mountpoint"]).arg(&mount).arg(&image)
-            .status().is_ok_and(|status| status.success());
+        let attached = created.is_ok_and(|status| status.success())
+            && std::process::Command::new("hdiutil")
+                .args(["attach", "-nobrowse", "-quiet", "-mountpoint"])
+                .arg(&mount)
+                .arg(&image)
+                .status()
+                .is_ok_and(|status| status.success());
 
         if !attached {
-            assert!(std::env::var_os("CI").is_none(), "hdiutil could not attach an exFAT image on CI");
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "hdiutil could not attach an exFAT image on CI"
+            );
             eprintln!("skipping: hdiutil could not attach an exFAT image");
             let _ = forklift_core::util::file_utils::remove_file(&image);
             return None;
@@ -1111,7 +1218,10 @@ impl ExfatVolume {
 #[cfg(target_os = "macos")]
 impl Drop for ExfatVolume {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("hdiutil").args(["detach", "-force", "-quiet"]).arg(&self.mount).status();
+        let _ = std::process::Command::new("hdiutil")
+            .args(["detach", "-force", "-quiet"])
+            .arg(&self.mount)
+            .status();
         let _ = forklift_core::util::file_utils::remove_file(&self.image);
     }
 }
@@ -1129,7 +1239,9 @@ fn a_volume_without_the_executable_bit_shifts_twice_and_keeps_each_entry_s_bit()
     let Some(volume) = ExfatVolume::attach("exfat-exec-bit") else {
         return;
     };
-    let mode = |root: &std::path::Path, name: &str| std::fs::metadata(root.join(name)).unwrap().permissions().mode();
+    let mode = |root: &std::path::Path, name: &str| {
+        std::fs::metadata(root.join(name)).unwrap().permissions().mode()
+    };
     let copy = |from: &std::path::Path, to: &std::path::Path| {
         let _ = forklift_core::util::file_utils::remove_dir_all(to);
         let status = std::process::Command::new("cp").arg("-R").arg(from).arg(to).status().unwrap();
@@ -1138,14 +1250,19 @@ fn a_volume_without_the_executable_bit_shifts_twice_and_keeps_each_entry_s_bit()
 
     let built = warehouse_with_a_diverged_pallet("exfat-exec-bit-built");
     built.write_file("tool.sh", "#!/bin/sh\n");
-    std::fs::set_permissions(built.root.join("tool.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(built.root.join("tool.sh"), std::fs::Permissions::from_mode(0o755))
+        .unwrap();
     assert_success(&built.run(&["load", "tool.sh"]));
     assert_success(&built.run(&["stack", "-m", "tool"]));
 
     let root = volume.mount.join("warehouse");
     copy(&built.root, &root);
     let warehouse = TestWarehouse { root: root.clone(), home: built.home.clone() };
-    assert_ne!(mode(&root, "notes.txt") & 0o111, 0, "exFAT must report the bit set on a plain file");
+    assert_ne!(
+        mode(&root, "notes.txt") & 0o111,
+        0,
+        "exFAT must report the bit set on a plain file"
+    );
 
     assert!(changes(&warehouse, "unstaged").is_empty(), "a copied warehouse reads clean");
     assert_success(&warehouse.run(&["shift", "feature"]));
@@ -1154,7 +1271,8 @@ fn a_volume_without_the_executable_bit_shifts_twice_and_keeps_each_entry_s_bit()
     assert_eq!(read(&warehouse, "notes.txt"), "v1\n");
 
     // A chmod is dropped by the volume and reported by nobody.
-    std::fs::set_permissions(root.join("notes.txt"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(root.join("notes.txt"), std::fs::Permissions::from_mode(0o644))
+        .unwrap();
     assert!(changes(&warehouse, "unstaged").is_empty());
     let diff = stdout(&warehouse.run(&["diff"]));
     assert!(!diff.contains("mode:"), "{}", diff);
@@ -1166,20 +1284,28 @@ fn a_volume_without_the_executable_bit_shifts_twice_and_keeps_each_entry_s_bit()
     assert!(changes(&warehouse, "unstaged").is_empty());
     assert!(changes(&warehouse, "staged").is_empty());
 
-    let probes: Vec<_> = std::fs::read_dir(root.join(".forklift")).unwrap()
+    let probes: Vec<_> = std::fs::read_dir(root.join(".forklift"))
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
-        .filter(|name| name.starts_with(forklift_core::util::file_utils::FILE_NAME_PREFIX_EXECUTABLE_BIT_PROBE))
+        .filter(|name| {
+            name.starts_with(forklift_core::util::file_utils::FILE_NAME_PREFIX_EXECUTABLE_BIT_PROBE)
+        })
         .collect();
     assert!(probes.is_empty(), "probe files left behind: {:?}", probes);
 
     // Back on a volume with the bit, the entries say which files are executable.
-    let back = std::env::temp_dir().join(format!("forklift-test-exfat-exec-bit-back-{}", std::process::id()));
+    let back = std::env::temp_dir()
+        .join(format!("forklift-test-exfat-exec-bit-back-{}", std::process::id()));
     copy(&root, &back);
     let back = TestWarehouse { root: back, home: built.home.clone() };
     assert_success(&back.run(&["restore", "--confirm", "."]));
     assert_ne!(mode(&back.root, "tool.sh") & 0o111, 0, "the tracked executable kept its bit");
     assert_eq!(mode(&back.root, "notes.txt") & 0o111, 0, "a plain file stayed plain");
-    assert_eq!(mode(&back.root, "new.txt") & 0o111, 0, "a new file on a blind volume is recorded plain");
+    assert_eq!(
+        mode(&back.root, "new.txt") & 0o111,
+        0,
+        "a new file on a blind volume is recorded plain"
+    );
     assert!(changes(&back, "unstaged").is_empty());
 }
 
@@ -1187,13 +1313,22 @@ fn a_volume_without_the_executable_bit_shifts_twice_and_keeps_each_entry_s_bit()
 /// inventory under the shared root's `bays/<bay>/`, so it is read off a copy laid out as a
 /// warehouse's.
 #[cfg(target_os = "macos")]
-fn bay_inventory_entry(warehouse: &TestWarehouse, bay: &str, key: &str, name: &str) -> forklift_core::model::inventory::InventoryItem {
+fn bay_inventory_entry(
+    warehouse: &TestWarehouse,
+    bay: &str,
+    key: &str,
+    name: &str,
+) -> forklift_core::model::inventory::InventoryItem {
     let copy = warehouse.home.join(format!("bay-inventory-{}", bay));
     let _ = forklift_core::util::file_utils::remove_dir_all(&copy);
     std::fs::create_dir_all(copy.join(".forklift")).unwrap();
     let inventory = warehouse.root.join(".forklift").join("bays").join(bay).join("inventory");
-    let status = std::process::Command::new("cp").arg("-R").arg(&inventory).arg(copy.join(".forklift").join("inventory"))
-        .status().unwrap();
+    let status = std::process::Command::new("cp")
+        .arg("-R")
+        .arg(&inventory)
+        .arg(copy.join(".forklift").join("inventory"))
+        .status()
+        .unwrap();
     assert!(status.success(), "cp -R {}", inventory.display());
 
     inventory_entry(&TestWarehouse { root: copy, home: warehouse.home.clone() }, key, name)
@@ -1228,8 +1363,12 @@ fn a_bay_on_another_volume_proves_its_entries_against_its_own_clock() {
     assert_success(&bay.run(&["load", "."]));
 
     for (key, name) in [("", "code.txt"), ("lib", "util.txt")] {
-        assert_ne!(bay_inventory_entry(&warehouse, "feature", key, name).content_change_timestamp, UNPROVEN_MTIME,
-            "{} on the bay's volume must be proven against the bay's own clock", name);
+        assert_ne!(
+            bay_inventory_entry(&warehouse, "feature", key, name).content_change_timestamp,
+            UNPROVEN_MTIME,
+            "{} on the bay's volume must be proven against the bay's own clock",
+            name
+        );
     }
 }
 
@@ -1252,8 +1391,11 @@ fn a_bay_on_a_volume_without_the_executable_bit_reads_clean() {
 
     let bay_dir = volume.mount.join("bay");
     assert_success(&warehouse.run(&["bay", "add", "feature", bay_dir.to_str().unwrap()]));
-    assert_ne!(std::fs::metadata(bay_dir.join("code.txt")).unwrap().permissions().mode() & 0o111, 0,
-        "exFAT must report the bit set on a plain file");
+    assert_ne!(
+        std::fs::metadata(bay_dir.join("code.txt")).unwrap().permissions().mode() & 0o111,
+        0,
+        "exFAT must report the bit set on a plain file"
+    );
 
     let bay = TestWarehouse { root: bay_dir, home: warehouse.home.clone() };
     assert!(changes(&bay, "unstaged").is_empty(), "the bay's plain files must read clean");
@@ -1269,7 +1411,8 @@ fn files_on_a_volume_mounted_inside_the_tree_are_recorded_unproven() {
 
     let warehouse = TestWarehouse::new("exfat-nested-mount");
     std::fs::create_dir_all(&warehouse.root).unwrap();
-    let Some(_volume) = ExfatVolume::attach_at("exfat-nested-mount", warehouse.root.join("vol")) else {
+    let Some(_volume) = ExfatVolume::attach_at("exfat-nested-mount", warehouse.root.join("vol"))
+    else {
         return;
     };
     warehouse.write_file("a.txt", "a\n");
@@ -1282,10 +1425,16 @@ fn files_on_a_volume_mounted_inside_the_tree_are_recorded_unproven() {
     assert_success(&warehouse.run(&["load", "a.txt"]));
     assert_success(&warehouse.run(&["load", "vol/b.txt"]));
 
-    assert_ne!(inventory_entry(&warehouse, "", "a.txt").content_change_timestamp, UNPROVEN_MTIME,
-        "a file on the warehouse's volume must be proven");
-    assert_eq!(inventory_entry(&warehouse, "vol", "b.txt").content_change_timestamp, UNPROVEN_MTIME,
-        "a file on another volume must not be proven against the warehouse's clock");
+    assert_ne!(
+        inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
+        UNPROVEN_MTIME,
+        "a file on the warehouse's volume must be proven"
+    );
+    assert_eq!(
+        inventory_entry(&warehouse, "vol", "b.txt").content_change_timestamp,
+        UNPROVEN_MTIME,
+        "a file on another volume must not be proven against the warehouse's clock"
+    );
 }
 
 /// A chmod alone is a change on every side: stocktake reports it unstaged, then staged once
@@ -1300,35 +1449,70 @@ fn a_mode_only_change_is_reported_staged_and_unstaged_and_blocks_shift() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let modified = ("modified".to_string(), "notes.txt".to_string());
-    assert!(changes(&warehouse, "unstaged").contains(&modified), "a chmod must be an unstaged change");
+    assert!(
+        changes(&warehouse, "unstaged").contains(&modified),
+        "a chmod must be an unstaged change"
+    );
     let diff = stdout(&warehouse.run(&["diff"]));
-    assert!(diff.contains("modified: notes.txt") && diff.contains("(mode: normal -> executable)"), "{}", diff);
+    assert!(
+        diff.contains("modified: notes.txt") && diff.contains("(mode: normal -> executable)"),
+        "{}",
+        diff
+    );
 
     let shift = warehouse.run(&["shift", "feature"]);
     assert!(!shift.status.success(), "shift must refuse over the chmod: {}", stdout(&shift));
-    assert_ne!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0, "the chmod must survive");
+    assert_ne!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o111,
+        0,
+        "the chmod must survive"
+    );
 
     assert_success(&warehouse.run(&["load", "notes.txt"]));
-    assert!(changes(&warehouse, "unstaged").is_empty(), "the loaded chmod must leave nothing unstaged");
-    assert!(changes(&warehouse, "staged").contains(&modified), "a loaded chmod must be a staged change");
+    assert!(
+        changes(&warehouse, "unstaged").is_empty(),
+        "the loaded chmod must leave nothing unstaged"
+    );
+    assert!(
+        changes(&warehouse, "staged").contains(&modified),
+        "a loaded chmod must be a staged change"
+    );
     let staged = stdout(&warehouse.run(&["diff", "--staged"]));
     assert!(staged.contains("(mode: normal -> executable)"), "{}", staged);
 
     assert_success(&warehouse.run(&["stack", "-m", "chmod"]));
     assert!(changes(&warehouse, "staged").is_empty());
     let pallets = stdout(&warehouse.run(&["diff", "feature", "main"]));
-    assert!(pallets.contains("modified: notes.txt") && pallets.contains("(mode: normal -> executable)"), "{}", pallets);
+    assert!(
+        pallets.contains("modified: notes.txt") && pallets.contains("(mode: normal -> executable)"),
+        "{}",
+        pallets
+    );
 
     // Back the other way, folded into a move: the pallet diff keeps the mode of the moved file.
     assert_success(&warehouse.run(&["pallet", "create", "executable"]));
     forklift_core::util::file_utils::rename(&path, warehouse.root.join("moved.txt")).unwrap();
-    std::fs::set_permissions(warehouse.root.join("moved.txt"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(
+        warehouse.root.join("moved.txt"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
     assert_success(&warehouse.run(&["load", "."]));
     let staged = stdout(&warehouse.run(&["diff", "--staged"]));
-    assert!(staged.contains("notes.txt -> moved.txt") && staged.contains("(mode: executable -> normal)"), "{}", staged);
+    assert!(
+        staged.contains("notes.txt -> moved.txt")
+            && staged.contains("(mode: executable -> normal)"),
+        "{}",
+        staged
+    );
     assert_success(&warehouse.run(&["stack", "-m", "move and chmod -x"]));
     let pallets = stdout(&warehouse.run(&["diff", "main", "executable"]));
-    assert!(pallets.contains("notes.txt -> moved.txt") && pallets.contains("(mode: executable -> normal)"), "{}", pallets);
+    assert!(
+        pallets.contains("notes.txt -> moved.txt")
+            && pallets.contains("(mode: executable -> normal)"),
+        "{}",
+        pallets
+    );
 }
 
 /// The executable bit merges like content: a side that dropped it keeps it dropped over an edit
@@ -1360,9 +1544,15 @@ fn a_consolidate_keeps_the_side_that_changed_the_executable_bit() {
 
     assert_success(&warehouse.run(&["consolidate", "feature"]));
     assert_eq!(read(&warehouse, "run.sh"), "A\nb\nc\nd\nE\n");
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0, "our chmod -x must survive");
-    assert!(changes(&warehouse, "unstaged").is_empty() && changes(&warehouse, "staged").is_empty(),
-        "the merge must record the file as it left it");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o111,
+        0,
+        "our chmod -x must survive"
+    );
+    assert!(
+        changes(&warehouse, "unstaged").is_empty() && changes(&warehouse, "staged").is_empty(),
+        "the merge must record the file as it left it"
+    );
 }
 
 /// A chmod alone on their side merges cleanly with our edit of a binary file, which no line
@@ -1394,9 +1584,15 @@ fn a_consolidate_takes_their_chmod_over_our_binary_edit() {
     let consolidate = warehouse.run(&["consolidate", "feature"]);
     assert_success(&consolidate);
     assert_eq!(std::fs::read(&path).unwrap(), b"\0ours\0");
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0, "their chmod -x must survive");
-    assert!(changes(&warehouse, "unstaged").is_empty() && changes(&warehouse, "staged").is_empty(),
-        "the merge must record the file as it left it");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o111,
+        0,
+        "their chmod -x must survive"
+    );
+    assert!(
+        changes(&warehouse, "unstaged").is_empty() && changes(&warehouse, "staged").is_empty(),
+        "the merge must record the file as it left it"
+    );
 }
 
 #[test]
@@ -1405,16 +1601,26 @@ fn loading_the_root_or_a_tracked_folder_a_rule_covers_stages_no_removal() {
 
     warehouse.write_file(".forkliftignore", "/notes.txt\n");
     assert_success(&warehouse.run(&["load", "."]));
-    assert!(!changes(&warehouse, "staged").iter().any(|(_, path)| path == "notes.txt"),
-        "load . must not stage the removal of a tracked file a rule matches");
+    assert!(
+        !changes(&warehouse, "staged").iter().any(|(_, path)| path == "notes.txt"),
+        "load . must not stage the removal of a tracked file a rule matches"
+    );
 
     warehouse.write_file(".forkliftignore", "/build\n");
     warehouse.write_file("build/out.txt", "b3\n");
     assert_success(&warehouse.run(&["load", "build"]));
     let staged = changes(&warehouse, "staged");
-    assert!(!staged.iter().any(|(kind, _)| kind == "removed"), "load build must not stage a removal: {:?}", staged);
+    assert!(
+        !staged.iter().any(|(kind, _)| kind == "removed"),
+        "load build must not stage a removal: {:?}",
+        staged
+    );
     // The folder's tracked content is refreshed, not skipped.
-    assert!(staged.contains(&("modified".to_string(), "build/out.txt".to_string())), "{:?}", staged);
+    assert!(
+        staged.contains(&("modified".to_string(), "build/out.txt".to_string())),
+        "{:?}",
+        staged
+    );
 }
 
 #[test]
@@ -1427,8 +1633,10 @@ fn removing_a_tracked_file_a_rule_covers_untracks_it_and_the_rule_then_hides_it(
     assert_success(&warehouse.run(&["stack", "-m", "untrack notes"]));
 
     assert_eq!(read(&warehouse, "notes.txt"), "v1\n", "remove never touches the working directory");
-    assert!(!changes(&warehouse, "unstaged").iter().any(|(_, path)| path == "notes.txt"),
-        "once untracked, the rule covers the file");
+    assert!(
+        !changes(&warehouse, "unstaged").iter().any(|(_, path)| path == "notes.txt"),
+        "once untracked, the rule covers the file"
+    );
 }
 
 #[test]
@@ -1440,9 +1648,16 @@ fn a_rule_on_a_tracked_folder_hides_its_new_files_but_not_edits_to_its_tracked_o
     warehouse.write_file("build/out.txt", "edited\n");
 
     let unstaged = changes(&warehouse, "unstaged");
-    assert!(unstaged.contains(&("modified".to_string(), "build/out.txt".to_string())), "{:?}", unstaged);
-    assert!(!unstaged.iter().any(|(_, path)| path.starts_with("build/new")),
-        "an untracked file inside a covered folder is covered: {:?}", unstaged);
+    assert!(
+        unstaged.contains(&("modified".to_string(), "build/out.txt".to_string())),
+        "{:?}",
+        unstaged
+    );
+    assert!(
+        !unstaged.iter().any(|(_, path)| path.starts_with("build/new")),
+        "an untracked file inside a covered folder is covered: {:?}",
+        unstaged
+    );
 
     assert_success(&warehouse.run(&["load", "."]));
     assert!(!changes(&warehouse, "staged").iter().any(|(_, path)| path.starts_with("build/new")));
@@ -1514,7 +1729,10 @@ fn an_edit_under_a_nested_single_file_load_is_visible_and_blocks_shift() {
     assert_success(&warehouse.run(&["load", "a/b/c.txt"]));
     assert_success(&warehouse.run(&["stack", "-m", "nested"]));
     warehouse.write_file("a/b/c.txt", "local\n");
-    assert!(changes(&warehouse, "unstaged").contains(&("modified".to_string(), "a/b/c.txt".to_string())));
+    assert!(
+        changes(&warehouse, "unstaged")
+            .contains(&("modified".to_string(), "a/b/c.txt".to_string()))
+    );
 
     let shift = warehouse.run(&["shift", "feature"]);
     assert!(!shift.status.success(), "shift must refuse over the edit: {}", stdout(&shift));
@@ -1544,7 +1762,10 @@ fn an_edit_under_a_cherry_picked_nested_folder_is_visible_and_blocks_shift() {
     assert_eq!(read(&warehouse, "x/y/z.txt"), "z\n");
 
     warehouse.write_file("x/y/z.txt", "local\n");
-    assert!(changes(&warehouse, "unstaged").contains(&("modified".to_string(), "x/y/z.txt".to_string())));
+    assert!(
+        changes(&warehouse, "unstaged")
+            .contains(&("modified".to_string(), "x/y/z.txt".to_string()))
+    );
 
     let shift = warehouse.run(&["shift", "feature"]);
     assert!(!shift.status.success(), "shift must refuse over the edit: {}", stdout(&shift));
@@ -1575,7 +1796,9 @@ fn a_directory_only_its_descendant_registered_is_tracked_for_replace_and_remove(
 
     assert_success(&warehouse.run(&["shift", "main"]));
     assert_success(&warehouse.run(&["remove", "a"]));
-    assert!(changes(&warehouse, "staged").contains(&("removed".to_string(), "a/b/c.txt".to_string())));
+    assert!(
+        changes(&warehouse, "staged").contains(&("removed".to_string(), "a/b/c.txt".to_string()))
+    );
 }
 
 #[test]
@@ -1591,7 +1814,11 @@ fn remove_and_restore_follow_a_directory_replaced_by_a_file() {
 
     assert_success(&warehouse.run(&["remove", "a"]));
     let staged = changes(&warehouse, "staged");
-    assert!(!staged.iter().any(|(_, path)| path == "a"), "the file's addition must be unstaged: {:?}", staged);
+    assert!(
+        !staged.iter().any(|(_, path)| path == "a"),
+        "the file's addition must be unstaged: {:?}",
+        staged
+    );
 }
 
 #[test]
@@ -1609,7 +1836,11 @@ fn restore_follows_a_file_replaced_by_a_directory() {
 
     warehouse.write_file("a/b.txt", "edited\n");
     assert_success(&warehouse.run(&["restore", "--confirm", "a"]));
-    assert_eq!(read(&warehouse, "a/b.txt"), "b\n", "restore must restore the directory's tracked files");
+    assert_eq!(
+        read(&warehouse, "a/b.txt"),
+        "b\n",
+        "restore must restore the directory's tracked files"
+    );
 }
 
 #[test]
@@ -1620,10 +1851,16 @@ fn a_tracked_file_a_rule_covers_replaced_by_a_folder_still_shows_its_removal() {
     warehouse.write_file("notes.txt/new.txt", "new\n");
 
     let unstaged = changes(&warehouse, "unstaged");
-    assert!(unstaged.iter().any(|(_, path)| path == "notes.txt"),
-        "the tracked file's removal must stay visible under the rule: {:?}", unstaged);
-    assert!(!unstaged.iter().any(|(_, path)| path.starts_with("notes.txt/")),
-        "the rule still covers the folder that replaced it: {:?}", unstaged);
+    assert!(
+        unstaged.iter().any(|(_, path)| path == "notes.txt"),
+        "the tracked file's removal must stay visible under the rule: {:?}",
+        unstaged
+    );
+    assert!(
+        !unstaged.iter().any(|(_, path)| path.starts_with("notes.txt/")),
+        "the rule still covers the folder that replaced it: {:?}",
+        unstaged
+    );
 
     // Loading the parent stages the tracked file's removal, and nothing the rule covers; the
     // folder is not registered, so after the stack the rule covers it whole.
@@ -1644,14 +1881,25 @@ fn a_tracked_folder_a_rule_covers_replaced_by_a_file_is_removed_and_the_file_sta
     warehouse.write_file("build", "now a file\n");
 
     let unstaged = changes(&warehouse, "unstaged");
-    assert!(unstaged.iter().any(|(_, path)| path.starts_with("build/")),
-        "the tracked folder's removal must stay visible under the rule: {:?}", unstaged);
-    assert!(!unstaged.iter().any(|(_, path)| path == "build"), "the rule covers the untracked file: {:?}", unstaged);
+    assert!(
+        unstaged.iter().any(|(_, path)| path.starts_with("build/")),
+        "the tracked folder's removal must stay visible under the rule: {:?}",
+        unstaged
+    );
+    assert!(
+        !unstaged.iter().any(|(_, path)| path == "build"),
+        "the rule covers the untracked file: {:?}",
+        unstaged
+    );
 
     assert_success(&warehouse.run(&["load", "."]));
     let staged = changes(&warehouse, "staged");
     assert!(staged.contains(&("removed".to_string(), "build/out.txt".to_string())), "{:?}", staged);
-    assert!(!staged.iter().any(|(_, path)| path == "build"), "a folder load must not add the covered file: {:?}", staged);
+    assert!(
+        !staged.iter().any(|(_, path)| path == "build"),
+        "a folder load must not add the covered file: {:?}",
+        staged
+    );
 }
 
 #[test]
@@ -1666,7 +1914,11 @@ fn a_rule_on_a_tracked_folder_covers_new_files_in_its_tracked_subfolders() {
     warehouse.write_file(".forkliftignore", "/a\n");
     warehouse.write_file("a/sub/new.txt", "new\n");
     let unstaged = changes(&warehouse, "unstaged");
-    assert!(!unstaged.iter().any(|(_, path)| path == "a/sub/new.txt"), "the rule covers a/ and below: {:?}", unstaged);
+    assert!(
+        !unstaged.iter().any(|(_, path)| path == "a/sub/new.txt"),
+        "the rule covers a/ and below: {:?}",
+        unstaged
+    );
 
     assert_success(&warehouse.run(&["load", "."]));
     let staged = changes(&warehouse, "staged");
@@ -1695,11 +1947,17 @@ fn a_folder_load_refuses_an_unreadable_shard_instead_of_dropping_a_tracked_file_
 
     // The way out the message names works, and x.log is still tracked afterwards.
     assert!(stderr(&load).contains("\"forklift unload .\" resets it"), "{}", stderr(&load));
-    assert!(stderr(&load).contains("every folder below it"), "the reset's scope must be named: {}", stderr(&load));
+    assert!(
+        stderr(&load).contains("every folder below it"),
+        "the reset's scope must be named: {}",
+        stderr(&load)
+    );
     assert_success(&warehouse.run(&["unload", "."]));
     assert_success(&warehouse.run(&["load", "."]));
     warehouse.write_file("x.log", "edited\n");
-    assert!(changes(&warehouse, "unstaged").contains(&("modified".to_string(), "x.log".to_string())));
+    assert!(
+        changes(&warehouse, "unstaged").contains(&("modified".to_string(), "x.log".to_string()))
+    );
 }
 
 #[test]
@@ -1721,7 +1979,9 @@ fn remove_untracks_a_file_replaced_by_a_folder_on_disk() {
     warehouse.write_file("notes.txt/new.txt", "new\n");
 
     assert_success(&warehouse.run(&["remove", "notes.txt"]));
-    assert!(changes(&warehouse, "staged").contains(&("removed".to_string(), "notes.txt".to_string())));
+    assert!(
+        changes(&warehouse, "staged").contains(&("removed".to_string(), "notes.txt".to_string()))
+    );
 }
 
 #[test]
@@ -1731,7 +1991,10 @@ fn remove_untracks_a_folder_replaced_by_a_file_on_disk() {
     warehouse.write_file("build", "now a file\n");
 
     assert_success(&warehouse.run(&["remove", "build"]));
-    assert!(changes(&warehouse, "staged").contains(&("removed".to_string(), "build/out.txt".to_string())));
+    assert!(
+        changes(&warehouse, "staged")
+            .contains(&("removed".to_string(), "build/out.txt".to_string()))
+    );
 }
 
 #[test]
@@ -1745,7 +2008,11 @@ fn an_ancestor_registered_only_for_removed_content_stops_being_tracked() {
     // "a" was registered only as the parent of a/b: with a/b gone it holds nothing tracked, so
     // it must leave the registered keys (no command reports registration as such).
     let registered = read(&warehouse, ".forklift/inventory/metadata");
-    assert!(!registered.lines().any(|key| key == "a"), "a must no longer be registered: {:?}", registered);
+    assert!(
+        !registered.lines().any(|key| key == "a"),
+        "a must no longer be registered: {:?}",
+        registered
+    );
 }
 
 #[test]
@@ -1771,7 +2038,8 @@ fn stack_consumes_staged_removals() {
 
     // ...and the parcel's tree does not contain the removed file.
     let parcel_peek = stdout(&warehouse.run(&["store", "peek", &parcel_hash]));
-    let tree_hash = parcel_peek.lines()
+    let tree_hash = parcel_peek
+        .lines()
         .find(|line| line.starts_with("tree"))
         .and_then(|line| line.split_whitespace().nth(1))
         .expect("parcel peek must print the tree hash")
@@ -1818,9 +2086,8 @@ fn pallet_create_creates_pallets_at_the_current_head() {
 
     // A new pallet starts at the current head and becomes current.
     assert_success(&warehouse.run(&["pallet", "create", "feature/x"]));
-    let feature_ref = std::fs::read_to_string(
-        warehouse.root.join(".forklift/pallets/feature/x")
-    ).unwrap();
+    let feature_ref =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/feature/x")).unwrap();
     assert_eq!(feature_ref.trim(), main_head);
 
     let listing = stdout(&warehouse.run(&["pallet", "list"]));
@@ -1871,9 +2138,12 @@ fn pallet_list_json_listing_reports_head_hashes() {
     let listing = json(&warehouse.run(&["pallet", "list", "--json"]));
     assert_eq!(listing["data"]["current_unborn"], false);
     let pallets = listing["data"]["pallets"].as_array().unwrap();
-    let by_name = |name: &str| pallets.iter()
-        .find(|entry| entry["name"] == name)
-        .unwrap_or_else(|| panic!("pallet {} not found in: {:?}", name, pallets));
+    let by_name = |name: &str| {
+        pallets
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("pallet {} not found in: {:?}", name, pallets))
+    };
 
     assert_eq!(by_name("main")["head"], main_head);
     assert_eq!(by_name("main")["current"], false);
@@ -1935,10 +2205,15 @@ fn stocktake_reports_staged_and_unstaged_changes() {
     // A file deleted from disk (but still loaded) is an unstaged removal.
     forklift_core::util::file_utils::remove_file(warehouse.root.join("a.txt")).unwrap();
     let deleted = stdout(&warehouse.run(&["stocktake"]));
-    let unstaged_section = deleted.split("Changes not in the inventory").nth(1)
+    let unstaged_section = deleted
+        .split("Changes not in the inventory")
+        .nth(1)
         .expect("stocktake must report unstaged changes");
-    assert!(unstaged_section.contains("removed:") && unstaged_section.contains("a.txt"),
-            "unstaged removal must be reported: {}", deleted);
+    assert!(
+        unstaged_section.contains("removed:") && unstaged_section.contains("a.txt"),
+        "unstaged removal must be reported: {}",
+        deleted
+    );
 }
 
 #[test]
@@ -1992,7 +2267,11 @@ fn shift_switches_pallets_and_materializes_the_target_tree() {
 
     let same = warehouse.run(&["shift", "feature"]);
     assert_success(&same);
-    assert!(stdout(&same).contains("Already at the head of pallet \"feature\""), "{}", stdout(&same));
+    assert!(
+        stdout(&same).contains("Already at the head of pallet \"feature\""),
+        "{}",
+        stdout(&same)
+    );
 }
 
 #[test]
@@ -2048,10 +2327,8 @@ fn shift_preserves_executables_and_symlinks() {
 
     let warehouse = TestWarehouse::new("shift-modes");
     warehouse.write_file("run.sh", "#!/bin/sh\necho main\n");
-    std::fs::set_permissions(
-        warehouse.root.join("run.sh"),
-        std::fs::Permissions::from_mode(0o755)
-    ).unwrap();
+    std::fs::set_permissions(warehouse.root.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+        .unwrap();
     std::os::unix::fs::symlink("run.sh", warehouse.root.join("link")).unwrap();
 
     assert_success(&warehouse.run(&["prepare"]));
@@ -2109,7 +2386,11 @@ fn a_wide_shift_writes_every_file_its_own_content_mode_and_type() {
     for (index, path) in paths.iter().enumerate() {
         warehouse.write_file(path, &wide_content("main", index));
     }
-    std::fs::set_permissions(warehouse.root.join(&paths[7]), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        warehouse.root.join(&paths[7]),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     std::os::unix::fs::symlink("f0.txt", warehouse.root.join("d0/sub0/link")).unwrap();
     write_bytes(&warehouse, "d1/big.bin", &big);
 
@@ -2123,7 +2404,11 @@ fn a_wide_shift_writes_every_file_its_own_content_mode_and_type() {
         warehouse.write_file(path, &wide_content("feature", index));
     }
     // A rewrite keeps the file's mode, so clear it: the shift back must set it, not inherit it.
-    std::fs::set_permissions(warehouse.root.join(&paths[7]), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(
+        warehouse.root.join(&paths[7]),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
     forklift_core::util::file_utils::remove_file(warehouse.root.join("d0/sub0/link")).unwrap();
     forklift_core::util::file_utils::remove_file(warehouse.root.join("d1/big.bin")).unwrap();
     assert_success(&warehouse.run(&["load", "."]));
@@ -2132,15 +2417,31 @@ fn a_wide_shift_writes_every_file_its_own_content_mode_and_type() {
     assert_success(&warehouse.run(&["shift", "main"]));
 
     for (index, path) in paths.iter().enumerate() {
-        assert_eq!(read(&warehouse, path), wide_content("main", index), "{} has the wrong content", path);
+        assert_eq!(
+            read(&warehouse, path),
+            wide_content("main", index),
+            "{} has the wrong content",
+            path
+        );
     }
     let mode = std::fs::metadata(warehouse.root.join(&paths[7])).unwrap().permissions().mode();
     assert_ne!(mode & 0o111, 0, "the executable bit must be restored");
-    assert_eq!(std::fs::read_link(warehouse.root.join("d0/sub0/link")).unwrap().to_string_lossy(), "f0.txt");
-    assert_eq!(std::fs::read(warehouse.root.join("d1/big.bin")).unwrap(), big, "the chunked file must round-trip");
+    assert_eq!(
+        std::fs::read_link(warehouse.root.join("d0/sub0/link")).unwrap().to_string_lossy(),
+        "f0.txt"
+    );
+    assert_eq!(
+        std::fs::read(warehouse.root.join("d1/big.bin")).unwrap(),
+        big,
+        "the chunked file must round-trip"
+    );
 
     let status = stdout(&warehouse.run(&["stocktake"]));
-    assert!(status.contains("The working directory matches the inventory"), "must be clean: {}", status);
+    assert!(
+        status.contains("The working directory matches the inventory"),
+        "must be clean: {}",
+        status
+    );
 }
 
 #[test]
@@ -2170,7 +2471,11 @@ fn a_wide_consolidate_writes_every_file_theirs_takes_its_own_content() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(warehouse.root.join(&paths[3]), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            warehouse.root.join(&paths[3]),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         std::os::unix::fs::symlink("f2.txt", warehouse.root.join("d2/sub2/link")).unwrap();
     }
     assert_success(&warehouse.run(&["load", "."]));
@@ -2184,20 +2489,36 @@ fn a_wide_consolidate_writes_every_file_theirs_takes_its_own_content() {
     assert_success(&warehouse.run(&["consolidate", "feature"]));
 
     for (index, path) in paths.iter().enumerate() {
-        assert_eq!(read(&warehouse, path), wide_content("feature", index), "{} has the wrong content", path);
+        assert_eq!(
+            read(&warehouse, path),
+            wide_content("feature", index),
+            "{} has the wrong content",
+            path
+        );
     }
     assert_eq!(read(&warehouse, "main-only.txt"), "changed on main\n");
-    assert_eq!(std::fs::read(warehouse.root.join("d1/big.bin")).unwrap(), big, "the chunked file must round-trip");
+    assert_eq!(
+        std::fs::read(warehouse.root.join("d1/big.bin")).unwrap(),
+        big,
+        "the chunked file must round-trip"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(warehouse.root.join(&paths[3])).unwrap().permissions().mode();
         assert_ne!(mode & 0o111, 0, "the executable bit must be taken");
-        assert_eq!(std::fs::read_link(warehouse.root.join("d2/sub2/link")).unwrap().to_string_lossy(), "f2.txt");
+        assert_eq!(
+            std::fs::read_link(warehouse.root.join("d2/sub2/link")).unwrap().to_string_lossy(),
+            "f2.txt"
+        );
     }
 
     let status = stdout(&warehouse.run(&["stocktake"]));
-    assert!(status.contains("The working directory matches the inventory"), "must be clean: {}", status);
+    assert!(
+        status.contains("The working directory matches the inventory"),
+        "must be clean: {}",
+        status
+    );
 }
 
 #[test]
@@ -2214,23 +2535,14 @@ fn restore_discards_unstaged_changes() {
     // A single modified file reverts to its staged content.
     warehouse.write_file("a.txt", "scribbled over\n");
     assert_success(&warehouse.run(&["restore", "--confirm", "a.txt"]));
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(),
-        "original a\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "original a\n");
 
     // Restoring a directory rewrites modified files and brings deleted ones back.
     warehouse.write_file("dir/b.txt", "scribbled over\n");
     forklift_core::util::file_utils::remove_file(warehouse.root.join("a.txt")).unwrap();
     assert_success(&warehouse.run(&["restore", "--confirm", "."]));
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(),
-        "original a\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("dir/b.txt")).unwrap(),
-        "original b\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "original a\n");
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("dir/b.txt")).unwrap(), "original b\n");
 
     // The warehouse reports clean after the restores.
     let status = stdout(&warehouse.run(&["stocktake"]));
@@ -2262,7 +2574,12 @@ fn restore_needs_confirm_to_discard_a_change() {
     assert_eq!(refused.status.code(), Some(39), "{}", stdout(&refused));
     let value: serde_json::Value = serde_json::from_str(&stdout(&refused)).unwrap();
     assert_eq!(value["error"]["code"], "confirmation_required", "{}", value);
-    assert_eq!(value["error"]["details"]["discards"], serde_json::json!(["dir/b.txt"]), "{}", value);
+    assert_eq!(
+        value["error"]["details"]["discards"],
+        serde_json::json!(["dir/b.txt"]),
+        "{}",
+        value
+    );
     assert_eq!(std::fs::read_to_string(warehouse.root.join("dir/b.txt")).unwrap(), "wanted?\n");
     assert!(!warehouse.root.join("a.txt").exists(), "a refused restore writes nothing");
 
@@ -2313,18 +2630,28 @@ fn file_identity(path: &std::path::Path) -> (std::time::SystemTime, u64) {
 fn shard_rollup(warehouse: &TestWarehouse, key: &str) -> Option<String> {
     let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
 
-    let (_, bytes) = forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
-    let inventory = forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
+    let (_, bytes) =
+        forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
+    let inventory =
+        forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap())
+            .unwrap();
 
     inventory.get_rollup_hash().cloned()
 }
 
 /// The inventory entry of `name` in the shard `key`, read straight off disk.
-fn inventory_entry(warehouse: &TestWarehouse, key: &str, name: &str) -> forklift_core::model::inventory::InventoryItem {
+fn inventory_entry(
+    warehouse: &TestWarehouse,
+    key: &str,
+    name: &str,
+) -> forklift_core::model::inventory::InventoryItem {
     let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
 
-    let (_, bytes) = forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
-    let inventory = forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
+    let (_, bytes) =
+        forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
+    let inventory =
+        forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap())
+            .unwrap();
 
     inventory.get_item_by_name(name).unwrap().as_ref().clone()
 }
@@ -2352,14 +2679,30 @@ fn restore_leaves_files_that_already_match_untouched() {
     // Only the modified file is written; the stat-clean ones keep their mtime and inode.
     warehouse.write_file("dir/b.txt", "scribbled over\n");
     let restored = stdout(&warehouse.run(&["restore", "--confirm", "."]));
-    assert!(restored.contains("Restored 1 file(s) from the inventory; 2 already matched it."), "{}", restored);
+    assert!(
+        restored.contains("Restored 1 file(s) from the inventory; 2 already matched it."),
+        "{}",
+        restored
+    );
     assert_eq!(std::fs::read_to_string(warehouse.root.join("dir/b.txt")).unwrap(), "original b\n");
-    assert_eq!(file_identity(&warehouse.root.join("a.txt")), a_before, "a stat-clean file must not be rewritten");
-    assert_eq!(file_identity(&warehouse.root.join("dir/c.txt")), c_before, "a stat-clean file must not be rewritten");
+    assert_eq!(
+        file_identity(&warehouse.root.join("a.txt")),
+        a_before,
+        "a stat-clean file must not be rewritten"
+    );
+    assert_eq!(
+        file_identity(&warehouse.root.join("dir/c.txt")),
+        c_before,
+        "a stat-clean file must not be rewritten"
+    );
 
     let single = stdout(&warehouse.run(&["restore", "--confirm", "a.txt"]));
     assert!(single.contains("\"a.txt\" already matches the inventory."), "{}", single);
-    assert_eq!(file_identity(&warehouse.root.join("a.txt")), a_before, "a stat-clean file must not be rewritten");
+    assert_eq!(
+        file_identity(&warehouse.root.join("a.txt")),
+        a_before,
+        "a stat-clean file must not be rewritten"
+    );
 
     // A stat miss over the same content (a touch) is settled by hash: the file is still not
     // written, and its entry takes the file's new stat data so the next comparison trusts it.
@@ -2372,23 +2715,45 @@ fn restore_leaves_files_that_already_match_untouched() {
     assert!(rollup.is_some(), "the stack must stamp the root's rollup");
 
     let restored = stdout(&warehouse.run(&["restore", "--confirm", "dir"]));
-    assert!(restored.contains("Restored 0 file(s) from the inventory; 2 already matched it."), "{}", restored);
-    assert_eq!(file_identity(&warehouse.root.join("dir/c.txt")), c_touched, "a matching file must not be rewritten");
-    assert_eq!(inventory_entry(&warehouse, "dir", "c.txt").content_change_timestamp, touched_secs,
-        "the hash-matched entry must record the file's fresh stat data");
+    assert!(
+        restored.contains("Restored 0 file(s) from the inventory; 2 already matched it."),
+        "{}",
+        restored
+    );
+    assert_eq!(
+        file_identity(&warehouse.root.join("dir/c.txt")),
+        c_touched,
+        "a matching file must not be rewritten"
+    );
+    assert_eq!(
+        inventory_entry(&warehouse, "dir", "c.txt").content_change_timestamp,
+        touched_secs,
+        "the hash-matched entry must record the file's fresh stat data"
+    );
 
     // The single-file form records a touched file the same way, and neither form clears a
     // rollup, since no content changed.
     backdate(&warehouse.root.join("a.txt"), 7200);
-    let a_touched = file_identity(&warehouse.root.join("a.txt")).0.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let a_touched = file_identity(&warehouse.root.join("a.txt"))
+        .0
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let single = stdout(&warehouse.run(&["restore", "--confirm", "a.txt"]));
     assert!(single.contains("\"a.txt\" already matches the inventory."), "{}", single);
-    assert_eq!(inventory_entry(&warehouse, "", "a.txt").content_change_timestamp, a_touched,
-        "the hash-matched entry must record the file's fresh stat data");
+    assert_eq!(
+        inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
+        a_touched,
+        "the hash-matched entry must record the file's fresh stat data"
+    );
     assert_eq!(shard_rollup(&warehouse, ""), rollup, "a stat-only restore must keep the rollups");
 
     let status = stdout(&warehouse.run(&["stocktake"]));
-    assert!(status.contains("The working directory matches the inventory"), "must be clean: {}", status);
+    assert!(
+        status.contains("The working directory matches the inventory"),
+        "must be clean: {}",
+        status
+    );
 }
 
 /// A matching file whose mtime is not two whole seconds older than the restore's own clock read
@@ -2412,10 +2777,16 @@ fn restore_records_a_racily_matching_file_as_unproven() {
     drop(file);
 
     let restored = stdout(&warehouse.run(&["restore", "--confirm", "."]));
-    assert!(restored.contains("Restored 0 file(s) from the inventory; 1 already matched it."), "{}", restored);
-    assert_eq!(inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
+    assert!(
+        restored.contains("Restored 0 file(s) from the inventory; 1 already matched it."),
+        "{}",
+        restored
+    );
+    assert_eq!(
+        inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
         forklift_core::model::inventory::UNPROVEN_MTIME,
-        "a racily matching file's stat data must not be trusted");
+        "a racily matching file's stat data must not be trusted"
+    );
 }
 
 /// Run git in `root` with a fixed identity.
@@ -2423,8 +2794,10 @@ fn git_in(root: &std::path::Path, args: &[&str]) {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)
-        .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-        .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+        .env("GIT_AUTHOR_NAME", "Ada")
+        .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+        .env("GIT_COMMITTER_NAME", "Ada")
+        .env("GIT_COMMITTER_EMAIL", "ada@example.com")
         .output()
         .expect("git must be installed to run this test");
     assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
@@ -2446,8 +2819,16 @@ fn write_pseudo_random_file(path: &std::path::Path, len: usize) {
 /// The unstaged changes `stocktake` reports, as `(kind, path)` pairs (none when it omits them).
 fn unstaged_changes(warehouse: &TestWarehouse) -> Vec<(String, String)> {
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    status["data"]["unstaged"].as_array().into_iter().flatten()
-        .map(|change| (change["kind"].as_str().unwrap().to_string(), change["path"].as_str().unwrap().to_string()))
+    status["data"]["unstaged"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|change| {
+            (
+                change["kind"].as_str().unwrap().to_string(),
+                change["path"].as_str().unwrap().to_string(),
+            )
+        })
         .collect()
 }
 
@@ -2476,15 +2857,25 @@ fn import_git_proves_the_working_tree_against_the_imported_tree() {
     assert_success(&warehouse.run(&["git", "import", "."]));
 
     let modified = ("modified".to_string(), "edited.txt".to_string());
-    assert_eq!(unstaged_changes(&warehouse), vec![modified],
-        "the same-size edit must be reported, and nothing else");
+    assert_eq!(
+        unstaged_changes(&warehouse),
+        vec![modified],
+        "the same-size edit must be reported, and nothing else"
+    );
 
     // The large plain file stays clean through a load, and loading it stages nothing.
     assert_success(&warehouse.run(&["load", "big.bin"]));
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    assert_eq!(status["data"]["staged_count"], 0, "an unedited file must stage nothing: {}", status);
-    assert_eq!(inventory_entry(&warehouse, "", "big.bin").item_type,
-        forklift_core::enums::dir_entry_type::DirEntryType::Normal, "its storage must not change");
+    assert_eq!(
+        status["data"]["staged_count"], 0,
+        "an unedited file must stage nothing: {}",
+        status
+    );
+    assert_eq!(
+        inventory_entry(&warehouse, "", "big.bin").item_type,
+        forklift_core::enums::dir_entry_type::DirEntryType::Normal,
+        "its storage must not change"
+    );
 
     // Nor does park's refresh stage anything for it.
     warehouse.write_file("edited.txt", "aaaa\n");
@@ -2514,17 +2905,25 @@ fn an_import_git_that_cannot_build_its_inventory_is_refused_until_heal() {
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
 
-    std::fs::set_permissions(root.join("locked.txt"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(root.join("locked.txt"), std::fs::Permissions::from_mode(0o000))
+        .unwrap();
     let import = warehouse.run(&["git", "import", "."]);
-    std::fs::set_permissions(root.join("locked.txt"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(root.join("locked.txt"), std::fs::Permissions::from_mode(0o644))
+        .unwrap();
     assert!(!import.status.success(), "the inventory build must fail on the unreadable file");
 
     let create = ["--json", "pallet", "create", "side"];
-    for args in [&["--json", "stack", "-m", "after import"][..], &["--json", "load", "."][..], &create[..]] {
+    for args in
+        [&["--json", "stack", "-m", "after import"][..], &["--json", "load", "."][..], &create[..]]
+    {
         let refused = json(&warehouse.run(args));
         assert_eq!(refused["error"]["code"], "incomplete_load", "{:?}: {}", args, refused);
         assert_eq!(refused["error"]["next_step"], "forklift heal", "{:?}: {}", args, refused);
-        assert!(refused["error"]["message"].as_str().unwrap().contains("git import"), "{}", refused);
+        assert!(
+            refused["error"]["message"].as_str().unwrap().contains("git import"),
+            "{}",
+            refused
+        );
     }
     // Listing the pallets touches nothing, so it shows where the bay is before the heal.
     // Revert: refuse the whole pallet family again → the listing is refused.
@@ -2537,11 +2936,19 @@ fn an_import_git_that_cannot_build_its_inventory_is_refused_until_heal() {
     assert_eq!(healed["data"]["operation"]["pallet"], "main", "{}", healed);
 
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    assert_eq!(status["data"]["staged_count"], 0, "the inventory is built at the imported tree: {}", status);
+    assert_eq!(
+        status["data"]["staged_count"], 0,
+        "the inventory is built at the imported tree: {}",
+        status
+    );
     // The `.git` folder stays out of the walk after heal, and nothing else reads as changed.
     assert_eq!(unstaged_changes(&warehouse), Vec::<(String, String)>::new());
     let stack = warehouse.run(&["stack", "-m", "after heal"]);
-    assert!(stderr(&stack).contains("Nothing to stack"), "the bay is no longer refused: {}", stderr(&stack));
+    assert!(
+        stderr(&stack).contains("Nothing to stack"),
+        "the bay is no longer refused: {}",
+        stderr(&stack)
+    );
 }
 /// A git repository that tracks its own `.forkliftignore` keeps it as imported: the import writes
 /// no rule into it, so the unheld warning names only the files the user changed.
@@ -2564,7 +2971,10 @@ fn import_git_leaves_a_tracked_ignore_file_as_imported() {
     assert!(imported["data"].get("ignored_git").is_none(), "{}", imported);
 
     assert_eq!(std::fs::read_to_string(root.join(".forkliftignore")).unwrap(), "/build\n");
-    assert_eq!(unstaged_changes(&warehouse), vec![("modified".to_string(), "edited.txt".to_string())]);
+    assert_eq!(
+        unstaged_changes(&warehouse),
+        vec![("modified".to_string(), "edited.txt".to_string())]
+    );
 }
 
 /// A revision whose `.forkliftignore` the current dialect refuses can be left as well as reached:
@@ -2596,8 +3006,12 @@ fn a_revision_with_an_old_dialect_ignore_file_can_be_shifted_away_from() {
 
     let refused = warehouse.run(&["stocktake"]);
     assert!(!refused.status.success(), "the old line must stay refused: {}", stdout(&refused));
-    assert!(stderr(&refused).contains("line 1: the pattern \"^target(/.*)?$\" reads as a regex")
-        && stderr(&refused).contains("Prefix it with re:"), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("line 1: the pattern \"^target(/.*)?$\" reads as a regex")
+            && stderr(&refused).contains("Prefix it with re:"),
+        "{}",
+        stderr(&refused)
+    );
 
     // Another command that makes the same check leaves the revision too: a pallet created at
     // another revision, which checks the bay is clean and then shifts onto it.
@@ -2609,17 +3023,45 @@ fn a_revision_with_an_old_dialect_ignore_file_can_be_shifted_away_from() {
     // alone), a file replaced by a folder, and an edit of the ignore file itself each still refuse.
     use forklift_core::util::file_utils::{remove_dir_all, remove_file, rename};
     for (label, edit, undo) in [
-        ("an edit", &(|| warehouse.write_file("f.txt", "edited\n")) as &dyn Fn(), &(|| warehouse.write_file("f.txt", "a\n")) as &dyn Fn()),
-        ("a removal", &(|| remove_file(root.join("f.txt")).unwrap()), &(|| warehouse.write_file("f.txt", "a\n"))),
-        ("a move", &(|| rename(root.join("f.txt"), root.join("g.txt")).unwrap()), &(|| rename(root.join("g.txt"), root.join("f.txt")).unwrap())),
-        ("a file replaced by a folder", &(|| { remove_file(root.join("f.txt")).unwrap(); warehouse.write_file("f.txt/inner.txt", "a\n"); }),
-            &(|| { remove_dir_all(root.join("f.txt")).unwrap(); warehouse.write_file("f.txt", "a\n"); })),
-        ("an ignore file edit", &(|| warehouse.write_file(".forkliftignore", "re:^target(/.*)?$\n")),
-            &(|| warehouse.write_file(".forkliftignore", "^target(/.*)?$\n"))),
+        (
+            "an edit",
+            &(|| warehouse.write_file("f.txt", "edited\n")) as &dyn Fn(),
+            &(|| warehouse.write_file("f.txt", "a\n")) as &dyn Fn(),
+        ),
+        (
+            "a removal",
+            &(|| remove_file(root.join("f.txt")).unwrap()),
+            &(|| warehouse.write_file("f.txt", "a\n")),
+        ),
+        (
+            "a move",
+            &(|| rename(root.join("f.txt"), root.join("g.txt")).unwrap()),
+            &(|| rename(root.join("g.txt"), root.join("f.txt")).unwrap()),
+        ),
+        (
+            "a file replaced by a folder",
+            &(|| {
+                remove_file(root.join("f.txt")).unwrap();
+                warehouse.write_file("f.txt/inner.txt", "a\n");
+            }),
+            &(|| {
+                remove_dir_all(root.join("f.txt")).unwrap();
+                warehouse.write_file("f.txt", "a\n");
+            }),
+        ),
+        (
+            "an ignore file edit",
+            &(|| warehouse.write_file(".forkliftignore", "re:^target(/.*)?$\n")),
+            &(|| warehouse.write_file(".forkliftignore", "^target(/.*)?$\n")),
+        ),
     ] {
         edit();
         let shifted = json(&warehouse.run(&["--json", "shift", "main"]));
-        assert_eq!(shifted["error"]["code"], "conflict", "{}: a tracked change must refuse the shift: {}", label, shifted);
+        assert_eq!(
+            shifted["error"]["code"], "conflict",
+            "{}: a tracked change must refuse the shift: {}",
+            label, shifted
+        );
         undo();
     }
 
@@ -2643,7 +3085,10 @@ fn import_git_reports_a_file_git_converted_on_checkout_from_the_start() {
 
     git_in(&root, &["init", "-q", "-b", "main"]);
     git_in(&root, &["config", "core.autocrlf", "false"]);
-    warehouse.write_file(".gitattributes", "*.bat eol=crlf\nid.txt ident\n*.up filter=up\nplain.txt -text\n");
+    warehouse.write_file(
+        ".gitattributes",
+        "*.bat eol=crlf\nid.txt ident\n*.up filter=up\nplain.txt -text\n",
+    );
     warehouse.write_file("run.bat", "echo one\necho two\n");
     warehouse.write_file("id.txt", "$Id$\n");
     warehouse.write_file("auto.txt", "l1\nl2\n");
@@ -2659,7 +3104,20 @@ fn import_git_reports_a_file_git_converted_on_checkout_from_the_start() {
         forklift_core::util::file_utils::remove_file(root.join(name)).unwrap();
     }
     git_in(&root, &["config", "filter.up.smudge", "tr a-z A-Z"]);
-    git_in(&root, &["-c", "core.autocrlf=true", "checkout", "--", "run.bat", "id.txt", "auto.txt", "shout.up", "plain.txt"]);
+    git_in(
+        &root,
+        &[
+            "-c",
+            "core.autocrlf=true",
+            "checkout",
+            "--",
+            "run.bat",
+            "id.txt",
+            "auto.txt",
+            "shout.up",
+            "plain.txt",
+        ],
+    );
     assert_eq!(std::fs::read(root.join("run.bat")).unwrap(), b"echo one\r\necho two\r\n");
     assert_ne!(std::fs::read(root.join("id.txt")).unwrap(), b"$Id$\n");
     assert_eq!(std::fs::read(root.join("auto.txt")).unwrap(), b"l1\r\nl2\r\n");
@@ -2674,17 +3132,25 @@ fn import_git_reports_a_file_git_converted_on_checkout_from_the_start() {
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
     let imported = json(&warehouse.run(&["--json", "git", "import", "."]));
-    assert_eq!(imported["data"]["unheld"], serde_json::json!(["auto.txt", "id.txt", "run.bat", "shout.up"]),
-        "{}", imported);
+    assert_eq!(
+        imported["data"]["unheld"],
+        serde_json::json!(["auto.txt", "id.txt", "run.bat", "shout.up"]),
+        "{}",
+        imported
+    );
     let warnings = imported["data"]["warnings"].as_array().unwrap();
-    assert!(warnings.iter().any(|warning| warning.as_str().unwrap().starts_with(
-        "4 file(s) do not hold the content imported for them, so they read as changed: \
+    assert!(
+        warnings.iter().any(|warning| warning.as_str().unwrap().starts_with(
+            "4 file(s) do not hold the content imported for them, so they read as changed: \
         \"auto.txt\", \"id.txt\", \"run.bat\", \"shout.up\"."
-    )), "{}", imported);
+        )),
+        "{}",
+        imported
+    );
 
     let modified = |name: &str| ("modified".to_string(), name.to_string());
-    let expected = vec![modified("auto.txt"), modified("id.txt"), modified("run.bat"),
-        modified("shout.up")];
+    let expected =
+        vec![modified("auto.txt"), modified("id.txt"), modified("run.bat"), modified("shout.up")];
     assert_eq!(unstaged_changes(&warehouse), expected, "right after the import");
 
     // A new mtime makes every entry's stat miss, so each file is hashed again.
@@ -2716,13 +3182,18 @@ fn a_large_tree_lands_every_entry_in_its_own_shard() {
     let root = warehouse.root.clone();
 
     // 24 sibling directories (a level of subtrees to load) holding 268 files in all.
-    let mut files: Vec<(String, String)> = (0..4).map(|n| (String::new(), format!("r{}.txt", n))).collect();
+    let mut files: Vec<(String, String)> =
+        (0..4).map(|n| (String::new(), format!("r{}.txt", n))).collect();
     let dirs = 24;
     for dir in 0..dirs {
         files.extend((0..11).map(|n| (format!("d{:02}", dir), format!("f{}.txt", n))));
     }
-    assert!(files.len() >= shift_utils::WRITTEN_FANOUT_THRESHOLD && files.len() >= shift_utils::VERIFY_FANOUT_THRESHOLD
-        && dirs >= shift_utils::TREE_LOAD_FANOUT_THRESHOLD, "the tree must be large enough to fan out");
+    assert!(
+        files.len() >= shift_utils::WRITTEN_FANOUT_THRESHOLD
+            && files.len() >= shift_utils::VERIFY_FANOUT_THRESHOLD
+            && dirs >= shift_utils::TREE_LOAD_FANOUT_THRESHOLD,
+        "the tree must be large enough to fan out"
+    );
     for (dir, name) in &files {
         let path = if dir.is_empty() { name.clone() } else { format!("{}/{}", dir, name) };
         warehouse.write_file(&path, &format!("{}\n", path));
@@ -2740,9 +3211,11 @@ fn a_large_tree_lands_every_entry_in_its_own_shard() {
     configure_operator(&warehouse);
     assert_success(&warehouse.run(&["git", "import", "."]));
 
-    assert_eq!(unstaged_changes(&warehouse),
+    assert_eq!(
+        unstaged_changes(&warehouse),
         vec![("modified".to_string(), "d17/f2.txt".to_string())],
-        "only the edit must read as a change");
+        "only the edit must read as a change"
+    );
 
     let assert_every_entry_in_place = |step: &str, skip: Option<&str>| {
         for (dir, name) in &files {
@@ -2753,16 +3226,33 @@ fn a_large_tree_lands_every_entry_in_its_own_shard() {
 
             let entry = inventory_entry(&warehouse, dir, name);
             let hashed = forklift_core::util::object_utils::hash_file_as_entry(
-                name, &root.join(&path), DirEntryType::Normal, DirEntryType::Normal).unwrap().unwrap();
+                name,
+                &root.join(&path),
+                DirEntryType::Normal,
+                DirEntryType::Normal,
+            )
+            .unwrap()
+            .unwrap();
 
-            assert_eq!(entry.hash, hashed.hash, "{}: {} must carry its own file's hash", step, path);
-            assert_ne!(entry.content_change_timestamp, UNPROVEN_MTIME, "{}: {} must be proven", step, path);
+            assert_eq!(
+                entry.hash, hashed.hash,
+                "{}: {} must carry its own file's hash",
+                step, path
+            );
+            assert_ne!(
+                entry.content_change_timestamp, UNPROVEN_MTIME,
+                "{}: {} must be proven",
+                step, path
+            );
         }
     };
 
     assert_every_entry_in_place("git import", Some("d17/f2.txt"));
-    assert_eq!(inventory_entry(&warehouse, "d17", "f2.txt").content_change_timestamp, UNPROVEN_MTIME,
-        "the edit must not be proven against the tree");
+    assert_eq!(
+        inventory_entry(&warehouse, "d17", "f2.txt").content_change_timestamp,
+        UNPROVEN_MTIME,
+        "the edit must not be proven against the tree"
+    );
 
     // A shift between two pallets on the same parcel writes nothing and rebuilds every shard.
     assert_success(&warehouse.run(&["restore", "--confirm", "d17/f2.txt"]));
@@ -2796,24 +3286,44 @@ fn checkout_scopes_in_a_full_warehouse_are_recorded_and_checked() {
     let plain_dir = warehouse.home.join("bay-plain");
     let scoped_dir = warehouse.home.join("bay-scoped");
     assert_success(&warehouse.run(&["bay", "add", "plain", plain_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
     let bays = warehouse.root.join(".forklift").join("bays");
-    assert_eq!(std::fs::read(bays.join("plain").join("scope")).unwrap(),
-               forklift_core::util::record_utils::to_bytes("scope", 5, [""; 0]), "a plain bay records the full scope");
-    assert!(!warehouse.root.join(".forklift").join("scope").exists(), "a full warehouse's main tree has no scope");
+    assert_eq!(
+        std::fs::read(bays.join("plain").join("scope")).unwrap(),
+        forklift_core::util::record_utils::to_bytes("scope", 5, [""; 0]),
+        "a plain bay records the full scope"
+    );
+    assert!(
+        !warehouse.root.join(".forklift").join("scope").exists(),
+        "a full warehouse's main tree has no scope"
+    );
 
     // A scope file placed in the main tree is refused whatever it holds, by the readers of staged
     // work (a clean stocktake reads no scope); deleting it is the way out.
     warehouse.write_file("src/web/w.txt", "web v2\n");
     assert_success(&warehouse.run(&["load", "."]));
-    std::fs::write(warehouse.root.join(".forklift").join("scope"), "/forklift-scope 4\nsrc/api\n").unwrap();
+    std::fs::write(warehouse.root.join(".forklift").join("scope"), "/forklift-scope 4\nsrc/api\n")
+        .unwrap();
     for args in [&["stocktake"][..], &["stack", "-m", "second"]] {
         let refused = warehouse.run(args);
         assert!(!refused.status.success(), "{:?} must refuse: {}", args, stdout(&refused));
-        assert!(stderr(&refused).contains("its main tree holds a scope") && stderr(&refused).contains("Delete that file"),
-            "{:?}: {}", args, stderr(&refused));
+        assert!(
+            stderr(&refused).contains("its main tree holds a scope")
+                && stderr(&refused).contains("Delete that file"),
+            "{:?}: {}",
+            args,
+            stderr(&refused)
+        );
     }
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join("scope")).unwrap();
+    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join("scope"))
+        .unwrap();
     assert_success(&warehouse.run(&["stack", "-m", "second"]));
 
     // A scoped bay whose scope file is gone is refused, naming heal, instead of recording src/web,
@@ -2824,12 +3334,21 @@ fn checkout_scopes_in_a_full_warehouse_are_recorded_and_checked() {
     for args in [&["stocktake"][..], &["stack", "-m", "third"]] {
         let refused = warehouse.run_at(&scoped_dir, args);
         assert!(!refused.status.success(), "{:?} must refuse: {}", args, stdout(&refused));
-        assert!(stderr(&refused).contains("The bay's scope") && stderr(&refused).contains("is missing")
-            && stderr(&refused).contains("Next step: forklift heal"), "{:?}: {}", args, stderr(&refused));
+        assert!(
+            stderr(&refused).contains("The bay's scope")
+                && stderr(&refused).contains("is missing")
+                && stderr(&refused).contains("Next step: forklift heal"),
+            "{:?}: {}",
+            args,
+            stderr(&refused)
+        );
     }
     assert_success(&warehouse.run_at(&scoped_dir, &["heal"]));
-    assert_eq!(std::fs::read(bays.join("scoped").join("scope")).unwrap(),
-               forklift_core::util::record_utils::to_bytes("scope", 5, ["src/api"]), "heal restored the bay's scope");
+    assert_eq!(
+        std::fs::read(bays.join("scoped").join("scope")).unwrap(),
+        forklift_core::util::record_utils::to_bytes("scope", 5, ["src/api"]),
+        "heal restored the bay's scope"
+    );
     assert_success(&warehouse.run_at(&scoped_dir, &["stack", "-m", "third"]));
 
     // The other checkouts still read their scopes and work: each stages a change, so the stack
@@ -2864,8 +3383,11 @@ fn a_scoped_bay_over_a_large_tree_inventories_only_its_scope() {
         }
     }
     warehouse.write_file("src/spine.txt", "spine\n");
-    assert!(dirs * per_dir >= shift_utils::WRITTEN_FANOUT_THRESHOLD && dirs >= shift_utils::TREE_LOAD_FANOUT_THRESHOLD,
-        "the scope must be large enough to fan out");
+    assert!(
+        dirs * per_dir >= shift_utils::WRITTEN_FANOUT_THRESHOLD
+            && dirs >= shift_utils::TREE_LOAD_FANOUT_THRESHOLD,
+        "the scope must be large enough to fan out"
+    );
 
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
@@ -2873,7 +3395,14 @@ fn a_scoped_bay_over_a_large_tree_inventories_only_its_scope() {
     assert_success(&warehouse.run(&["stack", "-m", "base"]));
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
     backdate_tree(&scoped_dir, 30);
 
     let changes = |dir: &std::path::Path| -> Vec<(String, String)> {
@@ -2881,8 +3410,16 @@ fn a_scoped_bay_over_a_large_tree_inventories_only_its_scope() {
         assert_success(&status);
         let value = json(&status);
         assert_eq!(value["data"]["staged_count"], 0, "nothing may be staged: {}", stdout(&status));
-        value["data"]["unstaged"].as_array().into_iter().flatten()
-            .map(|change| (change["kind"].as_str().unwrap().to_string(), change["path"].as_str().unwrap().to_string()))
+        value["data"]["unstaged"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|change| {
+                (
+                    change["kind"].as_str().unwrap().to_string(),
+                    change["path"].as_str().unwrap().to_string(),
+                )
+            })
             .collect()
     };
 
@@ -2891,27 +3428,39 @@ fn a_scoped_bay_over_a_large_tree_inventories_only_its_scope() {
     // The bay's entries start unproven (it wrote every file after its anchor): a same-size edit
     // reads as the only change because every other entry holds its own file's hash.
     std::fs::write(scoped_dir.join("src/api/d13/f9.txt"), "SRC/api/d13/f9.txt\n").unwrap();
-    assert_eq!(changes(&scoped_dir), vec![("modified".to_string(), "src/api/d13/f9.txt".to_string())]);
+    assert_eq!(
+        changes(&scoped_dir),
+        vec![("modified".to_string(), "src/api/d13/f9.txt".to_string())]
+    );
 
     // The bay's shards sit where the main tree's would, under the bay's own inventory root.
     let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
     let main_inventory = forklift_core::util::file_utils::get_path_inventory_root();
-    let bay_inventory = warehouse.root.join(".forklift").join("bays").join("scoped").join("inventory");
+    let bay_inventory =
+        warehouse.root.join(".forklift").join("bays").join("scoped").join("inventory");
     let shard = |key: &str| {
-        let main_path = forklift_core::util::file_utils::get_inventory_data_path_for_key(key).unwrap();
+        let main_path =
+            forklift_core::util::file_utils::get_inventory_data_path_for_key(key).unwrap();
         let path = bay_inventory.join(main_path.strip_prefix(&main_inventory).unwrap());
-        std::fs::read(&path).ok()
-            .map(|bytes| forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes).unwrap())
+        std::fs::read(&path).ok().map(|bytes| {
+            forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes).unwrap()
+        })
     };
     assert!(bay_inventory.is_dir(), "the bay keeps its own inventory");
 
     for dir in 0..dirs {
-        let api = shard(&format!("src/api/d{:02}", dir)).expect("every in-scope directory has a shard");
+        let api =
+            shard(&format!("src/api/d{:02}", dir)).expect("every in-scope directory has a shard");
         assert_eq!(api.get_items_count(), per_dir, "src/api/d{:02} must hold its own files", dir);
-        assert!(shard(&format!("src/web/d{:02}", dir)).is_none(), "an out-of-scope directory has no shard");
+        assert!(
+            shard(&format!("src/web/d{:02}", dir)).is_none(),
+            "an out-of-scope directory has no shard"
+        );
     }
-    assert!(shard("src").and_then(|spine| spine.get_item_by_name("spine.txt")).is_none(),
-        "the spine's own file is out of scope");
+    assert!(
+        shard("src").and_then(|spine| spine.get_item_by_name("spine.txt")).is_none(),
+        "the spine's own file is out of scope"
+    );
 }
 
 /// A symlink in git's tree is proven as a link, and stays clean after import.
@@ -2952,8 +3501,11 @@ fn import_git_keeps_the_tree_kind_of_a_proven_file() {
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
     assert_success(&warehouse.run(&["git", "import", "."]));
-    assert_eq!(inventory_entry(&warehouse, "", "tool.sh").item_type,
-        forklift_core::enums::dir_entry_type::DirEntryType::Normal, "the tree's kind must be kept");
+    assert_eq!(
+        inventory_entry(&warehouse, "", "tool.sh").item_type,
+        forklift_core::enums::dir_entry_type::DirEntryType::Normal,
+        "the tree's kind must be kept"
+    );
 }
 
 /// An entry `shift` records for a file it just wrote proves nothing, so an edit in that same
@@ -2981,7 +3533,12 @@ fn an_edit_in_the_second_of_a_shift_survives_a_sibling_load() {
             let ctime = std::os::unix::fs::MetadataExt::ctime(metadata) as u64;
             #[cfg(not(unix))]
             let ctime = 0;
-            let mtime = metadata.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let mtime = metadata
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
             (mtime, ctime)
         };
         let written = seconds(&std::fs::metadata(&path).unwrap());
@@ -2995,8 +3552,11 @@ fn an_edit_in_the_second_of_a_shift_survives_a_sibling_load() {
         warehouse.write_file("b.txt", "bus\n");
         assert_success(&warehouse.run(&["load", "b.txt"]));
 
-        assert!(unstaged_changes(&warehouse).contains(&("modified".to_string(), "a.txt".to_string())),
-            "an edit in the shift's second must still be reported: {:?}", unstaged_changes(&warehouse));
+        assert!(
+            unstaged_changes(&warehouse).contains(&("modified".to_string(), "a.txt".to_string())),
+            "an edit in the shift's second must still be reported: {:?}",
+            unstaged_changes(&warehouse)
+        );
         return;
     }
     panic!("no attempt edited a.txt within the second shift wrote it");
@@ -3022,14 +3582,26 @@ fn a_load_rewrites_an_older_shard_with_proven_entries() {
         assert_eq!(bytes[0], 4, "sanity: a fresh shard is v4");
         bytes[0] = older;
         std::fs::write(&shard, bytes).unwrap();
-        assert_eq!(inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
-            forklift_core::model::inventory::UNPROVEN_MTIME, "a v{} entry must parse unproven", older);
+        assert_eq!(
+            inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
+            forklift_core::model::inventory::UNPROVEN_MTIME,
+            "a v{} entry must parse unproven",
+            older
+        );
         assert_eq!(unstaged_changes(&warehouse), Vec::<(String, String)>::new());
 
         assert_success(&warehouse.run(&["load", "."]));
-        assert_eq!(std::fs::read(&shard).unwrap()[0], 4, "the load must rewrite a v{} shard as v4", older);
-        let mtime = file_identity(&warehouse.root.join("a.txt")).0
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(
+            std::fs::read(&shard).unwrap()[0],
+            4,
+            "the load must rewrite a v{} shard as v4",
+            older
+        );
+        let mtime = file_identity(&warehouse.root.join("a.txt"))
+            .0
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         assert_eq!(inventory_entry(&warehouse, "", "a.txt").content_change_timestamp, mtime);
     }
 }
@@ -3062,13 +3634,21 @@ fn re_proving_an_unproven_entry_never_hides_a_kind_change() {
 
     let changes = unstaged_changes(&warehouse);
     for path in ["big.bin", "file.txt", "link"] {
-        assert!(changes.contains(&("modified".to_string(), path.to_string())), "{} must be modified: {:?}", path, changes);
+        assert!(
+            changes.contains(&("modified".to_string(), path.to_string())),
+            "{} must be modified: {:?}",
+            path,
+            changes
+        );
     }
 
     // The kind is recorded in the entry's own storage: still one plain blob, now executable.
     assert_success(&warehouse.run(&["load", "big.bin"]));
-    assert_eq!(inventory_entry(&warehouse, "", "big.bin").item_type,
-        forklift_core::enums::dir_entry_type::DirEntryType::Executable, "the chmod must be recorded");
+    assert_eq!(
+        inventory_entry(&warehouse, "", "big.bin").item_type,
+        forklift_core::enums::dir_entry_type::DirEntryType::Executable,
+        "the chmod must be recorded"
+    );
 }
 
 /// A bay stamps the clock probe in its own `.forklift` folder, on its own volume, never the
@@ -3084,8 +3664,12 @@ fn a_bay_stamps_its_own_clock_probe() {
 
     let bay_dir = warehouse.home.join("bay-clock");
     assert_success(&warehouse.run(&["bay", "add", "feature", bay_dir.to_str().unwrap()]));
-    let shared_probe = warehouse.root.join(".forklift").join(forklift_core::util::file_utils::FILE_NAME_CLOCK_PROBE);
-    let bay_probe = bay_dir.join(".forklift").join(forklift_core::util::file_utils::FILE_NAME_CLOCK_PROBE);
+    let shared_probe = warehouse
+        .root
+        .join(".forklift")
+        .join(forklift_core::util::file_utils::FILE_NAME_CLOCK_PROBE);
+    let bay_probe =
+        bay_dir.join(".forklift").join(forklift_core::util::file_utils::FILE_NAME_CLOCK_PROBE);
     let _ = forklift_core::util::file_utils::remove_file(&shared_probe);
     let _ = forklift_core::util::file_utils::remove_file(&bay_probe);
 
@@ -3093,7 +3677,10 @@ fn a_bay_stamps_its_own_clock_probe() {
     assert_success(&warehouse.run_at(&bay_dir, &["load", "."]));
     assert!(bay_probe.is_file(), "the bay's load must stamp the bay's own probe");
     assert!(!shared_probe.exists(), "the bay's load must not stamp the warehouse's probe");
-    assert!(bay_dir.join(".forklift").join("redirect").is_file(), "the bay's .forklift stays a folder holding its redirect");
+    assert!(
+        bay_dir.join(".forklift").join("redirect").is_file(),
+        "the bay's .forklift stays a folder holding its redirect"
+    );
 }
 
 /// A file whose bytes match but whose kind does not (an executable bit set by hand) is still
@@ -3116,7 +3703,11 @@ fn restore_rewrites_a_matching_file_of_another_kind() {
 
     let restored = stdout(&warehouse.run(&["restore", "--confirm", "run.sh"]));
     assert!(restored.contains("Restored \"run.sh\" from the inventory."), "{}", restored);
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0, "the staged mode must come back");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o111,
+        0,
+        "the staged mode must come back"
+    );
 }
 
 /// `unload` records the stat data of a working file that provably holds the head's
@@ -3139,7 +3730,11 @@ fn unload_keeps_the_stat_data_of_files_that_match_the_head() {
     assert_success(&warehouse.run(&["stack", "-m", "baseline"]));
 
     let mtime = |path: &str| {
-        file_identity(&warehouse.root.join(path)).0.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        file_identity(&warehouse.root.join(path))
+            .0
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
     };
 
     // b: a staged modification still in the working file. c: a staged modification since
@@ -3152,17 +3747,29 @@ fn unload_keeps_the_stat_data_of_files_that_match_the_head() {
 
     assert_success(&warehouse.run(&["unload", "."]));
 
-    assert_eq!(inventory_entry(&warehouse, "", "a.txt").content_change_timestamp, mtime("a.txt"),
-        "a stat-clean file must keep its stat data");
-    assert_eq!(inventory_entry(&warehouse, "dir", "b.txt").content_change_timestamp,
+    assert_eq!(
+        inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
+        mtime("a.txt"),
+        "a stat-clean file must keep its stat data"
+    );
+    assert_eq!(
+        inventory_entry(&warehouse, "dir", "b.txt").content_change_timestamp,
         forklift_core::model::inventory::UNPROVEN_MTIME,
-        "a file that differs from the head must keep unproven stat data");
-    assert_eq!(inventory_entry(&warehouse, "dir", "c.txt").content_change_timestamp, mtime("dir/c.txt"),
-        "a file whose content matches the head must record its stat data");
+        "a file that differs from the head must keep unproven stat data"
+    );
+    assert_eq!(
+        inventory_entry(&warehouse, "dir", "c.txt").content_change_timestamp,
+        mtime("dir/c.txt"),
+        "a file whose content matches the head must record its stat data"
+    );
 
     let status = stdout(&warehouse.run(&["stocktake"]));
     assert!(status.contains("The inventory matches the pallet head"), "status: {}", status);
-    assert!(status.contains("modified:") && status.contains("b.txt") && !status.contains("c.txt"), "status: {}", status);
+    assert!(
+        status.contains("modified:") && status.contains("b.txt") && !status.contains("c.txt"),
+        "status: {}",
+        status
+    );
 
     // The single-file form records the same way.
     warehouse.write_file("a.txt", "changed a\n");
@@ -3170,16 +3777,25 @@ fn unload_keeps_the_stat_data_of_files_that_match_the_head() {
     warehouse.write_file("a.txt", "original a\n");
     backdate(&warehouse.root.join("a.txt"), 7200);
     assert_success(&warehouse.run(&["unload", "a.txt"]));
-    assert_eq!(inventory_entry(&warehouse, "", "a.txt").content_change_timestamp, mtime("a.txt"),
-        "a file whose content matches the head must record its stat data");
+    assert_eq!(
+        inventory_entry(&warehouse, "", "a.txt").content_change_timestamp,
+        mtime("a.txt"),
+        "a file whose content matches the head must record its stat data"
+    );
     // A staged removal is never a witness, even where its entry still proves the untouched
     // file by stat: the file comes back as a live entry.
     assert_success(&warehouse.run(&["remove", "a.txt"]));
     assert_success(&warehouse.run(&["unload", "a.txt"]));
     let a_entry = inventory_entry(&warehouse, "", "a.txt");
-    assert!(a_entry.state == forklift_core::enums::inventory_item_state::InventoryItemState::Normal,
-        "an unstaged removal must come back as a live entry");
-    assert_eq!(a_entry.content_change_timestamp, mtime("a.txt"), "a file whose content matches the head must record its stat data");
+    assert!(
+        a_entry.state == forklift_core::enums::inventory_item_state::InventoryItemState::Normal,
+        "an unstaged removal must come back as a live entry"
+    );
+    assert_eq!(
+        a_entry.content_change_timestamp,
+        mtime("a.txt"),
+        "a file whose content matches the head must record its stat data"
+    );
 
     // Unstaging a file whose entry already matches the head changes no content, so it keeps
     // the rollups a stack stamped.
@@ -3189,7 +3805,11 @@ fn unload_keeps_the_stat_data_of_files_that_match_the_head() {
     let rollup = shard_rollup(&warehouse, "");
     assert!(rollup.is_some(), "the stack must stamp the root's rollup");
     assert_success(&warehouse.run(&["unload", "a.txt"]));
-    assert_eq!(shard_rollup(&warehouse, ""), rollup, "unstaging an unchanged file must keep the rollups");
+    assert_eq!(
+        shard_rollup(&warehouse, ""),
+        rollup,
+        "unstaging an unchanged file must keep the rollups"
+    );
 }
 
 #[test]
@@ -3211,10 +3831,7 @@ fn unload_resets_the_inventory_to_the_head() {
     let status = stdout(&warehouse.run(&["stocktake"]));
     assert!(status.contains("The inventory matches the pallet head"), "status: {}", status);
     assert!(status.contains("modified:"), "status: {}", status);
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(),
-        "modified\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "modified\n");
 
     // Unstage a staged addition: the entry is dropped, the file becomes untracked.
     warehouse.write_file("new.txt", "new\n");
@@ -3258,10 +3875,7 @@ fn unload_unstages_instead_of_staging_a_removal() {
     assert!(status.contains("The inventory matches the pallet head"), "status: {}", status);
     assert!(status.contains("modified:"), "status: {}", status);
     assert!(!status.contains("removed:"), "unload must never stage a removal: {}", status);
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(),
-        "modified\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "modified\n");
 
     // Stacking now records no change to the file: a mistaken load undone by unload can
     // never turn into a deletion in the next parcel.
@@ -3280,7 +3894,11 @@ fn unload_unstages_instead_of_staging_a_removal() {
     assert_success(&warehouse.run(&["load", "a.txt"]));
     assert_success(&warehouse.run(&["ul", "a.txt"]));
     let after_alias = stdout(&warehouse.run(&["stocktake"]));
-    assert!(after_alias.contains("The inventory matches the pallet head"), "status: {}", after_alias);
+    assert!(
+        after_alias.contains("The inventory matches the pallet head"),
+        "status: {}",
+        after_alias
+    );
 
     // And `rm` is the alias for staging a removal.
     assert_success(&warehouse.run(&["rm", "a.txt"]));
@@ -3369,10 +3987,7 @@ fn consolidate_merges_divergent_pallets_cleanly() {
         std::fs::read_to_string(warehouse.root.join("file.txt")).unwrap(),
         "ONE\ntwo\nthree\nfour\nFIVE\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("feat.txt")).unwrap(),
-        "feature file\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("feat.txt")).unwrap(), "feature file\n");
 
     // The merge parcel records both parents; the consolidation state is consumed.
     let merge_hash = merge_output.split_whitespace().last().unwrap().trim_end_matches('.');
@@ -3429,8 +4044,11 @@ fn commit_graph_is_built_by_compact_and_ancestry_stays_correct() {
     // generation-pruned check must get right: consolidating it again is a no-op.
     let up_to_date = warehouse.run(&["consolidate", "feature"]);
     assert_success(&up_to_date);
-    assert!(stdout(&up_to_date).contains("Already up to date"),
-            "feature must read as already merged: {}", stdout(&up_to_date));
+    assert!(
+        stdout(&up_to_date).contains("Already up to date"),
+        "feature must read as already merged: {}",
+        stdout(&up_to_date)
+    );
     assert!(feature_head.len() == 64, "sanity: a full parcel hash was captured");
 }
 
@@ -3461,9 +4079,8 @@ fn a_corrupted_commit_graph_shard_is_ignored_and_rewritten() {
 
     assert_success(&warehouse.run(&["store", "compact"]));
     let graph_root = warehouse.root.join(".forklift/graph");
-    let shards: Vec<_> = std::fs::read_dir(&graph_root).unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let shards: Vec<_> =
+        std::fs::read_dir(&graph_root).unwrap().map(|entry| entry.unwrap().path()).collect();
     assert!(!shards.is_empty(), "sanity: compact must have built the commit-graph");
 
     // Flip one byte inside the records of every shard: the 12-byte header and the length stay
@@ -3485,7 +4102,9 @@ fn a_corrupted_commit_graph_shard_is_ignored_and_rewritten() {
     );
 
     // The query that needed the damaged shards recomputed their records and rewrote them.
-    let rewritten = shards.iter().zip(&corrupted)
+    let rewritten = shards
+        .iter()
+        .zip(&corrupted)
         .filter(|(shard, damaged)| std::fs::read(shard).unwrap() != **damaged)
         .count();
     assert!(rewritten > 0, "the merge must have rewritten at least one damaged shard");
@@ -3493,8 +4112,11 @@ fn a_corrupted_commit_graph_shard_is_ignored_and_rewritten() {
     // A rebuild from every head heals the rest: each shard is sealed again and holds records.
     assert_success(&warehouse.run(&["store", "compact"]));
     for shard in &shards {
-        assert!(graph_shard_is_sealed_with_records(shard),
-            "every damaged shard must be rewritten whole: {}", shard.display());
+        assert!(
+            graph_shard_is_sealed_with_records(shard),
+            "every damaged shard must be rewritten whole: {}",
+            shard.display()
+        );
     }
 }
 
@@ -3516,7 +4138,8 @@ fn graph_shard_is_sealed_with_records(shard: &std::path::Path) -> bool {
     let name = shard.file_name().unwrap().to_str().unwrap();
     let prefix = u8::from_str_radix(name, 16).unwrap();
     let in_shard = |first: u8| if name.len() == 1 { first >> 4 == prefix } else { first == prefix };
-    let u32_at = |at: usize| u32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
+    let u32_at =
+        |at: usize| u32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
     let (mut offset, mut records) = (12, 0);
     while offset < body.len() {
         // hash(32) + generation(4) + parent count(1), the parents, then a filter length (4).
@@ -3560,19 +4183,24 @@ fn compact_rebuilds_lost_ancestor_shards_behind_a_recorded_head() {
     let graph_root = warehouse.root.join(".forklift/graph");
     let head = pallet_head_hash(&warehouse, "main");
     let head_shard = graph_root.join(&head[..2]);
-    let shards: Vec<_> = std::fs::read_dir(&graph_root).unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert!(shards.len() > 1 && shards.contains(&head_shard),
-        "sanity: the history spans several shards, one of them the head's: {:?}", shards);
+    let shards: Vec<_> =
+        std::fs::read_dir(&graph_root).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert!(
+        shards.len() > 1 && shards.contains(&head_shard),
+        "sanity: the history spans several shards, one of them the head's: {:?}",
+        shards
+    );
     for shard in shards.iter().filter(|shard| **shard != head_shard) {
         forklift_core::util::file_utils::remove_file(shard).unwrap();
     }
 
     assert_success(&warehouse.run(&["store", "compact"]));
     for shard in &shards {
-        assert!(shard.exists() && graph_shard_is_sealed_with_records(shard),
-            "compact must rebuild the lost ancestor shard {}", shard.display());
+        assert!(
+            shard.exists() && graph_shard_is_sealed_with_records(shard),
+            "compact must rebuild the lost ancestor shard {}",
+            shard.display()
+        );
     }
 
     // The checker itself: a correctly sealed shard whose body ends in a stray byte, or whose
@@ -3589,15 +4217,21 @@ fn compact_rebuilds_lost_ancestor_shards_behind_a_recorded_head() {
     let mut stray = body.clone();
     stray.push(0);
     std::fs::write(probe_dir.join(&head[..2]), reseal(&stray)).unwrap();
-    assert!(!graph_shard_is_sealed_with_records(&probe_dir.join(&head[..2])),
-        "a sealed body with a stray trailing byte must not pass");
+    assert!(
+        !graph_shard_is_sealed_with_records(&probe_dir.join(&head[..2])),
+        "a sealed body with a stray trailing byte must not pass"
+    );
     let elsewhere = if &head[..2] == "00" { "01" } else { "00" };
     std::fs::write(probe_dir.join(elsewhere), reseal(&body)).unwrap();
-    assert!(!graph_shard_is_sealed_with_records(&probe_dir.join(elsewhere)),
-        "a record filed under the wrong shard must not pass");
+    assert!(
+        !graph_shard_is_sealed_with_records(&probe_dir.join(elsewhere)),
+        "a record filed under the wrong shard must not pass"
+    );
     std::fs::write(probe_dir.join(&head[..2]), reseal(&body)).unwrap();
-    assert!(graph_shard_is_sealed_with_records(&probe_dir.join(&head[..2])),
-        "sanity: the untouched body, resealed, passes");
+    assert!(
+        graph_shard_is_sealed_with_records(&probe_dir.join(&head[..2])),
+        "sanity: the untouched body, resealed, passes"
+    );
 }
 
 /// The commit-graph is a cache: when it cannot be read or written at all, a query still answers
@@ -3628,8 +4262,11 @@ fn an_unwritable_commit_graph_never_fails_a_query() {
     // own tolerance.
     let blame = warehouse.run(&["blame", "file.txt"]);
     assert_success(&blame);
-    assert!(stdout(&blame).contains("ONE") && stdout(&blame).contains("five"),
-        "blame must answer from the object store: {}", stdout(&blame));
+    assert!(
+        stdout(&blame).contains("ONE") && stdout(&blame).contains("five"),
+        "blame must answer from the object store: {}",
+        stdout(&blame)
+    );
 
     assert_success(&warehouse.run(&["consolidate", "feature"]));
     assert_eq!(
@@ -3678,7 +4315,12 @@ fn a_cold_blame_writes_each_commit_graph_shard_a_bounded_number_of_times() {
             child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         }
         let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
     git(&["init", "-q", "-b", "main"], None);
     git(&["fast-import", "--quiet"], Some(&stream));
@@ -3690,26 +4332,47 @@ fn a_cold_blame_writes_each_commit_graph_shard_a_bounded_number_of_times() {
 
     let graph_root = warehouse.root.join(".forklift/graph");
     let _ = forklift_core::util::file_utils::remove_dir_all(&graph_root);
-    let blame = warehouse.run_with_env(&["blame", "a.txt"], &[("FORKLIFT_DEBUG_GRAPH_WRITES", "1"), NARROW_GRAPH]);
+    let blame = warehouse
+        .run_with_env(&["blame", "a.txt"], &[("FORKLIFT_DEBUG_GRAPH_WRITES", "1"), NARROW_GRAPH]);
     assert_success(&blame);
-    assert!(stdout(&blame).contains(&format!("line {}", COMMITS - 1)), "blame output: {}", stdout(&blame));
+    assert!(
+        stdout(&blame).contains(&format!("line {}", COMMITS - 1)),
+        "blame output: {}",
+        stdout(&blame)
+    );
 
-    let writes: usize = stderr(&blame).lines()
+    let writes: usize = stderr(&blame)
+        .lines()
         .find_map(|line| line.strip_prefix("graph-shard-writes: "))
         .expect("the debug hook must report the shard writes")
-        .trim().parse().unwrap();
-    let shards: Vec<_> = std::fs::read_dir(&graph_root).unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+        .trim()
+        .parse()
+        .unwrap();
+    let shards: Vec<_> =
+        std::fs::read_dir(&graph_root).unwrap().map(|entry| entry.unwrap().path()).collect();
     for shard in &shards {
-        assert!(graph_shard_is_sealed_with_records(shard), "a written shard must be whole: {}", shard.display());
-        assert_eq!(shard.file_name().unwrap().len(), 1, "the graph must be at its narrow width: {}", shard.display());
+        assert!(
+            graph_shard_is_sealed_with_records(shard),
+            "a written shard must be whole: {}",
+            shard.display()
+        );
+        assert_eq!(
+            shard.file_name().unwrap().len(),
+            1,
+            "the graph must be at its narrow width: {}",
+            shard.display()
+        );
     }
-    assert!(COMMITS > 2 * shards.len(),
-        "sanity: the history must put several parcels in a shard to tell batched writes from per-parcel ones");
-    assert!(writes <= 2 * shards.len(),
+    assert!(
+        COMMITS > 2 * shards.len(),
+        "sanity: the history must put several parcels in a shard to tell batched writes from per-parcel ones"
+    );
+    assert!(
+        writes <= 2 * shards.len(),
         "a cold blame must write each of the {} shards at most twice, not once per parcel; it wrote {}",
-        shards.len(), writes);
+        shards.len(),
+        writes
+    );
 }
 
 #[test]
@@ -3767,7 +4430,11 @@ fn consolidate_conflicts_are_marked_and_resolved_by_stacking() {
     let merge_hash = extract_parcel_hash(&resolved);
     // The -m given wins over the description a consolidation supplies.
     let history = json(&warehouse.run(&["--json", "history"]));
-    assert_eq!(history["data"]["entries"][0]["description"], "Consolidated feature (resolved by hand)", "{}", history);
+    assert_eq!(
+        history["data"]["entries"][0]["description"], "Consolidated feature (resolved by hand)",
+        "{}",
+        history
+    );
 
     let peek = stdout(&warehouse.run(&["store", "peek", &merge_hash]));
     assert!(peek.contains(&format!("parent {}", feature_head)));
@@ -3792,13 +4459,25 @@ fn stack_needs_a_description_unless_a_consolidation_supplies_one() {
 
     let bare = warehouse.run(&["stack"]);
     assert!(!bare.status.success());
-    assert!(stderr(&bare).contains("a parcel needs a description, and none was given"), "{}", stderr(&bare));
+    assert!(
+        stderr(&bare).contains("a parcel needs a description, and none was given"),
+        "{}",
+        stderr(&bare)
+    );
     for blank in ["", " \t"] {
         let refused = warehouse.run(&["stack", "-m", blank]);
         assert!(!refused.status.success());
-        assert!(stderr(&refused).contains("a parcel's description cannot be blank"), "{:?}: {}", blank, stderr(&refused));
+        assert!(
+            stderr(&refused).contains("a parcel's description cannot be blank"),
+            "{:?}: {}",
+            blank,
+            stderr(&refused)
+        );
     }
-    assert!(!warehouse.root.join(".forklift/pallets/main").exists(), "a refused stack must record no parcel");
+    assert!(
+        !warehouse.root.join(".forklift/pallets/main").exists(),
+        "a refused stack must record no parcel"
+    );
 
     // Nothing was consumed: the staged change stacks once given a description.
     assert_success(&warehouse.run(&["stack", "-m", "base"]));
@@ -3814,13 +4493,26 @@ fn stack_needs_a_description_unless_a_consolidation_supplies_one() {
 
     // The blank message is refused before the pick applies anything, and before the delivery's
     // own checks (it would refuse for want of a key).
-    let main_head = || std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap().trim().to_string();
+    let main_head = || {
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main"))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
     for command in [&["pick", "feature"][..], &["deliver", "feature"]] {
         let refused = warehouse.run(&[command, &["-m", " "]].concat());
-        assert!(stderr(&refused).contains("a parcel's description cannot be blank"), "{:?}: {}", command, stderr(&refused));
+        assert!(
+            stderr(&refused).contains("a parcel's description cannot be blank"),
+            "{:?}: {}",
+            command,
+            stderr(&refused)
+        );
         assert_eq!(main_head(), ours, "{:?}", command);
     }
-    assert!(!warehouse.root.join(".forklift/cherry-pick").exists(), "a refused pick must leave no pick in progress");
+    assert!(
+        !warehouse.root.join(".forklift/cherry-pick").exists(),
+        "a refused pick must leave no pick in progress"
+    );
 
     assert!(stdout(&warehouse.run(&["consolidate", "feature"])).contains("conflict: file.txt"));
 
@@ -3829,7 +4521,11 @@ fn stack_needs_a_description_unless_a_consolidation_supplies_one() {
     assert_success(&warehouse.run(&["stack"]));
 
     let history = json(&warehouse.run(&["--json", "history"]));
-    assert_eq!(history["data"]["entries"][0]["description"], "Consolidated \"feature\" into \"main\".", "{}", history);
+    assert_eq!(
+        history["data"]["entries"][0]["description"], "Consolidated \"feature\" into \"main\".",
+        "{}",
+        history
+    );
 }
 
 #[test]
@@ -3853,14 +4549,8 @@ fn park_saves_and_reapplies_work_in_progress() {
     assert_success(&park);
 
     // The warehouse is back at the head; the untracked file is untouched.
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(),
-        "original\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("dir/b.txt")).unwrap(),
-        "b\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "original\n");
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("dir/b.txt")).unwrap(), "b\n");
     assert_eq!(
         std::fs::read_to_string(warehouse.root.join("untracked.txt")).unwrap(),
         "leave me alone\n"
@@ -3920,7 +4610,11 @@ fn park_takes_global_flags_before_its_subcommand_and_refuses_name_with_one() {
     let refused = warehouse.run(&["--json", "park", "--name", "wip", "pop"]);
     assert_eq!(refused.status.code(), Some(2), "a usage error: {}", stdout(&refused));
     assert!(stdout(&refused).contains("\"usage\""), "{}", stdout(&refused));
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "original\n", "nothing was popped");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(),
+        "original\n",
+        "nothing was popped"
+    );
 
     assert_success(&warehouse.run(&["park", "-v", "pop", "wip"]));
     assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "work\n");
@@ -3940,7 +4634,14 @@ fn a_park_reaching_outside_a_scoped_bay_is_never_popped_there_in_part() {
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "base"]));
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     warehouse.write_file("src/api/a.txt", "api work\n");
     warehouse.write_file("src/web/w.txt", "web work\n");
@@ -3948,19 +4649,41 @@ fn a_park_reaching_outside_a_scoped_bay_is_never_popped_there_in_part() {
 
     let refused = warehouse.run_at(&scoped_dir, &["park", "pop"]);
     assert!(!refused.status.success());
-    assert!(stderr(&refused).contains("outside this bay's scope:\n  src/web/w.txt\n"), "{}", stderr(&refused));
-    assert_eq!(std::fs::read_to_string(scoped_dir.join("src/api/a.txt")).unwrap(), "api\n", "nothing was applied");
+    assert!(
+        stderr(&refused).contains("outside this bay's scope:\n  src/web/w.txt\n"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(
+        std::fs::read_to_string(scoped_dir.join("src/api/a.txt")).unwrap(),
+        "api\n",
+        "nothing was applied"
+    );
 
     let shown = warehouse.run_at(&scoped_dir, &["--json", "park", "show"]);
     assert_success(&shown);
     let shown: serde_json::Value = serde_json::from_str(&stdout(&shown)).unwrap();
-    let files: Vec<_> = shown["data"]["files"].as_array().unwrap().iter()
-        .map(|file| (file["path"].as_str().unwrap().to_string(), file["outside_scope"].as_bool().unwrap())).collect();
-    assert_eq!(files, vec![("src/api/a.txt".to_string(), false), ("src/web/w.txt".to_string(), true)]);
+    let files: Vec<_> = shown["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (file["path"].as_str().unwrap().to_string(), file["outside_scope"].as_bool().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        files,
+        vec![("src/api/a.txt".to_string(), false), ("src/web/w.txt".to_string(), true)]
+    );
 
     let applied = warehouse.run_at(&scoped_dir, &["park", "apply"]);
     assert_success(&applied);
-    assert!(stdout(&applied).contains("It also changes 1 file outside this bay's scope, not applied here"), "{}", stdout(&applied));
+    assert!(
+        stdout(&applied)
+            .contains("It also changes 1 file outside this bay's scope, not applied here"),
+        "{}",
+        stdout(&applied)
+    );
     assert_eq!(std::fs::read_to_string(scoped_dir.join("src/api/a.txt")).unwrap(), "api work\n");
 
     let listed = warehouse.run(&["--json", "park", "list"]);
@@ -3974,7 +4697,10 @@ fn a_park_reaching_outside_a_scoped_bay_is_never_popped_there_in_part() {
     assert!(stderr(&refused).contains("applies nothing"), "{}", stderr(&refused));
     assert_success(&warehouse.run(&["park", "drop", "web"]));
     assert_success(&warehouse.run(&["park", "pop"]));
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("src/web/w.txt")).unwrap(), "web work\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("src/web/w.txt")).unwrap(),
+        "web work\n"
+    );
 }
 
 /// A park given paths parks only those, in a full bay and in a scoped one, where a path outside
@@ -3990,7 +4716,8 @@ fn a_park_given_paths_parks_only_those() {
     configure_operator(&warehouse);
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "base"]));
-    let read = |root: &std::path::Path, path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let read =
+        |root: &std::path::Path, path: &str| std::fs::read_to_string(root.join(path)).unwrap();
 
     warehouse.write_file("src/api/a.txt", "api work\n");
     warehouse.write_file("src/web/w.txt", "web work\n");
@@ -4004,11 +4731,22 @@ fn a_park_given_paths_parks_only_those() {
     assert_eq!(read(&warehouse.root, "src/web/w.txt"), "web work\n");
     let listed = warehouse.run(&["park", "list"]);
     assert_success(&listed);
-    assert!(stdout(&listed).contains(" api\n") && stdout(&listed).contains(" l\n"), "{}", stdout(&listed));
+    assert!(
+        stdout(&listed).contains(" api\n") && stdout(&listed).contains(" l\n"),
+        "{}",
+        stdout(&listed)
+    );
 
     // In a scoped bay a path outside the scope refuses, and one inside parks there.
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
     std::fs::write(scoped_dir.join("src/api/a.txt"), "scoped work\n").unwrap();
     std::fs::write(scoped_dir.join("src/api/b.txt"), "untracked\n").unwrap();
     let refused = warehouse.run_at(&scoped_dir, &["park", "src/web"]);
@@ -4022,12 +4760,19 @@ fn a_park_given_paths_parks_only_those() {
     // A path on the spine above the scope parks the part in scope, and keeps the head's siblings
     // outside it: none is written into the bay, and none is deleted by the park.
     assert_success(&warehouse.run_at(&scoped_dir, &["park", "--name", "spine", "src"]));
-    assert!(!scoped_dir.join("src/web").exists(), "nothing outside the scope is written into the bay");
+    assert!(
+        !scoped_dir.join("src/web").exists(),
+        "nothing outside the scope is written into the bay"
+    );
     let shown = warehouse.run_at(&scoped_dir, &["--json", "park", "show", "spine"]);
     assert_success(&shown);
     let shown: serde_json::Value = serde_json::from_str(&stdout(&shown)).unwrap();
-    let files: Vec<_> = shown["data"]["files"].as_array().unwrap().iter()
-        .map(|file| file["path"].as_str().unwrap().to_string()).collect();
+    let files: Vec<_> = shown["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap().to_string())
+        .collect();
     assert_eq!(files, vec!["src/api/a.txt".to_string()], "the park changes only the file in scope");
     assert_success(&warehouse.run_at(&scoped_dir, &["park", "pop", "spine"]));
     assert_eq!(read(&scoped_dir, "src/api/a.txt"), "scoped work\n");
@@ -4061,17 +4806,20 @@ fn park_pop_refuses_conflicting_head_changes() {
     assert!(stderr(&pop).contains("a.txt"));
 
     // Nothing was touched, and the parked entry is still there.
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(),
-        "head moved\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "head moved\n");
     assert!(stdout(&warehouse.run(&["park", "list"])).contains(" main 20"));
 }
 
 /// Hold the kernel lock on the sidecar at `path` from this test process, as another forklift
 /// process would; dropping the handle releases it.
 fn hold_lock(path: &std::path::Path) -> std::fs::File {
-    let sidecar = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).unwrap();
+    let sidecar = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .unwrap();
     sidecar.try_lock().expect("the lock is free before the test holds it");
     sidecar
 }
@@ -4096,9 +4844,18 @@ fn mutating_commands_respect_the_warehouse_lock() {
     assert_eq!(locked.status.code(), Some(6), "{}", stderr(&locked));
     let error = &json(&locked)["error"];
     assert_eq!(error["code"], "warehouse_locked", "{}", error);
-    assert_eq!(error["next_step"], "Wait for the other forklift process to finish, then run the command again.", "{}", error);
+    assert_eq!(
+        error["next_step"],
+        "Wait for the other forklift process to finish, then run the command again.",
+        "{}",
+        error
+    );
     assert!(error["message"].as_str().unwrap().contains("still running"), "{}", error);
-    assert!(!error.to_string().to_lowercase().contains("remov"), "the way out removes nothing: {}", error);
+    assert!(
+        !error.to_string().to_lowercase().contains("remov"),
+        "the way out removes nothing: {}",
+        error
+    );
 
     // Read-only commands still work while the lock is held.
     assert_success(&warehouse.run(&["help"]));
@@ -4118,10 +4875,7 @@ fn symlinks_are_stored_as_symlinks_and_cycles_do_not_hang() {
     #[cfg(unix)]
     {
         // A symlink cycle: src/loop -> src. Following it would recurse forever.
-        std::os::unix::fs::symlink(
-            Path::new("."),
-            warehouse.root.join("src/loop"),
-        ).unwrap();
+        std::os::unix::fs::symlink(Path::new("."), warehouse.root.join("src/loop")).unwrap();
 
         assert_success(&warehouse.run(&["prepare"]));
         assert_success(&warehouse.run(&["load", "src"]));
@@ -4164,10 +4918,13 @@ fn diff_reports_unstaged_and_staged_line_changes() {
     assert_success(&warehouse.run(&["stack", "-m", "first"]));
 
     // A fresh stack leaves both comparisons clean.
-    assert!(stdout(&warehouse.run(&["diff"]))
-        .contains("The working directory matches the inventory"));
-    assert!(stdout(&warehouse.run(&["diff", "--staged"]))
-        .contains("The inventory matches the pallet head"));
+    assert!(
+        stdout(&warehouse.run(&["diff"])).contains("The working directory matches the inventory")
+    );
+    assert!(
+        stdout(&warehouse.run(&["diff", "--staged"]))
+            .contains("The inventory matches the pallet head")
+    );
 
     // A worktree edit shows up as an unstaged line change; untracked files are not
     // diffed (stocktake reports them).
@@ -4183,8 +4940,9 @@ fn diff_reports_unstaged_and_staged_line_changes() {
 
     // Loading the edit moves the line change to the staged comparison.
     assert_success(&warehouse.run(&["load", "a.txt"]));
-    assert!(stdout(&warehouse.run(&["diff"]))
-        .contains("The working directory matches the inventory"));
+    assert!(
+        stdout(&warehouse.run(&["diff"])).contains("The working directory matches the inventory")
+    );
 
     let staged = stdout(&warehouse.run(&["diff", "--staged"]));
     assert!(staged.contains("modified: a.txt"), "unexpected diff output: {}", staged);
@@ -4224,15 +4982,18 @@ fn diff_renders_many_files_in_path_order_in_every_mode() {
 
     let mut sorted = names.clone();
     sorted.sort();
-    let expected: String = sorted.iter()
+    let expected: String = sorted
+        .iter()
         .map(|name| format!("modified: {}|- old {}|+ new {}|", name, name, name))
         .collect();
     // One line per header and changed line, stripped of line-number columns.
     let digest = |output: &Output| -> String {
-        stdout(output).lines()
+        stdout(output)
+            .lines()
             .filter(|line| !line.trim().is_empty())
             .map(|line| {
-                let trimmed = line.trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit()).to_string();
+                let trimmed =
+                    line.trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit()).to_string();
                 format!("{}|", trimmed)
             })
             .collect()
@@ -4266,10 +5027,13 @@ fn piped_output_is_plain_unless_colour_is_forced() {
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "feature work"]));
     assert_success(&warehouse.run(&["shift", "main"]));
-    assert_success(&warehouse.run(&["haul", "open", "--target", "main", "--source", "feature",
-                                    "--title", "t", "-m", "m"]));
+    assert_success(&warehouse.run(&[
+        "haul", "open", "--target", "main", "--source", "feature", "--title", "t", "-m", "m",
+    ]));
     let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
-        .as_str().unwrap().to_string();
+        .as_str()
+        .unwrap()
+        .to_string();
     warehouse.write_file("a.txt", "new\n");
 
     // Each coloured surface, with text it must print either way.
@@ -4286,20 +5050,32 @@ fn piped_output_is_plain_unless_colour_is_forced() {
     let haul = (&show[..], "haul ");
 
     for (args, text) in surfaces.iter().copied().chain([haul]) {
-        for plain in [args.to_vec(), [&["--color", "never"][..], args].concat(),
-                      [&["--color", "auto"][..], args].concat()] {
+        for plain in [
+            args.to_vec(),
+            [&["--color", "never"][..], args].concat(),
+            [&["--color", "auto"][..], args].concat(),
+        ] {
             let output = warehouse.run(&plain);
             assert_success(&output);
-            assert!(stdout(&output).contains(text) && !stdout(&output).contains('\x1b'),
-                    "{:?}: {:?}", plain, stdout(&output));
+            assert!(
+                stdout(&output).contains(text) && !stdout(&output).contains('\x1b'),
+                "{:?}: {:?}",
+                plain,
+                stdout(&output)
+            );
         }
 
         let forced = [&["--color", "always"][..], args].concat();
         for env in [&[][..], &[("NO_COLOR", "1")][..]] {
             let output = warehouse.run_with_env(&forced, env);
             assert_success(&output);
-            assert!(stdout(&output).contains("\x1b["),
-                    "{:?} {:?}: {:?}", forced, env, stdout(&output));
+            assert!(
+                stdout(&output).contains("\x1b["),
+                "{:?} {:?}: {:?}",
+                forced,
+                env,
+                stdout(&output)
+            );
         }
     }
 
@@ -4314,22 +5090,36 @@ fn piped_output_is_plain_unless_colour_is_forced() {
 fn usage_errors_follow_color_and_its_value_is_not_the_command() {
     let warehouse = TestWarehouse::new("color-usage");
 
-    for args in [&["diff", "--bogus"][..], &["--color", "never", "diff", "--bogus"], &["--color=never", "diff", "--bogus"]] {
+    for args in [
+        &["diff", "--bogus"][..],
+        &["--color", "never", "diff", "--bogus"],
+        &["--color=never", "diff", "--bogus"],
+    ] {
         let output = warehouse.run(args);
         assert_eq!(output.status.code(), Some(2), "{:?}", args);
-        assert!(stderr(&output).contains("--bogus") && !stderr(&output).contains('\x1b'), "{:?}: {:?}", args, stderr(&output));
+        assert!(
+            stderr(&output).contains("--bogus") && !stderr(&output).contains('\x1b'),
+            "{:?}: {:?}",
+            args,
+            stderr(&output)
+        );
     }
     let forced = warehouse.run(&["--color", "always", "diff", "--bogus"]);
     assert!(stderr(&forced).contains("\x1b["), "{:?}", stderr(&forced));
 
-    for args in [&["help"][..], &["help", "diff"], &["help", "office", "admit"], &["diff", "--help"]] {
+    for args in
+        [&["help"][..], &["help", "diff"], &["help", "office", "admit"], &["diff", "--help"]]
+    {
         let plain = stdout(&warehouse.run(args));
         assert!(plain.contains("Usage") && !plain.contains('\x1b'), "{:?}: {:?}", args, plain);
         let forced = stdout(&warehouse.run(&[&["--color", "always"][..], args].concat()));
         assert!(forced.contains("\x1b["), "{:?}: {:?}", args, forced);
     }
 
-    for args in [&["--color", "never", "diff", "--bogus", "--json"][..], &["--color=never", "diff", "--bogus", "--json"]] {
+    for args in [
+        &["--color", "never", "diff", "--bogus", "--json"][..],
+        &["--color=never", "diff", "--bogus", "--json"],
+    ] {
         let failed = json(&warehouse.run(args));
         assert_eq!(failed["command"], "diff", "{:?}: {}", args, failed);
     }
@@ -4338,10 +5128,15 @@ fn usage_errors_follow_color_and_its_value_is_not_the_command() {
 /// The `FORKLIFT_DEBUG_PACK_COUNTS` lines of a run: (pack-folder reads, preloads that landed).
 fn pack_counts(output: &Output) -> (u64, u64) {
     let stderr = stderr(output);
-    let count = |prefix: &str| stderr.lines()
-        .find_map(|line| line.strip_prefix(prefix))
-        .unwrap_or_else(|| panic!("no {} line in stderr: {}", prefix, stderr))
-        .trim().parse::<u64>().unwrap();
+    let count = |prefix: &str| {
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("no {} line in stderr: {}", prefix, stderr))
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
 
     (count("pack-set-reads: "), count("pack-preloads: "))
 }
@@ -4349,10 +5144,15 @@ fn pack_counts(output: &Output) -> (u64, u64) {
 /// The lazy pack-index counters of a run: (index buckets validated, whole packs validated).
 fn index_validation_counts(output: &Output) -> (u64, u64) {
     let stderr = stderr(output);
-    let count = |prefix: &str| stderr.lines()
-        .find_map(|line| line.strip_prefix(prefix))
-        .unwrap_or_else(|| panic!("no {} line in stderr: {}", prefix, stderr))
-        .trim().parse::<u64>().unwrap();
+    let count = |prefix: &str| {
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("no {} line in stderr: {}", prefix, stderr))
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
 
     (count("pack-buckets-validated: "), count("pack-full-validations: "))
 }
@@ -4369,7 +5169,10 @@ fn reading_a_pack_validates_only_the_index_buckets_it_touches() {
     let warehouse = TestWarehouse::new("lazy-pack-index");
     for round in 0..2 {
         for index in 0..300 {
-            warehouse.write_file(&format!("r{}/f{:03}.txt", round, index), &format!("round {} file {}\n", round, index));
+            warehouse.write_file(
+                &format!("r{}/f{:03}.txt", round, index),
+                &format!("round {} file {}\n", round, index),
+            );
         }
         if round == 0 {
             assert_success(&warehouse.run(&["prepare"]));
@@ -4388,11 +5191,19 @@ fn reading_a_pack_validates_only_the_index_buckets_it_touches() {
     assert_eq!(full, 0, "reading one parcel must not validate a whole pack");
     // Each pack holds 300+ records over 16 buckets, 32 in all. Each object `history -n 1` looks up
     // costs at most one bucket per pack, found or not — a whole-index check would cost all 32.
-    assert!((1..=4).contains(&buckets), "one parcel read must validate a few buckets of 32, got {}", buckets);
+    assert!(
+        (1..=4).contains(&buckets),
+        "one parcel read must validate a few buckets of 32, got {}",
+        buckets
+    );
 
     let repack = warehouse.run_with_env(&["store", "compact", "--all"], &counts);
     assert_success(&repack);
-    assert_eq!(index_validation_counts(&repack).1, 2, "a full repack validates each of the two packs once");
+    assert_eq!(
+        index_validation_counts(&repack).1,
+        2,
+        "a full repack validates each of the two packs once"
+    );
 }
 
 /// `diff` opens the pack set during the walk, and only when a change needs an old side read:
@@ -4418,18 +5229,30 @@ fn diff_preloads_the_pack_set_only_for_a_change_it_renders() {
     warehouse.write_file("untracked.txt", "new\n");
     let untracked = warehouse.run_with_env(&["diff"], &counts);
     assert_success(&untracked);
-    assert_eq!(pack_counts(&untracked), (0, 0), "an untracked file is not diffed, so nothing is preloaded");
+    assert_eq!(
+        pack_counts(&untracked),
+        (0, 0),
+        "an untracked file is not diffed, so nothing is preloaded"
+    );
 
     warehouse.write_file("dir/b.txt", "changed\n");
     let modified = warehouse.run_with_env(&["diff"], &counts);
     assert_success(&modified);
     assert!(stdout(&modified).contains("+ changed"), "{}", stdout(&modified));
-    assert_eq!(pack_counts(&modified), (1, 1), "the render reads the preloaded set, never a second one");
+    assert_eq!(
+        pack_counts(&modified),
+        (1, 1),
+        "the render reads the preloaded set, never a second one"
+    );
 
     let filtered = warehouse.run_with_env(&["diff", "a.txt"], &counts);
     assert_success(&filtered);
     assert!(stdout(&filtered).contains("matches the inventory"), "{}", stdout(&filtered));
-    assert_eq!(pack_counts(&filtered), (0, 0), "a change outside the path filter is not rendered, so nothing is preloaded");
+    assert_eq!(
+        pack_counts(&filtered),
+        (0, 0),
+        "a change outside the path filter is not rendered, so nothing is preloaded"
+    );
 }
 
 /// A file whose stored side cannot be read fails `diff`, but only after every file before it has
@@ -4451,11 +5274,22 @@ fn diff_prints_the_files_before_an_unreadable_one_then_fails() {
 
     let stored_hash = |dir: &str, name: &str| -> String {
         let peek = stdout(&warehouse.run(&["store", "peek", "--inventory", dir]));
-        let line = peek.lines().find(|line| line.ends_with(name)).unwrap_or_else(|| panic!("{} not in: {}", name, peek));
+        let line = peek
+            .lines()
+            .find(|line| line.ends_with(name))
+            .unwrap_or_else(|| panic!("{} not in: {}", name, peek));
         line.split_whitespace().nth(1).expect("peek line: <state> <hash> <name>").to_string()
     };
-    forklift_core::util::file_utils::remove_file(object_store_path(&warehouse, &stored_hash("fan", "f05.txt"))).unwrap();
-    forklift_core::util::file_utils::remove_file(object_store_path(&warehouse, &stored_hash("ser", "s1.txt"))).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(
+        &warehouse,
+        &stored_hash("fan", "f05.txt"),
+    ))
+    .unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(
+        &warehouse,
+        &stored_hash("ser", "s1.txt"),
+    ))
+    .unwrap();
 
     for index in 0..10 {
         warehouse.write_file(&format!("fan/f{:02}.txt", index), &format!("new {}\n", index));
@@ -4468,10 +5302,20 @@ fn diff_prints_the_files_before_an_unreadable_one_then_fails() {
     assert!(!fanned.status.success(), "an unreadable stored side must fail the diff");
     let out = stdout(&fanned);
     for index in 0..5 {
-        assert!(out.contains(&format!("+ new {}", index)), "file {} precedes the failure and must print: {}", index, out);
+        assert!(
+            out.contains(&format!("+ new {}", index)),
+            "file {} precedes the failure and must print: {}",
+            index,
+            out
+        );
     }
     for index in 5..10 {
-        assert!(!out.contains(&format!("+ new {}", index)), "file {} is at or after the failure and must not print: {}", index, out);
+        assert!(
+            !out.contains(&format!("+ new {}", index)),
+            "file {} is at or after the failure and must not print: {}",
+            index,
+            out
+        );
     }
 
     let serial = warehouse.run(&["diff", "ser"]);
@@ -4636,21 +5480,33 @@ fn history_walks_the_parcel_graph_newest_first() {
     // (the current pallet's own prior head first, the merged-in pallet's head second).
     let entries = json(&warehouse.run(&["history", "--json"]))["data"]["entries"].clone();
     let entries = entries.as_array().unwrap();
-    let by_hash = |hash: &str| entries.iter()
-        .find(|entry| entry["parcel"] == hash)
-        .unwrap_or_else(|| panic!("parcel {} not found in: {:?}", hash, entries));
+    let by_hash = |hash: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["parcel"] == hash)
+            .unwrap_or_else(|| panic!("parcel {} not found in: {:?}", hash, entries))
+    };
 
     assert_eq!(by_hash(&first)["parents"], serde_json::json!([]), "a root parcel has no parents");
-    assert_eq!(by_hash(&second)["parents"], serde_json::json!([first]), "a linear parcel has one parent");
+    assert_eq!(
+        by_hash(&second)["parents"],
+        serde_json::json!([first]),
+        "a linear parcel has one parent"
+    );
 
-    let merge_hash = entries.iter()
+    let merge_hash = entries
+        .iter()
         .find(|entry| !entry["consolidates"].as_array().unwrap_or(&Vec::new()).is_empty())
         .expect("the merge parcel must be in the history");
     assert_eq!(
-        merge_hash["parents"], serde_json::json!([main_parcel, feature]),
+        merge_hash["parents"],
+        serde_json::json!([main_parcel, feature]),
         "a consolidation lists both parents, base (the target pallet's own prior head) first"
     );
-    assert_eq!(merge_hash["parents"], merge_hash["consolidates"], "parents and consolidates agree on a merge parcel");
+    assert_eq!(
+        merge_hash["parents"], merge_hash["consolidates"],
+        "parents and consolidates agree on a merge parcel"
+    );
 }
 
 #[test]
@@ -4660,7 +5516,8 @@ fn history_oneline_prints_one_terse_line_per_parcel_newest_first() {
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
     assert_success(&warehouse.run(&["load", "."]));
-    let first = extract_parcel_hash(&warehouse.run(&["stack", "-m", "first subject\n\nbody paragraph"]));
+    let first =
+        extract_parcel_hash(&warehouse.run(&["stack", "-m", "first subject\n\nbody paragraph"]));
     warehouse.write_file("a.txt", "two\n");
     assert_success(&warehouse.run(&["load", "."]));
     let second = extract_parcel_hash(&warehouse.run(&["stack", "-m", "second subject"]));
@@ -4675,7 +5532,11 @@ fn history_oneline_prints_one_terse_line_per_parcel_newest_first() {
     assert!(!oneline.contains("body paragraph"), "oneline shows only the subject: {}", oneline);
     assert!(!oneline.contains("author "), "oneline omits the author line: {}", oneline);
     assert!(!oneline.contains("stack  "), "oneline omits the stack line: {}", oneline);
-    assert!(oneline.contains(&first[..12]) && oneline.contains(&second[..12]), "oneline: {}", oneline);
+    assert!(
+        oneline.contains(&first[..12]) && oneline.contains(&second[..12]),
+        "oneline: {}",
+        oneline
+    );
 
     // Newest first, and exactly two lines (one per parcel).
     assert!(oneline.find(&second[..12]).unwrap() < oneline.find(&first[..12]).unwrap());
@@ -4703,7 +5564,8 @@ fn moves_are_detected_as_a_post_pass_and_reported_as_one_change() {
     forklift_core::util::file_utils::rename(
         warehouse.root.join("src/alpha.txt"),
         warehouse.root.join("src/renamed.txt"),
-    ).unwrap();
+    )
+    .unwrap();
 
     let unstaged = stdout(&warehouse.run(&["stocktake"]));
     assert!(
@@ -4743,7 +5605,8 @@ fn moves_are_detected_as_a_post_pass_and_reported_as_one_change() {
     forklift_core::util::file_utils::rename(
         warehouse.root.join("src/beta.txt"),
         warehouse.root.join("sub/beta.txt"),
-    ).unwrap();
+    )
+    .unwrap();
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "moved beta"]));
 
@@ -4825,7 +5688,8 @@ fn office_manages_users_and_keys_as_signed_tracked_metadata() {
     // his own id (the warehouse scope overrides the global one).
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "bob@forklift"]));
     let keygen = stdout(&warehouse.run(&["profile", "keygen"]));
-    let admit_args: Vec<&str> = keygen.lines()
+    let admit_args: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen must print the admit line")
         .split_whitespace()
@@ -4842,7 +5706,13 @@ fn office_manages_users_and_keys_as_signed_tracked_metadata() {
     assert!(!mallory.status.success());
     assert!(stderr(&mallory).contains("proof-of-possession"), "{}", stderr(&mallory));
 
-    assert_success(&warehouse.run(&["office", "admit", admit_args[0], admit_args[1], admit_args[2]]));
+    assert_success(&warehouse.run(&[
+        "office",
+        "admit",
+        admit_args[0],
+        admit_args[1],
+        admit_args[2],
+    ]));
     let list = stdout(&warehouse.run(&["office", "list"]));
     assert!(list.contains("bob@forklift"), "unexpected list: {}", list);
 
@@ -4868,14 +5738,22 @@ fn office_manages_users_and_keys_as_signed_tracked_metadata() {
 
     // The @ qualifier still reaches the office; the namespaces do not collide.
     let meta = stdout(&warehouse.run(&["history", "@office"]));
-    assert!(meta.contains("Admitted operator \"bob@forklift\""), "@office must still reach the office: {}", meta);
+    assert!(
+        meta.contains("Admitted operator \"bob@forklift\""),
+        "@office must still reach the office: {}",
+        meta
+    );
 
     // The office shows up in the pallet list only behind --all, under its own heading.
     let listed = stdout(&warehouse.run(&["pallet", "list", "--all"]));
     assert!(listed.contains("Meta pallets:"), "unexpected list: {}", listed);
     assert!(listed.contains("@office"), "unexpected list: {}", listed);
     let default_list = stdout(&warehouse.run(&["pallet", "list"]));
-    assert!(!default_list.contains("@office"), "meta pallets must be hidden by default: {}", default_list);
+    assert!(
+        !default_list.contains("@office"),
+        "meta pallets must be hidden by default: {}",
+        default_list
+    );
 }
 
 #[test]
@@ -4925,7 +5803,13 @@ fn office_admit_accepts_an_upper_case_key_and_records_it_in_lower_case() {
     assert_success(&warehouse.run(&["office", "enroll"]));
 
     let dev = keygen_admit_args(&warehouse, "dev@forklift");
-    assert_success(&warehouse.run(&["office", "admit", &dev[0], &dev[1].to_uppercase(), &dev[2].to_uppercase()]));
+    assert_success(&warehouse.run(&[
+        "office",
+        "admit",
+        &dev[0],
+        &dev[1].to_uppercase(),
+        &dev[2].to_uppercase(),
+    ]));
 
     let audit = warehouse.run(&["audit", "@office"]);
     assert_success(&audit);
@@ -4947,26 +5831,49 @@ fn manifest_provenance_records_forge_proof_machine_authorship() {
     // agent supervised by the human, then record provenance under the agent's identity.
     let agent = keygen_admit_args(&warehouse, "agent@forklift");
     assert_success(&warehouse.run(&[
-        "office", "admit", &agent[0], &agent[1], &agent[2], "--agent", "--supervisor", "test@forklift",
+        "office",
+        "admit",
+        &agent[0],
+        &agent[1],
+        &agent[2],
+        "--agent",
+        "--supervisor",
+        "test@forklift",
     ]));
 
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "agent@forklift"]));
     assert_success(&warehouse.run(&[
-        "manifest", "provenance", "main",
-        "--model", "claude-opus-4-8", "--tool", "claude-code", "--session", "sess-42",
-        "-m", "generated the module",
+        "manifest",
+        "provenance",
+        "main",
+        "--model",
+        "claude-opus-4-8",
+        "--tool",
+        "claude-code",
+        "--session",
+        "sess-42",
+        "-m",
+        "generated the module",
     ]));
 
     // The provenance is attributed to the agent (forge-proof — the signature, not a
     // field), and carries the model/tool/session.
     let show = stdout(&warehouse.run(&["manifest", "show", "main"]));
     assert!(show.contains("provenance") && show.contains("agent@forklift"), "unexpected: {}", show);
-    assert!(show.contains("claude-opus-4-8") && show.contains("claude-code"), "unexpected: {}", show);
+    assert!(
+        show.contains("claude-opus-4-8") && show.contains("claude-code"),
+        "unexpected: {}",
+        show
+    );
 
     // It audits clean like any signed history, and --json exposes the structured fields.
     assert!(stdout(&warehouse.run(&["audit", "@manifest"])).contains("verified"));
     let json = stdout(&warehouse.run(&["--json", "manifest", "show", "main"]));
-    assert!(json.contains("\"model\"") && json.contains("claude-opus-4-8"), "unexpected json: {}", json);
+    assert!(
+        json.contains("\"model\"") && json.contains("claude-opus-4-8"),
+        "unexpected json: {}",
+        json
+    );
 
     // The model is the compliance-critical field, so it is required.
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "test@forklift"]));
@@ -4987,7 +5894,8 @@ fn mcp_refuses_an_argument_the_tool_does_not_declare() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"history","arguments":{"class":"agent"}}}"#,
     );
     let output = warehouse.run_with_stdin(&["mcp"], &input);
-    let call = stdout(&output).lines()
+    let call = stdout(&output)
+        .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|message| message["id"] == 2)
         .expect("a reply to the history call");
@@ -5016,7 +5924,8 @@ fn mcp_provenance_takes_tool_and_session_from_the_connection_not_the_agent() {
     );
     let output = warehouse.run_with_stdin(&["mcp"], &input);
     assert_success(&output);
-    let call = stdout(&output).lines()
+    let call = stdout(&output)
+        .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|message| message["id"] == 2)
         .expect("a reply to the provenance call");
@@ -5025,15 +5934,22 @@ fn mcp_provenance_takes_tool_and_session_from_the_connection_not_the_agent() {
     // Read the recorded entry: tool comes from clientInfo and session is server-minted —
     // the agent's self-reported values are discarded. `model` is the agent's attestation.
     let show = json(&warehouse.run(&["manifest", "show", &parcel, "--json"]));
-    let entry = show["data"]["entries"].as_array().unwrap().iter()
+    let entry = show["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["model"].is_string())
         .expect("a provenance entry");
     assert_eq!(entry["model"], "claude-opus-4-8", "model is the agent's attestation, kept");
-    assert_eq!(entry["tool"], "test-harness/9.9", "tool must come from clientInfo, overriding the agent");
+    assert_eq!(
+        entry["tool"], "test-harness/9.9",
+        "tool must come from clientInfo, overriding the agent"
+    );
     assert_ne!(entry["session"], "LYING-SESSION", "session must be server-minted, not the agent's");
     assert!(
         entry["session"].as_str().unwrap().starts_with("mcp-"),
-        "session must be the server-minted id, got {}", entry["session"]
+        "session must be the server-minted id, got {}",
+        entry["session"]
     );
 }
 
@@ -5060,13 +5976,20 @@ fn mcp_is_not_killed_by_a_client_that_stopped_reading() {
 
     // The client is gone before the server's first reply.
     drop(child.stdout.take());
-    child.stdin.take().unwrap()
+    child
+        .stdin
+        .take()
+        .unwrap()
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
         .unwrap();
 
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.signal(), None, "killed by a signal: {:?}", output.status);
-    assert!(output.status.success(), "a client that left is the end of the connection: {:?}", output.status);
+    assert!(
+        output.status.success(),
+        "a client that left is the end of the connection: {:?}",
+        output.status
+    );
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 
@@ -5080,7 +6003,8 @@ fn mcp_forwards_a_warning_document_after_the_envelope() {
     std::fs::write(
         warehouse.root.join(".forklift/config/warehouse.toml"),
         "[maintenance]\nloose = 12345\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let input = format!(
         "{}\n{}\n",
@@ -5090,7 +6014,8 @@ fn mcp_forwards_a_warning_document_after_the_envelope() {
     let output = warehouse.run_with_stdin(&["mcp"], &input);
     assert_success(&output);
 
-    let call = stdout(&output).lines()
+    let call = stdout(&output)
+        .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|message| message["id"] == 2)
         .expect("a reply to the load call");
@@ -5099,10 +6024,12 @@ fn mcp_forwards_a_warning_document_after_the_envelope() {
     let content = call["result"]["content"].as_array().unwrap();
     assert_eq!(content.len(), 2, "expected the envelope and one warning: {}", call);
 
-    let envelope: serde_json::Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let envelope: serde_json::Value =
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(envelope["command"], "load", "the envelope comes first: {}", call);
 
-    let warning: serde_json::Value = serde_json::from_str(content[1]["text"].as_str().unwrap()).unwrap();
+    let warning: serde_json::Value =
+        serde_json::from_str(content[1]["text"].as_str().unwrap()).unwrap();
     assert_eq!(warning["warning"], "maintenance_unavailable", "unexpected warning: {}", warning);
 }
 
@@ -5115,11 +6042,18 @@ fn import_git_migrates_a_repo_into_the_warehouse() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&root)
-            .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     // A git repo with two branches sharing history.
@@ -5138,7 +6072,11 @@ fn import_git_migrates_a_repo_into_the_warehouse() {
     configure_operator(&warehouse);
     let imported = warehouse.run(&["git", "import", "."]);
     assert_success(&imported);
-    assert!(stdout(&imported).contains("Imported 2 commit(s) into 2 pallet(s)"), "{}", stdout(&imported));
+    assert!(
+        stdout(&imported).contains("Imported 2 commit(s) into 2 pallet(s)"),
+        "{}",
+        stdout(&imported)
+    );
 
     // Each branch became a pallet; git's HEAD branch is checked out.
     let pallets = stdout(&warehouse.run(&["pallet", "list"]));
@@ -5147,7 +6085,10 @@ fn import_git_migrates_a_repo_into_the_warehouse() {
     // History and authorship survived; the colocated working tree reads clean apart from the
     // ignore file (`.git` was auto-ignored).
     assert!(stdout(&warehouse.run(&["history", "feature"])).contains("feature work"));
-    assert!(stdout(&warehouse.run(&["history"])).contains("ada@example.com"), "git author must survive");
+    assert!(
+        stdout(&warehouse.run(&["history"])).contains("ada@example.com"),
+        "git author must survive"
+    );
     assert_the_import_is_clean(&warehouse);
 
     // Enrolling after import anchors the imported history as the legacy boundary, so a
@@ -5178,10 +6119,15 @@ fn git_with_input(root: &std::path::Path, args: &[&str], stdin: &str) -> String 
 /// The parcel of the entry `history <revision>` describes as `description`.
 fn parcel_described(warehouse: &TestWarehouse, revision: &str, description: &str) -> String {
     let history = json(&warehouse.run(&["--json", "history", revision]));
-    history["data"]["entries"].as_array().unwrap().iter()
+    history["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["description"] == description)
         .unwrap_or_else(|| panic!("no parcel described {:?}: {}", description, history))["parcel"]
-        .as_str().unwrap().to_string()
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 /// Git import records every git tag over an imported commit on `@tags`, unsigned: an annotated
@@ -5223,9 +6169,11 @@ fn import_git_records_the_git_tags_unsigned() {
     let bob = Command::new("git")
         .args(["tag", "-a", "v1.0", "-m", "First release", "main~1"])
         .current_dir(&root)
-        .env("GIT_COMMITTER_NAME", "Bob").env("GIT_COMMITTER_EMAIL", "bob@example.com")
+        .env("GIT_COMMITTER_NAME", "Bob")
+        .env("GIT_COMMITTER_EMAIL", "bob@example.com")
         .env("GIT_COMMITTER_DATE", "1700000000 +0000")
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(bob.status.success(), "{}", String::from_utf8_lossy(&bob.stderr));
     git_in(&root, &["tag", "-a", "outer", "-m", "Outer", "v1.0"]);
     git_in(&root, &["tag", "light", "feature"]);
@@ -5255,7 +6203,10 @@ fn import_git_records_the_git_tags_unsigned() {
     );
     let headsig = git_with_input(&root, &["mktag"], &object);
     git_in(&root, &["update-ref", "refs/tags/headsig", &headsig]);
-    let object = format!("object {}\ntype commit\ntag nameless\ntagger Nobody <> 1700000200 +0000\n\nNo email\n", main);
+    let object = format!(
+        "object {}\ntype commit\ntag nameless\ntagger Nobody <> 1700000200 +0000\n\nNo email\n",
+        main
+    );
     let nameless = git_with_input(&root, &["mktag"], &object);
     git_in(&root, &["update-ref", "refs/tags/nameless", &nameless]);
 
@@ -5263,7 +6214,11 @@ fn import_git_records_the_git_tags_unsigned() {
     // importing operator would record.
     for (name, tagger) in [("huge", "Ada <ada@example.com>"), ("huge-nameless", "Nobody <>")] {
         let object = format!(
-            "object {}\ntype commit\ntag {}\ntagger {} 1700000400 +0000\n\n{}\n", main, name, tagger, "x".repeat(600_000)
+            "object {}\ntype commit\ntag {}\ntagger {} 1700000400 +0000\n\n{}\n",
+            main,
+            name,
+            tagger,
+            "x".repeat(600_000)
         );
         let tag = git_with_input(&root, &["mktag"], &object);
         git_in(&root, &["update-ref", &format!("refs/tags/{}", name), &tag]);
@@ -5276,19 +6231,44 @@ fn import_git_records_the_git_tags_unsigned() {
     assert_success(&imported);
     let after = chrono::Utc::now().timestamp();
     let report = json(&imported);
-    assert_eq!(report["data"]["tags"], serde_json::json!(["headsig", "light", "nameless", "outer", "signed", "v1.0", "wrapped"]), "{}", report);
+    assert_eq!(
+        report["data"]["tags"],
+        serde_json::json!(["headsig", "light", "nameless", "outer", "signed", "v1.0", "wrapped"]),
+        "{}",
+        report
+    );
 
-    let skipped: Vec<(String, String)> = report["data"]["skipped_tags"].as_array().unwrap().iter()
-        .map(|tag| (tag["name"].as_str().unwrap().to_string(), tag["reason"].as_str().unwrap().to_string()))
+    let skipped: Vec<(String, String)> = report["data"]["skipped_tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tag| {
+            (tag["name"].as_str().unwrap().to_string(), tag["reason"].as_str().unwrap().to_string())
+        })
         .collect();
-    assert_eq!(skipped.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["huge", "huge-nameless", "orphan", "release/2", "treetag"], "{}", report);
-    assert!(skipped[0].1.contains("more than the 524288 bytes one metadata entry may take"), "{}", report);
+    assert_eq!(
+        skipped.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        ["huge", "huge-nameless", "orphan", "release/2", "treetag"],
+        "{}",
+        report
+    );
+    assert!(
+        skipped[0].1.contains("more than the 524288 bytes one metadata entry may take"),
+        "{}",
+        report
+    );
     assert_eq!(skipped[1].1, skipped[0].1, "{}", report);
     assert!(skipped[2].1.contains("is on no imported branch"), "{}", report);
     assert!(skipped[3].1.contains("Forklift does not accept it as a tag name"), "{}", report);
     assert!(skipped[4].1.contains("it points at a git tree, not a commit"), "{}", report);
-    assert!(report["data"]["warnings"].as_array().unwrap().iter()
-        .any(|warning| warning.as_str().unwrap().starts_with("3 imported tag(s) carried a git signature")), "{}", report);
+    assert!(
+        report["data"]["warnings"].as_array().unwrap().iter().any(|warning| warning
+            .as_str()
+            .unwrap()
+            .starts_with("3 imported tag(s) carried a git signature")),
+        "{}",
+        report
+    );
 
     let first = parcel_described(&warehouse, "main", "first commit");
     let second = parcel_described(&warehouse, "main", "second commit");
@@ -5312,13 +6292,23 @@ fn import_git_records_the_git_tags_unsigned() {
     assert_eq!(light["subject"], feature.as_str(), "{}", light);
     assert_eq!(light["tagger"], "test@forklift", "{}", light);
     assert!(light.get("message").is_none(), "{}", light);
-    let light_at = chrono::DateTime::parse_from_rfc3339(light["tagged_at"].as_str().unwrap()).unwrap().timestamp();
-    assert!((before..=after).contains(&light_at), "a lightweight tag is dated by the import: {}", light);
+    let light_at = chrono::DateTime::parse_from_rfc3339(light["tagged_at"].as_str().unwrap())
+        .unwrap()
+        .timestamp();
+    assert!(
+        (before..=after).contains(&light_at),
+        "a lightweight tag is dated by the import: {}",
+        light
+    );
 
     let signed = show("signed");
     assert_eq!(signed["subject"], second.as_str(), "{}", signed);
     assert_eq!(signed["tagger"], "carol@example.com", "{}", signed);
-    assert_eq!(signed["message"], "Signed release\n -----BEGIN PGP SIGNATURE----- is quoted here", "{}", signed);
+    assert_eq!(
+        signed["message"], "Signed release\n -----BEGIN PGP SIGNATURE----- is quoted here",
+        "{}",
+        signed
+    );
 
     let headsig = show("headsig");
     assert_eq!(headsig["message"], "Header signed", "{}", headsig);
@@ -5333,7 +6323,9 @@ fn import_git_records_the_git_tags_unsigned() {
     assert_eq!(audit.status.code(), Some(0), "{}{}", stdout(&audit), stderr(&audit));
     let listed = json(&warehouse.run(&["--json", "tag", "list"]));
     assert_eq!(listed["data"]["tags"].as_array().unwrap().len(), 7, "{}", listed);
-    assert!(stdout(&warehouse.run(&["tag", "show", "v1.0"])).contains("bob@example.com (unsigned)"));
+    assert!(
+        stdout(&warehouse.run(&["tag", "show", "v1.0"])).contains("bob@example.com (unsigned)")
+    );
 }
 
 /// Git import leaves out a git tag whose name a tag already here holds, since a tag name is
@@ -5362,18 +6354,30 @@ fn import_git_leaves_out_a_tag_name_already_here() {
     let report = json(&imported);
     assert_eq!(report["data"]["tags"], serde_json::json!(["v2.0"]), "{}", report);
     assert_eq!(report["data"]["skipped_tags"][0]["name"], "v1.0", "{}", report);
-    assert!(report["data"]["skipped_tags"][0]["reason"].as_str().unwrap().contains("already exists here"), "{}", report);
+    assert!(
+        report["data"]["skipped_tags"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("already exists here"),
+        "{}",
+        report
+    );
 
     assert_eq!(json(&warehouse.run(&["--json", "tag", "show", "v1.0"]))["data"]["message"], "ours");
 }
 
 /// The paths `git add -A` would stage in the git working tree `root`.
 fn git_would_add(root: &std::path::Path) -> Vec<String> {
-    let output = Command::new("git").args(["add", "-A", "-n"]).current_dir(root).output()
+    let output = Command::new("git")
+        .args(["add", "-A", "-n"])
+        .current_dir(root)
+        .output()
         .expect("git must be installed to run this test");
     assert!(output.status.success(), "git add -A -n: {}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8_lossy(&output.stdout).lines()
-        .map(|line| line.trim_start_matches("add ").trim_matches('\'').to_string()).collect()
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.trim_start_matches("add ").trim_matches('\'').to_string())
+        .collect()
 }
 
 /// A warehouse and a bay standing in git working trees stage nothing of their `.forklift` folders
@@ -5392,7 +6396,11 @@ fn git_add_all_stages_nothing_of_a_forklift_folder() {
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
     assert_success(&warehouse.run(&["config", "set", "remote.token", "secret"]));
-    assert!(std::fs::read_to_string(root.join(".forklift/config/warehouse.toml")).unwrap().contains("secret"));
+    assert!(
+        std::fs::read_to_string(root.join(".forklift/config/warehouse.toml"))
+            .unwrap()
+            .contains("secret")
+    );
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "initial"]));
 
@@ -5406,7 +6414,10 @@ fn git_add_all_stages_nothing_of_a_forklift_folder() {
 
     let ignore = root.join(".forklift/.gitignore");
     forklift_core::util::file_utils::remove_file(&ignore).unwrap();
-    assert!(git_would_add(&root).iter().any(|path| path.starts_with(".forklift/")), "the domain is the folder");
+    assert!(
+        git_would_add(&root).iter().any(|path| path.starts_with(".forklift/")),
+        "the domain is the folder"
+    );
     assert_success(&warehouse.run(&["prepare"]));
     assert_eq!(git_would_add(&root), vec!["a.txt".to_string()]);
 
@@ -5431,11 +6442,18 @@ fn import_git_ignores_only_the_git_directory_not_its_dotfile_siblings() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&root)
-            .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     git(&["init", "-q", "-b", "main"]);
@@ -5460,8 +6478,7 @@ fn import_git_ignores_only_the_git_directory_not_its_dotfile_siblings() {
     // "The working directory matches the inventory" holds either way; the staged half is
     // what the wrong rule changes.
     let staged = json(&warehouse.run(&["--json", "stocktake"]));
-    assert_eq!(staged["data"]["staged_count"], 0,
-        "load staged a change after import: {}", staged);
+    assert_eq!(staged["data"]["staged_count"], 0, "load staged a change after import: {}", staged);
     for sibling in [".github/x.md", ".gitignore", ".gitattributes", ".git-blame-ignore-revs"] {
         assert!(!status.contains(sibling), "{} was staged for removal: {}", sibling, status);
     }
@@ -5479,11 +6496,18 @@ fn import_git_auto_compacts_unless_no_compact() {
             let output = Command::new("git")
                 .args(args)
                 .current_dir(root)
-                .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-                .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+                .env("GIT_AUTHOR_NAME", "Ada")
+                .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+                .env("GIT_COMMITTER_NAME", "Ada")
+                .env("GIT_COMMITTER_EMAIL", "ada@example.com")
                 .output()
                 .expect("git must be installed to run this test");
-            assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
         git(&["init", "-q", "-b", "main"]);
         // Two versions of one file, big enough that the second pays as a delta.
@@ -5505,11 +6529,25 @@ fn import_git_auto_compacts_unless_no_compact() {
     configure_operator(&packed);
     let out = packed.run(&["git", "import", "."]);
     assert_success(&out);
-    assert!(stdout(&out).contains("Packed the imported store"), "import should pack the store: {}", stdout(&out));
-    assert!(stdout(&out).contains("2 delta-compressed"),
-            "the second versions of a.txt and of the root tree should be path deltas: {}", stdout(&out));
-    assert_eq!(count_loose_objects(&packed.root.join(".forklift/objects")), 0, "no loose objects should remain after import");
-    assert!(packed.root.join(".forklift/objects/pack").is_dir(), "a pack folder should exist after import");
+    assert!(
+        stdout(&out).contains("Packed the imported store"),
+        "import should pack the store: {}",
+        stdout(&out)
+    );
+    assert!(
+        stdout(&out).contains("2 delta-compressed"),
+        "the second versions of a.txt and of the root tree should be path deltas: {}",
+        stdout(&out)
+    );
+    assert_eq!(
+        count_loose_objects(&packed.root.join(".forklift/objects")),
+        0,
+        "no loose objects should remain after import"
+    );
+    assert!(
+        packed.root.join(".forklift/objects/pack").is_dir(),
+        "a pack folder should exist after import"
+    );
     // Reads work against the packed store immediately.
     assert!(stdout(&packed.run(&["history"])).contains("first commit"));
     assert_the_import_is_clean(&packed);
@@ -5521,9 +6559,19 @@ fn import_git_auto_compacts_unless_no_compact() {
     configure_operator(&loose);
     let out = loose.run(&["git", "import", ".", "--no-compact"]);
     assert_success(&out);
-    assert!(!stdout(&out).contains("Packed the imported store"), "--no-compact must skip packing: {}", stdout(&out));
-    assert!(count_loose_objects(&loose.root.join(".forklift/objects")) > 0, "objects should stay loose with --no-compact");
-    assert!(!loose.root.join(".forklift/objects/pack").exists(), "no pack folder should exist with --no-compact");
+    assert!(
+        !stdout(&out).contains("Packed the imported store"),
+        "--no-compact must skip packing: {}",
+        stdout(&out)
+    );
+    assert!(
+        count_loose_objects(&loose.root.join(".forklift/objects")) > 0,
+        "objects should stay loose with --no-compact"
+    );
+    assert!(
+        !loose.root.join(".forklift/objects/pack").exists(),
+        "no pack folder should exist with --no-compact"
+    );
 }
 
 #[test]
@@ -5535,11 +6583,18 @@ fn import_git_rederives_tree_bases_when_the_cache_is_starved() {
             let output = Command::new("git")
                 .args(args)
                 .current_dir(root)
-                .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-                .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+                .env("GIT_AUTHOR_NAME", "Ada")
+                .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+                .env("GIT_COMMITTER_NAME", "Ada")
+                .env("GIT_COMMITTER_EMAIL", "ada@example.com")
                 .output()
                 .expect("git must be installed to run this test");
-            assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
 
         git(&["init", "-q", "-b", "main"]);
@@ -5562,7 +6617,9 @@ fn import_git_rederives_tree_bases_when_the_cache_is_starved() {
     // Pull the delta count out of the "Packed the imported store: N object(s) into P pack(s),
     // D delta-compressed." line.
     fn delta_count(output: &str) -> usize {
-        let line = output.lines().find(|line| line.contains("Packed the imported store"))
+        let line = output
+            .lines()
+            .find(|line| line.contains("Packed the imported store"))
             .unwrap_or_else(|| panic!("no \"Packed the imported store\" line in: {}", output));
         let (_, after) = line.split_once(", ").expect("a delta-compressed segment");
         after.split_whitespace().next().expect("a delta count").parse().expect("a number")
@@ -5576,7 +6633,11 @@ fn import_git_rederives_tree_bases_when_the_cache_is_starved() {
     let baseline = default_budget.run(&["git", "import", "."]);
     assert_success(&baseline);
     let baseline_deltas = delta_count(&stdout(&baseline));
-    assert!(baseline_deltas > 0, "expected at least one delta in the baseline import: {}", stdout(&baseline));
+    assert!(
+        baseline_deltas > 0,
+        "expected at least one delta in the baseline import: {}",
+        stdout(&baseline)
+    );
 
     // Zero-byte cache budget: every base lookup misses, forcing blob bases through the batch
     // pipe re-read and tree bases through re-derivation on every single one. Density must not
@@ -5585,11 +6646,16 @@ fn import_git_rederives_tree_bases_when_the_cache_is_starved() {
     seed_repo(&starved.root);
     assert_success(&starved.run(&["prepare"]));
     configure_operator(&starved);
-    let zero_budget = starved.run_with_env(&["git", "import", "."], &[("FORKLIFT_IMPORT_CACHE_BYTES", "0")]);
+    let zero_budget =
+        starved.run_with_env(&["git", "import", "."], &[("FORKLIFT_IMPORT_CACHE_BYTES", "0")]);
     assert_success(&zero_budget);
     let starved_deltas = delta_count(&stdout(&zero_budget));
-    assert_eq!(starved_deltas, baseline_deltas,
-        "a starved cache must re-derive every base rather than lose deltas: {}", stdout(&zero_budget));
+    assert_eq!(
+        starved_deltas,
+        baseline_deltas,
+        "a starved cache must re-derive every base rather than lose deltas: {}",
+        stdout(&zero_budget)
+    );
 
     // The starved import still reads back correctly.
     assert!(stdout(&starved.run(&["history"])).contains("third commit"));
@@ -5604,18 +6670,27 @@ fn import_git_writes_no_ignore_file() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&source.root)
-            .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
     git(&["init", "-q", "-b", "main"]);
     source.write_file("a.txt", "hello\n");
     git(&["add", "a.txt"]);
     git(&["commit", "-qm", "first commit"]);
 
-    for (name, colocated) in [("import-git-elsewhere", false), ("import-git-elsewhere-colocated", true)] {
+    for (name, colocated) in
+        [("import-git-elsewhere", false), ("import-git-elsewhere-colocated", true)]
+    {
         // The checkout's files are here (the inventory is built against them).
         let warehouse = TestWarehouse::new(name);
         assert_success(&warehouse.run(&["prepare"]));
@@ -5641,11 +6716,18 @@ fn import_git_warnings_are_sanitized_for_the_terminal() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&source.root)
-            .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     };
     git(&["init", "-q", "-b", "main"]);
@@ -5655,8 +6737,11 @@ fn import_git_warnings_are_sanitized_for_the_terminal() {
     let head = git(&["rev-parse", "HEAD"]);
     // A right-to-left override makes the name display reversed; git on Windows refuses control
     // characters in a path, so the escape sequence is tried where git accepts it.
-    let (name, shown) = if cfg!(unix) { ("sub\u{202E}fdp.exe\u{1b}]0;pwned\u{7}", "sub fdp.exe ]0;pwned ") }
-                        else { ("sub\u{202E}fdp.exe", "sub fdp.exe") };
+    let (name, shown) = if cfg!(unix) {
+        ("sub\u{202E}fdp.exe\u{1b}]0;pwned\u{7}", "sub fdp.exe ]0;pwned ")
+    } else {
+        ("sub\u{202E}fdp.exe", "sub fdp.exe")
+    };
     git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},{}", head, name)]);
     git(&["commit", "-qm", "add a submodule"]);
 
@@ -5666,8 +6751,16 @@ fn import_git_warnings_are_sanitized_for_the_terminal() {
     configure_operator(&warehouse);
     let imported = warehouse.run(&["git", "import", source.root.to_str().unwrap()]);
     assert_success(&imported);
-    assert!(stdout(&imported).contains(&format!("  warning: skipped submodule \"{}\"", shown)), "{:?}", stdout(&imported));
-    assert!(!stdout(&imported).contains(['\u{202E}', '\u{1b}', '\u{7}']), "{:?}", stdout(&imported));
+    assert!(
+        stdout(&imported).contains(&format!("  warning: skipped submodule \"{}\"", shown)),
+        "{:?}",
+        stdout(&imported)
+    );
+    assert!(
+        !stdout(&imported).contains(['\u{202E}', '\u{1b}', '\u{7}']),
+        "{:?}",
+        stdout(&imported)
+    );
 }
 #[test]
 fn a_blank_looking_ignore_line_hides_nothing_and_whitespace_around_a_regex_is_refused() {
@@ -5682,16 +6775,30 @@ fn a_blank_looking_ignore_line_hides_nothing_and_whitespace_around_a_regex_is_re
 
     let unstaged = changes(&warehouse, "unstaged");
     for path in ["a b.txt", "plain.txt"] {
-        assert!(unstaged.contains(&("untracked".to_string(), path.to_string())), "{}: {:?}", path, unstaged);
+        assert!(
+            unstaged.contains(&("untracked".to_string(), path.to_string())),
+            "{}: {:?}",
+            path,
+            unstaged
+        );
     }
 
     // A regex with whitespace around it would never match the name it spells; it is refused.
     warehouse.write_file(".forkliftignore", "/x\nre:a b\\.txt \n");
     for args in [&["stocktake"][..], &["load", "."][..]] {
         let refused = warehouse.run(args);
-        assert!(!refused.status.success(), "{:?} must refuse the rules: {}", args, stdout(&refused));
-        assert!(stderr(&refused).contains("line 2: the regex") && stderr(&refused).contains("starts or ends with whitespace"),
-            "{}", stderr(&refused));
+        assert!(
+            !refused.status.success(),
+            "{:?} must refuse the rules: {}",
+            args,
+            stdout(&refused)
+        );
+        assert!(
+            stderr(&refused).contains("line 2: the regex")
+                && stderr(&refused).contains("starts or ends with whitespace"),
+            "{}",
+            stderr(&refused)
+        );
     }
 
     // Without the whitespace, the same regex matches the path holding a space; a glob line's
@@ -5700,7 +6807,11 @@ fn a_blank_looking_ignore_line_hides_nothing_and_whitespace_around_a_regex_is_re
         warehouse.write_file(".forkliftignore", rules);
         let unstaged = changes(&warehouse, "unstaged");
         assert!(!unstaged.iter().any(|(_, path)| path == "a b.txt"), "{:?}: {:?}", rules, unstaged);
-        assert!(unstaged.contains(&("untracked".to_string(), "plain.txt".to_string())), "{:?}", unstaged);
+        assert!(
+            unstaged.contains(&("untracked".to_string(), "plain.txt".to_string())),
+            "{:?}",
+            unstaged
+        );
     }
 }
 
@@ -5711,12 +6822,20 @@ fn untracked_then_loaded(name: &str, files: &[(&str, &str)]) -> (Vec<String>, Ve
     for (path, content) in files {
         warehouse.write_file(path, content);
     }
-    let untracked = changes(&warehouse, "unstaged").into_iter()
-        .map(|(kind, path)| { assert_eq!(kind, "untracked", "{}", path); path })
+    let untracked = changes(&warehouse, "unstaged")
+        .into_iter()
+        .map(|(kind, path)| {
+            assert_eq!(kind, "untracked", "{}", path);
+            path
+        })
         .collect();
     assert_success(&warehouse.run(&["load", "."]));
-    let loaded = changes(&warehouse, "staged").into_iter()
-        .map(|(kind, path)| { assert_eq!(kind, "added", "{}", path); path })
+    let loaded = changes(&warehouse, "staged")
+        .into_iter()
+        .map(|(kind, path)| {
+            assert_eq!(kind, "added", "{}", path);
+            path
+        })
         .collect();
     (untracked, loaded)
 }
@@ -5724,36 +6843,60 @@ fn untracked_then_loaded(name: &str, files: &[(&str, &str)]) -> (Vec<String>, Ve
 #[test]
 fn ignore_rules_are_gitignore_lines_in_every_ignore_file() {
     // A plain name hides that name at any depth and nothing it is part of; `*.log` is a glob.
-    let (untracked, loaded) = untracked_then_loaded("ignore-glob", &[
-        (".forkliftignore", "build\n*.log\n"), ("build/x", "x\n"), ("src/build/y", "y\n"),
-        ("rebuild.rs", "r\n"), ("a.log", "l\n"), ("d/b.log", "l\n"), ("d/keep.txt", "k\n"),
-    ]);
+    let (untracked, loaded) = untracked_then_loaded(
+        "ignore-glob",
+        &[
+            (".forkliftignore", "build\n*.log\n"),
+            ("build/x", "x\n"),
+            ("src/build/y", "y\n"),
+            ("rebuild.rs", "r\n"),
+            ("a.log", "l\n"),
+            ("d/b.log", "l\n"),
+            ("d/keep.txt", "k\n"),
+        ],
+    );
     assert_eq!(untracked, [".forkliftignore", "d/", "rebuild.rs"]);
     assert_eq!(loaded, [".forkliftignore", "d/keep.txt", "rebuild.rs"]);
 
     // A nested `.gitignore` acts only within its subtree, and `!` re-includes, except below an
     // excluded directory.
-    let (_, loaded) = untracked_then_loaded("ignore-nested", &[
-        (".gitignore", "*.log\n!keep.log\nvendor/\n!vendor/keep.log\n"), ("src/.gitignore", "*.tmp\n"),
-        ("src/a.tmp", "t\n"), ("a.tmp", "t\n"), ("src/x.rs", "x\n"),
-        ("keep.log", "k\n"), ("drop.log", "d\n"), ("vendor/keep.log", "k\n"),
-    ]);
+    let (_, loaded) = untracked_then_loaded(
+        "ignore-nested",
+        &[
+            (".gitignore", "*.log\n!keep.log\nvendor/\n!vendor/keep.log\n"),
+            ("src/.gitignore", "*.tmp\n"),
+            ("src/a.tmp", "t\n"),
+            ("a.tmp", "t\n"),
+            ("src/x.rs", "x\n"),
+            ("keep.log", "k\n"),
+            ("drop.log", "d\n"),
+            ("vendor/keep.log", "k\n"),
+        ],
+    );
     assert_eq!(loaded, [".gitignore", "a.tmp", "keep.log", "src/.gitignore", "src/x.rs"]);
 
     // `re:` lines are anchored to the whole key, `\re:` is a literal, and the root ignore file
     // wins over every `.gitignore`. Windows has no file named `re:x` (the colon names a stream of
     // `re`), so there the literal rule is left with nothing to hide.
     let mut files = vec![
-        (".forkliftignore", "re:build\n\\re:x\n!re:config\\.env\n*.tmp\n!keep.tmp\n"), (".gitignore", "*.env\n"),
-        ("keep.tmp", "k\n"), ("drop.tmp", "d\n"),
-        ("build/o", "o\n"), ("rebuild.rs", "r\n"), ("sub/build", "b\n"),
-        ("config.env", "c\n"), ("secret.env", "s\n"),
+        (".forkliftignore", "re:build\n\\re:x\n!re:config\\.env\n*.tmp\n!keep.tmp\n"),
+        (".gitignore", "*.env\n"),
+        ("keep.tmp", "k\n"),
+        ("drop.tmp", "d\n"),
+        ("build/o", "o\n"),
+        ("rebuild.rs", "r\n"),
+        ("sub/build", "b\n"),
+        ("config.env", "c\n"),
+        ("secret.env", "s\n"),
     ];
     if !cfg!(windows) {
         files.push(("re:x", "x\n"));
     }
     let (_, loaded) = untracked_then_loaded("ignore-regex", &files);
-    assert_eq!(loaded, [".forkliftignore", ".gitignore", "config.env", "keep.tmp", "rebuild.rs", "sub/build"]);
+    assert_eq!(
+        loaded,
+        [".forkliftignore", ".gitignore", "config.env", "keep.tmp", "rebuild.rs", "sub/build"]
+    );
 }
 
 #[cfg(unix)]
@@ -5770,15 +6913,21 @@ fn stocktake_lists_an_untracked_folder_holding_one_it_cannot_list() {
     if cfg!(target_os = "linux") {
         use std::os::unix::ffi::OsStrExt;
         std::fs::create_dir_all(warehouse.root.join("x")).unwrap();
-        std::fs::write(warehouse.root.join("x").join(std::ffi::OsStr::from_bytes(b"bad\xff")), "b\n").unwrap();
+        std::fs::write(
+            warehouse.root.join("x").join(std::ffi::OsStr::from_bytes(b"bad\xff")),
+            "b\n",
+        )
+        .unwrap();
     }
     let modes = [("u/locked", 0o000), ("w/unlisted", 0o100)];
     for (path, mode) in modes {
-        std::fs::set_permissions(warehouse.root.join(path), std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(warehouse.root.join(path), std::fs::Permissions::from_mode(mode))
+            .unwrap();
     }
     let unstaged = changes(&warehouse, "unstaged");
     for (path, _) in modes {
-        std::fs::set_permissions(warehouse.root.join(path), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(warehouse.root.join(path), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
     }
     let untracked = |path: &str| ("untracked".to_string(), path.to_string());
     let mut expected = vec![untracked("u/"), untracked("w/")];
@@ -5800,18 +6949,28 @@ fn loading_a_folder_honours_the_gitignore_files_above_it() {
     for folder in ["src/deep", "src"] {
         assert_success(&warehouse.run(&["load", folder]));
     }
-    let staged: Vec<String> = changes(&warehouse, "staged").into_iter().map(|(_, path)| path).collect();
+    let staged: Vec<String> =
+        changes(&warehouse, "staged").into_iter().map(|(_, path)| path).collect();
     assert_eq!(staged, ["src/.gitignore", "src/deep/b.rs"]);
 }
 
 #[test]
 fn stocktake_reports_an_untracked_folder_only_when_load_would_stage_something_in_it() {
-    let (untracked, loaded) = untracked_then_loaded("ignore-descent", &[
-        // A venv ignores itself, a folder holds only such venvs, a log sits deep under `*.log`.
-        (".gitignore", "*.log\n"), ("venv/.gitignore", "*\n"), ("venv/bin/python", "p\n"),
-        ("envs/a/.gitignore", "*\n"), ("envs/a/lib/x", "x\n"), ("envs/b/.gitignore", "*\n"),
-        ("logs/sub/a.log", "l\n"), ("mixed/a/b/real.txt", "r\n"), ("mixed/a/c/z.log", "z\n"),
-    ]);
+    let (untracked, loaded) = untracked_then_loaded(
+        "ignore-descent",
+        &[
+            // A venv ignores itself, a folder holds only such venvs, a log sits deep under `*.log`.
+            (".gitignore", "*.log\n"),
+            ("venv/.gitignore", "*\n"),
+            ("venv/bin/python", "p\n"),
+            ("envs/a/.gitignore", "*\n"),
+            ("envs/a/lib/x", "x\n"),
+            ("envs/b/.gitignore", "*\n"),
+            ("logs/sub/a.log", "l\n"),
+            ("mixed/a/b/real.txt", "r\n"),
+            ("mixed/a/c/z.log", "z\n"),
+        ],
+    );
     assert_eq!(untracked, [".gitignore", "mixed/"]);
     assert_eq!(loaded, [".gitignore", "mixed/a/b/real.txt"]);
 
@@ -5834,8 +6993,12 @@ fn a_gitignore_that_is_no_regular_file_contributes_nothing_and_fails_nothing() {
     std::os::unix::fs::symlink("../rules", warehouse.root.join("sub/.gitignore")).unwrap();
     warehouse.write_file("dir/.gitignore/inner.txt", "i\n");
     assert_success(&warehouse.run(&["load", "."]));
-    let staged: Vec<String> = changes(&warehouse, "staged").into_iter().map(|(_, path)| path).collect();
-    assert_eq!(staged, [".gitignore", "dir/.gitignore/inner.txt", "rules", "sub/.gitignore", "sub/a.txt"]);
+    let staged: Vec<String> =
+        changes(&warehouse, "staged").into_iter().map(|(_, path)| path).collect();
+    assert_eq!(
+        staged,
+        [".gitignore", "dir/.gitignore/inner.txt", "rules", "sub/.gitignore", "sub/a.txt"]
+    );
 
     // The positive half: the same rules in a regular file are read.
     forklift_core::util::file_utils::remove_file(warehouse.root.join("sub/.gitignore")).unwrap();
@@ -5849,13 +7012,24 @@ fn a_gitignore_that_is_no_regular_file_contributes_nothing_and_fails_nothing() {
 
 #[test]
 fn every_git_folder_is_ignored_and_its_dotfile_siblings_are_not() {
-    let (untracked, loaded) = untracked_then_loaded("ignore-git-folders", &[
-        (".git/HEAD", "ref: refs/heads/main\n"), ("sub/.git/HEAD", "ref: refs/heads/main\n"), ("sub/a.txt", "a\n"),
-        ("lib/.git", "gitdir: ../.git/modules/lib\n"), ("lib/b.txt", "b\n"),
-        (".github/ci.yml", "c\n"), (".gitignore", "*.tmp\n"), (".forkliftignore", "!.git\n!re:(.*/)?\\.git(/.*)?\n"),
-    ]);
+    let (untracked, loaded) = untracked_then_loaded(
+        "ignore-git-folders",
+        &[
+            (".git/HEAD", "ref: refs/heads/main\n"),
+            ("sub/.git/HEAD", "ref: refs/heads/main\n"),
+            ("sub/a.txt", "a\n"),
+            ("lib/.git", "gitdir: ../.git/modules/lib\n"),
+            ("lib/b.txt", "b\n"),
+            (".github/ci.yml", "c\n"),
+            (".gitignore", "*.tmp\n"),
+            (".forkliftignore", "!.git\n!re:(.*/)?\\.git(/.*)?\n"),
+        ],
+    );
     assert_eq!(untracked, [".forkliftignore", ".github/", ".gitignore", "lib/", "sub/"]);
-    assert_eq!(loaded, [".forkliftignore", ".github/ci.yml", ".gitignore", "lib/b.txt", "sub/a.txt"]);
+    assert_eq!(
+        loaded,
+        [".forkliftignore", ".github/ci.yml", ".gitignore", "lib/b.txt", "sub/a.txt"]
+    );
 }
 
 #[test]
@@ -5886,16 +7060,28 @@ fn a_conflicted_ignore_file_is_refused_not_read_as_rules() {
 
     for args in [&["stocktake"][..], &["load", "."][..]] {
         let refused = warehouse.run(args);
-        assert!(!refused.status.success(), "{:?} must refuse the conflicted rules: {}", args, stdout(&refused));
-        assert!(stderr(&refused).contains("unresolved conflict marker on line 1"), "{}", stderr(&refused));
+        assert!(
+            !refused.status.success(),
+            "{:?} must refuse the conflicted rules: {}",
+            args,
+            stdout(&refused)
+        );
+        assert!(
+            stderr(&refused).contains("unresolved conflict marker on line 1"),
+            "{}",
+            stderr(&refused)
+        );
     }
 
     // Resolved, the rules read again and nothing tracked was dropped.
     warehouse.write_file(".forkliftignore", "/out\n/tmp\n");
     assert_success(&warehouse.run(&["load", "."]));
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    assert!(status["data"]["staged"].as_array().unwrap().iter().all(|entry| entry["kind"] != "removed"),
-        "{}", status);
+    assert!(
+        status["data"]["staged"].as_array().unwrap().iter().all(|entry| entry["kind"] != "removed"),
+        "{}",
+        status
+    );
 }
 
 #[cfg(unix)]
@@ -5908,10 +7094,16 @@ fn a_symlinked_ignore_file_is_refused() {
     warehouse.write_file("rules", "/x\n");
 
     for target in ["rules", "missing"] {
-        let _ = forklift_core::util::file_utils::remove_file(warehouse.root.join(".forkliftignore"));
+        let _ =
+            forklift_core::util::file_utils::remove_file(warehouse.root.join(".forkliftignore"));
         std::os::unix::fs::symlink(target, warehouse.root.join(".forkliftignore")).unwrap();
         let refused = warehouse.run(&["stocktake"]);
-        assert!(!refused.status.success(), "a link to {} must be refused: {}", target, stdout(&refused));
+        assert!(
+            !refused.status.success(),
+            "a link to {} must be refused: {}",
+            target,
+            stdout(&refused)
+        );
         assert!(stderr(&refused).contains("must be a regular file"), "{}", stderr(&refused));
     }
 
@@ -5941,11 +7133,18 @@ fn import_git_tolerates_non_utf8_author_names() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&root)
-            .env("GIT_AUTHOR_NAME", author).env("GIT_AUTHOR_EMAIL", "davidk@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", author)
+            .env("GIT_AUTHOR_EMAIL", "davidk@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     git(&["init", "-q", "-b", "main"], OsStr::new("Ada"));
@@ -5962,8 +7161,10 @@ fn import_git_tolerates_non_utf8_author_names() {
     assert!(stdout(&imported).contains("Imported 1 commit(s)"), "{}", stdout(&imported));
 
     // …and the stable identifier (the email) survives intact.
-    assert!(stdout(&warehouse.run(&["history"])).contains("davidk@example.com"),
-        "the author email must survive lossy name coercion");
+    assert!(
+        stdout(&warehouse.run(&["history"])).contains("davidk@example.com"),
+        "the author email must survive lossy name coercion"
+    );
 }
 
 #[cfg(unix)]
@@ -5977,11 +7178,18 @@ fn import_git_refuses_a_top_level_alias_of_the_metadata_folder() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&root)
-            .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     git(&["init", "-q", "-b", "main"]);
@@ -5995,7 +7203,11 @@ fn import_git_refuses_a_top_level_alias_of_the_metadata_folder() {
 
     let imported = warehouse.run(&["git", "import", "."]);
     assert!(!imported.status.success(), "git import accepted the alias: {}", stdout(&imported));
-    assert!(stderr(&imported).contains("\".forklift.\""), "the refusal must name the entry: {}", stderr(&imported));
+    assert!(
+        stderr(&imported).contains("\".forklift.\""),
+        "the refusal must name the entry: {}",
+        stderr(&imported)
+    );
 }
 
 #[cfg(unix)]
@@ -6010,11 +7222,18 @@ fn import_git_refuses_the_alias_in_a_root_tree_it_first_met_as_a_subdirectory() 
         let output = Command::new("git")
             .args(args)
             .current_dir(&root)
-            .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     git(&["init", "-q", "-b", "main"]);
@@ -6032,7 +7251,11 @@ fn import_git_refuses_the_alias_in_a_root_tree_it_first_met_as_a_subdirectory() 
 
     let imported = warehouse.run(&["git", "import", "."]);
     assert!(!imported.status.success(), "git import accepted the alias: {}", stdout(&imported));
-    assert!(stderr(&imported).contains("\".forklift.\""), "the refusal must name the entry: {}", stderr(&imported));
+    assert!(
+        stderr(&imported).contains("\".forklift.\""),
+        "the refusal must name the entry: {}",
+        stderr(&imported)
+    );
 }
 
 #[test]
@@ -6053,7 +7276,11 @@ fn export_git_writes_the_history_into_a_git_repo() {
     let out_str = out.to_str().unwrap();
     let exported = warehouse.run(&["git", "export", out_str]);
     assert_success(&exported);
-    assert!(stdout(&exported).contains("Exported 2 commit(s)"), "unexpected: {}", stdout(&exported));
+    assert!(
+        stdout(&exported).contains("Exported 2 commit(s)"),
+        "unexpected: {}",
+        stdout(&exported)
+    );
 
     let git = |args: &[&str]| -> String {
         let output = Command::new("git")
@@ -6061,7 +7288,12 @@ fn export_git_writes_the_history_into_a_git_repo() {
             .current_dir(&out)
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8(output.stdout).unwrap()
     };
 
@@ -6069,7 +7301,10 @@ fn export_git_writes_the_history_into_a_git_repo() {
     // the object graph is valid (fsck --strict is silent on success).
     let log = git(&["log", "--format=%s", "main"]);
     assert!(log.contains("second commit") && log.contains("first commit"), "unexpected: {}", log);
-    assert!(git(&["log", "-1", "--format=%ae", "main"]).contains("test@forklift"), "author must survive");
+    assert!(
+        git(&["log", "-1", "--format=%ae", "main"]).contains("test@forklift"),
+        "author must survive"
+    );
     // Normalize line endings: git's autocrlf (default on Windows) rewrites the checked-out
     // working file to CRLF, though the exported blob is LF. The content round-tripped.
     assert_eq!(
@@ -6114,7 +7349,8 @@ fn export_git_writes_the_same_tip_under_a_hostile_git_environment() {
     let export = |name: &str, env: &[(&str, &str)]| -> String {
         let out = warehouse.root.join(name);
         assert_success(&warehouse.run_with_env(&["git", "export", out.to_str().unwrap()], env));
-        let output = Command::new("git").args(["rev-parse", "main"]).current_dir(&out).output().unwrap();
+        let output =
+            Command::new("git").args(["rev-parse", "main"]).current_dir(&out).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     };
@@ -6122,11 +7358,17 @@ fn export_git_writes_the_same_tip_under_a_hostile_git_environment() {
     let clean = clean_home.to_str().unwrap();
     let hostile = hostile_home.to_str().unwrap();
     let clean_tip = export("clean", &[("HOME", clean), ("XDG_CONFIG_HOME", clean)]);
-    let hostile_tip = export("hostile", &[
-        ("HOME", hostile), ("XDG_CONFIG_HOME", hostile),
-        ("GIT_DEFAULT_HASH", "sha256"),
-        ("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "i18n.commitEncoding"), ("GIT_CONFIG_VALUE_0", "ISO-8859-1"),
-    ]);
+    let hostile_tip = export(
+        "hostile",
+        &[
+            ("HOME", hostile),
+            ("XDG_CONFIG_HOME", hostile),
+            ("GIT_DEFAULT_HASH", "sha256"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "i18n.commitEncoding"),
+            ("GIT_CONFIG_VALUE_0", "ISO-8859-1"),
+        ],
+    );
 
     assert_eq!(clean_tip.len(), 40, "a sha1 repository: {}", clean_tip);
     assert_eq!(hostile_tip, clean_tip);
@@ -6159,7 +7401,8 @@ fn export_git_keeps_tree_names_with_line_breaks_tabs_and_quotes() {
         .expect("git must be installed to run this test");
     assert!(listing.status.success(), "git ls-tree: {}", String::from_utf8_lossy(&listing.stderr));
 
-    let mut exported: Vec<String> = String::from_utf8(listing.stdout).unwrap()
+    let mut exported: Vec<String> = String::from_utf8(listing.stdout)
+        .unwrap()
         .split_terminator('\0')
         .map(str::to_string)
         .filter(|name| name != ".forkliftignore")
@@ -6212,25 +7455,51 @@ fn export_git_writes_tags_as_annotated_git_tags() {
     assert_success(&exported);
     let data = &json(&exported)["data"];
     assert_eq!(data["tags"], serde_json::json!(["Side-1", "v1.0", "v2"]));
-    let skipped: std::collections::BTreeMap<String, String> = data["skipped_tags"].as_array().unwrap().iter()
-        .map(|tag| (tag["name"].as_str().unwrap().to_string(), tag["reason"].as_str().unwrap().to_string()))
+    let skipped: std::collections::BTreeMap<String, String> = data["skipped_tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tag| {
+            (tag["name"].as_str().unwrap().to_string(), tag["reason"].as_str().unwrap().to_string())
+        })
         .collect();
-    assert_eq!(skipped.keys().map(String::as_str).collect::<Vec<_>>(), ["RC", "a..b", "rc", "side-1"]);
+    assert_eq!(
+        skipped.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["RC", "a..b", "rc", "side-1"]
+    );
     assert!(skipped["a..b"].contains("git does not accept"), "{:?}", skipped);
-    assert!(skipped["RC"].contains("only in case") && skipped["rc"].contains("only in case"), "{:?}", skipped);
-    assert!(skipped["side-1"].contains(&side) && skipped["side-1"].contains("no exported branch"), "{:?}", skipped);
+    assert!(
+        skipped["RC"].contains("only in case") && skipped["rc"].contains("only in case"),
+        "{:?}",
+        skipped
+    );
+    assert!(
+        skipped["side-1"].contains(&side) && skipped["side-1"].contains("no exported branch"),
+        "{:?}",
+        skipped
+    );
     assert!(data.get("unreadable_tags").is_none(), "{}", data);
 
     let git = |args: &[&str]| -> String {
-        let output = Command::new("git").args(args).current_dir(&out).output()
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&out)
+            .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8(output.stdout).unwrap()
     };
 
     // Both are annotated tags (tag objects), each over its own parcel's commit.
-    assert_eq!(git(&["for-each-ref", "--format=%(objecttype) %(refname)", "refs/tags"]),
-        "tag refs/tags/Side-1\ntag refs/tags/v1.0\ntag refs/tags/v2\n");
+    assert_eq!(
+        git(&["for-each-ref", "--format=%(objecttype) %(refname)", "refs/tags"]),
+        "tag refs/tags/Side-1\ntag refs/tags/v1.0\ntag refs/tags/v2\n"
+    );
     assert_eq!(git(&["rev-parse", "v1.0^{commit}"]), git(&["rev-parse", "main~1"]));
     assert_eq!(git(&["rev-parse", "v2^{commit}"]), git(&["rev-parse", "main"]));
 
@@ -6238,22 +7507,42 @@ fn export_git_writes_tags_as_annotated_git_tags() {
     let shown = json(&warehouse.run(&["--json", "tag", "show", "v1.0"]));
     let signer = shown["data"]["signer"].as_str().unwrap();
     let body = git(&["cat-file", "tag", "v1.0"]);
-    assert!(body.ends_with(&format!("\n\nthe first release\n\nForklift-Tag-Signer: {} export/1\n", signer)), "{}", body);
-    assert_eq!(git(&["for-each-ref", "--format=%(taggeremail)", "refs/tags/v1.0"]), "<test@forklift>\n");
-    let tagged_at = chrono::DateTime::parse_from_rfc3339(shown["data"]["tagged_at"].as_str().unwrap()).unwrap();
-    assert_eq!(git(&["for-each-ref", "--format=%(taggerdate:unix)", "refs/tags/v1.0"]).trim(),
-        tagged_at.timestamp().to_string());
+    assert!(
+        body.ends_with(&format!(
+            "\n\nthe first release\n\nForklift-Tag-Signer: {} export/1\n",
+            signer
+        )),
+        "{}",
+        body
+    );
+    assert_eq!(
+        git(&["for-each-ref", "--format=%(taggeremail)", "refs/tags/v1.0"]),
+        "<test@forklift>\n"
+    );
+    let tagged_at =
+        chrono::DateTime::parse_from_rfc3339(shown["data"]["tagged_at"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        git(&["for-each-ref", "--format=%(taggerdate:unix)", "refs/tags/v1.0"]).trim(),
+        tagged_at.timestamp().to_string()
+    );
     // A tag with no message carries only the signer line.
     let unmessaged = git(&["cat-file", "tag", "v2"]);
-    assert_eq!(unmessaged.split_once("\n\n").unwrap().1, format!("Forklift-Tag-Signer: {} export/1\n", signer));
+    assert_eq!(
+        unmessaged.split_once("\n\n").unwrap().1,
+        format!("Forklift-Tag-Signer: {} export/1\n", signer)
+    );
 
     git(&["fsck", "--strict"]);
 
-    let human = stdout(&warehouse.run(&["git", "export", warehouse.root.join("again").to_str().unwrap()]));
+    let human =
+        stdout(&warehouse.run(&["git", "export", warehouse.root.join("again").to_str().unwrap()]));
     assert!(human.contains("Exported 3 tag(s)"), "{}", human);
     assert!(human.contains("warning: tag \"side-1\" was not exported"), "{}", human);
     // A signed warehouse names its office, and the signatures it cannot carry over, as dropped.
-    let dropped = human.lines().find(|line| line.starts_with("Not exported, as git has no equivalent: ")).unwrap();
+    let dropped = human
+        .lines()
+        .find(|line| line.starts_with("Not exported, as git has no equivalent: "))
+        .unwrap();
     assert!(dropped.contains("the signed office (@office)"), "{}", human);
     assert!(dropped.ends_with(", the signatures on parcels and tags."), "{}", human);
 }
@@ -6276,7 +7565,12 @@ fn export_git_leaves_tags_out_when_the_office_cannot_name_their_tagger() {
 
     let office_head = warehouse.root.join(".forklift").join("meta").join("office");
     let export = |name: &str| -> serde_json::Value {
-        let exported = warehouse.run(&["--json", "git", "export", warehouse.root.join(name).to_str().unwrap()]);
+        let exported = warehouse.run(&[
+            "--json",
+            "git",
+            "export",
+            warehouse.root.join(name).to_str().unwrap(),
+        ]);
         assert_success(&exported);
         json(&exported)["data"].clone()
     };
@@ -6289,21 +7583,42 @@ fn export_git_leaves_tags_out_when_the_office_cannot_name_their_tagger() {
     let skipped = &damaged["skipped_tags"][0];
     assert_eq!(skipped["name"], "v1");
     let reason = skipped["reason"].as_str().unwrap();
-    assert!(reason.contains("the office that names its tagger could not be read: The ref of pallet \"@office\""), "{}", damaged);
-    assert!(!reason.contains('\u{1f}'), "the reason must not carry the refusal's frame: {}", damaged);
+    assert!(
+        reason.contains(
+            "the office that names its tagger could not be read: The ref of pallet \"@office\""
+        ),
+        "{}",
+        damaged
+    );
+    assert!(
+        !reason.contains('\u{1f}'),
+        "the reason must not carry the refusal's frame: {}",
+        damaged
+    );
     assert!(damaged.get("unreadable_tags").is_none(), "{}", damaged);
-    let human = stdout(&warehouse.run(&["git", "export", warehouse.root.join("damaged-human").to_str().unwrap()]));
+    let human = stdout(&warehouse.run(&[
+        "git",
+        "export",
+        warehouse.root.join("damaged-human").to_str().unwrap(),
+    ]));
     assert!(human.contains("warning: tag \"v1\" was not exported: the office"), "{}", human);
 
     // An office never written: neither the ref nor its copy stands.
     forklift_core::util::file_utils::remove_file(&office_head).unwrap();
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join("meta-copy").join("office")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift").join("meta-copy").join("office"),
+    )
+    .unwrap();
     let unborn = export("unborn");
     assert_eq!(unborn["tags"], serde_json::json!(["pre"]));
     assert_eq!(unborn["skipped_tags"].as_array().unwrap().len(), 1, "{}", unborn);
     let skipped = &unborn["skipped_tags"][0];
     assert_eq!(skipped["name"], "v1");
-    assert!(skipped["reason"].as_str().unwrap().contains("is not in this warehouse's office"), "{}", unborn);
+    assert!(
+        skipped["reason"].as_str().unwrap().contains("is not in this warehouse's office"),
+        "{}",
+        unborn
+    );
 }
 
 /// An unsigned tag is exported, not skipped: its tagger is the operator it declares, and its last
@@ -6328,24 +7643,47 @@ fn export_git_writes_an_unsigned_tag_with_its_declared_tagger() {
     assert_success(&exported);
     let data = &json(&exported)["data"];
     assert_eq!(data["tags"], serde_json::json!(["v1", "v1-bare"]));
-    assert!(data.get("skipped_tags").is_none() && data.get("unreadable_tags").is_none(), "{}", data);
+    assert!(
+        data.get("skipped_tags").is_none() && data.get("unreadable_tags").is_none(),
+        "{}",
+        data
+    );
 
     let git = |args: &[&str]| -> String {
-        let output = Command::new("git").args(args).current_dir(&out).output()
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&out)
+            .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
         String::from_utf8(output.stdout).unwrap()
     };
 
-    assert_eq!(git(&["for-each-ref", "--format=%(objecttype) %(refname)", "refs/tags"]),
-        "tag refs/tags/v1\ntag refs/tags/v1-bare\n");
+    assert_eq!(
+        git(&["for-each-ref", "--format=%(objecttype) %(refname)", "refs/tags"]),
+        "tag refs/tags/v1\ntag refs/tags/v1-bare\n"
+    );
     assert_eq!(git(&["rev-parse", "v1^{commit}"]), git(&["rev-parse", "main"]));
-    assert_eq!(git(&["for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/v1"]),
-        "test@forklift <test@forklift>\n");
+    assert_eq!(
+        git(&["for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/v1"]),
+        "test@forklift <test@forklift>\n"
+    );
     let body = git(&["cat-file", "tag", "v1"]);
-    assert!(body.ends_with("\n\nthe first release\n\nForklift-Tag-Unsigned: export/1\n"), "{}", body);
+    assert!(
+        body.ends_with("\n\nthe first release\n\nForklift-Tag-Unsigned: export/1\n"),
+        "{}",
+        body
+    );
     assert!(!body.contains("Forklift-Tag-Signer"), "{}", body);
-    assert_eq!(git(&["cat-file", "tag", "v1-bare"]).split_once("\n\n").unwrap().1, "Forklift-Tag-Unsigned: export/1\n");
+    assert_eq!(
+        git(&["cat-file", "tag", "v1-bare"]).split_once("\n\n").unwrap().1,
+        "Forklift-Tag-Unsigned: export/1\n"
+    );
     git(&["fsck", "--strict"]);
 }
 
@@ -6380,13 +7718,17 @@ fn self_update_check_reports_without_mutating() {
 #[test]
 fn self_schema_json_keeps_the_document_order() {
     let keys = |output: &Output| -> Vec<String> {
-        stdout(output).lines()
+        stdout(output)
+            .lines()
             .filter_map(|line| line.trim_start().strip_prefix('"'))
             .filter_map(|line| line.split_once("\": ").map(|(key, _)| key.to_string()))
             .collect()
     };
 
-    let enveloped = forklift_command().args(["--json", "self", "schema"]).output().expect("forklift binary runs");
+    let enveloped = forklift_command()
+        .args(["--json", "self", "schema"])
+        .output()
+        .expect("forklift binary runs");
     let human = forklift_command().args(["self", "schema"]).output().expect("forklift binary runs");
     assert_success(&enveloped);
     assert_success(&human);
@@ -6411,8 +7753,11 @@ struct AliasScratch {
 
 impl AliasScratch {
     fn new(name: &str) -> AliasScratch {
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-test-alias-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-test-alias-{}-{}",
+            name,
+            std::process::id()
+        ));
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -6421,11 +7766,7 @@ impl AliasScratch {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        forklift_command()
-            .args(args)
-            .env("FORKLIFT_ALIAS_DIR", &self.dir)
-            .output()
-            .unwrap()
+        forklift_command().args(args).env("FORKLIFT_ALIAS_DIR", &self.dir).output().unwrap()
     }
 
     /// Mirrors the production `platform_alias_path` logic: a bare name on Unix (a symlink),
@@ -6481,10 +7822,7 @@ fn alias_uninstall_removes_it_and_is_a_noop_when_absent() {
     let removed = scratch.run(&["--json", "self", "alias", "uninstall"]);
     assert_success(&removed);
     assert_eq!(json(&removed)["data"]["removed"], true);
-    assert!(
-        std::fs::symlink_metadata(scratch.alias_path("fl")).is_err(),
-        "the alias must be gone"
-    );
+    assert!(std::fs::symlink_metadata(scratch.alias_path("fl")).is_err(), "the alias must be gone");
 
     // Uninstalling again when nothing is there succeeds without doing anything.
     let again = scratch.run(&["--json", "self", "alias", "uninstall"]);
@@ -6563,7 +7901,8 @@ fn alias_commands_refuse_a_path_they_cannot_read() {
         return;
     }
 
-    let results = ["status", "install", "uninstall"].map(|op| scratch.run(&["--json", "self", "alias", op]));
+    let results =
+        ["status", "install", "uninstall"].map(|op| scratch.run(&["--json", "self", "alias", op]));
     std::fs::set_permissions(&scratch.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     for result in &results {
         assert!(!result.status.success(), "{}", stdout(result));
@@ -6651,13 +7990,27 @@ fn branch_with_a_pallet_name_is_refused_naming_pallet_create() {
 
     // git's delete and rename flags say the name is not for a create: clap refuses the flag.
     // Revert: step over flags the pallet level lacks → the refusal tells a delete to create.
-    for args in [&["branch", "-d", "main"][..], &["branch", "-m", "main", "trunk"][..], &["branch", "--delete=x", "main"][..]] {
+    for args in [
+        &["branch", "-d", "main"][..],
+        &["branch", "-m", "main", "trunk"][..],
+        &["branch", "--delete=x", "main"][..],
+    ] {
         let refused = warehouse.run(args);
         assert_eq!(refused.status.code(), Some(2), "{:?}", args);
-        assert!(stderr(&refused).contains("unexpected argument") && !stderr(&refused).contains("create"), "{:?}: {}", args, stderr(&refused));
+        assert!(
+            stderr(&refused).contains("unexpected argument")
+                && !stderr(&refused).contains("create"),
+            "{:?}: {}",
+            args,
+            stderr(&refused)
+        );
     }
     // A help flag asks for the help, not for the name to be judged.
-    for args in [&["branch", "-h", "feature"][..], &["branch", "-vh", "feature"][..], &["-h", "branch", "feature"][..]] {
+    for args in [
+        &["branch", "-h", "feature"][..],
+        &["branch", "-vh", "feature"][..],
+        &["-h", "branch", "feature"][..],
+    ] {
         let help = warehouse.run(args);
         assert_success(&help);
         assert!(stdout(&help).contains("Usage: forklift"), "{:?}: {}", args, stdout(&help));
@@ -6708,8 +8061,22 @@ fn haul_reviews_carry_signed_identity_and_merges() {
     assert_success(&warehouse.run(&["shift", "main"]));
 
     // Open a haul, then find its id.
-    assert_success(&warehouse.run(&["haul", "open", "--target", "main", "--source", "feature", "--title", "Add feature", "-m", "please review"]));
-    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    assert_success(&warehouse.run(&[
+        "haul",
+        "open",
+        "--target",
+        "main",
+        "--source",
+        "feature",
+        "--title",
+        "Add feature",
+        "-m",
+        "please review",
+    ]));
+    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // A review states its verdict: with none, or with two, it is a usage error and records nothing.
     for verdicts in [&[][..], &["--approve", "--comment"][..]] {
@@ -6728,10 +8095,24 @@ fn haul_reviews_carry_signed_identity_and_merges() {
     // so the approval/verdict is cryptographically attributable to a human vs an agent.
     let agent = keygen_admit_args(&warehouse, "agent@forklift");
     assert_success(&warehouse.run(&[
-        "office", "admit", &agent[0], &agent[1], &agent[2], "--agent", "--supervisor", "test@forklift",
+        "office",
+        "admit",
+        &agent[0],
+        &agent[1],
+        &agent[2],
+        "--agent",
+        "--supervisor",
+        "test@forklift",
     ]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "agent@forklift"]));
-    assert_success(&warehouse.run(&["haul", "review", &id, "--request-changes", "-m", "needs tests"]));
+    assert_success(&warehouse.run(&[
+        "haul",
+        "review",
+        &id,
+        "--request-changes",
+        "-m",
+        "needs tests",
+    ]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "test@forklift"]));
 
     let shown = json(&warehouse.run(&["haul", "show", &id, "--json"]));
@@ -6739,10 +8120,13 @@ fn haul_reviews_carry_signed_identity_and_merges() {
     assert_eq!(reviews.len(), 2);
     assert!(
         reviews.iter().any(|r| r["class"] == "agent" && r["verdict"] == "request-changes"),
-        "the agent's review must carry its class: {:?}", reviews
+        "the agent's review must carry its class: {:?}",
+        reviews
     );
 
-    let approvals = |warehouse: &TestWarehouse| json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["approvals"].clone();
+    let approvals = |warehouse: &TestWarehouse| {
+        json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["approvals"].clone()
+    };
     assert_eq!(approvals(&warehouse), 1);
 
     // New work on the source: until the haul is updated it still proposes the old head, and
@@ -6762,8 +8146,13 @@ fn haul_reviews_carry_signed_identity_and_merges() {
 
     let shown = json(&warehouse.run(&["haul", "show", &id, "--json"]));
     assert!(
-        shown["data"]["reviews"].as_array().unwrap().iter().all(|r| r["current"] == false && r["head"] == old_head.as_str()),
-        "a review stays pinned to the head it reviewed: {}", shown
+        shown["data"]["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["current"] == false && r["head"] == old_head.as_str()),
+        "a review stays pinned to the head it reviewed: {}",
+        shown
     );
     assert_eq!(approvals(&warehouse), 0, "an approval of an earlier head does not count");
 
@@ -6771,9 +8160,14 @@ fn haul_reviews_carry_signed_identity_and_merges() {
     assert_eq!(approvals(&warehouse), 1);
 
     // Only a merged haul carries a merge proof.
-    let listed = |warehouse: &TestWarehouse| json(&warehouse.run(&["haul", "list", "--state", "all", "--json"]))["data"]["hauls"][0].clone();
+    let listed = |warehouse: &TestWarehouse| {
+        json(&warehouse.run(&["haul", "list", "--state", "all", "--json"]))["data"]["hauls"][0]
+            .clone()
+    };
     assert!(listed(&warehouse).get("merge_proof").is_none(), "{}", listed(&warehouse));
-    assert!(json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"].get("merge_proof").is_none());
+    assert!(
+        json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"].get("merge_proof").is_none()
+    );
     let before_merge = pallet_head_hash(&warehouse, "main");
 
     // Merge is recorded, not gated on the request-changes (MVP policy) → merged, and the
@@ -6785,7 +8179,12 @@ fn haul_reviews_carry_signed_identity_and_merges() {
     assert!(shown["data"]["merge_parcel"].as_str().is_some_and(|p| p.len() == 64), "{}", shown);
 
     // The target here holds the merge, so the record is verified, and says nothing more.
-    assert_eq!(shown["data"]["merge_proof"], serde_json::json!({"verdict": "verified"}), "{}", shown);
+    assert_eq!(
+        shown["data"]["merge_proof"],
+        serde_json::json!({"verdict": "verified"}),
+        "{}",
+        shown
+    );
     assert_eq!(listed(&warehouse)["merge_proof"], serde_json::json!({"verdict": "verified"}));
     assert!(!stdout(&warehouse.run(&["haul", "show", &id])).contains("unproven"));
 
@@ -6798,7 +8197,11 @@ fn haul_reviews_carry_signed_identity_and_merges() {
 
     // A target here that lacks the merge (a warehouse behind its remote, say) leaves the record
     // unproven, and the human renders mark it.
-    std::fs::write(warehouse.root.join(".forklift").join("pallets").join("main"), format!("{}\n", before_merge)).unwrap();
+    std::fs::write(
+        warehouse.root.join(".forklift").join("pallets").join("main"),
+        format!("{}\n", before_merge),
+    )
+    .unwrap();
     assert_eq!(
         json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"]["merge_proof"],
         serde_json::json!({"verdict": "unproven", "reason": "not_on_target"}),
@@ -6828,11 +8231,25 @@ fn haul_merge_by_a_writer_not_granted_the_target_is_refused_before_merging() {
     assert_success(&warehouse.run(&["stack", "-m", "feature work"]));
     assert_success(&warehouse.run(&["shift", "main"]));
 
-    assert_success(&warehouse.run(&["haul", "open", "--target", "main", "--source", "feature", "--title", "Add feature"]));
-    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    assert_success(&warehouse.run(&[
+        "haul",
+        "open",
+        "--target",
+        "main",
+        "--source",
+        "feature",
+        "--title",
+        "Add feature",
+    ]));
+    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let dev = keygen_admit_args(&warehouse, "dev@forklift");
-    assert_success(&warehouse.run(&["office", "admit", &dev[0], &dev[1], &dev[2], "--role", "writer", "--pallet", "feature"]));
+    assert_success(&warehouse.run(&[
+        "office", "admit", &dev[0], &dev[1], &dev[2], "--role", "writer", "--pallet", "feature",
+    ]));
     let main = pallet_head_hash(&warehouse, "main");
 
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "dev@forklift"]));
@@ -6849,7 +8266,16 @@ fn haul_merge_by_a_writer_not_granted_the_target_is_refused_before_merging() {
 
     // Granted the target, the same writer merges.
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "test@forklift"]));
-    assert_success(&warehouse.run(&["office", "role", "dev@forklift", "writer", "--pallet", "feature", "--pallet", "main"]));
+    assert_success(&warehouse.run(&[
+        "office",
+        "role",
+        "dev@forklift",
+        "writer",
+        "--pallet",
+        "feature",
+        "--pallet",
+        "main",
+    ]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "dev@forklift"]));
     assert_success(&warehouse.run(&["haul", "consolidate", &id]));
     assert_eq!(json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"]["status"], "merged");
@@ -6875,8 +8301,20 @@ fn a_dirty_warehouse_refusal_names_the_command_that_was_refused() {
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "feature work"]));
     let feature = pallet_head_hash(&warehouse, "feature");
-    assert_success(&warehouse.run(&["haul", "open", "--target", "main", "--source", "feature", "--title", "Add feature"]));
-    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    assert_success(&warehouse.run(&[
+        "haul",
+        "open",
+        "--target",
+        "main",
+        "--source",
+        "feature",
+        "--title",
+        "Add feature",
+    ]));
+    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&warehouse.run(&["shift", "main"]));
     let main = pallet_head_hash(&warehouse, "main");
 
@@ -6885,20 +8323,38 @@ fn a_dirty_warehouse_refusal_names_the_command_that_was_refused() {
         (vec!["undo"], "forklift undo".to_string()),
         (vec!["pick", &feature], format!("forklift pick {}", feature)),
         (vec!["haul", "consolidate", &id], format!("forklift haul consolidate {}", id)),
-        (vec!["pallet", "create", "other", &feature], format!("forklift pallet create other {}", feature)),
+        (
+            vec!["pallet", "create", "other", &feature],
+            format!("forklift pallet create other {}", feature),
+        ),
     ];
     for (args, command) in &cases {
         let mut args = args.clone();
         args.push("--json");
         let refused = warehouse.run(&args);
-        assert_eq!(refused.status.code(), Some(4), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(4),
+            "{:?}: {}{}",
+            args,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json(&refused);
         assert_eq!(value["error"]["code"], "conflict", "{:?}: {}", args, value);
-        assert_eq!(value["error"]["next_step"], format!("forklift park; then {}", command).as_str(), "{:?}", args);
+        assert_eq!(
+            value["error"]["next_step"],
+            format!("forklift park; then {}", command).as_str(),
+            "{:?}",
+            args
+        );
     }
     assert_eq!(std::fs::read_to_string(warehouse.root.join("base.txt")).unwrap(), "edited\n");
     assert_eq!(pallet_head_hash(&warehouse, "main"), main);
-    assert!(!warehouse.root.join(".forklift/pallets/other").exists(), "the refused create wrote no ref");
+    assert!(
+        !warehouse.root.join(".forklift/pallets/other").exists(),
+        "the refused create wrote no ref"
+    );
     assert!(stdout(&warehouse.run(&["pallet", "list"])).contains("* main"));
 
     // Parked, the undo reverses the shift itself.
@@ -6935,10 +8391,13 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
     let title = format!("title {}", ESCAPE);
     let message = format!("first {}\nsecond {}", ESCAPE, OVERRIDE);
     assert_success(&warehouse.run(&[
-        "haul", "open", "--target", "main", "--source", "feature", "--title", &title, "-m", &message,
+        "haul", "open", "--target", "main", "--source", "feature", "--title", &title, "-m",
+        &message,
     ]));
     let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
-        .as_str().unwrap().to_string();
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&warehouse.run(&["haul", "comment", &id, "-m", &message]));
     assert_success(&warehouse.run(&["haul", "review", &id, "--approve", "-m", &message]));
 
@@ -6949,15 +8408,22 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
         let before = json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"].clone();
         let refused = warehouse.run(&["haul", "comment", &id, "-m", &"\u{1}".repeat(100_000)]);
         assert!(!refused.status.success());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("one entry may take at most 524288 bytes"));
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains("one entry may take at most 524288 bytes")
+        );
         assert_eq!(json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"], before);
     }
 
     let parcel = json(&warehouse.run(&["history", "--json"]))["data"]["entries"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["description"].as_str().is_some_and(|d| d.starts_with("subject")))
         .expect("the planted parcel is in history")["parcel"]
-        .as_str().unwrap().to_string();
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let note = format!("note {}\nnext {}", ESCAPE, OVERRIDE);
     assert_success(&warehouse.run(&["manifest", "note", &parcel, "-m", &note]));
@@ -6977,7 +8443,8 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
     // An error that quotes its input is printed through the same guard, to stderr.
     let unknown = warehouse.run(&["haul", "show", ESCAPE]);
     assert!(!unknown.status.success());
-    let outputs = renders.iter()
+    let outputs = renders
+        .iter()
         .map(|args| {
             let output = warehouse.run(args);
             assert_success(&output);
@@ -6990,7 +8457,9 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
         // Some renders colour their own output, so look for the payload's escapes, not any.
         assert!(
             !text.contains("\x1b[2J") && !text.contains("\x1b[31mforged"),
-            "{} printed the payload's escapes raw: {:?}", args, text
+            "{} printed the payload's escapes raw: {:?}",
+            args,
+            text
         );
         assert!(!text.contains('\u{202E}'), "{} printed a raw override: {:?}", args, text);
     }
@@ -6999,13 +8468,18 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
     let shown = stdout(&warehouse.run(&["haul", "show", &id]));
     let second = shown.lines().filter(|line| line.contains("second")).count();
     assert!(second >= 2, "every multi-line text keeps its second line: {}", shown);
-    assert!(!shown.lines().any(|line| line.contains("first") && line.contains("second")), "{}", shown);
+    assert!(
+        !shown.lines().any(|line| line.contains("first") && line.contains("second")),
+        "{}",
+        shown
+    );
 
     let manifest = stdout(&warehouse.run(&["manifest", "show", &parcel]));
     assert!(
-        manifest.lines().any(|line| line.contains("next")) &&
-            !manifest.lines().any(|line| line.contains("note") && line.contains("next")),
-        "a manifest body keeps its lines: {}", manifest
+        manifest.lines().any(|line| line.contains("next"))
+            && !manifest.lines().any(|line| line.contains("note") && line.contains("next")),
+        "a manifest body keeps its lines: {}",
+        manifest
     );
 
     // Undoing names the parcel it undid by its description's first line.
@@ -7017,7 +8491,8 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
     assert_success(&undone);
     assert!(
         stdout(&undone).contains("forged") && !stdout(&undone).contains("\x1b[2J"),
-        "undo printed the payload's escapes raw: {:?}", stdout(&undone)
+        "undo printed the payload's escapes raw: {:?}",
+        stdout(&undone)
     );
 
     // JSON is the record itself.
@@ -7027,8 +8502,13 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
 
     let entries = json(&warehouse.run(&["history", "--json"]))["data"]["entries"].clone();
     assert!(
-        entries.as_array().unwrap().iter().any(|entry| entry["description"] == description.as_str()),
-        "{}", entries
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["description"] == description.as_str()),
+        "{}",
+        entries
     );
 }
 
@@ -7043,7 +8523,11 @@ fn history_limit_bounds_the_walk_to_the_newest_parcels() {
     for i in 1..=5 {
         warehouse.write_file("a.txt", &format!("v{}\n", i));
         assert_success(&warehouse.run(&["load", "."]));
-        hashes.push(extract_parcel_hash(&warehouse.run(&["stack", "-m", &format!("parcel {}", i)])));
+        hashes.push(extract_parcel_hash(&warehouse.run(&[
+            "stack",
+            "-m",
+            &format!("parcel {}", i),
+        ])));
     }
 
     // `--limit`/`-n` shows only the newest N (newest first), not the whole history.
@@ -7083,9 +8567,12 @@ fn history_json_pages_through_the_whole_log_with_a_cursor() {
         let data = json(&out)["data"].clone();
         for entry in data["entries"].as_array().unwrap() {
             seen.push(entry["parcel"].as_str().unwrap().to_string());
-            let parents = entry["parents"].as_array()
+            let parents = entry["parents"]
+                .as_array()
                 .unwrap_or_else(|| panic!("parents must always be present: {:?}", entry))
-                .iter().map(|p| p.as_str().unwrap().to_string()).collect();
+                .iter()
+                .map(|p| p.as_str().unwrap().to_string())
+                .collect();
             seen_parents.push(parents);
         }
         match data["next"].as_str() {
@@ -7104,8 +8591,10 @@ fn history_json_pages_through_the_whole_log_with_a_cursor() {
     assert_eq!(seen_parents[4], Vec::<String>::new(), "the root parcel has no parents");
     for i in 0..4 {
         assert_eq!(
-            seen_parents[i], vec![seen[i + 1].clone()],
-            "parcel {} must list its predecessor as its one parent, across the page boundary", seen[i]
+            seen_parents[i],
+            vec![seen[i + 1].clone()],
+            "parcel {} must list its predecessor as its one parent, across the page boundary",
+            seen[i]
         );
     }
 }
@@ -7123,7 +8612,14 @@ fn history_shows_identity_class_and_query_filters_by_it() {
     // Admit an agent supervised by the human, and let it stack a parcel.
     let agent = keygen_admit_args(&warehouse, "agent@forklift");
     assert_success(&warehouse.run(&[
-        "office", "admit", &agent[0], &agent[1], &agent[2], "--agent", "--supervisor", "test@forklift",
+        "office",
+        "admit",
+        &agent[0],
+        &agent[1],
+        &agent[2],
+        "--agent",
+        "--supervisor",
+        "test@forklift",
     ]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "agent@forklift"]));
     warehouse.write_file("a.txt", "v2\n");
@@ -7137,17 +8633,31 @@ fn history_shows_identity_class_and_query_filters_by_it() {
 
     // History shows the recorded class but does not filter on it: "which parcels did agents
     // write" is `query --class`, answered from the verified signer.
-    assert!(!warehouse.run(&["history", "--class", "agent"]).status.success(),
-            "history has no class filter");
+    assert!(
+        !warehouse.run(&["history", "--class", "agent"]).status.success(),
+        "history has no class filter"
+    );
     let agents = stdout(&warehouse.run(&["query", "--class", "agent"]));
-    assert!(agents.contains("agent work") && !agents.contains("human work"), "unexpected: {}", agents);
+    assert!(
+        agents.contains("agent work") && !agents.contains("human work"),
+        "unexpected: {}",
+        agents
+    );
 
     // The human parcel predates the office, so it is unsigned: the verified reading matches no
     // class for it, while the labeled recorded reading still names its human author.
     let humans = stdout(&warehouse.run(&["query", "--class", "human"]));
-    assert!(!humans.contains("human work") && !humans.contains("agent work"), "unexpected: {}", humans);
+    assert!(
+        !humans.contains("human work") && !humans.contains("agent work"),
+        "unexpected: {}",
+        humans
+    );
     let recorded = stdout(&warehouse.run(&["query", "--recorded", "--class", "human"]));
-    assert!(recorded.contains("human work") && !recorded.contains("agent work"), "unexpected: {}", recorded);
+    assert!(
+        recorded.contains("human work") && !recorded.contains("agent work"),
+        "unexpected: {}",
+        recorded
+    );
 
     // An unknown class is rejected.
     assert!(!warehouse.run(&["query", "--class", "robot"]).status.success());
@@ -7219,7 +8729,13 @@ fn two_bays_on_main(name: &str) -> (TestWarehouse, std::path::PathBuf) {
 }
 
 /// Write `content` to `file` in `dir`, load it and stack it there; the new head of main.
-fn stack_at(warehouse: &TestWarehouse, dir: &std::path::Path, file: &str, content: &str, message: &str) -> String {
+fn stack_at(
+    warehouse: &TestWarehouse,
+    dir: &std::path::Path,
+    file: &str,
+    content: &str,
+    message: &str,
+) -> String {
     std::fs::write(dir.join(file), content).unwrap();
     assert_success(&warehouse.run_at(dir, &["load", file]));
     assert_success(&warehouse.run_at(dir, &["stack", "-m", message]));
@@ -7236,12 +8752,21 @@ fn position_path(warehouse: &TestWarehouse, bay: Option<&str>) -> std::path::Pat
 
 /// The base a bay's position records (empty for an unborn pallet).
 fn bay_base(warehouse: &TestWarehouse, bay: Option<&str>) -> String {
-    std::fs::read_to_string(position_path(warehouse, bay)).unwrap().lines().nth(2).unwrap().to_string()
+    std::fs::read_to_string(position_path(warehouse, bay))
+        .unwrap()
+        .lines()
+        .nth(2)
+        .unwrap()
+        .to_string()
 }
 
 /// Write a bay's position by hand, as a crash between two writes would leave it.
 fn write_position(warehouse: &TestWarehouse, bay: Option<&str>, pallet: &str, base: &str) {
-    std::fs::write(position_path(warehouse, bay), forklift_core::util::record_utils::to_bytes("position", 2, [pallet, base])).unwrap();
+    std::fs::write(
+        position_path(warehouse, bay),
+        forklift_core::util::record_utils::to_bytes("position", 2, [pallet, base]),
+    )
+    .unwrap();
 }
 
 // T1. Revert: stack's compare-and-set expecting a fresh read of the ref, with the up-front check
@@ -7258,8 +8783,14 @@ fn a_stale_bays_stack_is_refused_and_catching_up_keeps_the_other_bays_parcel() {
 
     assert!(!stacked.status.success(), "a stale bay's stack must be refused: {}", stdout(&stacked));
     let refusal = stderr(&stacked);
-    assert!(refusal.contains("behind pallet \"main\"") && refusal.contains(&initial) && refusal.contains(&a_head)
-        && refusal.contains("forklift shift main"), "{}", refusal);
+    assert!(
+        refusal.contains("behind pallet \"main\"")
+            && refusal.contains(&initial)
+            && refusal.contains(&a_head)
+            && refusal.contains("forklift shift main"),
+        "{}",
+        refusal
+    );
     assert_eq!(pallet_head_hash(&warehouse, "main"), a_head, "the refusal moved nothing");
 
     // A machine reads the condition from the code and the remedy from the next step.
@@ -7271,7 +8802,11 @@ fn a_stale_bays_stack_is_refused_and_catching_up_keeps_the_other_bays_parcel() {
 
     // The way out the catch-up refusal names: park, catch up, pop.
     let catch_up = warehouse.run_at(&bay, &["shift", "main"]);
-    assert!(!catch_up.status.success() && stderr(&catch_up).contains("park"), "{}", stderr(&catch_up));
+    assert!(
+        !catch_up.status.success() && stderr(&catch_up).contains("park"),
+        "{}",
+        stderr(&catch_up)
+    );
     assert_success(&warehouse.run_at(&bay, &["park"]));
     assert_success(&warehouse.run_at(&bay, &["shift", "main"]));
     assert_success(&warehouse.run_at(&bay, &["park", "pop"]));
@@ -7289,7 +8824,12 @@ fn a_stale_clean_bay_reports_the_moved_pallet_and_can_shift_away() {
     let a_head = stack_at(&warehouse, &warehouse.root, "f.txt", "f v2 from A\n", "A changes f");
 
     let status = stdout(&warehouse.run_at(&bay, &["stocktake"]));
-    assert!(!status.contains("Staged changes") && status.contains(&format!("moved on to parcel {}", a_head)), "{}", status);
+    assert!(
+        !status.contains("Staged changes")
+            && status.contains(&format!("moved on to parcel {}", a_head)),
+        "{}",
+        status
+    );
 
     let shifted = warehouse.run_at(&bay, &["shift", "b"]);
     assert_success(&shifted);
@@ -7329,7 +8869,12 @@ fn deliver_from_a_bay_behind_its_draft_pallet_is_refused() {
     let delivered = warehouse.run_at(&bay, &["--json", "deliver", "main", "-m", "stale"]);
     assert_eq!(delivered.status.code(), Some(26), "{}", stdout(&delivered));
     assert_eq!(json(&delivered)["error"]["code"], "behind", "{}", stdout(&delivered));
-    assert_eq!(json(&delivered)["error"]["next_step"], "forklift shift draft", "{}", stdout(&delivered));
+    assert_eq!(
+        json(&delivered)["error"]["next_step"],
+        "forklift shift draft",
+        "{}",
+        stdout(&delivered)
+    );
     assert_eq!(pallet_head_hash(&warehouse, "main"), main_head);
 }
 
@@ -7360,7 +8905,12 @@ fn deliver_over_a_target_change_the_draft_has_not_seen_is_refused_with_its_code(
     let refused = warehouse.run(&["--json", "deliver", "main", "-m", "over"]);
     assert_eq!(refused.status.code(), Some(27), "{}", stdout(&refused));
     assert_eq!(json(&refused)["error"]["code"], "target_not_covered", "{}", stdout(&refused));
-    assert_eq!(json(&refused)["error"]["next_step"], "forklift consolidate main", "{}", stdout(&refused));
+    assert_eq!(
+        json(&refused)["error"]["next_step"],
+        "forklift consolidate main",
+        "{}",
+        stdout(&refused)
+    );
     assert_eq!(pallet_head_hash(&warehouse, "main"), main_head, "the refusal moved nothing");
 }
 
@@ -7380,7 +8930,11 @@ fn catching_up_after_an_interrupted_stack_only_records_the_head() {
     assert_eq!(json(&caught_up)["data"]["moved_files"], false);
     assert_eq!(json(&caught_up)["data"]["head"], b_head.as_str());
     assert_eq!(bay_base(&warehouse, Some("b")), b_head);
-    assert_eq!(std::fs::metadata(bay.join("f.txt")).unwrap().modified().unwrap(), before, "no file was touched");
+    assert_eq!(
+        std::fs::metadata(bay.join("f.txt")).unwrap().modified().unwrap(),
+        before,
+        "no file was touched"
+    );
     assert!(!stdout(&warehouse.run_at(&bay, &["stocktake"])).contains("Staged changes"));
 }
 
@@ -7395,8 +8949,11 @@ fn a_header_less_or_missing_position_is_refused_naming_the_file() {
     std::fs::write(&path, "main\n").unwrap();
     let headerless = warehouse.run(&["stocktake"]);
     assert!(!headerless.status.success());
-    assert!(stderr(&headerless).contains(&named) && stderr(&headerless).contains("no format header"),
-        "{}", stderr(&headerless));
+    assert!(
+        stderr(&headerless).contains(&named) && stderr(&headerless).contains("no format header"),
+        "{}",
+        stderr(&headerless)
+    );
 
     forklift_core::util::file_utils::remove_file(&path).unwrap();
     let missing = warehouse.run(&["stocktake"]);
@@ -7444,7 +9001,8 @@ fn a_consolidation_started_before_the_pallet_moved_never_lands() {
     assert_success(&warehouse.run_at(&bay, &["load", "f.txt"]));
 
     // A stacks the same tree B resolved to, plus nothing else.
-    let a_head = stack_at(&warehouse, &warehouse.root, "f.txt", "resolved\n", "A resolves f the same way");
+    let a_head =
+        stack_at(&warehouse, &warehouse.root, "f.txt", "resolved\n", "A resolves f the same way");
 
     let _ = warehouse.run_at(&bay, &["shift", "main"]);
     let stacked = warehouse.run_at(&bay, &["stack", "-m", "B completes the merge"]);
@@ -7461,11 +9019,19 @@ fn catching_up_mid_consolidation_is_refused() {
     stack_at(&warehouse, &warehouse.root, "f.txt", "resolved\n", "A resolves f the same way");
 
     let catch_up = warehouse.run_at(&bay, &["shift", "main"]);
-    assert!(!catch_up.status.success() && stderr(&catch_up).contains("consolidation is in progress"), "{}", stderr(&catch_up));
+    assert!(
+        !catch_up.status.success() && stderr(&catch_up).contains("consolidation is in progress"),
+        "{}",
+        stderr(&catch_up)
+    );
 
     let stacked = warehouse.run_at(&bay, &["stack", "-m", "B completes the merge"]);
-    assert!(stderr(&stacked).contains("consolidation is kept") && stderr(&stacked).contains("forklift shift main"),
-        "{}", stderr(&stacked));
+    assert!(
+        stderr(&stacked).contains("consolidation is kept")
+            && stderr(&stacked).contains("forklift shift main"),
+        "{}",
+        stderr(&stacked)
+    );
 }
 
 // T8. B's consolidate stops at conflicts, A stacks, B undoes. Reverts: undo putting back refs whose
@@ -7510,7 +9076,15 @@ fn mark_undo_started(warehouse: &TestWarehouse, bay: Option<&str>) {
     let path = position_path(warehouse, bay).with_file_name("journal.json");
     let text = std::fs::read_to_string(&path).unwrap();
     let at = text.rfind("\"undo_started\":false").expect("the journal has an unmarked entry");
-    std::fs::write(&path, format!("{}\"undo_started\":true{}", &text[..at], &text[at + "\"undo_started\":false".len()..])).unwrap();
+    std::fs::write(
+        &path,
+        format!(
+            "{}\"undo_started\":true{}",
+            &text[..at],
+            &text[at + "\"undo_started\":false".len()..]
+        ),
+    )
+    .unwrap();
 }
 
 /// T10's bay b: it stacked X→N (f changed) and then edited g without loading it, and an undo of
@@ -7565,7 +9139,11 @@ fn a_half_applied_undo_after_another_bay_stacked_on_its_result_keeps_that_result
 #[test]
 fn a_landed_undo_overtaken_by_another_bay_keeps_the_earlier_base() {
     let (warehouse, bay, x, _) = half_undone_bay("half-undo-landed");
-    std::fs::write(warehouse.root.join(".forklift").join("pallets").join("main"), format!("{}\n", x)).unwrap();
+    std::fs::write(
+        warehouse.root.join(".forklift").join("pallets").join("main"),
+        format!("{}\n", x),
+    )
+    .unwrap();
     let m = stack_at(&warehouse, &warehouse.root, "k.txt", "k from M\n", "A's M");
 
     let undone = warehouse.run_at(&bay, &["undo"]);
@@ -7598,15 +9176,24 @@ fn a_bay_whose_path_file_cannot_be_read_is_neither_listed_blank_nor_half_removed
     std::fs::write(&path_file, format!("{}\n", bay_dir.to_str().unwrap())).unwrap();
 
     let listed = warehouse.run(&["bay"]);
-    assert!(!listed.status.success(), "a bay with an unreadable path must not list with a blank one");
+    assert!(
+        !listed.status.success(),
+        "a bay with an unreadable path must not list with a blank one"
+    );
     assert!(stderr(&listed).contains("has no format header"), "{}", stderr(&listed));
 
     // Removing it refuses, naming the way out, and leaves both the state and the redirect.
     let removed = warehouse.run(&["bay", "remove", "feature"]);
     assert!(!removed.status.success());
     // The redirect goes first, and only while it is this bay's, as `bay remove` itself would.
-    assert!(stderr(&removed).contains("To remove the bay by hand, delete the \".forklift\" entry in the bay's working \
-        directory if it still redirects to this bay, then the folder \""), "{}", stderr(&removed));
+    assert!(
+        stderr(&removed).contains(
+            "To remove the bay by hand, delete the \".forklift\" entry in the bay's working \
+        directory if it still redirects to this bay, then the folder \""
+        ),
+        "{}",
+        stderr(&removed)
+    );
     assert!(warehouse.root.join(".forklift/bays/feature").is_dir());
     assert!(bay_dir.join(".forklift").join("redirect").is_file());
 }
@@ -7626,7 +9213,10 @@ fn a_bay_whose_path_file_is_missing_still_lists_and_removes() {
     // The state a `bay add` that failed writing its path file leaves: the path file is written
     // before the redirect, so neither exists. Unlike a damaged path file, nothing is misread, and
     // the bay is removable.
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/bays/feature/path")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift/bays/feature/path"),
+    )
+    .unwrap();
     forklift_core::util::file_utils::remove_dir_all(bay_dir.join(".forklift")).unwrap();
 
     let listed = warehouse.run(&["bay"]);
@@ -7664,14 +9254,25 @@ fn deliver_squashes_a_draft_trail_and_keeps_it_as_post_metadata() {
     // The current pallet is now main; its history is the clean parcel (not the wips), and
     // the working file is the draft's final state — no materialization needed.
     let history = stdout(&warehouse.run(&["history"]));
-    assert!(history.contains("add the feature") && !history.contains("wip"), "unexpected: {}", history);
+    assert!(
+        history.contains("add the feature") && !history.contains("wip"),
+        "unexpected: {}",
+        history
+    );
     assert_eq!(std::fs::read_to_string(warehouse.root.join("code.txt")).unwrap(), "v4\n");
 
     // The trail is recorded as a signed delivery entry on the clean parcel, and kept on
     // the draft pallet so it stays browsable.
     let manifest = stdout(&warehouse.run(&["manifest", "show", "main"]));
-    assert!(manifest.contains("delivery") && manifest.contains("draft/feature"), "unexpected: {}", manifest);
-    assert!(stdout(&warehouse.run(&["history", "draft/feature"])).contains("wip"), "the trail must be kept");
+    assert!(
+        manifest.contains("delivery") && manifest.contains("draft/feature"),
+        "unexpected: {}",
+        manifest
+    );
+    assert!(
+        stdout(&warehouse.run(&["history", "draft/feature"])).contains("wip"),
+        "the trail must be kept"
+    );
     assert!(stdout(&warehouse.run(&["audit", "@manifest"])).contains("verified"));
 
     // A second delivery of the same (now-delivered) draft is refused.
@@ -7700,13 +9301,33 @@ fn deliver_works_unsigned_in_a_warehouse_that_never_enrolled() {
     };
     let deliver = |message: &str| {
         let delivered = warehouse.run(&["--json", "deliver", "main", "-m", message]);
-        assert_eq!(delivered.status.code(), Some(0), "{}{}", stdout(&delivered), stderr(&delivered));
+        assert_eq!(
+            delivered.status.code(),
+            Some(0),
+            "{}{}",
+            stdout(&delivered),
+            stderr(&delivered)
+        );
         json(&delivered)["data"]["delivered"].as_str().unwrap().to_string()
     };
-    let sidecar = |parcel: &str| warehouse.root.join(".forklift/objects").join(&parcel[0..2]).join(format!("{}.sig", &parcel[2..]));
+    let sidecar = |parcel: &str| {
+        warehouse
+            .root
+            .join(".forklift/objects")
+            .join(&parcel[0..2])
+            .join(format!("{}.sig", &parcel[2..]))
+    };
     let delivery = |parcel: &str| {
-        let entries = json(&warehouse.run(&["--json", "manifest", "show", parcel]))["data"]["entries"].clone();
-        assert_eq!(entries.as_array().map(Vec::len), Some(1), "one delivery entry on {}: {}", parcel, entries);
+        let entries =
+            json(&warehouse.run(&["--json", "manifest", "show", parcel]))["data"]["entries"]
+                .clone();
+        assert_eq!(
+            entries.as_array().map(Vec::len),
+            Some(1),
+            "one delivery entry on {}: {}",
+            parcel,
+            entries
+        );
         entries[0].clone()
     };
 
@@ -7720,7 +9341,9 @@ fn deliver_works_unsigned_in_a_warehouse_that_never_enrolled() {
     assert_eq!(entry["author"], "test@forklift", "{}", entry);
     assert_eq!(entry["checkpoints"], 2, "{}", entry);
     assert!(entry.get("signer").is_none(), "{}", entry);
-    assert!(stdout(&warehouse.run(&["manifest", "show", "main"])).contains("test@forklift (unsigned)"));
+    assert!(
+        stdout(&warehouse.run(&["manifest", "show", "main"])).contains("test@forklift (unsigned)")
+    );
 
     // The draft keeps working and delivers again: the unsigned record covers the target.
     assert_success(&warehouse.run(&["shift", "draft"]));
@@ -7731,7 +9354,14 @@ fn deliver_works_unsigned_in_a_warehouse_that_never_enrolled() {
     assert_success(&warehouse.run(&["office", "enroll"]));
     for pallet in ["main", "@manifest"] {
         let audit = warehouse.run(&["audit", pallet]);
-        assert_eq!(audit.status.code(), Some(0), "{}: {}{}", pallet, stdout(&audit), stderr(&audit));
+        assert_eq!(
+            audit.status.code(),
+            Some(0),
+            "{}: {}{}",
+            pallet,
+            stdout(&audit),
+            stderr(&audit)
+        );
     }
 
     assert_success(&warehouse.run(&["shift", "draft"]));
@@ -7743,7 +9373,11 @@ fn deliver_works_unsigned_in_a_warehouse_that_never_enrolled() {
         assert!(!sidecar(parcel).exists(), "a delivery from before enrolling stays unsigned");
         let entry = delivery(parcel);
         assert_eq!(entry["author"], "test@forklift", "{}", entry);
-        assert!(entry.get("signer").is_none(), "a delivery entry from before enrolling stays unsigned: {}", entry);
+        assert!(
+            entry.get("signer").is_none(),
+            "a delivery entry from before enrolling stays unsigned: {}",
+            entry
+        );
     }
 }
 
@@ -7768,14 +9402,18 @@ fn a_lost_trust_file_refuses_every_signing_write_before_anything_is_written() {
     assert_success(&warehouse.run(&["stack", "-m", "draft work"]));
     warehouse.write_file("code.txt", "v3\n");
     assert_success(&warehouse.run(&["load", "."]));
-    let heads = |warehouse: &TestWarehouse| ["main", "draft"].map(|pallet| stdout(&warehouse.run(&["history", pallet, "-n", "1"])));
+    let heads = |warehouse: &TestWarehouse| {
+        ["main", "draft"].map(|pallet| stdout(&warehouse.run(&["history", pallet, "-n", "1"])))
+    };
     let before = heads(&warehouse);
     // The copy goes with it, so the born office alone says trust was established here.
     for lost in ["trust", "trust-copy"] {
         forklift_core::util::file_utils::remove_file(root.join(".forklift").join(lost)).unwrap();
     }
     fn files_under(dir: &std::path::Path) -> usize {
-        std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path())
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
             .map(|path| if path.is_dir() { files_under(&path) } else { 1 })
             .sum()
     }
@@ -7795,11 +9433,24 @@ fn a_lost_trust_file_refuses_every_signing_write_before_anything_is_written() {
         }
 
         let refused = warehouse.run(args);
-        assert_eq!(refused.status.code(), Some(69), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(69),
+            "{:?}: {}{}",
+            args,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json(&refused);
         assert_eq!(value["error"]["code"], "trust_damaged", "{:?}: {}", args, value);
         let message = value["error"]["message"].as_str().unwrap();
-        assert!(message.contains("trust file") && message.contains("is missing, but the office pallet is born"), "{:?}: {}", args, value);
+        assert!(
+            message.contains("trust file")
+                && message.contains("is missing, but the office pallet is born"),
+            "{:?}: {}",
+            args,
+            value
+        );
         assert!(message.contains("forklift lower"), "{:?}: {}", args, value);
         assert_eq!(heads(&warehouse), before, "{:?}: no pallet moves", args);
         assert_eq!(objects(), stored, "{:?}: no object is stored", args);
@@ -7818,7 +9469,11 @@ fn enrolled_warehouse(name: &str) -> (TestWarehouse, Vec<u8>) {
     assert_success(&warehouse.run(&["office", "enroll"]));
     let forklift = warehouse.root.join(".forklift");
     let anchor = std::fs::read(forklift.join("trust")).unwrap();
-    assert_eq!(std::fs::read(forklift.join("trust-copy")).unwrap(), anchor, "enroll writes the copy");
+    assert_eq!(
+        std::fs::read(forklift.join("trust-copy")).unwrap(),
+        anchor,
+        "enroll writes the copy"
+    );
     (warehouse, anchor)
 }
 
@@ -7835,7 +9490,12 @@ fn heal_restores_a_lost_trust_file_from_its_copy_and_signing_resumes() {
     // A refusal later in the run says the trust file was written.
     let refused = warehouse.run(&["heal", "--position", "main", "--remove-ref", "main"]);
     assert!(!refused.status.success(), "{}{}", stdout(&refused), stderr(&refused));
-    assert!(stderr(&refused).contains("was missing or did not hold the anchor, and is restored from its copy"), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused)
+            .contains("was missing or did not hold the anchor, and is restored from its copy"),
+        "{}",
+        stderr(&refused)
+    );
     assert_eq!(std::fs::read(forklift.join("trust")).unwrap(), anchor);
     forklift_core::util::file_utils::remove_file(forklift.join("trust")).unwrap();
 
@@ -7844,8 +9504,18 @@ fn heal_restores_a_lost_trust_file_from_its_copy_and_signing_resumes() {
     assert_eq!(healed.status.code(), Some(0), "{}{}", stdout(&healed), stderr(&healed));
     let restored = json(&healed)["data"]["trust_restored"].clone();
     assert_eq!(restored["written"], "trust", "{}", restored);
-    assert_eq!(restored["path"].as_str().map(std::path::PathBuf::from), Some(std::path::Path::new(".forklift").join("trust")), "{}", restored);
-    assert_eq!(restored["from"].as_str().map(std::path::PathBuf::from), Some(std::path::Path::new(".forklift").join("trust-copy")), "{}", restored);
+    assert_eq!(
+        restored["path"].as_str().map(std::path::PathBuf::from),
+        Some(std::path::Path::new(".forklift").join("trust")),
+        "{}",
+        restored
+    );
+    assert_eq!(
+        restored["from"].as_str().map(std::path::PathBuf::from),
+        Some(std::path::Path::new(".forklift").join("trust-copy")),
+        "{}",
+        restored
+    );
     assert_eq!(std::fs::read(forklift.join("trust")).unwrap(), anchor);
     assert_eq!(std::fs::read(forklift.join("trust-copy")).unwrap(), anchor);
 
@@ -7853,26 +9523,43 @@ fn heal_restores_a_lost_trust_file_from_its_copy_and_signing_resumes() {
     forklift_core::util::file_utils::remove_file(forklift.join("trust")).unwrap();
     let healed = warehouse.run(&["heal"]);
     assert_eq!(healed.status.code(), Some(0), "{}{}", stdout(&healed), stderr(&healed));
-    assert!(stdout(&healed).contains("was missing or did not hold the anchor, and is restored from its copy"), "{}", stdout(&healed));
+    assert!(
+        stdout(&healed)
+            .contains("was missing or did not hold the anchor, and is restored from its copy"),
+        "{}",
+        stdout(&healed)
+    );
 
     warehouse.write_file("code.txt", "v2\n");
     assert_success(&warehouse.run(&["load", "."]));
     let stacked = warehouse.run(&["--json", "stack", "-m", "after heal"]);
     assert_eq!(stacked.status.code(), Some(0), "{}{}", stdout(&stacked), stderr(&stacked));
     let parcel = json(&stacked)["data"]["parcel"].as_str().unwrap().to_string();
-    let sidecar = forklift.join("objects").join(&parcel[0..2]).join(format!("{}.sig", &parcel[2..]));
+    let sidecar =
+        forklift.join("objects").join(&parcel[0..2]).join(format!("{}.sig", &parcel[2..]));
     assert!(sidecar.exists(), "the stack after heal is signed");
 }
 
 /// The office ref's head, as its file holds it.
 fn office_head(warehouse: &TestWarehouse) -> String {
-    std::fs::read_to_string(warehouse.root.join(".forklift/meta/office")).unwrap().trim_end().to_string()
+    std::fs::read_to_string(warehouse.root.join(".forklift/meta/office"))
+        .unwrap()
+        .trim_end()
+        .to_string()
 }
 
 /// What a heal's JSON report says it rebuilt, as (pallet, head) pairs.
 fn rebuilt_refs(value: &serde_json::Value) -> Vec<(String, String)> {
-    value["data"]["refs_rebuilt"].as_array().into_iter().flatten()
-        .map(|rebuilt| (rebuilt["pallet"].as_str().unwrap().to_string(), rebuilt["head"].as_str().unwrap().to_string()))
+    value["data"]["refs_rebuilt"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|rebuilt| {
+            (
+                rebuilt["pallet"].as_str().unwrap().to_string(),
+                rebuilt["head"].as_str().unwrap().to_string(),
+            )
+        })
         .collect()
 }
 
@@ -7896,34 +9583,78 @@ fn heal_rebuilds_a_damaged_office_and_then_restores_the_trust_file_from_its_copy
 /// The two cases above: the office ref lost, or `damaged` to bytes that name no head.
 fn office_and_anchor_heal(damaged: bool) {
     {
-        let name = if damaged { "heal-damaged-office-lost-anchor" } else { "heal-lost-office-lost-anchor" };
+        let name = if damaged {
+            "heal-damaged-office-lost-anchor"
+        } else {
+            "heal-lost-office-lost-anchor"
+        };
         let (warehouse, anchor) = enrolled_warehouse(name);
         let forklift = warehouse.root.join(".forklift");
         let office = office_head(&warehouse);
         forklift_core::util::file_utils::remove_file(forklift.join("trust")).unwrap();
         match damaged {
             true => std::fs::write(forklift.join("meta/office"), b"not a head\n").unwrap(),
-            false => forklift_core::util::file_utils::remove_file(forklift.join("meta/office")).unwrap(),
+            false => {
+                forklift_core::util::file_utils::remove_file(forklift.join("meta/office")).unwrap()
+            }
         }
 
         let healed = warehouse.run(&["--json", "heal"]);
 
-        assert_eq!(healed.status.code(), Some(0), "{}: {}{}", name, stdout(&healed), stderr(&healed));
+        assert_eq!(
+            healed.status.code(),
+            Some(0),
+            "{}: {}{}",
+            name,
+            stdout(&healed),
+            stderr(&healed)
+        );
         let value = json(&healed);
-        assert_eq!(rebuilt_refs(&value), vec![("@office".to_string(), office.clone())], "{}: {}", name, value);
+        assert_eq!(
+            rebuilt_refs(&value),
+            vec![("@office".to_string(), office.clone())],
+            "{}: {}",
+            name,
+            value
+        );
         assert_eq!(value["data"]["trust_restored"]["written"], "trust", "{}: {}", name, value);
         let notes = value["data"]["notes"].to_string();
-        assert!(!notes.contains("The office pallet is unborn"), "{}: the office stands when the trust file is restored: {}", name, notes);
+        assert!(
+            !notes.contains("The office pallet is unborn"),
+            "{}: the office stands when the trust file is restored: {}",
+            name,
+            notes
+        );
         assert_eq!(office_head(&warehouse), office, "{}", name);
         assert_eq!(std::fs::read(forklift.join("trust")).unwrap(), anchor, "{}", name);
-        assert_eq!(std::fs::read(forklift.join("trust-copy")).unwrap(), anchor, "{}: the copy is left as it was", name);
+        assert_eq!(
+            std::fs::read(forklift.join("trust-copy")).unwrap(),
+            anchor,
+            "{}: the copy is left as it was",
+            name
+        );
 
         warehouse.write_file("code.txt", if damaged { "v3\n" } else { "v2\n" });
         assert_success(&warehouse.run(&["load", "."]));
         let stacked = warehouse.run(&["--json", "stack", "-m", "after heal"]);
-        assert_eq!(stacked.status.code(), Some(0), "{}: {}{}", name, stdout(&stacked), stderr(&stacked));
+        assert_eq!(
+            stacked.status.code(),
+            Some(0),
+            "{}: {}{}",
+            name,
+            stdout(&stacked),
+            stderr(&stacked)
+        );
         let parcel = json(&stacked)["data"]["parcel"].as_str().unwrap().to_string();
-        assert!(forklift.join("objects").join(&parcel[0..2]).join(format!("{}.sig", &parcel[2..])).exists(), "{}: signed", name);
+        assert!(
+            forklift
+                .join("objects")
+                .join(&parcel[0..2])
+                .join(format!("{}.sig", &parcel[2..]))
+                .exists(),
+            "{}: signed",
+            name
+        );
     }
 }
 
@@ -7936,12 +9667,18 @@ fn office_and_anchor_heal(damaged: bool) {
 fn heal_rebuilds_a_lost_office_ref_from_its_copy() {
     let (warehouse, _) = enrolled_warehouse("heal-lost-office");
     let office = office_head(&warehouse);
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/meta/office")).unwrap();
+    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/meta/office"))
+        .unwrap();
 
     let healed = warehouse.run(&["--json", "heal"]);
 
     assert_eq!(healed.status.code(), Some(0), "{}{}", stdout(&healed), stderr(&healed));
-    assert_eq!(rebuilt_refs(&json(&healed)), vec![("@office".to_string(), office.clone())], "{}", stdout(&healed));
+    assert_eq!(
+        rebuilt_refs(&json(&healed)),
+        vec![("@office".to_string(), office.clone())],
+        "{}",
+        stdout(&healed)
+    );
     assert_eq!(office_head(&warehouse), office);
     assert_success(&warehouse.run(&["audit"]));
 }
@@ -7954,7 +9691,8 @@ fn heal_rebuilds_a_lost_office_ref_from_its_copy() {
 fn heal_refuses_an_office_copy_that_does_not_verify_against_the_anchor() {
     let (warehouse, _) = enrolled_warehouse("heal-office-unverified");
     let forklift = warehouse.root.join(".forklift");
-    let main = std::fs::read_to_string(forklift.join("pallets/main")).unwrap().trim_end().to_string();
+    let main =
+        std::fs::read_to_string(forklift.join("pallets/main")).unwrap().trim_end().to_string();
     forklift_core::util::file_utils::remove_file(forklift.join("meta/office")).unwrap();
     std::fs::write(forklift.join("meta-copy/office"), format!("{}\n", main)).unwrap();
 
@@ -7964,10 +9702,20 @@ fn heal_refuses_an_office_copy_that_does_not_verify_against_the_anchor() {
     let value = json(&refused);
     let message = value["error"]["message"].as_str().unwrap();
     assert!(message.contains(&format!("The ref of pallet \"@office\" was not rebuilt: parcel {} does not verify as the office's history against an anchor heal can read: the trust file (\"", main)), "{}", value);
-    assert!(message.contains("\") holds an anchor it does not verify against, and its copy (\""), "{}", value);
-    assert_eq!(message.matches("\") holds an anchor it does not verify against").count(), 2, "both files judged: {}", value);
+    assert!(
+        message.contains("\") holds an anchor it does not verify against, and its copy (\""),
+        "{}",
+        value
+    );
+    assert_eq!(
+        message.matches("\") holds an anchor it does not verify against").count(),
+        2,
+        "both files judged: {}",
+        value
+    );
     // Both anchors refuse a head the copy names: the step is to restore the office from a backup.
-    let restore = "Restore the ref of @office and its copy from a backup, then run \"forklift heal\" again.";
+    let restore =
+        "Restore the ref of @office and its copy from a backup, then run \"forklift heal\" again.";
     assert_eq!(value["error"]["next_step"], restore, "{}", value);
     assert!(!forklift.join("meta/office").exists(), "nothing was written");
 
@@ -7978,8 +9726,20 @@ fn heal_refuses_an_office_copy_that_does_not_verify_against_the_anchor() {
     forklift_core::util::file_utils::remove_file(forklift.join("trust-copy")).unwrap();
     let value = json(&warehouse.run(&["--json", "heal"]));
     let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains(&format!("parcel {} could not be verified as the office's history: the trust file (\"", main)), "{}", value);
-    assert!(message.contains("\") holds an anchor it does not verify against, and its copy (\"") && message.contains("\") is lost"), "{}", value);
+    assert!(
+        message.contains(&format!(
+            "parcel {} could not be verified as the office's history: the trust file (\"",
+            main
+        )),
+        "{}",
+        value
+    );
+    assert!(
+        message.contains("\") holds an anchor it does not verify against, and its copy (\"")
+            && message.contains("\") is lost"),
+        "{}",
+        value
+    );
     assert_ne!(value["error"]["next_step"], restore, "{}", value);
     assert!(!forklift.join("meta/office").exists(), "nothing was written");
 }
@@ -8003,13 +9763,30 @@ fn heal_does_not_rebuild_the_office_beside_a_trust_file_a_newer_version_wrote() 
 
         let refused = warehouse.run(&["--json", "heal"]);
 
-        assert_ne!(refused.status.code(), Some(0), "{}: {}{}", newer, stdout(&refused), stderr(&refused));
+        assert_ne!(
+            refused.status.code(),
+            Some(0),
+            "{}: {}{}",
+            newer,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json(&refused);
         let message = value["error"]["message"].as_str().unwrap();
         assert!(message.contains("version 999"), "{}: {}", newer, value);
         // The office the pass before the taint left is named, though the trust repair stopped it.
-        assert!(message.contains("The ref of pallet \"@office\" was not rebuilt yet: "), "{}: {}", newer, value);
-        assert!(message.contains("This run stopped before judging that ref a second time"), "{}: {}", newer, value);
+        assert!(
+            message.contains("The ref of pallet \"@office\" was not rebuilt yet: "),
+            "{}: {}",
+            newer,
+            value
+        );
+        assert!(
+            message.contains("This run stopped before judging that ref a second time"),
+            "{}: {}",
+            newer,
+            value
+        );
         assert!(message.contains("The ref of pallet \"@tags\" is lost or damaged; this run stopped before judging it."), "{}: {}", newer, value);
         assert!(!forklift.join("meta/office").exists(), "{}: the office was not rebuilt", newer);
     }
@@ -8039,7 +9816,8 @@ fn heal_does_not_rebuild_an_office_whose_chain_the_store_cannot_give() {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o000)).unwrap();
+                    std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o000))
+                        .unwrap();
                 }
             }
         }
@@ -8051,14 +9829,28 @@ fn heal_does_not_rebuild_an_office_whose_chain_the_store_cannot_give() {
             std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
 
-        assert_ne!(refused.status.code(), Some(0), "{}: {}{}", case, stdout(&refused), stderr(&refused));
+        assert_ne!(
+            refused.status.code(),
+            Some(0),
+            "{}: {}{}",
+            case,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json(&refused);
         let message = value["error"]["message"].as_str().unwrap();
         let (said, chain, step) = match *case {
             "absent" => ("does not verify as the office's history against an anchor heal can read", "whose chain to the head the store holds damaged or absent", "Restore the ref of @office and its copy from a backup, then run \"forklift heal\" again.".to_string()),
             _ => ("could not be verified as the office's history", "whose chain to the head could not be read", forklift_core::util::ref_heal::unread_step("@office")),
         };
-        assert!(message.contains(&format!("The ref of pallet \"@office\" was not rebuilt: parcel {} {}: the trust file (\"", office, said)), "{}", value);
+        assert!(
+            message.contains(&format!(
+                "The ref of pallet \"@office\" was not rebuilt: parcel {} {}: the trust file (\"",
+                office, said
+            )),
+            "{}",
+            value
+        );
         assert_eq!(message.matches(chain).count(), 2, "both anchors are tried: {}", value);
         assert_eq!(value["error"]["next_step"], step.as_str(), "{}: {}", case, value);
         assert!(!forklift.join("meta/office").exists(), "nothing was written");
@@ -8066,7 +9858,12 @@ fn heal_does_not_rebuild_an_office_whose_chain_the_store_cannot_give() {
             // The step leads somewhere: with the file readable again, heal rebuilds the office.
             let healed = warehouse.run(&["--json", "heal"]);
             assert_eq!(healed.status.code(), Some(0), "{}{}", stdout(&healed), stderr(&healed));
-            assert_eq!(rebuilt_refs(&json(&healed)), vec![("@office".to_string(), office.clone())], "{}", stdout(&healed));
+            assert_eq!(
+                rebuilt_refs(&json(&healed)),
+                vec![("@office".to_string(), office.clone())],
+                "{}",
+                stdout(&healed)
+            );
         }
     }
 }
@@ -8089,7 +9886,12 @@ fn heal_rebuilds_a_damaged_office_at_its_copy_when_the_copy_descends_from_its_by
     let healed = warehouse.run(&["--json", "heal"]);
 
     assert_eq!(healed.status.code(), Some(0), "{}{}", stdout(&healed), stderr(&healed));
-    assert_eq!(rebuilt_refs(&json(&healed)), vec![("@office".to_string(), second.clone())], "{}", stdout(&healed));
+    assert_eq!(
+        rebuilt_refs(&json(&healed)),
+        vec![("@office".to_string(), second.clone())],
+        "{}",
+        stdout(&healed)
+    );
     assert_eq!(office_head(&warehouse), second);
     assert_success(&warehouse.run(&["audit"]));
 }
@@ -8101,10 +9903,12 @@ fn heal_rebuilds_a_damaged_office_at_its_copy_when_the_copy_descends_from_its_by
 #[test]
 fn heal_restores_the_trust_file_before_ref_sets_a_damaged_user_ref() {
     for position in [false, true] {
-        let name = if position { "heal-anchor-before-ref-position" } else { "heal-anchor-before-ref" };
+        let name =
+            if position { "heal-anchor-before-ref-position" } else { "heal-anchor-before-ref" };
         let (warehouse, anchor) = enrolled_warehouse(name);
         let forklift = warehouse.root.join(".forklift");
-        let main = std::fs::read_to_string(forklift.join("pallets/main")).unwrap().trim_end().to_string();
+        let main =
+            std::fs::read_to_string(forklift.join("pallets/main")).unwrap().trim_end().to_string();
         forklift_core::util::file_utils::remove_file(forklift.join("trust")).unwrap();
         std::fs::write(forklift.join("pallets/main"), &main.as_bytes()[..20]).unwrap();
 
@@ -8119,9 +9923,21 @@ fn heal_restores_the_trust_file_before_ref_sets_a_damaged_user_ref() {
         }
         let healed = warehouse.run(&args);
 
-        assert_eq!(healed.status.code(), Some(0), "{}: {}{}", name, stdout(&healed), stderr(&healed));
+        assert_eq!(
+            healed.status.code(),
+            Some(0),
+            "{}: {}{}",
+            name,
+            stdout(&healed),
+            stderr(&healed)
+        );
         assert_eq!(std::fs::read(forklift.join("trust")).unwrap(), anchor, "{}", name);
-        assert_eq!(std::fs::read_to_string(forklift.join("pallets/main")).unwrap().trim_end(), main, "{}", name);
+        assert_eq!(
+            std::fs::read_to_string(forklift.join("pallets/main")).unwrap().trim_end(),
+            main,
+            "{}",
+            name
+        );
         if position {
             assert!(forklift.join("position").exists(), "{}: the position is set", name);
         }
@@ -8144,56 +9960,170 @@ fn damaged_trust_refuses_with_its_code_and_names_heal_where_heal_mends() {
         sidecar_of(warehouse, "pallets/main")
     }
     fn sidecar_of(warehouse: &TestWarehouse, reference: &str) -> std::path::PathBuf {
-        let head = std::fs::read_to_string(warehouse.root.join(".forklift").join(reference)).unwrap();
+        let head =
+            std::fs::read_to_string(warehouse.root.join(".forklift").join(reference)).unwrap();
         let head = head.trim();
-        warehouse.root.join(".forklift/objects").join(&head[0..2]).join(format!("{}.sig", &head[2..]))
+        warehouse
+            .root
+            .join(".forklift/objects")
+            .join(&head[0..2])
+            .join(format!("{}.sig", &head[2..]))
     }
     let (foreign, _) = enrolled_warehouse("coded-refusals-foreign");
     let foreign_anchor = std::fs::read(foreign.root.join(".forklift/trust")).unwrap();
     let lose = |warehouse: &TestWarehouse, path: &str| {
-        forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join(path)).unwrap();
+        forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join(path))
+            .unwrap();
     };
 
     // (case, damage, command, exit, code, next step, a phrase the message holds)
     type Damage = Box<dyn Fn(&TestWarehouse)>;
     let cases: Vec<(&str, Damage, &[&str], i32, &str, &str, &str)> = vec![
-        ("trust lost beside its copy", Box::new(move |w| lose(w, "trust")),
-            &["stack", "-m", "r"], 69, "trust_damaged", "forklift heal", "is missing, but its copy stands beside it"),
-        ("trust lost beside its copy", Box::new(move |w| lose(w, "trust")),
-            &["audit", "--full"], 69, "trust_damaged", "forklift heal", "heal can restore the trust file from"),
-        ("trust garbled beside its copy", Box::new(|w| std::fs::write(w.root.join(".forklift/trust"), b"garbage\xff").unwrap()),
-            &["stack", "-m", "r"], 69, "trust_damaged", "forklift heal", "does not read as an anchor"),
-        ("trust and copy lost", Box::new(move |w| { lose(w, "trust"); lose(w, "trust-copy"); }),
-            &["stack", "-m", "r"], 69, "trust_damaged", "", "forklift lower"),
-        ("trust another warehouse's, beside its copy", {
-            let anchor = foreign_anchor.clone();
-            Box::new(move |w| std::fs::write(w.root.join(".forklift/trust"), &anchor).unwrap())
-        }, &["stack", "-m", "r"], 69, "trust_damaged", "forklift heal", "does not verify the office pallet, but its copy does"),
+        (
+            "trust lost beside its copy",
+            Box::new(move |w| lose(w, "trust")),
+            &["stack", "-m", "r"],
+            69,
+            "trust_damaged",
+            "forklift heal",
+            "is missing, but its copy stands beside it",
+        ),
+        (
+            "trust lost beside its copy",
+            Box::new(move |w| lose(w, "trust")),
+            &["audit", "--full"],
+            69,
+            "trust_damaged",
+            "forklift heal",
+            "heal can restore the trust file from",
+        ),
+        (
+            "trust garbled beside its copy",
+            Box::new(|w| std::fs::write(w.root.join(".forklift/trust"), b"garbage\xff").unwrap()),
+            &["stack", "-m", "r"],
+            69,
+            "trust_damaged",
+            "forklift heal",
+            "does not read as an anchor",
+        ),
+        (
+            "trust and copy lost",
+            Box::new(move |w| {
+                lose(w, "trust");
+                lose(w, "trust-copy");
+            }),
+            &["stack", "-m", "r"],
+            69,
+            "trust_damaged",
+            "",
+            "forklift lower",
+        ),
+        (
+            "trust another warehouse's, beside its copy",
+            {
+                let anchor = foreign_anchor.clone();
+                Box::new(move |w| std::fs::write(w.root.join(".forklift/trust"), &anchor).unwrap())
+            },
+            &["stack", "-m", "r"],
+            69,
+            "trust_damaged",
+            "forklift heal",
+            "does not verify the office pallet, but its copy does",
+        ),
         // Its copy stands, so heal rebuilds it, verified against the trust file.
-        ("office ref lost beside its copy", Box::new(move |w| lose(w, "meta/office")),
-            &["stack", "-m", "r"], 53, "ref_damaged", "forklift heal", "is lost: its file is missing, and its copy"),
-        ("office ref and copy lost", Box::new(move |w| { lose(w, "meta/office"); lose(w, "meta-copy/office"); }),
-            &["stack", "-m", "r"], 53, "ref_damaged", "", "by hand"),
-        ("office ref and copy lost", Box::new(move |w| { lose(w, "meta/office"); lose(w, "meta-copy/office"); }),
-            &["audit"], 53, "ref_damaged", "", "the office pallet is unborn"),
-        ("office ref and copy lost", Box::new(move |w| { lose(w, "meta/office"); lose(w, "meta-copy/office"); }),
-            &["office", "enroll"], 53, "ref_damaged", "", "the office pallet is unborn"),
-        ("office ref and copy lost, a remote configured", Box::new(move |w| {
-            lose(w, "meta/office");
-            lose(w, "meta-copy/office");
-            assert_success(&w.run(&["config", "set", "remote.url", "http://127.0.0.1:9"]));
-        }), &["stack", "-m", "r"], 53, "ref_damaged", "", "If the configured remote holds this warehouse's office pallet"),
-        ("head signature garbled", Box::new(|w| std::fs::write(sidecar_of_head(w), b"xx").unwrap()),
-            &["audit", "--full"], 70, "signature_damaged", "", "clone the warehouse again from a remote that holds the parcel"),
-        ("head signature lost", Box::new(|w| forklift_core::util::file_utils::remove_file(sidecar_of_head(w)).unwrap()),
-            &["audit", "--full"], 71, "signature_missing", "", "may have been tampered with"),
+        (
+            "office ref lost beside its copy",
+            Box::new(move |w| lose(w, "meta/office")),
+            &["stack", "-m", "r"],
+            53,
+            "ref_damaged",
+            "forklift heal",
+            "is lost: its file is missing, and its copy",
+        ),
+        (
+            "office ref and copy lost",
+            Box::new(move |w| {
+                lose(w, "meta/office");
+                lose(w, "meta-copy/office");
+            }),
+            &["stack", "-m", "r"],
+            53,
+            "ref_damaged",
+            "",
+            "by hand",
+        ),
+        (
+            "office ref and copy lost",
+            Box::new(move |w| {
+                lose(w, "meta/office");
+                lose(w, "meta-copy/office");
+            }),
+            &["audit"],
+            53,
+            "ref_damaged",
+            "",
+            "the office pallet is unborn",
+        ),
+        (
+            "office ref and copy lost",
+            Box::new(move |w| {
+                lose(w, "meta/office");
+                lose(w, "meta-copy/office");
+            }),
+            &["office", "enroll"],
+            53,
+            "ref_damaged",
+            "",
+            "the office pallet is unborn",
+        ),
+        (
+            "office ref and copy lost, a remote configured",
+            Box::new(move |w| {
+                lose(w, "meta/office");
+                lose(w, "meta-copy/office");
+                assert_success(&w.run(&["config", "set", "remote.url", "http://127.0.0.1:9"]));
+            }),
+            &["stack", "-m", "r"],
+            53,
+            "ref_damaged",
+            "",
+            "If the configured remote holds this warehouse's office pallet",
+        ),
+        (
+            "head signature garbled",
+            Box::new(|w| std::fs::write(sidecar_of_head(w), b"xx").unwrap()),
+            &["audit", "--full"],
+            70,
+            "signature_damaged",
+            "",
+            "clone the warehouse again from a remote that holds the parcel",
+        ),
+        (
+            "head signature lost",
+            Box::new(|w| forklift_core::util::file_utils::remove_file(sidecar_of_head(w)).unwrap()),
+            &["audit", "--full"],
+            71,
+            "signature_missing",
+            "",
+            "may have been tampered with",
+        ),
         // The office's own chain: every office parcel is signed, so a lost signature there is
         // the same refusal, never one that reads as damage to the parcel.
-        ("office head signature lost", Box::new(|w| forklift_core::util::file_utils::remove_file(sidecar_of(w, "meta/office")).unwrap()),
-            &["audit"], 71, "signature_missing", "", "carries no signature in this store, and every office parcel is signed"),
+        (
+            "office head signature lost",
+            Box::new(|w| {
+                forklift_core::util::file_utils::remove_file(sidecar_of(w, "meta/office")).unwrap()
+            }),
+            &["audit"],
+            71,
+            "signature_missing",
+            "",
+            "carries no signature in this store, and every office parcel is signed",
+        ),
     ];
 
-    for (index, (case, damage, command, exit, code, step, phrase)) in cases.into_iter().enumerate() {
+    for (index, (case, damage, command, exit, code, step, phrase)) in cases.into_iter().enumerate()
+    {
         let (warehouse, _) = enrolled_warehouse(&format!("coded-refusals-{}", index));
         warehouse.write_file("code.txt", "v2\n");
         assert_success(&warehouse.run(&["load", "."]));
@@ -8206,7 +10136,14 @@ fn damaged_trust_refuses_with_its_code_and_names_heal_where_heal_mends() {
         let refused = warehouse.run(&args);
 
         let what = format!("{} / {:?}", case, command);
-        assert_eq!(refused.status.code(), Some(exit), "{}: {}{}", what, stdout(&refused), stderr(&refused));
+        assert_eq!(
+            refused.status.code(),
+            Some(exit),
+            "{}: {}{}",
+            what,
+            stdout(&refused),
+            stderr(&refused)
+        );
         let value = json(&refused);
         assert_eq!(value["error"]["code"], code, "{}: {}", what, value);
         assert_eq!(value["error"]["next_step"].as_str().unwrap_or(""), step, "{}: {}", what, value);
@@ -8242,7 +10179,10 @@ fn an_anchor_and_copy_that_both_fail_the_office_keep_the_chains_refusal() {
     warehouse.write_file("code.txt", "v2\n");
     assert_success(&warehouse.run(&["load", "."]));
 
-    for (row, args) in [("stack", vec!["--json", "stack", "-m", "over a foreign anchor"]), ("undo", vec!["--json", "undo"])] {
+    for (row, args) in [
+        ("stack", vec!["--json", "stack", "-m", "over a foreign anchor"]),
+        ("undo", vec!["--json", "undo"]),
+    ] {
         let refused = warehouse.run(&args);
         assert!(!refused.status.success(), "{}: {}{}", row, stdout(&refused), stderr(&refused));
         let value = json(&refused);
@@ -8254,14 +10194,28 @@ fn an_anchor_and_copy_that_both_fail_the_office_keep_the_chains_refusal() {
         ), "{}: {}", row, value);
         assert!(!message.contains("forklift lower"), "{}: {}", row, value);
         if row == "undo" {
-            assert!(message.contains("deleted pallet \"side\"") && message.contains("Nothing was undone."), "{}: {}", row, value);
+            assert!(
+                message.contains("deleted pallet \"side\"")
+                    && message.contains("Nothing was undone."),
+                "{}: {}",
+                row,
+                value
+            );
         }
     }
 
     let healed = warehouse.run(&["heal"]);
     let said = format!("{}{}", stdout(&healed), stderr(&healed));
-    assert!(said.contains("hold the same anchor, but it does not verify the office pallet"), "{}", said);
-    assert!(said.contains("Nothing here tells whether the anchor or the office pallet changed."), "{}", said);
+    assert!(
+        said.contains("hold the same anchor, but it does not verify the office pallet"),
+        "{}",
+        said
+    );
+    assert!(
+        said.contains("Nothing here tells whether the anchor or the office pallet changed."),
+        "{}",
+        said
+    );
     assert!(!said.contains("forklift lower"), "{}", said);
 
     // A backup of the two files is a way out that works.
@@ -8286,7 +10240,11 @@ fn undoing_a_delete_over_a_damaged_office_signature_names_what_was_refused() {
     assert_success(&warehouse.run(&["pallet", "delete", "side", "--force"]));
     let office = std::fs::read_to_string(warehouse.root.join(".forklift/meta/office")).unwrap();
     let office = office.trim();
-    let sidecar = warehouse.root.join(".forklift/objects").join(&office[0..2]).join(format!("{}.sig", &office[2..]));
+    let sidecar = warehouse
+        .root
+        .join(".forklift/objects")
+        .join(&office[0..2])
+        .join(format!("{}.sig", &office[2..]));
     assert!(sidecar.exists(), "the office head is signed in a sidecar: {}", sidecar.display());
     std::fs::write(&sidecar, b"xx").unwrap();
 
@@ -8307,15 +10265,22 @@ fn undoing_a_delete_over_a_damaged_office_signature_names_what_was_refused() {
 fn an_enrollment_stopped_before_the_office_names_a_way_out_that_works() {
     let (warehouse, _) = enrolled_warehouse("enroll-stopped");
     // The ref's copy is written with the ref, so neither stands.
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/meta/office")).unwrap();
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/meta-copy/office")).unwrap();
+    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/meta/office"))
+        .unwrap();
+    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/meta-copy/office"))
+        .unwrap();
 
     let refused = warehouse.run(&["--json", "office", "enroll"]);
 
     assert_eq!(refused.status.code(), Some(53), "{}{}", stdout(&refused), stderr(&refused));
     let value = json(&refused);
     let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains("move the trust file") && message.contains("run \"forklift office enroll\" again"), "{}", value);
+    assert!(
+        message.contains("move the trust file")
+            && message.contains("run \"forklift office enroll\" again"),
+        "{}",
+        value
+    );
 
     for name in ["trust", "trust-copy"] {
         let path = warehouse.root.join(".forklift").join(name);
@@ -8356,7 +10321,11 @@ fn deliver_onto_a_target_that_moved_after_the_draft_forked_is_refused() {
     let refused = warehouse.run(&["deliver", "main", "-m", "stale"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
     assert!(stderr(&refused).contains("forklift consolidate main"), "{}", stderr(&refused));
-    assert_eq!(stdout(&warehouse.run(&["history", "main", "-n", "1"])), main_head, "main must not move");
+    assert_eq!(
+        stdout(&warehouse.run(&["history", "main", "-n", "1"])),
+        main_head,
+        "main must not move"
+    );
 
     // Consolidating main into the draft first makes the delivery carry both changes.
     assert_success(&warehouse.run(&["consolidate", "main"]));
@@ -8480,7 +10449,10 @@ fn regenesis_resets_trust_and_pins_prior_history_as_attested() {
     let value: serde_json::Value = serde_json::from_str(&stdout(&previewed)).unwrap();
     assert_eq!(value["error"]["code"], "confirmation_required", "{}", value);
     assert!(value["error"]["details"]["genesis"].is_string(), "{}", value);
-    assert!(std::fs::read_to_string(warehouse.root.join(".forklift/trust")).unwrap() == trust_before, "the preview changes nothing");
+    assert!(
+        std::fs::read_to_string(warehouse.root.join(".forklift/trust")).unwrap() == trust_before,
+        "the preview changes nothing"
+    );
 
     let reset = warehouse.run(&["office", "regenesis", "--confirm"]);
     assert_success(&reset);
@@ -8566,10 +10538,14 @@ fn profile_keygen_binds_to_the_named_or_current_identity_inside_or_outside_a_war
     assert_success(&warehouse.run(&["profile", "create", "work"]));
     let admitted = |output: &Output| -> String {
         assert_success(output);
-        stdout(output).lines()
+        stdout(output)
+            .lines()
             .find(|line| line.trim_start().starts_with("office admit "))
             .expect("keygen prints the admit line")
-            .split_whitespace().nth(2).unwrap().to_string()
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .to_string()
     };
 
     // Outside a warehouse, with nothing selected: the default identity.
@@ -8577,8 +10553,16 @@ fn profile_keygen_binds_to_the_named_or_current_identity_inside_or_outside_a_war
     std::fs::create_dir_all(&outside).unwrap();
     let default = warehouse.run_at(&outside, &["profile", "keygen"]);
     assert_eq!(admitted(&default), "test@forklift");
-    assert!(stdout(&default).contains("for the default identity (the global operator.identifier)"), "{}", stdout(&default));
-    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "keygen outside a warehouse writes nothing there");
+    assert!(
+        stdout(&default).contains("for the default identity (the global operator.identifier)"),
+        "{}",
+        stdout(&default)
+    );
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        0,
+        "keygen outside a warehouse writes nothing there"
+    );
 
     // Inside the warehouse, an operator.identifier it sets wins over the global one.
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "local@forklift"]));
@@ -8589,7 +10573,12 @@ fn profile_keygen_binds_to_the_named_or_current_identity_inside_or_outside_a_war
     // A named profile, wherever it runs, is that profile's id.
     let selected = warehouse.run(&["profile", "use", "work"]);
     assert_success(&selected);
-    let work_id = stdout(&selected).split("operator id ").nth(1).unwrap().trim_end_matches([')', '.', '\n']).to_string();
+    let work_id = stdout(&selected)
+        .split("operator id ")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches([')', '.', '\n'])
+        .to_string();
     let named = warehouse.run_at(&outside, &["profile", "keygen", "work"]);
     assert_eq!(admitted(&named), work_id);
     assert!(stdout(&named).contains("for profile \"work\""), "{}", stdout(&named));
@@ -8598,17 +10587,29 @@ fn profile_keygen_binds_to_the_named_or_current_identity_inside_or_outside_a_war
     warehouse.write_file("sub/a.txt", "one\n");
     let inside = warehouse.run_in("sub", &["profile", "keygen"]);
     assert_eq!(admitted(&inside), work_id);
-    assert!(stdout(&inside).contains("profile \"work\", which this warehouse selects"), "{}", stdout(&inside));
+    assert!(
+        stdout(&inside).contains("profile \"work\", which this warehouse selects"),
+        "{}",
+        stdout(&inside)
+    );
 
     // Outside it, the global selection applies, and says so.
     assert_success(&warehouse.run(&["config", "set", "--global", "operator.profile", "work"]));
     let global = warehouse.run_at(&outside, &["profile", "keygen"]);
     assert_eq!(admitted(&global), work_id);
-    assert!(stdout(&global).contains("selected in the global configuration"), "{}", stdout(&global));
+    assert!(
+        stdout(&global).contains("selected in the global configuration"),
+        "{}",
+        stdout(&global)
+    );
 
     let missing = warehouse.run_at(&outside, &["profile", "keygen", "nope"]);
     assert!(!missing.status.success());
-    assert!(stderr(&missing).contains("The profile \"nope\" does not exist"), "{}", stderr(&missing));
+    assert!(
+        stderr(&missing).contains("The profile \"nope\" does not exist"),
+        "{}",
+        stderr(&missing)
+    );
 
     let gone = warehouse.run(&["office", "keygen"]);
     assert_eq!(gone.status.code(), Some(2), "{}", stderr(&gone));
@@ -8638,7 +10639,11 @@ fn a_malformed_selected_profile_refuses_without_writing_back_to_the_global_confi
     // Any command resolving the operator hits this: "office enroll" is the simplest one
     // that needs nothing else prepared.
     let enroll = warehouse.run(&["office", "enroll"]);
-    assert!(!enroll.status.success(), "a malformed selected profile must refuse: {}", stdout(&enroll));
+    assert!(
+        !enroll.status.success(),
+        "a malformed selected profile must refuse: {}",
+        stdout(&enroll)
+    );
     let error = stderr(&enroll);
     assert!(error.contains("work"), "the refusal must name the profile: {}", error);
     assert!(error.contains("identifier"), "the refusal must name the field: {}", error);
@@ -8679,21 +10684,28 @@ fn an_empty_identifier_refuses_rather_than_minting_a_replacement_over_it() {
     assert!(error.contains("cannot be empty"), "the refusal must say what is wrong: {}", error);
     assert!(
         error.contains("profile.work.identifier"),
-        "the refusal must name the field: {}", error
+        "the refusal must name the field: {}",
+        error
     );
 
     assert_eq!(
-        before, std::fs::read(&global_config).unwrap(),
+        before,
+        std::fs::read(&global_config).unwrap(),
         "a refused get_operator must never write back to the global config file"
     );
 
     // The write-side door onto the same entry: `profile create --id ""` would otherwise lay down
     // the very entry the parse refuses.
     let created = warehouse.run(&["profile", "create", "--id", "", "other"]);
-    assert!(!created.status.success(), "an empty minted identifier must refuse: {}", stdout(&created));
+    assert!(
+        !created.status.success(),
+        "an empty minted identifier must refuse: {}",
+        stdout(&created)
+    );
     assert!(
         stderr(&created).contains("cannot be empty"),
-        "unexpected refusal: {}", stderr(&created)
+        "unexpected refusal: {}",
+        stderr(&created)
     );
 }
 
@@ -8719,10 +10731,7 @@ fn a_fixed_value_key_is_written_to_disk_in_its_documented_spelling() {
         content.contains("tor = \"on\""),
         "the stored value must be the documented spelling, not what was typed: {content}"
     );
-    assert!(
-        !content.contains("  ON  "),
-        "the raw argument must not reach the file: {content}"
-    );
+    assert!(!content.contains("  ON  "), "the raw argument must not reach the file: {content}");
 
     // And the file is an ordinary one afterwards — the stored value is admissible on the way
     // back in, which is the whole reason for normalizing it on the way out.
@@ -8753,8 +10762,8 @@ fn the_json_set_envelope_reports_the_value_that_reached_the_file() {
     );
 
     // The pin is the agreement between the three surfaces, so read the other two back here.
-    let content = std::fs::read_to_string(warehouse.root.join(".forklift/config/warehouse.toml"))
-        .unwrap();
+    let content =
+        std::fs::read_to_string(warehouse.root.join(".forklift/config/warehouse.toml")).unwrap();
     assert!(content.contains("tor = \"on\""), "unexpected file content: {content}");
     assert!(stdout(&warehouse.run(&["config", "get", "remote.tor"])).contains("on"));
 }
@@ -8793,7 +10802,8 @@ fn an_empty_value_is_refused_with_advice_only_where_the_advice_is_always_true() 
     let refused = warehouse.run(&["config", "set", "operator.nmae", ""]);
     assert!(
         stderr(&refused).contains("Unknown configuration key"),
-        "unexpected: {}", stderr(&refused)
+        "unexpected: {}",
+        stderr(&refused)
     );
 
     // The `profile create` door: nothing is on disk yet, so the advice is about the option.
@@ -8813,7 +10823,8 @@ fn an_empty_value_is_refused_with_advice_only_where_the_advice_is_always_true() 
     // The parse door: a bad *global* file read from inside a warehouse. The message names the
     // file and says to fix it — and offers no `--unset`, which here would carry no `--global`
     // and could not succeed while another entry in the file was also bad.
-    std::fs::write(&global_config, "[operator]\nidentifier = \"op-1\"\n[remote]\nurl = \"\"\n").unwrap();
+    std::fs::write(&global_config, "[operator]\nidentifier = \"op-1\"\n[remote]\nurl = \"\"\n")
+        .unwrap();
 
     let read = warehouse.run(&["config", "get", "remote.url"]);
     assert!(!read.status.success(), "a file holding an empty value must refuse");
@@ -8879,11 +10890,12 @@ fn an_empty_profile_name_is_refused_rather_than_created_unreachable() {
     assert!(!created.status.success(), "an empty profile name must refuse: {}", stdout(&created));
     assert!(
         stderr(&created).contains("cannot be empty"),
-        "unexpected refusal: {}", stderr(&created)
+        "unexpected refusal: {}",
+        stderr(&created)
     );
 
-    let content = std::fs::read_to_string(warehouse.home.join("global-config.toml"))
-        .unwrap_or_default();
+    let content =
+        std::fs::read_to_string(warehouse.home.join("global-config.toml")).unwrap_or_default();
     assert!(
         !content.contains("[profile.\"\"]"),
         "a refused creation must leave no profile section behind: {content}"
@@ -8908,7 +10920,11 @@ fn a_malformed_default_identifier_refuses_without_writing_back_to_the_global_con
     let before = std::fs::read(&global_config).unwrap();
 
     let enroll = warehouse.run(&["office", "enroll"]);
-    assert!(!enroll.status.success(), "a malformed operator.identifier must refuse: {}", stdout(&enroll));
+    assert!(
+        !enroll.status.success(),
+        "a malformed operator.identifier must refuse: {}",
+        stdout(&enroll)
+    );
     let error = stderr(&enroll);
     assert!(error.contains("operator.identifier"), "the refusal must name the key: {}", error);
 
@@ -8939,12 +10955,17 @@ fn a_malformed_operator_profile_refuses_without_writing_back_to_the_global_confi
     std::fs::write(
         warehouse.root.join(".forklift/config/warehouse.toml"),
         "[operator]\nprofile = 2024\n",
-    ).unwrap();
+    )
+    .unwrap();
 
     let before = std::fs::read(&global_config).unwrap();
 
     let enroll = warehouse.run(&["office", "enroll"]);
-    assert!(!enroll.status.success(), "a malformed operator.profile must refuse: {}", stdout(&enroll));
+    assert!(
+        !enroll.status.success(),
+        "a malformed operator.profile must refuse: {}",
+        stdout(&enroll)
+    );
     let error = stderr(&enroll);
     assert!(error.contains("operator.profile"), "the refusal must name the key: {}", error);
 
@@ -8977,10 +10998,8 @@ fn a_warehouse_section_that_is_not_a_table_refuses_instead_of_reading_as_unconfi
     let global_config = warehouse.home.join("global-config.toml");
     std::fs::write(&global_config, "[operator]\nidentifier = \"global@id\"\n").unwrap();
 
-    std::fs::write(
-        warehouse.root.join(".forklift/config/warehouse.toml"),
-        "operator = 5\n",
-    ).unwrap();
+    std::fs::write(warehouse.root.join(".forklift/config/warehouse.toml"), "operator = 5\n")
+        .unwrap();
 
     let before = std::fs::read(&global_config).unwrap();
 
@@ -8995,7 +11014,10 @@ fn a_warehouse_section_that_is_not_a_table_refuses_instead_of_reading_as_unconfi
     assert!(error.contains("warehouse.toml"), "the refusal must name the file: {}", error);
 
     let after = std::fs::read(&global_config).unwrap();
-    assert_eq!(before, after, "a refused identity resolution must not touch the global config file");
+    assert_eq!(
+        before, after,
+        "a refused identity resolution must not touch the global config file"
+    );
 }
 
 /// A mistyped key *name* is the same hazard as a mistyped value type, and only name-strictness
@@ -9022,7 +11044,8 @@ fn a_mistyped_configuration_key_refuses_instead_of_reading_as_unset() {
     assert!(error.contains("identifer"), "the refusal must quote what was written: {}", error);
     assert!(
         error.contains("operator.identifier"),
-        "the refusal must list the keys forklift does know: {}", error
+        "the refusal must list the keys forklift does know: {}",
+        error
     );
 
     let after = std::fs::read(&global_config).unwrap();
@@ -9040,7 +11063,8 @@ fn office_link_endorses_a_second_device_key() {
     // "Device 2": a fresh keypair under the same operator UUID (the shared test key
     // directory stands in for the second machine). Keygen prints the exact link line.
     let keygen = stdout(&warehouse.run(&["profile", "keygen"]));
-    let link_args: Vec<&str> = keygen.lines()
+    let link_args: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office link "))
         .expect("keygen must print the link line")
         .split_whitespace()
@@ -9051,10 +11075,7 @@ fn office_link_endorses_a_second_device_key() {
 
     // Both keys are active — no rotation happened, the identity just grew a device.
     let list = stdout(&warehouse.run(&["office", "list"]));
-    assert_eq!(
-        list.matches("active, on this machine").count(), 2,
-        "unexpected list: {}", list
-    );
+    assert_eq!(list.matches("active, on this machine").count(), 2, "unexpected list: {}", list);
 
     // The endorsement chain is real: signed work audits clean (the audit verifies
     // the sigchain endorsements along the office chain).
@@ -9065,7 +11086,8 @@ fn office_link_endorses_a_second_device_key() {
     // A proof-of-possession bound to another operator's id cannot be linked.
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "other@forklift"]));
     let foreign_keygen = stdout(&warehouse.run(&["profile", "keygen"]));
-    let foreign_args: Vec<String> = foreign_keygen.lines()
+    let foreign_args: Vec<String> = foreign_keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office link "))
         .expect("keygen must print the link line")
         .split_whitespace()
@@ -9090,7 +11112,8 @@ fn office_authorize_recovers_an_enrolled_operator_who_lost_all_keys() {
     // Bob is admitted as a writer.
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "bob@forklift"]));
     let keygen = stdout(&warehouse.run(&["profile", "keygen"]));
-    let admit_args: Vec<String> = keygen.lines()
+    let admit_args: Vec<String> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen must print the admit line")
         .split_whitespace()
@@ -9098,13 +11121,20 @@ fn office_authorize_recovers_an_enrolled_operator_who_lost_all_keys() {
         .map(|s| s.to_string())
         .collect();
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "test@forklift"]));
-    assert_success(&warehouse.run(&["office", "admit", &admit_args[0], &admit_args[1], &admit_args[2]]));
+    assert_success(&warehouse.run(&[
+        "office",
+        "admit",
+        &admit_args[0],
+        &admit_args[1],
+        &admit_args[2],
+    ]));
 
     // Bob "lost every device": he generates a fresh key on a new machine and hands
     // the admin the keygen line — he cannot link it himself (no surviving key signs).
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "bob@forklift"]));
     let recovery_keygen = stdout(&warehouse.run(&["profile", "keygen"]));
-    let recovery_args: Vec<String> = recovery_keygen.lines()
+    let recovery_args: Vec<String> = recovery_keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen must print the admit line")
         .split_whitespace()
@@ -9113,47 +11143,63 @@ fn office_authorize_recovers_an_enrolled_operator_who_lost_all_keys() {
         .collect();
 
     // A non-admin may not authorize keys for someone else.
-    let unauthorized = warehouse.run(
-        &["office", "authorize", "test@forklift", &recovery_args[1], &recovery_args[2]]
-    );
+    let unauthorized = warehouse.run(&[
+        "office",
+        "authorize",
+        "test@forklift",
+        &recovery_args[1],
+        &recovery_args[2],
+    ]);
     assert!(!unauthorized.status.success());
     assert!(stderr(&unauthorized).contains("not an office admin"), "{}", stderr(&unauthorized));
 
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "test@forklift"]));
 
     // Your own devices go through "link", not an admin authorization.
-    let own = warehouse.run(
-        &["office", "authorize", "test@forklift", &recovery_args[1], &recovery_args[2]]
-    );
+    let own = warehouse.run(&[
+        "office",
+        "authorize",
+        "test@forklift",
+        &recovery_args[1],
+        &recovery_args[2],
+    ]);
     assert!(!own.status.success());
     assert!(stderr(&own).contains("office link"), "{}", stderr(&own));
 
     // Only enrolled operators can be authorized (new operators go through admit).
-    let unknown = warehouse.run(
-        &["office", "authorize", "carol@forklift", &recovery_args[1], &recovery_args[2]]
-    );
+    let unknown = warehouse.run(&[
+        "office",
+        "authorize",
+        "carol@forklift",
+        &recovery_args[1],
+        &recovery_args[2],
+    ]);
     assert!(!unknown.status.success());
     assert!(stderr(&unknown).contains("not enrolled"), "{}", stderr(&unknown));
 
     // The admin authorizes bob's recovery key: a cross-identity endorsement, valid
     // exactly because the authorizer is an admin here (the §8.6 scope rule).
-    let authorized = warehouse.run(
-        &["office", "authorize", "bob@forklift", &recovery_args[1], &recovery_args[2]]
-    );
+    let authorized = warehouse.run(&[
+        "office",
+        "authorize",
+        "bob@forklift",
+        &recovery_args[1],
+        &recovery_args[2],
+    ]);
     assert_success(&authorized);
     assert!(stdout(&authorized).contains("Authorized key"), "{}", stdout(&authorized));
 
     // The proof-of-possession still binds the key to bob: the same line cannot be
     // authorized for another enrolled operator.
-    let mismatched = warehouse.run(
-        &["office", "authorize", "bob@forklift", &admit_args[1], &admit_args[2]]
-    );
+    let mismatched =
+        warehouse.run(&["office", "authorize", "bob@forklift", &admit_args[1], &admit_args[2]]);
     assert!(!mismatched.status.success());
     assert!(stderr(&mismatched).contains("already tracked"), "{}", stderr(&mismatched));
 
     // Bob now has two keys, and the chain still audits clean everywhere.
     let list = stdout(&warehouse.run(&["office", "list"]));
-    let bob_keys = list.lines()
+    let bob_keys = list
+        .lines()
         .skip_while(|line| !line.starts_with("bob@forklift"))
         .skip(1)
         .take_while(|line| line.starts_with("  "))
@@ -9189,7 +11235,8 @@ fn parcels_are_signed_after_enrollment_and_audit_verifies_them() {
     assert_success(&warehouse.run(&["load", "."]));
     let signed = extract_parcel_hash(&warehouse.run(&["stack", "-m", "signed work"]));
 
-    let sidecar = warehouse.root
+    let sidecar = warehouse
+        .root
         .join(".forklift/objects")
         .join(&signed[0..2])
         .join(format!("{}.sig", &signed[2..]));
@@ -9306,7 +11353,12 @@ fn peeking_an_absent_hash_names_no_heal() {
     let output = warehouse.run(&["--json", "store", "peek", &absent]);
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
     let value = json(&output);
-    assert_eq!(value["error"]["message"], format!("Object {} is not in this store.", absent), "{}", value);
+    assert_eq!(
+        value["error"]["message"],
+        format!("Object {} is not in this store.", absent),
+        "{}",
+        value
+    );
     assert!(value["error"].get("next_step").is_none_or(|step| step.is_null()), "{}", value);
 }
 
@@ -9316,7 +11368,10 @@ fn peeking_an_absent_hash_names_no_heal() {
 fn a_human_failure_prints_its_next_step_under_the_message() {
     let warehouse = TestWarehouse::new("human-error-next-step");
     let failure = json(&warehouse.run(&["stocktake", "--json"]));
-    let (message, next_step) = (failure["error"]["message"].as_str().unwrap(), failure["error"]["next_step"].as_str().unwrap());
+    let (message, next_step) = (
+        failure["error"]["message"].as_str().unwrap(),
+        failure["error"]["next_step"].as_str().unwrap(),
+    );
 
     let outside = warehouse.run(&["stocktake"]);
     assert_eq!(outside.status.code(), Some(3));
@@ -9381,7 +11436,12 @@ fn a_usage_error_under_json_is_one_failure_document_with_exit_2() {
         let human = warehouse.run(args);
         assert_eq!(human.status.code(), Some(2), "{:?}", args);
         assert!(stdout(&human).is_empty(), "{:?} printed to stdout: {}", args, stdout(&human));
-        assert!(stderr(&human).contains("unrecognized subcommand"), "{:?}: {}", args, stderr(&human));
+        assert!(
+            stderr(&human).contains("unrecognized subcommand"),
+            "{:?}: {}",
+            args,
+            stderr(&human)
+        );
     }
 }
 
@@ -9401,14 +11461,18 @@ fn a_unique_prefix_runs_the_command_and_an_ambiguous_one_is_a_usage_error() {
     assert_eq!(ambiguous.status.code(), Some(2));
     let value = json(&ambiguous);
     assert_eq!(value["error"]["code"], "usage");
-    assert_eq!(value["error"]["message"],
-               "\"he\" could be \"forklift heal\" or \"forklift help\"; type more of the name");
+    assert_eq!(
+        value["error"]["message"],
+        "\"he\" could be \"forklift heal\" or \"forklift help\"; type more of the name"
+    );
     assert!(value["command"].is_null(), "{}", value);
 
     // `sto` starts stocktake and store.
     let value = json(&warehouse.run(&["--json", "sto"]));
-    assert_eq!(value["error"]["message"],
-               "\"sto\" could be \"forklift stocktake\" or \"forklift store\"; type more of the name");
+    assert_eq!(
+        value["error"]["message"],
+        "\"sto\" could be \"forklift stocktake\" or \"forklift store\"; type more of the name"
+    );
 
     // A family's subcommand is matched the same way, and the header names the family.
     let value = json(&warehouse.run(&["--json", "stor", "pe", "0"]));
@@ -9424,8 +11488,12 @@ fn a_unique_prefix_runs_the_command_and_an_ambiguous_one_is_a_usage_error() {
     let human = warehouse.run(&["hau", "re"]);
     assert_eq!(human.status.code(), Some(2));
     assert!(stdout(&human).is_empty(), "{}", stdout(&human));
-    assert!(stderr(&human).contains("\"re\" could be \"forklift haul review\" or \"forklift haul reopen\""),
-            "{}", stderr(&human));
+    assert!(
+        stderr(&human)
+            .contains("\"re\" could be \"forklift haul review\" or \"forklift haul reopen\""),
+        "{}",
+        stderr(&human)
+    );
     assert!(stderr(&human).contains(" haul "), "the usage line is haul's: {}", stderr(&human));
 
     // The help command matches names the same way.
@@ -9433,8 +11501,10 @@ fn a_unique_prefix_runs_the_command_and_an_ambiguous_one_is_a_usage_error() {
     assert_eq!(help["ok"], true, "{}", help);
     assert!(help["data"]["message"].as_str().unwrap().contains(" haul review "), "{}", help);
     let help = json(&warehouse.run(&["--json", "help", "hau", "re"]));
-    assert_eq!(help["error"]["message"],
-               "\"re\" could be \"forklift help haul review\" or \"forklift help haul reopen\"; type more of the name");
+    assert_eq!(
+        help["error"]["message"],
+        "\"re\" could be \"forklift help haul review\" or \"forklift help haul reopen\"; type more of the name"
+    );
 }
 
 /// git's words for the renamed pick and haul consolidate still run them, unlisted; the old
@@ -9460,7 +11530,9 @@ fn git_words_still_reach_the_renamed_commands_and_old_forklift_names_are_gone() 
     }
 
     // Neither git word is listed as a command.
-    let listed = |help: &str, word: &str| help.lines().any(|line| line.trim_start().starts_with(&format!("{word} ")));
+    let listed = |help: &str, word: &str| {
+        help.lines().any(|line| line.trim_start().starts_with(&format!("{word} ")))
+    };
     let help = stdout(&warehouse.run(&["--help"]));
     assert!(listed(&help, "pick") && !listed(&help, "cherry-pick"), "{help}");
     let help = stdout(&warehouse.run(&["haul", "--help"]));
@@ -9503,7 +11575,11 @@ fn help_and_version_under_json_are_success_documents() {
     assert_eq!(value["command"], "history");
     // clap names the binary as invoked (`forklift.exe` on Windows), so match around it.
     let help_text = value["data"]["message"].as_str().unwrap();
-    assert!(help_text.contains("Usage: forklift") && help_text.contains(" history [OPTIONS]"), "{}", help_text);
+    assert!(
+        help_text.contains("Usage: forklift") && help_text.contains(" history [OPTIONS]"),
+        "{}",
+        help_text
+    );
 
     let version = warehouse.run(&["--json", "--version"]);
     assert_eq!(version.status.code(), Some(0));
@@ -9557,7 +11633,8 @@ fn every_json_document_starts_with_the_header_in_its_documented_order() {
     let warehouse = TestWarehouse::new("json-key-order");
 
     // The order is checked on the raw text: a parsed `Value` would hide it.
-    let header = "{\n  \"lonic_json\": 1,\n  \"tool\": \"forklift\",\n  \"schema\": 63,\n  \"command\": ";
+    let header =
+        "{\n  \"lonic_json\": 1,\n  \"tool\": \"forklift\",\n  \"schema\": 63,\n  \"command\": ";
 
     for args in [&["--json", "version"][..], &["--json", "bogus"], &["--json", "stocktake"]] {
         let output = warehouse.run(args);
@@ -9606,7 +11683,8 @@ fn a_load_that_hits_an_unreadable_file_leaves_a_marker_and_stack_refuses() {
     std::fs::set_permissions(
         warehouse.root.join("dir").join("blocked.txt"),
         std::fs::Permissions::from_mode(0o000),
-    ).unwrap();
+    )
+    .unwrap();
 
     // The load fails partway (the unreadable file), but siblings it already published stay
     // staged (see `create_inventory_for_directory`'s doc comment) — this test only cares that
@@ -9626,7 +11704,8 @@ fn a_load_that_hits_an_unreadable_file_leaves_a_marker_and_stack_refuses() {
     assert_eq!(value["error"]["code"], "incomplete_load");
     assert!(
         value["error"]["message"].as_str().unwrap().contains("./"),
-        "the message names the recorded (root) path: {}", value["error"]["message"]
+        "the message names the recorded (root) path: {}",
+        value["error"]["message"]
     );
     assert!(value["error"]["next_step"].as_str().unwrap().contains("forklift load"));
 
@@ -9634,7 +11713,8 @@ fn a_load_that_hits_an_unreadable_file_leaves_a_marker_and_stack_refuses() {
     std::fs::set_permissions(
         warehouse.root.join("dir").join("blocked.txt"),
         std::fs::Permissions::from_mode(0o644),
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 #[cfg(unix)]
@@ -9721,11 +11801,17 @@ fn an_incomplete_load_next_step_runs_as_printed_for_a_path_that_needs_quoting() 
         assert_success(&ran);
         assert!(
             !incomplete_load_marker_path(&warehouse).exists(),
-            "the printed step ({}) clears the marker", if finish { quoted[0] } else { quoted[1] }
+            "the printed step ({}) clears the marker",
+            if finish { quoted[0] } else { quoted[1] }
         );
 
         let stacked = warehouse.run(&["stack", "-m", "after"]);
-        assert_ne!(stacked.status.code(), Some(20), "stack no longer refuses: {}", stderr(&stacked));
+        assert_ne!(
+            stacked.status.code(),
+            Some(20),
+            "stack no longer refuses: {}",
+            stderr(&stacked)
+        );
         if finish {
             assert_success(&stacked);
         }
@@ -9792,10 +11878,22 @@ fn run_in_windows_shell(warehouse: &TestWarehouse, shell: WindowsShell, command:
     let mut process = match shell {
         WindowsShell::PowerShell => {
             let script = warehouse.home.join("pasted.ps1");
-            let body = format!("\u{feff}{}\r\nif ($null -eq $LASTEXITCODE) {{ exit 99 }}\r\nexit $LASTEXITCODE\r\n", command);
+            let body = format!(
+                "\u{feff}{}\r\nif ($null -eq $LASTEXITCODE) {{ exit 99 }}\r\nexit $LASTEXITCODE\r\n",
+                command
+            );
             std::fs::write(&script, body).unwrap();
             let mut process = common::test_command("powershell.exe");
-            process.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
+            process
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(&script);
             process
         }
         WindowsShell::Cmd => {
@@ -9826,11 +11924,20 @@ fn run_in_windows_shell(warehouse: &TestWarehouse, shell: WindowsShell, command:
 fn a_dash_led_remedy_path_runs_as_printed_in_windows_shells() {
     for name in ["-draft", "-draft.txt", "-my draft.txt"] {
         for shell in [WindowsShell::PowerShell, WindowsShell::Cmd] {
-            let warehouse = TestWarehouse::new(&format!("windows-dash-led-{:?}-{}", shell, name.len()));
+            let warehouse =
+                TestWarehouse::new(&format!("windows-dash-led-{:?}-{}", shell, name.len()));
             if let WindowsShell::PowerShell = shell {
                 // About 5.1's native-argument passing: on PowerShell 7 it would prove nothing.
-                let version = run_in_windows_shell(&warehouse, shell, "Write-Output $PSVersionTable.PSVersion.ToString()");
-                assert!(stdout(&version).trim().starts_with("5.1."), "powershell.exe is {:?}", stdout(&version).trim());
+                let version = run_in_windows_shell(
+                    &warehouse,
+                    shell,
+                    "Write-Output $PSVersionTable.PSVersion.ToString()",
+                );
+                assert!(
+                    stdout(&version).trim().starts_with("5.1."),
+                    "powershell.exe is {:?}",
+                    stdout(&version).trim()
+                );
             }
             warehouse.write_file(name, "original\n");
             assert_success(&warehouse.run(&["prepare"]));
@@ -9863,9 +11970,13 @@ fn a_dash_led_remedy_path_runs_as_printed_in_windows_shells() {
 
             let mut refused_forms = Vec::new();
             if !name.contains(' ') {
-                refused_forms.push((format!("forklift unload {}", name), "unexpected argument '-d'"));
+                refused_forms
+                    .push((format!("forklift unload {}", name), "unexpected argument '-d'"));
                 if let (WindowsShell::PowerShell, true) = (shell, name.contains('.')) {
-                    refused_forms.push((format!("forklift unload -- {}", name), "unexpected argument '.txt'"));
+                    refused_forms.push((
+                        format!("forklift unload -- {}", name),
+                        "unexpected argument '.txt'",
+                    ));
                 }
             }
             for (form, reason) in refused_forms {
@@ -9873,22 +11984,41 @@ fn a_dash_led_remedy_path_runs_as_printed_in_windows_shells() {
                 let said = format!("{}{}", stdout(&out), stderr(&out));
                 assert!(
                     out.status.code() == Some(2) && said.contains(reason),
-                    "{:?} ran {:?}: forklift's parser refuses it ({}): status {:?}\n{}", shell, form, reason, out.status, said
+                    "{:?} ran {:?}: forklift's parser refuses it ({}): status {:?}\n{}",
+                    shell,
+                    form,
+                    reason,
+                    out.status,
+                    said
                 );
                 let still = warehouse.run(&["restore", "--", name]);
                 assert!(
                     !still.status.success() && stderr(&still).contains(&staged),
-                    "{:?} ran {:?}: the refused unload left the removal staged: {}", shell, form, stderr(&still)
+                    "{:?} ran {:?}: the refused unload left the removal staged: {}",
+                    shell,
+                    form,
+                    stderr(&still)
                 );
             }
 
             let ran = run_in_windows_shell(&warehouse, shell, &command);
             assert!(
                 ran.status.success(),
-                "{:?} ran {:?}: status {:?}\nstdout: {}\nstderr: {}", shell, command, ran.status, stdout(&ran), stderr(&ran)
+                "{:?} ran {:?}: status {:?}\nstdout: {}\nstderr: {}",
+                shell,
+                command,
+                ran.status,
+                stdout(&ran),
+                stderr(&ran)
             );
             let restored = warehouse.run(&["restore", "--", name]);
-            assert!(restored.status.success(), "{:?} {}: after the pasted unload: {}", shell, name, stderr(&restored));
+            assert!(
+                restored.status.success(),
+                "{:?} {}: after the pasted unload: {}",
+                shell,
+                name,
+                stderr(&restored)
+            );
             assert_eq!(std::fs::read_to_string(warehouse.root.join(name)).unwrap(), "original\n");
         }
     }
@@ -9897,18 +12027,27 @@ fn a_dash_led_remedy_path_runs_as_printed_in_windows_shells() {
 /// Run `command` in each shell a user of this platform pastes a printed next step into: `sh` on
 /// Unix, Windows PowerShell 5.1 and `cmd` on Windows. `each` gets the runner and a label naming
 /// the shell, to name its own warehouse by.
-fn in_each_pasting_shell(name: &str, mut each: impl FnMut(&dyn Fn(&TestWarehouse, &str) -> Output, &str)) {
+fn in_each_pasting_shell(
+    name: &str,
+    mut each: impl FnMut(&dyn Fn(&TestWarehouse, &str) -> Output, &str),
+) {
     #[cfg(unix)]
     each(&|warehouse, command| run_in_shell(warehouse, command), &format!("{}-sh", name));
     #[cfg(windows)]
     for shell in [WindowsShell::PowerShell, WindowsShell::Cmd] {
-        each(&move |warehouse, command| run_in_windows_shell(warehouse, shell, command), &format!("{}-{:?}", name, shell));
+        each(
+            &move |warehouse, command| run_in_windows_shell(warehouse, shell, command),
+            &format!("{}-{:?}", name, shell),
+        );
     }
 }
 
 /// The command a refusal's next step quotes after `run `, as printed.
 fn quoted_command_after_run(message: &str, verb: &str) -> String {
-    let start = message.find(&format!("run \"forklift {}", verb)).unwrap_or_else(|| panic!("no {} named: {}", verb, message)) + 5;
+    let start = message
+        .find(&format!("run \"forklift {}", verb))
+        .unwrap_or_else(|| panic!("no {} named: {}", verb, message))
+        + 5;
     message[start..].split('"').next().unwrap().to_string()
 }
 
@@ -9933,8 +12072,18 @@ fn a_restore_discard_next_step_runs_as_printed() {
         assert_eq!(command, "forklift restore --confirm ./-draft.txt", "{}", stderr(&refused));
 
         let ran = run(&warehouse, &command);
-        assert!(ran.status.success(), "{} ran {:?}: {}{}", label, command, stdout(&ran), stderr(&ran));
-        assert_eq!(std::fs::read_to_string(warehouse.root.join("-draft.txt")).unwrap(), "original\n");
+        assert!(
+            ran.status.success(),
+            "{} ran {:?}: {}{}",
+            label,
+            command,
+            stdout(&ran),
+            stderr(&ran)
+        );
+        assert_eq!(
+            std::fs::read_to_string(warehouse.root.join("-draft.txt")).unwrap(),
+            "original\n"
+        );
 
         // A path typed with Windows separators needs no quoting in either shell there, so the
         // next step keeps it as typed rather than asking for it again.
@@ -9947,11 +12096,26 @@ fn a_restore_discard_next_step_runs_as_printed() {
             let refused = warehouse.run(&["restore", "sub\\notes.txt"]);
             assert!(!refused.status.success(), "{}", stderr(&refused));
             let command = quoted_command_after_run(&stderr(&refused), "restore");
-            assert_eq!(command, "forklift restore --confirm sub\\notes.txt", "{}", stderr(&refused));
+            assert_eq!(
+                command,
+                "forklift restore --confirm sub\\notes.txt",
+                "{}",
+                stderr(&refused)
+            );
 
             let ran = run(&warehouse, &command);
-            assert!(ran.status.success(), "{} ran {:?}: {}{}", label, command, stdout(&ran), stderr(&ran));
-            assert_eq!(std::fs::read_to_string(warehouse.root.join("sub/notes.txt")).unwrap(), "original\n");
+            assert!(
+                ran.status.success(),
+                "{} ran {:?}: {}{}",
+                label,
+                command,
+                stdout(&ran),
+                stderr(&ran)
+            );
+            assert_eq!(
+                std::fs::read_to_string(warehouse.root.join("sub/notes.txt")).unwrap(),
+                "original\n"
+            );
         }
     });
 }
@@ -9974,22 +12138,54 @@ fn a_dash_led_bay_folder_is_removable_as_the_listing_prints() {
             let message = stderr(&listed);
             let windows_dotted = cfg!(windows) && name.contains('.');
             if windows_dotted {
-                assert!(message.contains("To remove the bay by hand, delete the folder \""), "{}", message);
+                assert!(
+                    message.contains("To remove the bay by hand, delete the folder \""),
+                    "{}",
+                    message
+                );
                 let guarded = format!("forklift bay remove -- {}", name);
                 let out = run(&warehouse, &guarded);
                 if label.ends_with("PowerShell") {
-                    assert!(!out.status.success(), "{} ran {:?}: {}{}", label, guarded, stdout(&out), stderr(&out));
-                    assert!(bays.join(name).is_dir(), "{} ran {:?}: the folder stands", label, guarded);
+                    assert!(
+                        !out.status.success(),
+                        "{} ran {:?}: {}{}",
+                        label,
+                        guarded,
+                        stdout(&out),
+                        stderr(&out)
+                    );
+                    assert!(
+                        bays.join(name).is_dir(),
+                        "{} ran {:?}: the folder stands",
+                        label,
+                        guarded
+                    );
                 }
                 continue;
             }
-            let command = message.split("Remove it with \"").nth(1).and_then(|rest| rest.split('"').next())
-                .unwrap_or_else(|| panic!("no way out named: {}", message)).to_string();
+            let command = message
+                .split("Remove it with \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or_else(|| panic!("no way out named: {}", message))
+                .to_string();
             assert_eq!(command, format!("forklift bay remove -- {}", name), "{}", message);
 
             let ran = run(&warehouse, &command);
-            assert!(ran.status.success(), "{} ran {:?}: {}{}", label, command, stdout(&ran), stderr(&ran));
-            assert!(!bays.join(name).exists(), "{} ran {:?}: the folder is removed", label, command);
+            assert!(
+                ran.status.success(),
+                "{} ran {:?}: {}{}",
+                label,
+                command,
+                stdout(&ran),
+                stderr(&ran)
+            );
+            assert!(
+                !bays.join(name).exists(),
+                "{} ran {:?}: the folder is removed",
+                label,
+                command
+            );
             assert!(bays.join("b1").is_dir(), "only the named folder was removed");
             assert_success(&warehouse.run(&["bay"]));
         }
@@ -10050,7 +12246,11 @@ fn a_hand_written_marker_refuses_stack_even_without_a_reported_load_failure() {
     let marker_path = incomplete_load_marker_path(&warehouse);
     {
         let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
-        forklift_core::util::marker_utils::add(&forklift_core::util::load_guard_utils::marker_path(), "").unwrap();
+        forklift_core::util::marker_utils::add(
+            &forklift_core::util::load_guard_utils::marker_path(),
+            "",
+        )
+        .unwrap();
     }
     assert!(marker_path.is_file(), "the marker is written where the warehouse reads it");
 
@@ -10068,7 +12268,11 @@ fn a_hand_written_marker_refuses_stack_even_without_a_reported_load_failure() {
     assert_eq!(stacked.status.code(), Some(20));
     let value = json(&stacked);
     assert_eq!(value["error"]["code"], "incomplete_load");
-    assert!(value["error"]["message"].as_str().unwrap().contains("has no format header"), "{}", value);
+    assert!(
+        value["error"]["message"].as_str().unwrap().contains("has no format header"),
+        "{}",
+        value
+    );
 }
 
 /// Two independent loads, over disjoint subtrees, each fail. A single-path marker could only
@@ -10270,10 +12474,21 @@ fn haul_merge_refuses_on_an_incomplete_load_before_writing_consolidation_state()
     assert_success(&warehouse.run(&["shift", "main"]));
 
     assert_success(&warehouse.run(&[
-        "haul", "open", "--target", "main", "--source", "feature", "--title", "Add feature", "-m", "please review",
+        "haul",
+        "open",
+        "--target",
+        "main",
+        "--source",
+        "feature",
+        "--title",
+        "Add feature",
+        "-m",
+        "please review",
     ]));
     let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
-        .as_str().unwrap().to_string();
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Simulate a load killed outright partway through its walk.
     let marker_path = incomplete_load_marker_path(&warehouse);
@@ -10288,9 +12503,13 @@ fn haul_merge_refuses_on_an_incomplete_load_before_writing_consolidation_state()
         "the haul merge's consolidation state must not be written while an incomplete load is \
         outstanding"
     );
-    assert!(!warehouse.root.join("feature.txt").exists(), "the merge must not have applied anything");
+    assert!(
+        !warehouse.root.join("feature.txt").exists(),
+        "the merge must not have applied anything"
+    );
     assert_eq!(
-        json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"]["status"], "open",
+        json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"]["status"],
+        "open",
         "the haul must stay open — it was never actually merged"
     );
 
@@ -10424,7 +12643,8 @@ fn unload_of_a_vacuous_failed_directory_heals_as_a_no_op() {
     let value = json(&restored);
     assert!(
         value["data"]["message"].as_str().unwrap().contains("Nothing was staged"),
-        "reports the heal-no-op: {}", value
+        "reports the heal-no-op: {}",
+        value
     );
 
     assert!(
@@ -10506,7 +12726,11 @@ fn a_malformed_marker_reads_as_the_whole_warehouse_until_a_full_load_and_refuses
     assert_success(&warehouse.run(&["load", "a.txt"]));
     let refused = warehouse.run(&["stack", "-m", "first", "--json"]);
     assert_eq!(refused.status.code(), Some(20));
-    assert!(json(&refused)["error"]["message"].as_str().unwrap().contains("./"), "{}", json(&refused));
+    assert!(
+        json(&refused)["error"]["message"].as_str().unwrap().contains("./"),
+        "{}",
+        json(&refused)
+    );
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "first"]));
 
@@ -10521,7 +12745,8 @@ fn a_malformed_marker_reads_as_the_whole_warehouse_until_a_full_load_and_refuses
     assert_eq!(value["error"]["code"], "incomplete_load");
     assert!(
         value["error"]["next_step"].as_str().unwrap().contains("forklift load ."),
-        "points at a recovery path: {:?}", value["error"]
+        "points at a recovery path: {:?}",
+        value["error"]
     );
 
     // The way out it names works.
@@ -10582,7 +12807,11 @@ fn conflicts_json_exposes_the_three_sides_as_content_addresses() {
 
     // The three sides are content addresses a resolver can fetch: peek each.
     let base = stdout(&warehouse.run(&["store", "peek", conflict["base"].as_str().unwrap()]));
-    assert!(base.contains("line2") && !base.contains("OURS") && !base.contains("THEIRS"), "{}", base);
+    assert!(
+        base.contains("line2") && !base.contains("OURS") && !base.contains("THEIRS"),
+        "{}",
+        base
+    );
 
     let ours = stdout(&warehouse.run(&["store", "peek", conflict["ours"].as_str().unwrap()]));
     assert!(ours.contains("OURS"), "{}", ours);
@@ -10599,18 +12828,21 @@ fn mcp_lists_tools_and_calls_them_returning_the_same_envelopes() {
     warehouse.write_file("a.txt", "hello\n");
 
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#, "\n",
-        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, "\n",
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stocktake","arguments":{"summary":true}}}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stocktake","arguments":{"summary":true}}}"#,
+        "\n",
     );
 
     let output = warehouse.run_with_stdin(&["mcp"], input);
     assert_success(&output);
 
-    let replies: Vec<serde_json::Value> = stdout(&output).lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies: Vec<serde_json::Value> =
+        stdout(&output).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
 
     // The notification produced no reply: three requests, three responses.
     assert_eq!(replies.len(), 3);
@@ -10644,13 +12876,15 @@ fn mcp_reports_a_failing_command_as_a_tool_error() {
     // Stacking with nothing staged fails; the MCP tool surfaces it as isError with
     // the error envelope, not a crashed session.
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stack","arguments":{"message":"nothing"}}}"#, "\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stack","arguments":{"message":"nothing"}}}"#,
+        "\n",
     );
 
     let output = warehouse.run_with_stdin(&["mcp"], input);
     assert_success(&output);
 
-    let reply: serde_json::Value = serde_json::from_str(stdout(&output).lines().next().unwrap()).unwrap();
+    let reply: serde_json::Value =
+        serde_json::from_str(stdout(&output).lines().next().unwrap()).unwrap();
     assert_eq!(reply["result"]["isError"], true);
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     let envelope: serde_json::Value = serde_json::from_str(text).unwrap();
@@ -10671,14 +12905,41 @@ fn mcp_exposes_and_runs_the_parity_pass_tools() {
         &["mcp"],
         concat!(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, "\n"),
     );
-    let reply: serde_json::Value = serde_json::from_str(stdout(&list).lines().next().unwrap()).unwrap();
+    let reply: serde_json::Value =
+        serde_json::from_str(stdout(&list).lines().next().unwrap()).unwrap();
     let names: std::collections::HashSet<&str> = reply["result"]["tools"]
-        .as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for expected in ["blame", "deliver", "pick", "manifest_provenance", "haul_open", "park_pop", "tag_list", "store_status", "store_compact", "store_peek"] {
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "blame",
+        "deliver",
+        "pick",
+        "manifest_provenance",
+        "haul_open",
+        "park_pop",
+        "tag_list",
+        "store_status",
+        "store_compact",
+        "store_peek",
+    ] {
         assert!(names.contains(expected), "MCP must advertise `{}`", expected);
     }
     // A family whose bare form is one of its subcommands is that subcommand's tool alone.
-    for absent in ["tag", "haul", "office", "scope", "store", "store_evict", "git_import", "remote", "office_enroll", "prepare"] {
+    for absent in [
+        "tag",
+        "haul",
+        "office",
+        "scope",
+        "store",
+        "store_evict",
+        "git_import",
+        "remote",
+        "office_enroll",
+        "prepare",
+    ] {
         assert!(!names.contains(absent), "MCP must not advertise `{}`", absent);
     }
 
@@ -10717,7 +12978,8 @@ fn an_mcp_value_that_spells_an_option_reaches_the_command_as_a_value() {
             name, arguments,
         );
         let output = warehouse.run_with_stdin(&["mcp"], &input);
-        let reply: serde_json::Value = serde_json::from_str(stdout(&output).lines().next().unwrap()).unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(stdout(&output).lines().next().unwrap()).unwrap();
         assert_eq!(reply["result"]["isError"], false, "{}", reply);
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     };
@@ -10756,7 +13018,8 @@ fn mcp_history_tool_paginates_with_limit_and_after_like_the_cli() {
         );
         let output = warehouse.run_with_stdin(&["mcp"], &input);
         assert_success(&output);
-        let reply: serde_json::Value = serde_json::from_str(stdout(&output).lines().next().unwrap()).unwrap();
+        let reply: serde_json::Value =
+            serde_json::from_str(stdout(&output).lines().next().unwrap()).unwrap();
         assert_eq!(reply["result"]["isError"], false, "tool call failed: {}", reply);
         let text = reply["result"]["content"][0]["text"].as_str().unwrap();
         serde_json::from_str::<serde_json::Value>(text).unwrap()
@@ -10852,18 +13115,27 @@ fn undo_reverses_a_consolidate_and_a_shift() {
     let unshift = warehouse.run(&["undo", "--json"]);
     assert_success(&unshift);
     assert_eq!(json(&unshift)["data"]["op"], "shift");
-    assert!(stdout(&warehouse.run(&["pallet", "list"])).contains("* main"), "undo must return to main");
+    assert!(
+        stdout(&warehouse.run(&["pallet", "list"])).contains("* main"),
+        "undo must return to main"
+    );
 
     // Clean merge → a two-parent merge parcel becomes the head.
     assert_success(&warehouse.run(&["consolidate", "side"]));
-    assert!(stdout(&warehouse.run(&["history"])).contains("consolidates"), "expected a merge parcel");
+    assert!(
+        stdout(&warehouse.run(&["history"])).contains("consolidates"),
+        "expected a merge parcel"
+    );
 
     // Undo now REVERSES the merge (a soft reset to main's pre-merge head) — no longer
     // refused. The merge parcel comes off; the head is main's own work again.
     let undone = warehouse.run(&["undo", "--json"]);
     assert_success(&undone);
     assert_eq!(json(&undone)["data"]["head"], main_head);
-    assert!(!stdout(&warehouse.run(&["history"])).contains("consolidates"), "merge must be off the pallet");
+    assert!(
+        !stdout(&warehouse.run(&["history"])).contains("consolidates"),
+        "merge must be off the pallet"
+    );
 }
 
 // Regression test for a bug where `undo` rolled back pallet refs it never journaled.
@@ -10915,7 +13187,8 @@ fn undo_never_reverts_a_key_retirement_that_happened_after_the_journaled_stack()
     assert_eq!(bob_after["keys"][0]["key_id"], bob_key_id);
     assert_eq!(
         bob_after["keys"][0]["retired"], true,
-        "the retirement must survive undo: {}", bob_after
+        "the retirement must survive undo: {}",
+        bob_after
     );
 }
 
@@ -10954,18 +13227,32 @@ fn undo_refuses_rather_than_silently_no_opping_when_the_pallet_moved_on() {
     // Un-journaled: a haul merge advances main's head past "second" with a real merge
     // parcel (haul is not in the journaled command set).
     assert_success(&warehouse.run(&[
-        "haul", "open", "--target", "main", "--source", "feature", "--title", "Add feature", "-m", "please review",
+        "haul",
+        "open",
+        "--target",
+        "main",
+        "--source",
+        "feature",
+        "--title",
+        "Add feature",
+        "-m",
+        "please review",
     ]));
-    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&warehouse.run(&["haul", "consolidate", &id]));
 
-    let head_before = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let head_before =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("moved since that operation"), "{}", stderr(&refused));
 
-    let head_after = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let head_after =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
     assert_eq!(head_before, head_after, "a refused undo must not touch the pallet head");
 
     // The journal entry is untouched too: a fresh legitimate stack/undo cycle still works.
@@ -11024,18 +13311,32 @@ fn undo_refuses_a_stale_consolidation_after_the_pallet_moved_on() {
 
     // Un-journaled: haul merges "extra" into main, advancing it past the resolved merge.
     assert_success(&warehouse.run(&[
-        "haul", "open", "--target", "main", "--source", "extra", "--title", "Extra", "-m", "please review",
+        "haul",
+        "open",
+        "--target",
+        "main",
+        "--source",
+        "extra",
+        "--title",
+        "Extra",
+        "-m",
+        "please review",
     ]));
-    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&warehouse.run(&["haul", "consolidate", &id]));
 
-    let head_before = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let head_before =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("moved since that operation"), "{}", stderr(&refused));
 
-    let head_after = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let head_after =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
     assert_eq!(head_before, head_after, "a refused undo must not touch the pallet head");
     assert!(
         !warehouse.root.join(".forklift/consolidation").exists(),
@@ -11067,18 +13368,24 @@ fn undo_refuses_to_reach_past_a_pallet_create() {
 
     // Un-journaled: a new pallet at the same head, made current.
     assert_success(&warehouse.run(&["pallet", "create", "feature"]));
-    let main_before = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let main_before =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success());
     assert!(
         stderr(&refused).contains("left pallet \"main\" current, but \"feature\" is current now"),
-        "{}", stderr(&refused)
+        "{}",
+        stderr(&refused)
     );
 
-    let main_after = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let main_after =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
     assert_eq!(main_before, main_after, "a refused undo must not move main");
-    assert!(stdout(&warehouse.run(&["pallet", "list"])).contains("* feature"), "a refused undo must not switch pallets");
+    assert!(
+        stdout(&warehouse.run(&["pallet", "list"])).contains("* feature"),
+        "a refused undo must not switch pallets"
+    );
 }
 
 // The same for `deliver`, which moves its target and makes it current: the newest entry is the
@@ -11101,18 +13408,25 @@ fn undo_refuses_to_reach_past_a_deliver() {
     }
     assert_success(&warehouse.run(&["deliver", "main", "-m", "add the feature"]));
 
-    let draft_before = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/draft/feature")).unwrap();
+    let draft_before =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/draft/feature")).unwrap();
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("left pallet \"draft/feature\" current, but \"main\" is current now"),
-        "{}", stderr(&refused)
+        stderr(&refused)
+            .contains("left pallet \"draft/feature\" current, but \"main\" is current now"),
+        "{}",
+        stderr(&refused)
     );
 
-    let draft_after = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/draft/feature")).unwrap();
+    let draft_after =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/draft/feature")).unwrap();
     assert_eq!(draft_before, draft_after, "a refused undo must not rewind the draft");
-    assert!(stdout(&warehouse.run(&["pallet", "list"])).contains("* main"), "a refused undo must not switch pallets");
+    assert!(
+        stdout(&warehouse.run(&["pallet", "list"])).contains("* main"),
+        "a refused undo must not switch pallets"
+    );
 }
 
 // A shift entry passes through the same gate: after `shift main` and an un-journaled
@@ -11140,10 +13454,17 @@ fn undo_refuses_to_reverse_a_shift_past_a_pallet_create() {
     assert!(!refused.status.success());
     assert!(
         stderr(&refused).contains("left pallet \"main\" current, but \"other\" is current now"),
-        "{}", stderr(&refused)
+        "{}",
+        stderr(&refused)
     );
-    assert!(stdout(&warehouse.run(&["pallet", "list"])).contains("* other"), "a refused undo must not shift");
-    assert!(!warehouse.root.join("side.txt").exists(), "a refused undo must not materialize \"side\"");
+    assert!(
+        stdout(&warehouse.run(&["pallet", "list"])).contains("* other"),
+        "a refused undo must not shift"
+    );
+    assert!(
+        !warehouse.root.join("side.txt").exists(),
+        "a refused undo must not materialize \"side\""
+    );
 }
 
 // A journal that cannot be read is named, never read as empty ("nothing to undo"). A command
@@ -11164,20 +13485,30 @@ fn undo_refuses_a_corrupt_journal_by_name() {
     let journal = warehouse.root.join(".forklift/journal.json");
     assert!(journal.is_file(), "the second stack must have been journaled");
     std::fs::write(&journal, "{\"version\":1,\"entr").unwrap();
-    let main_before = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let main_before =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success());
     let message = stderr(&refused);
-    assert!(message.contains("journal.json") && message.contains("Remove it to start a fresh journal"), "{}", message);
+    assert!(
+        message.contains("journal.json") && message.contains("Remove it to start a fresh journal"),
+        "{}",
+        message
+    );
     assert!(!message.contains("nothing to undo"), "{}", message);
-    let main_after = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let main_after =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
     assert_eq!(main_before, main_after, "a refused undo must not move main");
 
     warehouse.write_file("c.txt", "three\n");
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "third"]));
-    assert_eq!(std::fs::read_to_string(&journal).unwrap(), "{\"version\":1,\"entr", "a refused journal is never rewritten");
+    assert_eq!(
+        std::fs::read_to_string(&journal).unwrap(),
+        "{\"version\":1,\"entr",
+        "a refused journal is never rewritten"
+    );
 
     // The remedy the message names works.
     forklift_core::util::file_utils::remove_file(&journal).unwrap();
@@ -11248,13 +13579,17 @@ fn a_merge_that_cannot_be_signed_is_left_for_stack_to_complete() {
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run_with_env(&["stack", "-m", "ours"], &pass));
 
-    let wrong = warehouse.run_with_env(&["consolidate", "feature"], &[("FORKLIFT_KEY_PASSPHRASE", "wrong")]);
+    let wrong = warehouse
+        .run_with_env(&["consolidate", "feature"], &[("FORKLIFT_KEY_PASSPHRASE", "wrong")]);
     assert!(!wrong.status.success(), "a merge that cannot be signed must not land");
     assert!(stderr(&wrong).contains("passphrase is incorrect"), "{}", stderr(&wrong));
 
     let stacked = warehouse.run_with_env(&["stack", "--json"], &pass);
     assert_success(&stacked);
-    assert_eq!((read(&warehouse, "a.txt"), read(&warehouse, "b.txt")), ("ours\n".to_string(), "theirs\n".to_string()));
+    assert_eq!(
+        (read(&warehouse, "a.txt"), read(&warehouse, "b.txt")),
+        ("ours\n".to_string(), "theirs\n".to_string())
+    );
     assert!(changes(&warehouse, "unstaged").is_empty() && changes(&warehouse, "staged").is_empty());
 }
 
@@ -11272,7 +13607,8 @@ fn a_passphrase_protected_key_needs_the_passphrase_to_sign() {
 
     // The private key is encrypted at rest: its file is the versioned format, and the
     // raw 64-hex seed is nowhere in it.
-    let key_file = std::fs::read_dir(warehouse.home.join("test-keys")).unwrap()
+    let key_file = std::fs::read_dir(warehouse.home.join("test-keys"))
+        .unwrap()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|extension| extension == "key"))
@@ -11293,7 +13629,8 @@ fn a_passphrase_protected_key_needs_the_passphrase_to_sign() {
     // fails the decryption, so `stack` cannot forge a signature.
     warehouse.write_file("b.txt", "two\n");
     assert_success(&warehouse.run(&["load", "."]));
-    let wrong = warehouse.run_with_env(&["stack", "-m", "should not sign"], &[("FORKLIFT_KEY_PASSPHRASE", "wrong")]);
+    let wrong = warehouse
+        .run_with_env(&["stack", "-m", "should not sign"], &[("FORKLIFT_KEY_PASSPHRASE", "wrong")]);
     assert!(!wrong.status.success(), "a wrong passphrase must not sign");
     assert!(stderr(&wrong).contains("passphrase is incorrect"), "{}", stderr(&wrong));
 
@@ -11319,20 +13656,35 @@ fn office_admit_marks_agents_bots_and_binds_a_supervisor() {
     let agent = keygen_admit_args(&warehouse, "agent@forklift");
 
     // An agent must be bound to a supervising human.
-    let no_supervisor = warehouse.run(&["office", "admit", &agent[0], &agent[1], &agent[2], "--agent"]);
+    let no_supervisor =
+        warehouse.run(&["office", "admit", &agent[0], &agent[1], &agent[2], "--agent"]);
     assert!(!no_supervisor.status.success());
     assert!(stderr(&no_supervisor).contains("supervising human"), "{}", stderr(&no_supervisor));
 
     // The supervisor must be enrolled.
     let ghost = warehouse.run(&[
-        "office", "admit", &agent[0], &agent[1], &agent[2], "--agent", "--supervisor", "ghost@nowhere",
+        "office",
+        "admit",
+        &agent[0],
+        &agent[1],
+        &agent[2],
+        "--agent",
+        "--supervisor",
+        "ghost@nowhere",
     ]);
     assert!(!ghost.status.success());
     assert!(stderr(&ghost).contains("not enrolled"), "{}", stderr(&ghost));
 
     // Admit the agent under the human admin.
     assert_success(&warehouse.run(&[
-        "office", "admit", &agent[0], &agent[1], &agent[2], "--agent", "--supervisor", "test@forklift",
+        "office",
+        "admit",
+        &agent[0],
+        &agent[1],
+        &agent[2],
+        "--agent",
+        "--supervisor",
+        "test@forklift",
     ]));
 
     // office list shows the agent and its supervisor; JSON exposes the fields.
@@ -11348,7 +13700,14 @@ fn office_admit_marks_agents_bots_and_binds_a_supervisor() {
     // Automation cannot supervise automation: an agent may not supervise another agent.
     let agent2 = keygen_admit_args(&warehouse, "agent2@forklift");
     let cross = warehouse.run(&[
-        "office", "admit", &agent2[0], &agent2[1], &agent2[2], "--agent", "--supervisor", "agent@forklift",
+        "office",
+        "admit",
+        &agent2[0],
+        &agent2[1],
+        &agent2[2],
+        "--agent",
+        "--supervisor",
+        "agent@forklift",
     ]);
     assert!(!cross.status.success());
     assert!(stderr(&cross).contains("not a human"), "{}", stderr(&cross));
@@ -11445,7 +13804,14 @@ fn blame_reads_the_identity_class_of_an_agent_authored_line() {
     // Admit an agent supervised by the human, and author a line under the agent's identity.
     let agent = keygen_admit_args(&warehouse, "agent@forklift");
     assert_success(&warehouse.run(&[
-        "office", "admit", &agent[0], &agent[1], &agent[2], "--agent", "--supervisor", "test@forklift",
+        "office",
+        "admit",
+        &agent[0],
+        &agent[1],
+        &agent[2],
+        "--agent",
+        "--supervisor",
+        "test@forklift",
     ]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "agent@forklift"]));
     warehouse.write_file("f.txt", "human line\nagent line\n");
@@ -11511,9 +13877,14 @@ fn metadata_works_unsigned_in_a_warehouse_that_never_enrolled() {
     let approval = &manifest["data"]["entries"][0];
     assert_eq!(approval["author"], "test@forklift", "{}", manifest);
     assert!(approval.get("signer").is_none(), "{}", manifest);
-    assert!(stdout(&warehouse.run(&["manifest", "show", "main"])).contains("test@forklift (unsigned)"));
+    assert!(
+        stdout(&warehouse.run(&["manifest", "show", "main"])).contains("test@forklift (unsigned)")
+    );
 
-    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&warehouse.run(&["haul", "review", &id, "--approve", "-m", "ship it"]));
     let haul = json(&warehouse.run(&["haul", "show", &id, "--json"]));
     assert_eq!(haul["data"]["reviews"][0]["unsigned"], true, "{}", haul);
@@ -11526,7 +13897,14 @@ fn metadata_works_unsigned_in_a_warehouse_that_never_enrolled() {
     assert_success(&warehouse.run(&["office", "enroll"]));
     for pallet in ["@tags", "@manifest", "@kv", "@haul"] {
         let audit = warehouse.run(&["audit", pallet]);
-        assert_eq!(audit.status.code(), Some(0), "{}: {}{}", pallet, stdout(&audit), stderr(&audit));
+        assert_eq!(
+            audit.status.code(),
+            Some(0),
+            "{}: {}{}",
+            pallet,
+            stdout(&audit),
+            stderr(&audit)
+        );
     }
     assert!(stdout(&warehouse.run(&["tag", "show", "v1.0"])).contains("test@forklift (unsigned)"));
 
@@ -11554,7 +13932,11 @@ fn tags_are_signed_admin_only_and_verify_offline() {
     let list = stdout(&warehouse.run(&["tag"]));
     assert!(list.contains("v1.0") && list.contains("admin"), "unexpected: {}", list);
     let show = stdout(&warehouse.run(&["tag", "show", "v1.0"]));
-    assert!(show.contains("the first release") && show.contains("test@forklift"), "unexpected: {}", show);
+    assert!(
+        show.contains("the first release") && show.contains("test@forklift"),
+        "unexpected: {}",
+        show
+    );
 
     // The tag name is immutable: a second create with the same name is refused.
     let dup = warehouse.run(&["tag", "create", "v1.0", "main"]);
@@ -11571,7 +13953,11 @@ fn tags_are_signed_admin_only_and_verify_offline() {
     assert_success(&warehouse.run(&["office", "admit", &writer[0], &writer[1], &writer[2]]));
     assert_success(&warehouse.run(&["config", "set", "operator.identifier", "writer@forklift"]));
     let refused = warehouse.run(&["tag", "create", "v2.0", "main"]);
-    assert!(!refused.status.success() && stderr(&refused).contains("admin"), "{}", stderr(&refused));
+    assert!(
+        !refused.status.success() && stderr(&refused).contains("admin"),
+        "{}",
+        stderr(&refused)
+    );
 }
 
 #[test]
@@ -11602,8 +13988,16 @@ fn cherry_pick_applies_a_parcel_diff_preserving_authorship() {
     let head = json(&warehouse.run(&["--json", "history"]));
     let top = &head["data"]["entries"][0];
     assert!(top["consolidates"].as_array().map_or(true, |c| c.is_empty()), "must be single-parent");
-    let actions: Vec<(String, String)> = top["actions"].as_array().unwrap().iter()
-        .map(|a| (a["action"].as_str().unwrap().trim().to_string(), a["operator"].as_str().unwrap().to_string()))
+    let actions: Vec<(String, String)> = top["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["action"].as_str().unwrap().trim().to_string(),
+                a["operator"].as_str().unwrap().to_string(),
+            )
+        })
         .collect();
     assert!(actions.contains(&("author".to_string(), "bob@forklift".to_string())), "{:?}", actions);
     assert!(actions.contains(&("stack".to_string(), "test@forklift".to_string())), "{:?}", actions);
@@ -11653,7 +14047,10 @@ fn cherry_pick_conflicts_are_marked_and_completed_by_stacking() {
     let top = &head["data"]["entries"][0];
     assert_eq!(top["description"], "feature edits beta", "{}", head);
     assert!(top["consolidates"].as_array().map_or(true, |c| c.is_empty()), "must be single-parent");
-    assert!(!warehouse.root.join(".forklift/cherry-pick").exists(), "the cherry-pick state must be cleared");
+    assert!(
+        !warehouse.root.join(".forklift/cherry-pick").exists(),
+        "the cherry-pick state must be cleared"
+    );
 }
 
 // A conflicted cherry-pick moves no ref but leaves a pick in progress; both it and the stack that
@@ -11688,7 +14085,10 @@ fn undo_reverses_a_conflicted_cherry_pick_and_its_completion() {
     assert_eq!(undone["data"]["op"], "pick");
     assert!(undone["data"].get("undone").is_none(), "{}", undone);
     assert!(!pick_state.exists(), "undo must abandon the pick");
-    assert_eq!(std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(), main_head);
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(),
+        main_head
+    );
 
     // Pick again, resolve and complete it; undoing the completion puts the pick back in progress.
     warehouse.write_file("f.txt", "alpha\nbeta-MAIN\ngamma\n");
@@ -11703,7 +14103,10 @@ fn undo_reverses_a_conflicted_cherry_pick_and_its_completion() {
     let undone = json(&warehouse.run(&["--json", "undo"]));
     assert_eq!(undone["data"]["op"], "stack");
     assert!(pick_state.exists(), "undoing the completing stack must put the pick back in progress");
-    assert_eq!(std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(), main_head);
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(),
+        main_head
+    );
 
     assert_success(&warehouse.run(&["stack", "-m", "resolved pick again"]));
     assert!(!pick_state.exists(), "the re-stack completes the pick");
@@ -11743,7 +14146,11 @@ fn stack_an_empty_pick(warehouse: &TestWarehouse) {
     warehouse.write_file("f.txt", "alpha\nbeta-MAIN\ngamma\n");
     assert_success(&warehouse.run(&["load", "."]));
     let empty = warehouse.run(&["stack", "-m", "empty"]);
-    assert!(!empty.status.success() && stderr(&empty).contains("The pick is empty"), "{}", stderr(&empty));
+    assert!(
+        !empty.status.success() && stderr(&empty).contains("The pick is empty"),
+        "{}",
+        stderr(&empty)
+    );
     assert!(!warehouse.root.join(".forklift/cherry-pick").exists(), "the empty pick is cleared");
 }
 
@@ -11764,11 +14171,19 @@ fn an_empty_pick_lets_undo_reach_past_the_pick() {
     stack_an_empty_pick(&warehouse);
 
     let journal = std::fs::read_to_string(&journal_path).unwrap();
-    assert!(!journal.contains("\"op\":\"pick\""), "the pick's entry is off the journal: {}", journal);
+    assert!(
+        !journal.contains("\"op\":\"pick\""),
+        "the pick's entry is off the journal: {}",
+        journal
+    );
 
     let undone = json(&warehouse.run(&["--json", "undo"]));
     assert_eq!(undone["data"]["op"], "stack", "{}", undone);
-    assert_ne!(std::fs::read_to_string(&main_path).unwrap(), main_head, "the undo takes \"main edits beta\" off");
+    assert_ne!(
+        std::fs::read_to_string(&main_path).unwrap(),
+        main_head,
+        "the undo takes \"main edits beta\" off"
+    );
 }
 
 // An undo of the stack that completed a pick, interrupted after it put the pick back (its pop
@@ -11796,19 +14211,25 @@ fn an_empty_pick_clears_an_interrupted_undos_mark() {
     assert_eq!(undone["data"]["op"], "stack");
     assert!(pick_state.exists(), "the undo put the pick back");
     let mut marked: serde_json::Value = serde_json::from_str(&completed).unwrap();
-    let latest = marked["entries"].as_array_mut().and_then(|entries| entries.last_mut())
+    let latest = marked["entries"]
+        .as_array_mut()
+        .and_then(|entries| entries.last_mut())
         .unwrap_or_else(|| panic!("no entry to mark: {}", completed));
     assert_eq!(latest["op"], "stack", "the latest entry is the completing stack: {}", completed);
     latest["undo_started"] = serde_json::Value::Bool(true);
     std::fs::write(&journal, serde_json::to_string(&marked).unwrap()).unwrap();
 
     stack_an_empty_pick(&warehouse);
-    let main_after = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
+    let main_after =
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success(), "the undo must not resume: {}", stdout(&refused));
     assert!(!pick_state.exists(), "the cleared pick must not be written back");
-    assert_eq!(std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(), main_after);
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(),
+        main_after
+    );
     assert_ne!(main_after, main_head, "the fixture's undo took the completing stack off");
     let text = std::fs::read_to_string(&journal).unwrap();
     assert!(!text.contains("\"undo_started\":true"), "the mark is cleared: {}", text);
@@ -11863,8 +14284,15 @@ fn a_stopped_undo_of_a_pick(name: &str) -> (TestWarehouse, String) {
     assert_success(&warehouse.run(&["stack", "-m", "resolved pick"]));
     let stacked = std::fs::read_to_string(warehouse.root.join(".forklift/journal.json")).unwrap();
 
-    stop_the_undo_before_its_merge_state(&warehouse, &stacked, &["cherry-pick", "cherry-pick-copy"]);
-    assert!(!warehouse.root.join(".forklift/cherry-pick").exists(), "the stopped undo has not put the pick back");
+    stop_the_undo_before_its_merge_state(
+        &warehouse,
+        &stacked,
+        &["cherry-pick", "cherry-pick-copy"],
+    );
+    assert!(
+        !warehouse.root.join(".forklift/cherry-pick").exists(),
+        "the stopped undo has not put the pick back"
+    );
     (warehouse, source)
 }
 
@@ -11877,9 +14305,20 @@ fn a_stopped_undo_of_a_consolidation(name: &str) -> TestWarehouse {
     assert_success(&warehouse.run(&["stack", "-m", "resolved"]));
     let stacked = std::fs::read_to_string(warehouse.root.join(".forklift/journal.json")).unwrap();
 
-    stop_the_undo_before_its_merge_state(&warehouse, &stacked,
-        &["consolidation", "consolidation-copy", "consolidation-skeleton", "consolidation-skeleton-copy"]);
-    assert!(!warehouse.root.join(".forklift/consolidation").exists(), "the stopped undo has not put the consolidation back");
+    stop_the_undo_before_its_merge_state(
+        &warehouse,
+        &stacked,
+        &[
+            "consolidation",
+            "consolidation-copy",
+            "consolidation-skeleton",
+            "consolidation-skeleton-copy",
+        ],
+    );
+    assert!(
+        !warehouse.root.join(".forklift/consolidation").exists(),
+        "the stopped undo has not put the consolidation back"
+    );
     warehouse
 }
 
@@ -11887,7 +14326,12 @@ fn a_stopped_undo_of_a_consolidation(name: &str) -> TestWarehouse {
 fn assert_undo_unfinished(refused: &Output, not_done: &str) {
     assert_eq!(refused.status.code(), Some(72), "{}{}", stdout(refused), stderr(refused));
     let error = json(refused)["error"].clone();
-    assert_eq!((error["code"].as_str(), error["next_step"].as_str()), (Some("undo_unfinished"), Some("forklift undo")), "{}", error);
+    assert_eq!(
+        (error["code"].as_str(), error["next_step"].as_str()),
+        (Some("undo_unfinished"), Some("forklift undo")),
+        "{}",
+        error
+    );
     assert!(error["message"].as_str().unwrap().contains(not_done), "{}", error);
 }
 
@@ -11898,8 +14342,17 @@ fn top_history_entry(warehouse: &TestWarehouse) -> serde_json::Value {
 
 /// The latest parcel's actions, as "<action> <operator>".
 fn top_actions(warehouse: &TestWarehouse) -> Vec<String> {
-    top_history_entry(warehouse)["actions"].as_array().unwrap().iter()
-        .map(|action| format!("{} {}", action["action"].as_str().unwrap().trim(), action["operator"].as_str().unwrap()))
+    top_history_entry(warehouse)["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| {
+            format!(
+                "{} {}",
+                action["action"].as_str().unwrap().trim(),
+                action["operator"].as_str().unwrap()
+            )
+        })
         .collect()
 }
 
@@ -11919,16 +14372,26 @@ fn a_stack_over_a_stopped_undo_of_a_pick_names_the_undo() {
     let (warehouse, _) = a_stopped_undo_of_a_pick("stack-over-stopped-undo-pick");
     let main_head = pallet_head_hash(&warehouse, "main");
 
-    assert_undo_unfinished(&warehouse.run(&["--json", "stack", "-m", "restacked"]), "Nothing was stacked.");
+    assert_undo_unfinished(
+        &warehouse.run(&["--json", "stack", "-m", "restacked"]),
+        "Nothing was stacked.",
+    );
     assert_eq!(pallet_head_hash(&warehouse, "main"), main_head, "nothing was stacked");
 
     assert_success(&warehouse.run(&["undo"]));
-    assert!(warehouse.root.join(".forklift/cherry-pick").exists(), "the resumed undo put the pick back");
+    assert!(
+        warehouse.root.join(".forklift/cherry-pick").exists(),
+        "the resumed undo put the pick back"
+    );
 
     assert_success(&warehouse.run(&["stack", "-m", "restacked"]));
     let actions = top_actions(&warehouse);
     assert!(actions.contains(&"stack test@forklift".to_string()), "{:?}", actions);
-    assert!(actions.iter().any(|action| action.ends_with(" bob@forklift")), "the source's author is kept: {:?}", actions);
+    assert!(
+        actions.iter().any(|action| action.ends_with(" bob@forklift")),
+        "the source's author is kept: {:?}",
+        actions
+    );
 }
 
 // The same for the stack that completed a conflicted consolidation: refused, and after the undo
@@ -11940,11 +14403,17 @@ fn a_stack_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
     let warehouse = a_stopped_undo_of_a_consolidation("stack-over-stopped-undo-consolidation");
     let main_head = pallet_head_hash(&warehouse, "main");
 
-    assert_undo_unfinished(&warehouse.run(&["--json", "stack", "-m", "restacked"]), "Nothing was stacked.");
+    assert_undo_unfinished(
+        &warehouse.run(&["--json", "stack", "-m", "restacked"]),
+        "Nothing was stacked.",
+    );
     assert_eq!(pallet_head_hash(&warehouse, "main"), main_head, "nothing was stacked");
 
     assert_success(&warehouse.run(&["undo"]));
-    assert!(warehouse.root.join(".forklift/consolidation").exists(), "the resumed undo put the consolidation back");
+    assert!(
+        warehouse.root.join(".forklift/consolidation").exists(),
+        "the resumed undo put the consolidation back"
+    );
 
     assert_success(&warehouse.run(&["stack", "-m", "restacked"]));
     assert_eq!(top_parent_count(&warehouse), 2, "{}", top_history_entry(&warehouse));
@@ -11960,7 +14429,11 @@ fn a_park_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
     let warehouse = a_stopped_undo_of_a_consolidation("park-over-stopped-undo");
 
     assert_undo_unfinished(&warehouse.run(&["--json", "park"]), "Nothing was parked.");
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("f.txt")).unwrap(), "resolved\n", "the merged output stays");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("f.txt")).unwrap(),
+        "resolved\n",
+        "the merged output stays"
+    );
 
     assert_success(&warehouse.run(&["undo"]));
     assert_success(&warehouse.run(&["stack", "-m", "restacked"]));
@@ -11975,10 +14448,17 @@ fn a_park_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
 #[test]
 fn a_stack_over_a_stopped_undo_whose_pick_source_is_gone_goes_through() {
     let (warehouse, source) = a_stopped_undo_of_a_pick("stack-over-stopped-undo-source-gone");
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/objects").join(&source[..2]).join(&source[2..])).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift/objects").join(&source[..2]).join(&source[2..]),
+    )
+    .unwrap();
 
     let undo = warehouse.run(&["undo"]);
-    assert!(!undo.status.success() && stderr(&undo).contains("no longer holds that parcel"), "the undo refuses: {}", stderr(&undo));
+    assert!(
+        !undo.status.success() && stderr(&undo).contains("no longer holds that parcel"),
+        "the undo refuses: {}",
+        stderr(&undo)
+    );
 
     let stacked = warehouse.run(&["--json", "stack", "-m", "restacked"]);
     assert_success(&stacked);
@@ -11999,7 +14479,11 @@ fn a_stack_over_an_undo_stopped_before_its_pop_completes_the_pick() {
 
     assert_success(&warehouse.run(&["--json", "stack", "-m", "restacked"]));
     let actions = top_actions(&warehouse);
-    assert!(actions.iter().any(|action| action.ends_with(" bob@forklift")), "the source's author is kept: {:?}", actions);
+    assert!(
+        actions.iter().any(|action| action.ends_with(" bob@forklift")),
+        "the source's author is kept: {:?}",
+        actions
+    );
 }
 
 // A pallet delete journaled above the marked entry stands between the undo and it: the undo would
@@ -12010,8 +14494,12 @@ fn a_stack_over_an_undo_stopped_before_its_pop_completes_the_pick() {
 fn a_stack_over_a_stopped_undo_under_a_pallet_delete_goes_through() {
     let warehouse = a_stopped_undo_of_a_consolidation("stack-over-stopped-undo-under-delete");
     assert_success(&warehouse.run(&["pallet", "delete", "spare", "--force"]));
-    assert!(std::fs::read_to_string(warehouse.root.join(".forklift/journal.json")).unwrap().contains("\"op\":\"delete\""),
-        "the delete is journaled above the marked entry");
+    assert!(
+        std::fs::read_to_string(warehouse.root.join(".forklift/journal.json"))
+            .unwrap()
+            .contains("\"op\":\"delete\""),
+        "the delete is journaled above the marked entry"
+    );
 
     assert_success(&warehouse.run(&["--json", "stack", "-m", "restacked"]));
 }
@@ -12028,7 +14516,13 @@ fn a_stack_over_a_stopped_undo_of_a_moved_pallet_is_behind() {
     std::fs::write(pallets.join("main"), std::fs::read(pallets.join("other")).unwrap()).unwrap();
 
     let refused = warehouse.run(&["--json", "stack", "-m", "restacked"]);
-    assert_eq!(json(&refused)["error"]["code"], "behind", "{}{}", stdout(&refused), stderr(&refused));
+    assert_eq!(
+        json(&refused)["error"]["code"],
+        "behind",
+        "{}{}",
+        stdout(&refused),
+        stderr(&refused)
+    );
 }
 
 // A command that moves the bay to another pallet over the same stopped undo would leave the undo
@@ -12051,19 +14545,37 @@ fn a_pallet_switch_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
     ];
 
     for (index, command) in rows.into_iter().enumerate() {
-        let warehouse = a_stopped_undo_of_a_consolidation(&format!("switch-over-stopped-undo-{}", index));
-        let pallets = |warehouse: &TestWarehouse| ["main", "other", "spare", "fresh"].map(|pallet|
-            std::fs::read_to_string(warehouse.root.join(".forklift/pallets").join(pallet)).ok());
-        let (position, heads) = (std::fs::read_to_string(position_path(&warehouse, None)).unwrap(), pallets(&warehouse));
+        let warehouse =
+            a_stopped_undo_of_a_consolidation(&format!("switch-over-stopped-undo-{}", index));
+        let pallets = |warehouse: &TestWarehouse| {
+            ["main", "other", "spare", "fresh"].map(|pallet| {
+                std::fs::read_to_string(warehouse.root.join(".forklift/pallets").join(pallet)).ok()
+            })
+        };
+        let (position, heads) = (
+            std::fs::read_to_string(position_path(&warehouse, None)).unwrap(),
+            pallets(&warehouse),
+        );
 
         let refused = warehouse.run(&[&["--json"][..], command].concat());
         assert_undo_unfinished(&refused, "The bay was not moved.");
-        assert_eq!(std::fs::read_to_string(position_path(&warehouse, None)).unwrap(), position, "{:?} left the bay where it was", command);
+        assert_eq!(
+            std::fs::read_to_string(position_path(&warehouse, None)).unwrap(),
+            position,
+            "{:?} left the bay where it was",
+            command
+        );
         assert_eq!(pallets(&warehouse), heads, "{:?} changed no pallet", command);
 
         assert_success(&warehouse.run(&["undo"]));
         assert_success(&warehouse.run(&["stack", "-m", "restacked"]));
-        assert_eq!(top_parent_count(&warehouse), 2, "{:?}: {}", command, top_history_entry(&warehouse));
+        assert_eq!(
+            top_parent_count(&warehouse),
+            2,
+            "{:?}: {}",
+            command,
+            top_history_entry(&warehouse)
+        );
     }
 }
 
@@ -12073,7 +14585,8 @@ fn a_pallet_switch_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
 #[test]
 fn a_stack_over_an_unparsable_journal_goes_through() {
     let warehouse = a_stopped_undo_of_a_consolidation("stack-over-unparsable-journal");
-    std::fs::write(warehouse.root.join(".forklift/journal.json"), "{\"version\":5,\"entries\":[").unwrap();
+    std::fs::write(warehouse.root.join(".forklift/journal.json"), "{\"version\":5,\"entries\":[")
+        .unwrap();
 
     assert_success(&warehouse.run(&["--json", "stack", "-m", "restacked"]));
 }
@@ -12098,18 +14611,28 @@ fn picking_a_parcel_with_no_description_needs_a_message() {
     configure_operator(&warehouse);
     assert_success(&warehouse.run(&["git", "import", "."]));
     let feature = json(&warehouse.run(&["--json", "history", "feature"]));
-    assert!(feature["data"]["entries"][0]["description"].is_null(), "the fixture needs a parcel with no description: {}", feature);
+    assert!(
+        feature["data"]["entries"][0]["description"].is_null(),
+        "the fixture needs a parcel with no description: {}",
+        feature
+    );
 
     let main_head = || std::fs::read_to_string(root.join(".forklift/pallets/main")).unwrap();
     let before = main_head();
     let refused = warehouse.run(&["pick", "feature"]);
     assert!(stderr(&refused).contains("has no description to carry over"), "{}", stderr(&refused));
     assert_eq!(main_head(), before);
-    assert!(!root.join("b.txt").exists() && !root.join(".forklift/cherry-pick").exists(), "a refused pick must apply nothing");
+    assert!(
+        !root.join("b.txt").exists() && !root.join(".forklift/cherry-pick").exists(),
+        "a refused pick must apply nothing"
+    );
 
     // The command the refusal suggests, run as given, picks it.
     let message = stderr(&refused);
-    let suggested = message.split("\"forklift pick ").nth(1).and_then(|rest| rest.split(" -m <description>\"").next())
+    let suggested = message
+        .split("\"forklift pick ")
+        .nth(1)
+        .and_then(|rest| rest.split(" -m <description>\"").next())
         .unwrap_or_else(|| panic!("the refusal suggests no command: {}", message));
     assert_success(&warehouse.run(&["pick", suggested, "-m", "feature's file"]));
     let history = json(&warehouse.run(&["--json", "history"]));
@@ -12147,10 +14670,7 @@ fn shift_flips_a_tracked_directory_into_a_file_and_back() {
     assert_success(&shift_to_flipped);
 
     assert!(!warehouse.root.join("foo").is_dir(), "\"foo\" must now be a file, not a directory");
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("foo")).unwrap(),
-        "foo is a file now\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("foo")).unwrap(), "foo is a file now\n");
 
     let status = stdout(&warehouse.run(&["stocktake"]));
     assert!(status.contains("The inventory matches the pallet head"), "status: {}", status);
@@ -12164,8 +14684,16 @@ fn shift_flips_a_tracked_directory_into_a_file_and_back() {
     assert_eq!(std::fs::read_to_string(warehouse.root.join("foo/b.txt")).unwrap(), "b\n");
 
     let status_back = stdout(&warehouse.run(&["stocktake"]));
-    assert!(status_back.contains("The inventory matches the pallet head"), "status: {}", status_back);
-    assert!(status_back.contains("The working directory matches the inventory"), "status: {}", status_back);
+    assert!(
+        status_back.contains("The inventory matches the pallet head"),
+        "status: {}",
+        status_back
+    );
+    assert!(
+        status_back.contains("The working directory matches the inventory"),
+        "status: {}",
+        status_back
+    );
 }
 
 #[test]
@@ -12192,7 +14720,11 @@ fn shift_still_refuses_a_directory_to_file_flip_when_untracked_content_is_beneat
 
     let refused = warehouse.run(&["shift", "flipped"]);
     assert!(!refused.status.success());
-    assert!(stderr(&refused).contains("would overwrite these untracked files"), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("would overwrite these untracked files"),
+        "{}",
+        stderr(&refused)
+    );
 
     // Nothing was touched: the untracked file survives and the pallet did not change.
     assert_eq!(
@@ -12233,10 +14765,7 @@ fn consolidate_flips_a_tracked_directory_into_a_file_and_back() {
     assert!(stdout(&merge).contains("stacked merge parcel"), "output: {}", stdout(&merge));
 
     assert!(!warehouse.root.join("foo").is_dir(), "\"foo\" must now be a file, not a directory");
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("foo")).unwrap(),
-        "foo is a file now\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("foo")).unwrap(), "foo is a file now\n");
     assert_eq!(std::fs::read_to_string(warehouse.root.join("root.txt")).unwrap(), "root v2\n");
 
     let status = stdout(&warehouse.run(&["stocktake"]));
@@ -12311,7 +14840,11 @@ fn consolidate_still_refuses_a_directory_to_file_flip_when_untracked_content_is_
 
     let refused = warehouse.run(&["consolidate", "feature"]);
     assert!(!refused.status.success());
-    assert!(stderr(&refused).contains("would overwrite these untracked files"), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("would overwrite these untracked files"),
+        "{}",
+        stderr(&refused)
+    );
 
     assert_eq!(
         std::fs::read_to_string(warehouse.root.join("foo/untracked.txt")).unwrap(),
@@ -12344,10 +14877,7 @@ fn cherry_pick_flips_a_tracked_directory_into_a_file_and_back() {
     assert_eq!(picked["data"]["outcome"], "applied", "{:?}", picked);
 
     assert!(!warehouse.root.join("foo").is_dir(), "\"foo\" must now be a file, not a directory");
-    assert_eq!(
-        std::fs::read_to_string(warehouse.root.join("foo")).unwrap(),
-        "foo is a file now\n"
-    );
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("foo")).unwrap(), "foo is a file now\n");
 
     let status = stdout(&warehouse.run(&["stocktake"]));
     assert!(status.contains("The inventory matches the pallet head"), "status: {}", status);
@@ -12497,7 +15027,8 @@ fn compact_preserves_signed_history_for_audit() {
     // table beside the packs.
     assert!(!loose_parcel.exists(), "the parcel object should be packed away");
     assert!(!sidecar.exists(), "the signature sidecar must be swept into a table");
-    let tables = std::fs::read_dir(objects.join("pack")).unwrap()
+    let tables = std::fs::read_dir(objects.join("pack"))
+        .unwrap()
         .filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|x| x == "sigs"))
         .count();
     assert_eq!(tables, 1, "the signatures must be packed into one table");
@@ -12505,7 +15036,11 @@ fn compact_preserves_signed_history_for_audit() {
     // A leftover copy of a tabled signature is removed, and said so: nothing is moved or written.
     std::fs::write(&sidecar, &signature).unwrap();
     let rerun = stdout(&warehouse.run(&["store", "compact"]));
-    assert!(rerun.contains("Removed 1 signature file already held in signature tables."), "{}", rerun);
+    assert!(
+        rerun.contains("Removed 1 signature file already held in signature tables."),
+        "{}",
+        rerun
+    );
     assert!(!rerun.contains("into 0 signature tables"), "{}", rerun);
     assert!(!sidecar.exists(), "the leftover must be removed");
 
@@ -12547,11 +15082,15 @@ fn compact_path_aware_delta_chains_reconstruct() {
     // across the whole chain rebuilds both endpoints' blobs (the newest is a deep delta).
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        12, "history must walk every parcel from the packs"
+        12,
+        "history must walk every parcel from the packs"
     );
     let diff = warehouse.run(&["diff", &oldest, &newest]);
     assert_success(&diff);
-    assert!(stdout(&diff).contains("data.txt"), "a cross-chain diff must reconstruct the delta-chained file");
+    assert!(
+        stdout(&diff).contains("data.txt"),
+        "a cross-chain diff must reconstruct the delta-chained file"
+    );
 }
 
 #[test]
@@ -12588,10 +15127,14 @@ fn compact_all_repacks_consolidates_and_drops_garbage() {
     assert_eq!(count_packs(&objects), 1, "a repack consolidates to a single pack");
 
     // The garbage is gone; the live history is intact and still reads.
-    assert!(!warehouse.run(&["store", "peek", &orphan]).status.success(), "the orphaned parcel must be dropped");
+    assert!(
+        !warehouse.run(&["store", "peek", &orphan]).status.success(),
+        "the orphaned parcel must be dropped"
+    );
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        4, "every live parcel must survive the repack"
+        4,
+        "every live parcel must survive the repack"
     );
 
     // A second repack is idempotent and never loses the pack (regression: the layout-derived
@@ -12600,7 +15143,8 @@ fn compact_all_repacks_consolidates_and_drops_garbage() {
     assert_eq!(count_packs(&objects), 1, "an idempotent repack must keep the pack");
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        4, "an idempotent repack must not lose objects"
+        4,
+        "an idempotent repack must not lose objects"
     );
 }
 
@@ -12624,7 +15168,8 @@ fn compact_all_salvages_a_pack_with_a_corrupt_index_bucket() {
     // 16 holds the fanout bits, 8 bytes per fanout entry, then 48-byte records (hash, offset,
     // length).
     let objects = warehouse.root.join(".forklift/objects");
-    let index_path = std::fs::read_dir(objects.join("pack")).unwrap()
+    let index_path = std::fs::read_dir(objects.join("pack"))
+        .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| path.extension().is_some_and(|x| x == "idx"))
         .unwrap();
@@ -12638,8 +15183,20 @@ fn compact_all_salvages_a_pack_with_a_corrupt_index_bucket() {
     assert_success(&store);
     let text = stdout(&store);
     assert!(text.contains("damaged:") && text.contains(&index_name), "{}", text);
-    assert!(text.contains("\"forklift heal\" rebuilds a damaged or unenumerable index from its pack's data file"), "{}", text);
-    assert_eq!(json(&warehouse.run(&["--json", "store"]))["data"]["damaged_packs"].as_array().unwrap().len(), 1);
+    assert!(
+        text.contains(
+            "\"forklift heal\" rebuilds a damaged or unenumerable index from its pack's data file"
+        ),
+        "{}",
+        text
+    );
+    assert_eq!(
+        json(&warehouse.run(&["--json", "store"]))["data"]["damaged_packs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let repack = warehouse.run(&["--json", "store", "compact", "--all"]);
     assert_success(&repack);
@@ -12650,10 +15207,16 @@ fn compact_all_salvages_a_pack_with_a_corrupt_index_bucket() {
     // The repack's own pack may take the same content-derived name, but never the damaged bytes.
     assert_ne!(std::fs::read(&index_path).ok(), Some(index), "the salvaged pack must be removed");
 
-    assert!(json(&warehouse.run(&["--json", "store"]))["data"]["damaged_packs"].as_array().unwrap().is_empty());
+    assert!(
+        json(&warehouse.run(&["--json", "store"]))["data"]["damaged_packs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        3, "every parcel must survive the salvage"
+        3,
+        "every parcel must survive the salvage"
     );
 }
 
@@ -12713,7 +15276,8 @@ fn redelta_fixture(name: &str) -> TestWarehouse {
     // Large enough that the real delta-vs-full saving dominates the fixed per-record framing
     // overhead (a delta record's base-hash field): at trivial object sizes the two are the
     // same order of magnitude and the choice between them is noise, not signal.
-    let body: String = (0..1000).map(|i| format!("line {} payload {} filler\n", i, (i * 13) % 97)).collect();
+    let body: String =
+        (0..1000).map(|i| format!("line {} payload {} filler\n", i, (i * 13) % 97)).collect();
 
     for v in 0..4 {
         warehouse.write_file("data/a.txt", &format!("{}unique tail v{}\n", body, v));
@@ -12726,7 +15290,8 @@ fn redelta_fixture(name: &str) -> TestWarehouse {
     // content-addressed blob, testing nothing) of the final version of "data/a.txt", at a
     // different path: a rename a per-path chain (git import) and a per-batch window (a fresh
     // incremental compact, whose window starts empty) both miss.
-    warehouse.write_file("data/b-renamed.txt", &format!("{}unique tail v3 renamed copy tweak\n", body));
+    warehouse
+        .write_file("data/b-renamed.txt", &format!("{}unique tail v3 renamed copy tweak\n", body));
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "renamed"]));
     assert_success(&warehouse.run(&["store", "compact"]));
@@ -12748,7 +15313,8 @@ fn compact_redelta_without_all_is_refused() {
     assert!(!refused.status.success(), "--redelta without --all must be refused");
     assert!(
         stderr(&refused).contains("--redelta") && stderr(&refused).contains("--all"),
-        "unexpected refusal message: {}", stderr(&refused)
+        "unexpected refusal message: {}",
+        stderr(&refused)
     );
 
     // Nothing was touched: the loose object is still there to compact normally.
@@ -12774,7 +15340,9 @@ fn compact_all_redelta_shrinks_the_store_and_round_trips() {
     assert!(
         after_redelta < after_plain_all,
         "redelta should find the cross-path near-duplicate and shrink the store \
-         (plain --all {} bytes, after redelta {} bytes)", after_plain_all, after_redelta
+         (plain --all {} bytes, after redelta {} bytes)",
+        after_plain_all,
+        after_redelta
     );
 
     // Every object still reads back byte-correct: a full diff from empty forces every blob —
@@ -12787,12 +15355,14 @@ fn compact_all_redelta_shrinks_the_store_and_round_trips() {
     assert!(text.contains("unique tail v3"), "data/a.txt must reconstruct byte-correct: {}", text);
     assert!(
         text.contains("unique tail v3 renamed copy tweak"),
-        "the just-redeltad rename must reconstruct byte-correct: {}", text
+        "the just-redeltad rename must reconstruct byte-correct: {}",
+        text
     );
 
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        5, "every parcel must survive a redelta repack"
+        5,
+        "every parcel must survive a redelta repack"
     );
 }
 
@@ -12822,14 +15392,16 @@ fn compact_all_redelta_repeats_without_data_loss() {
         let repeat = warehouse.run(&["--json", "store", "compact", "--all", "--redelta"]);
         assert_success(&repeat);
         assert_eq!(
-            json(&repeat)["data"]["objects_packed"].as_u64().unwrap(), 20,
+            json(&repeat)["data"]["objects_packed"].as_u64().unwrap(),
+            20,
             "a repeated redelta must still account for every live object"
         );
     }
 
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        5, "a repeated redelta must not lose objects"
+        5,
+        "a repeated redelta must not lose objects"
     );
 
     let diff = warehouse.run(&["diff", ":empty", "main"]);
@@ -12837,7 +15409,8 @@ fn compact_all_redelta_repeats_without_data_loss() {
     let text = stdout(&diff);
     assert!(
         text.contains("unique tail v3 renamed copy tweak"),
-        "content must still reconstruct byte-correct after a repeated redelta: {}", text
+        "content must still reconstruct byte-correct after a repeated redelta: {}",
+        text
     );
 }
 
@@ -12856,8 +15429,16 @@ fn compact_all_without_redelta_still_takes_the_copy_path() {
     // copy-bound repack: same pack name (nothing re-encoded to a different layout), same size.
     let second = warehouse.run(&["--json", "store", "compact", "--all"]);
     assert_success(&second);
-    assert_eq!(pack_file_names(&objects), names_first, "a steady-state repack must not churn pack names");
-    assert_eq!(objects_store_bytes(&objects), bytes_first, "a steady-state repack must not change the store size");
+    assert_eq!(
+        pack_file_names(&objects),
+        names_first,
+        "a steady-state repack must not churn pack names"
+    );
+    assert_eq!(
+        objects_store_bytes(&objects),
+        bytes_first,
+        "a steady-state repack must not change the store size"
+    );
 }
 
 /// How many files share the cycling directory in [`redelta_tree_fixture`] — many, not one, so a
@@ -12889,14 +15470,20 @@ fn redelta_tree_fixture(name: &str) -> TestWarehouse {
     configure_operator(&warehouse);
 
     for f in 0..REDELTA_TREE_FIXTURE_FILES_PER_DIR {
-        warehouse.write_file(&format!("data/sub/f{:02}.txt", f), &format!("file {} v0 filler content\n", f));
+        warehouse.write_file(
+            &format!("data/sub/f{:02}.txt", f),
+            &format!("file {} v0 filler content\n", f),
+        );
     }
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "setup"]));
     assert_success(&warehouse.run(&["store", "compact"]));
 
     for v in 0..REDELTA_TREE_FIXTURE_VERSIONS {
-        warehouse.write_file(&format!("data/sub/f{:02}.txt", v), &format!("file {} v1 filler content\n", v));
+        warehouse.write_file(
+            &format!("data/sub/f{:02}.txt", v),
+            &format!("file {} v1 filler content\n", v),
+        );
         assert_success(&warehouse.run(&["load", "."]));
         assert_success(&warehouse.run(&["stack", "-m", &format!("v{}", v)]));
         assert_success(&warehouse.run(&["store", "compact"]));
@@ -12932,7 +15519,9 @@ fn compact_finds_a_directorys_path_base_across_many_versions() {
         after_plain_all < ceiling,
         "a directory with a real per-version path base should collapse to near-nothing per \
          version, not store every version's full listing (after compact --all: {} bytes, \
-         ceiling {})", after_plain_all, ceiling
+         ceiling {})",
+        after_plain_all,
+        ceiling
     );
 
     // `--all --redelta` on the same store must not be a regression: it has nothing further to
@@ -12945,7 +15534,9 @@ fn compact_finds_a_directorys_path_base_across_many_versions() {
     assert!(
         after_redelta < ceiling,
         "redelta must not lose the directory path base plain compact already found \
-         (after --redelta: {} bytes, ceiling {})", after_redelta, ceiling
+         (after --redelta: {} bytes, ceiling {})",
+        after_redelta,
+        ceiling
     );
 
     // Every object still reads back byte-correct — a full diff from empty forces every tree
@@ -12956,12 +15547,14 @@ fn compact_finds_a_directorys_path_base_across_many_versions() {
     assert!(text.contains("data/sub/f00.txt"), "unexpected diff output: {}", text);
     assert!(
         text.contains(&format!("file {} v1 filler content", REDELTA_TREE_FIXTURE_VERSIONS - 1)),
-        "the final directory version must reconstruct byte-correct: {}", text
+        "the final directory version must reconstruct byte-correct: {}",
+        text
     );
 
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        REDELTA_TREE_FIXTURE_VERSIONS + 1, "every parcel must survive a redelta repack"
+        REDELTA_TREE_FIXTURE_VERSIONS + 1,
+        "every parcel must survive a redelta repack"
     );
 }
 
@@ -12996,7 +15589,9 @@ fn a_writer_waits_for_object_store_maintenance_and_says_so() {
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
-            if lines.send(line).is_err() { break }
+            if lines.send(line).is_err() {
+                break;
+            }
         }
     });
 
@@ -13012,14 +15607,20 @@ fn a_writer_waits_for_object_store_maintenance_and_says_so() {
             }
         }
     }
-    assert!(child.try_wait().unwrap().is_none(), "the load must still be waiting while the maintenance runs");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the load must still be waiting while the maintenance runs"
+    );
 
     drop(maintenance);
     let status = child.wait().unwrap();
     assert!(status.success(), "once the maintenance is done, the load proceeds");
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    assert!(status["data"]["staged"].as_array().unwrap().iter().any(|entry| entry["path"] == "f.txt"),
-        "the waited-for load staged the file: {}", status);
+    assert!(
+        status["data"]["staged"].as_array().unwrap().iter().any(|entry| entry["path"] == "f.txt"),
+        "the waited-for load staged the file: {}",
+        status
+    );
 }
 
 #[test]
@@ -13063,7 +15664,8 @@ fn a_mutating_command_runs_maintenance_when_due() {
     // trigger).
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        4, "history must survive maintenance"
+        4,
+        "history must survive maintenance"
     );
 }
 
@@ -13092,11 +15694,18 @@ fn store_suggests_densify_after_import_git_and_clears_after_redelta() {
             let output = Command::new("git")
                 .args(args)
                 .current_dir(root)
-                .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-                .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+                .env("GIT_AUTHOR_NAME", "Ada")
+                .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+                .env("GIT_COMMITTER_NAME", "Ada")
+                .env("GIT_COMMITTER_EMAIL", "ada@example.com")
                 .output()
                 .expect("git must be installed to run this test");
-            assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
         git(&["init", "-q", "-b", "main"]);
         std::fs::write(root.join("a.txt"), "hello\n").unwrap();
@@ -13114,7 +15723,8 @@ fn store_suggests_densify_after_import_git_and_clears_after_redelta() {
     assert_success(&imported);
     assert!(
         stdout(&imported).contains("forklift store compact --all --redelta"),
-        "git import should tip the densify suggestion after packing on the way in: {}", stdout(&imported)
+        "git import should tip the densify suggestion after packing on the way in: {}",
+        stdout(&imported)
     );
 
     // `store` surfaces it too: the human line, and an additive `--json` flag.
@@ -13122,7 +15732,8 @@ fn store_suggests_densify_after_import_git_and_clears_after_redelta() {
     assert_success(&store);
     assert!(
         stdout(&store).contains("forklift store compact --all --redelta"),
-        "store should surface the densify suggestion after a bulk ingest: {}", stdout(&store)
+        "store should surface the densify suggestion after a bulk ingest: {}",
+        stdout(&store)
     );
 
     let store_json = warehouse.run(&["--json", "store"]);
@@ -13135,7 +15746,8 @@ fn store_suggests_densify_after_import_git_and_clears_after_redelta() {
     let after = warehouse.run(&["--json", "store"]);
     assert_success(&after);
     assert_eq!(
-        json(&after)["data"]["densify_suggested"], false,
+        json(&after)["data"]["densify_suggested"],
+        false,
         "a successful redelta run must clear the densify-pending marker"
     );
 
@@ -13213,7 +15825,14 @@ fn a_scoped_bay_materializes_only_its_subtree_and_reports_the_scope() {
     let warehouse = scoped_fixture("scoped-materialize");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    let added = warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]);
+    let added = warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]);
     assert_success(&added);
     assert!(stdout(&added).contains("Scoped"), "{}", stdout(&added));
 
@@ -13242,7 +15861,14 @@ fn a_scoped_bay_with_an_unversioned_scope_file_is_restored_by_heal() {
     let warehouse = scoped_fixture("scoped-legacy");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     let scope_file = warehouse.root.join(".forklift/bays/scoped/scope");
     assert!(scope_file.exists(), "the scoped bay records its scope at {}", scope_file.display());
@@ -13266,23 +15892,37 @@ fn bay_add_scope_rejects_a_path_that_is_a_file_not_a_directory_in_the_head() {
     let warehouse = scoped_fixture("scoped-add-rejects-file");
 
     let scoped_dir = warehouse.home.join("bay-file-scope");
-    let rejected = warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "README.md"]);
+    let rejected = warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "README.md",
+    ]);
 
     assert!(!rejected.status.success(), "a file path must not be accepted as a bay scope");
     assert!(
         stderr(&rejected).contains("is not a directory in the current head"),
-        "{}", stderr(&rejected)
+        "{}",
+        stderr(&rejected)
     );
     assert!(!scoped_dir.exists(), "a rejected bay add must not create the bay directory");
 
     // A path through the file (as if it were a directory) is rejected the same way.
     let rejected_nested = warehouse.run(&[
-        "bay", "add", "scoped2", scoped_dir.to_str().unwrap(), "--scope", "README.md/nested"
+        "bay",
+        "add",
+        "scoped2",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "README.md/nested",
     ]);
     assert!(!rejected_nested.status.success());
     assert!(
         stderr(&rejected_nested).contains("is not a directory in the current head"),
-        "{}", stderr(&rejected_nested)
+        "{}",
+        stderr(&rejected_nested)
     );
 }
 
@@ -13293,7 +15933,14 @@ fn a_scoped_stack_produces_a_byte_identical_root_tree_to_a_full_stack() {
     let full_dir = warehouse.home.join("bay-full");
     let scoped_dir = warehouse.home.join("bay-scoped");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // The identical in-scope edit in both bays (branched from the same head).
     std::fs::write(full_dir.join("src/api/a.txt"), "api a v2\n").unwrap();
@@ -13307,8 +15954,10 @@ fn a_scoped_stack_produces_a_byte_identical_root_tree_to_a_full_stack() {
     // so the two roots are byte-for-byte the same content address.
     let full_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "full"));
     let scoped_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"));
-    assert_eq!(full_tree, scoped_tree,
-        "a scoped stack must produce a byte-identical root tree to a full stack of the same content");
+    assert_eq!(
+        full_tree, scoped_tree,
+        "a scoped stack must produce a byte-identical root tree to a full stack of the same content"
+    );
 }
 
 #[test]
@@ -13328,7 +15977,14 @@ fn a_scoped_stack_prunes_an_emptied_subtree_identically_to_a_full_stack() {
     let full_dir = warehouse.home.join("bay-full");
     let scoped_dir = warehouse.home.join("bay-scoped");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "lonely/deep"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "lonely/deep",
+    ]));
 
     // Delete the only in-scope file in both bays and stack the removal.
     forklift_core::util::file_utils::remove_file(full_dir.join("lonely/deep/only.txt")).unwrap();
@@ -13340,8 +15996,10 @@ fn a_scoped_stack_prunes_an_emptied_subtree_identically_to_a_full_stack() {
 
     let full_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "full"));
     let scoped_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"));
-    assert_eq!(full_tree, scoped_tree,
-        "emptying the in-scope subtree must prune the spine identically to a full build");
+    assert_eq!(
+        full_tree, scoped_tree,
+        "emptying the in-scope subtree must prune the spine identically to a full build"
+    );
 }
 
 #[test]
@@ -13349,15 +16007,26 @@ fn a_scoped_stocktake_does_not_report_out_of_scope_paths_as_removed() {
     let warehouse = scoped_fixture("scoped-stocktake");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // A fresh scoped bay is clean: the out-of-scope head content (src/web, README) is sealed by
     // hash, not "Removed" — without the scope-aware staged walk it would be reported as removed.
     let status = warehouse.run_at(&scoped_dir, &["--json", "stocktake"]);
     assert_success(&status);
     let value = json(&status);
-    assert_eq!(value["data"]["staged_count"], 0,
-        "a fresh scoped bay stages nothing: {}", stdout(&status));
+    assert_eq!(
+        value["data"]["staged_count"],
+        0,
+        "a fresh scoped bay stages nothing: {}",
+        stdout(&status)
+    );
 
     let human = stdout(&warehouse.run_at(&scoped_dir, &["stocktake"]));
     assert!(!human.contains("src/web"), "out-of-scope path leaked into stocktake: {}", human);
@@ -13378,7 +16047,14 @@ fn a_scoped_bay_refuses_out_of_scope_path_arguments() {
     let warehouse = scoped_fixture("scoped-refuse-path");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // load / remove / unload / blame / diff on an out-of-scope path refuse with the stable
     // code + exit 7.
@@ -13404,13 +16080,21 @@ fn a_scoped_bay_refuses_whole_tree_verbs_with_a_stable_code() {
     let warehouse = scoped_fixture("scoped-refuse-verb");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // git export (would silently truncate the out-of-scope content) refuses with the
     // sparse_workspace code + exit 9. (consolidate no longer refuses — a scoped bay resolves
     // out-of-scope siblings by hash; see the scoped-merge tests below.)
     let export_dir = warehouse.home.join("export-git-out");
-    let export = warehouse.run_at(&scoped_dir, &["--json", "git", "export", export_dir.to_str().unwrap()]);
+    let export =
+        warehouse.run_at(&scoped_dir, &["--json", "git", "export", export_dir.to_str().unwrap()]);
     assert_eq!(export.status.code(), Some(9));
     assert_eq!(json(&export)["error"]["code"], "sparse_workspace");
 }
@@ -13420,7 +16104,14 @@ fn a_scoped_bay_refuses_a_spine_path_type_flip() {
     let warehouse = scoped_fixture("scoped-type-flip");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // On main, replace the `src` directory with a *file* named `src` and stack it: the scope's
     // spine now has a file where it expects a directory.
@@ -13451,7 +16142,14 @@ fn a_scoped_stack_refuses_when_the_dock_replaces_an_in_scope_directory_with_a_fi
     let full_dir = warehouse.home.join("bay-full-flip");
     let scoped_dir = warehouse.home.join("bay-scoped-flip");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // Full bay: replacing src/api with a file is an ordinary (non-sparse) edit and must
     // keep succeeding — the fix must not regress the unscoped case.
@@ -13479,12 +16177,26 @@ fn a_scoped_park_produces_a_byte_identical_tree_and_a_clean_park_refuses() {
     let full_dir = warehouse.home.join("bay-full-park");
     let scoped_dir = warehouse.home.join("bay-scoped-park");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // A clean park (no WIP) must refuse in both bays.
-    assert!(!warehouse.run_at(&full_dir, &["park"]).status.success(), "a clean full-bay park must refuse");
+    assert!(
+        !warehouse.run_at(&full_dir, &["park"]).status.success(),
+        "a clean full-bay park must refuse"
+    );
     let clean_scoped = warehouse.run_at(&scoped_dir, &["park"]);
-    assert!(!clean_scoped.status.success(), "a clean scoped-bay park must refuse: {}", stdout(&clean_scoped));
+    assert!(
+        !clean_scoped.status.success(),
+        "a clean scoped-bay park must refuse: {}",
+        stdout(&clean_scoped)
+    );
 
     // The identical in-scope WIP in both bays.
     std::fs::write(full_dir.join("src/api/a.txt"), "api a v2 (wip)\n").unwrap();
@@ -13501,8 +16213,10 @@ fn a_scoped_park_produces_a_byte_identical_tree_and_a_clean_park_refuses() {
     let full_tree = parcel_tree_hash(&warehouse, &full_parcel);
     let scoped_tree = parcel_tree_hash(&warehouse, &scoped_parcel);
 
-    assert_eq!(full_tree, scoped_tree,
-        "a scoped park must commit a byte-identical tree to a full-bay park of the same WIP");
+    assert_eq!(
+        full_tree, scoped_tree,
+        "a scoped park must commit a byte-identical tree to a full-bay park of the same WIP"
+    );
 }
 
 #[test]
@@ -13512,7 +16226,14 @@ fn a_scoped_unload_root_leaves_stocktake_clean_and_the_shards_scope_bounded() {
     let warehouse = scoped_fixture("scoped-restore-staged");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // Stage an in-scope edit, then reset it via `unload .` (the root) — and revert
     // the working file too, so the working tree, inventory and head all agree again
@@ -13530,9 +16251,16 @@ fn a_scoped_unload_root_leaves_stocktake_clean_and_the_shards_scope_bounded() {
     assert_success(&status);
     let value = json(&status);
     assert_eq!(value["data"]["staged_count"], 0, "unload must have unstaged the edit");
-    assert_eq!(value["data"]["unstaged_count"], 0,
-        "the restore walk must not smuggle out-of-scope shards into the inventory: {}", stdout(&status));
-    assert!(!scoped_dir.join("src/web").exists(), "unload must never materialize out-of-scope content");
+    assert_eq!(
+        value["data"]["unstaged_count"],
+        0,
+        "the restore walk must not smuggle out-of-scope shards into the inventory: {}",
+        stdout(&status)
+    );
+    assert!(
+        !scoped_dir.join("src/web").exists(),
+        "unload must never materialize out-of-scope content"
+    );
 
     // A direct restore of an out-of-scope path refuses too (closing the gap when the target
     // itself, not just a descendant, is out of scope).
@@ -13551,8 +16279,14 @@ fn a_multi_path_scoped_stack_produces_a_byte_identical_root_tree() {
     let scoped_dir = warehouse.home.join("bay-scoped-multi");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
     assert_success(&warehouse.run(&[
-        "bay", "add", "scoped", scoped_dir.to_str().unwrap(),
-        "--scope", "src/api", "--scope", "src/web",
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+        "--scope",
+        "src/web",
     ]));
 
     // Edits under both in-scope subtrees, identical in both bays.
@@ -13568,8 +16302,10 @@ fn a_multi_path_scoped_stack_produces_a_byte_identical_root_tree() {
 
     let full_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "full"));
     let scoped_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"));
-    assert_eq!(full_tree, scoped_tree,
-        "a multi-path scoped stack must produce a byte-identical root tree to a full stack");
+    assert_eq!(
+        full_tree, scoped_tree,
+        "a multi-path scoped stack must produce a byte-identical root tree to a full stack"
+    );
 }
 
 #[test]
@@ -13579,7 +16315,14 @@ fn a_scoped_bay_refuses_import_git() {
     let warehouse = scoped_fixture("scoped-refuse-import-git");
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     let import = warehouse.run_at(&scoped_dir, &["--json", "git", "import", "."]);
     assert_eq!(import.status.code(), Some(9), "stdout/err: {}", stdout(&import));
@@ -13612,10 +16355,13 @@ fn path_object_hash(warehouse: &TestWarehouse, parcel: &str, path: &str) -> Stri
         assert_success(&peeked);
 
         let entries = json(&peeked)["data"]["entries"].as_array().unwrap().clone();
-        hash = entries.iter()
+        hash = entries
+            .iter()
             .find(|entry| entry["name"] == component)
-            .unwrap_or_else(|| panic!("no tree entry \"{}\" under {}", component, hash))
-            ["hash"].as_str().unwrap().to_string();
+            .unwrap_or_else(|| panic!("no tree entry \"{}\" under {}", component, hash))["hash"]
+            .as_str()
+            .unwrap()
+            .to_string();
     }
 
     hash
@@ -13645,7 +16391,14 @@ fn a_scoped_merge_resolves_one_sided_out_of_scope_changes_by_hash_without_readin
     let full_dir = warehouse.home.join("bay-full");
     let scoped_dir = warehouse.home.join("bay-scoped");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // The full bay makes an in-scope edit and consolidates theirs with every object present; that
     // merge tree is the reference the scoped merge must reproduce byte-for-byte.
@@ -13662,7 +16415,8 @@ fn a_scoped_merge_resolves_one_sided_out_of_scope_changes_by_hash_without_readin
     let web_blob = path_object_hash(&warehouse, &theirs_head, "src/web/w.txt");
     let readme_blob = path_object_hash(&warehouse, &theirs_head, "README.md");
     for hash in [&web_tree, &web_blob, &readme_blob] {
-        forklift_core::util::file_utils::remove_file(object_store_path(&warehouse, hash)).expect("the out-of-scope object existed");
+        forklift_core::util::file_utils::remove_file(object_store_path(&warehouse, hash))
+            .expect("the out-of-scope object existed");
     }
 
     // The scoped bay makes the same in-scope edit and consolidates theirs. It must succeed...
@@ -13674,10 +16428,18 @@ fn a_scoped_merge_resolves_one_sided_out_of_scope_changes_by_hash_without_readin
 
     // ...committing a byte-identical merge tree, and never materializing the out-of-scope content.
     let scoped_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"));
-    assert_eq!(full_tree, scoped_tree,
-        "a scoped merge must commit the same tree a full merge does, resolving out-of-scope siblings by hash");
-    assert!(!scoped_dir.join("src/web").exists(), "an out-of-scope subtree must not materialize in a scoped merge");
-    assert!(!scoped_dir.join("README.md").exists(), "an out-of-scope file must not materialize in a scoped merge");
+    assert_eq!(
+        full_tree, scoped_tree,
+        "a scoped merge must commit the same tree a full merge does, resolving out-of-scope siblings by hash"
+    );
+    assert!(
+        !scoped_dir.join("src/web").exists(),
+        "an out-of-scope subtree must not materialize in a scoped merge"
+    );
+    assert!(
+        !scoped_dir.join("README.md").exists(),
+        "an out-of-scope file must not materialize in a scoped merge"
+    );
 }
 
 #[test]
@@ -13704,7 +16466,14 @@ fn a_scoped_merge_refuses_a_two_sided_out_of_scope_conflict() {
     assert_success(&warehouse.run(&["stack", "-m", "main edits web"]));
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
     let head_before = pallet_head_hash(&warehouse, "scoped");
 
     // The scoped bay has no content to reconcile src/web with, so it refuses cleanly with the
@@ -13714,7 +16483,11 @@ fn a_scoped_merge_refuses_a_two_sided_out_of_scope_conflict() {
     assert_eq!(json(&refused)["error"]["code"], "out_of_scope_conflict");
     assert!(json(&refused)["error"]["next_step"].is_string());
 
-    assert_eq!(pallet_head_hash(&warehouse, "scoped"), head_before, "a refused merge must stack nothing");
+    assert_eq!(
+        pallet_head_hash(&warehouse, "scoped"),
+        head_before,
+        "a refused merge must stack nothing"
+    );
 }
 
 #[cfg(unix)]
@@ -13743,7 +16516,14 @@ fn a_scoped_merge_resolves_a_one_sided_out_of_scope_symlink_by_hash() {
     let full_dir = warehouse.home.join("bay-full");
     let scoped_dir = warehouse.home.join("bay-scoped");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     std::fs::write(full_dir.join("src/api/a.txt"), "api a v2\n").unwrap();
     assert_success(&warehouse.run_at(&full_dir, &["load", "."]));
@@ -13757,10 +16537,14 @@ fn a_scoped_merge_resolves_a_one_sided_out_of_scope_symlink_by_hash() {
     assert_success(&warehouse.run_at(&scoped_dir, &["consolidate", "theirs"]));
     let scoped_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"));
 
-    assert_eq!(full_tree, scoped_tree,
-        "a scoped merge must adopt a one-sided out-of-scope symlink by hash, identically to a full merge");
-    assert!(std::fs::symlink_metadata(scoped_dir.join("shortcut")).is_err(),
-        "the out-of-scope symlink must not materialize in the scoped bay");
+    assert_eq!(
+        full_tree, scoped_tree,
+        "a scoped merge must adopt a one-sided out-of-scope symlink by hash, identically to a full merge"
+    );
+    assert!(
+        std::fs::symlink_metadata(scoped_dir.join("shortcut")).is_err(),
+        "the out-of-scope symlink must not materialize in the scoped bay"
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -13787,7 +16571,8 @@ fn path_object_entry(warehouse: &TestWarehouse, parcel: &str, path: &str) -> (St
         let peeked = warehouse.run(&["--json", "store", "peek", &hash]);
         assert_success(&peeked);
         let entries = json(&peeked)["data"]["entries"].as_array().unwrap().clone();
-        let entry = entries.iter()
+        let entry = entries
+            .iter()
             .find(|entry| entry["name"] == *component)
             .unwrap_or_else(|| panic!("no tree entry \"{}\" under {}", component, hash));
 
@@ -13830,7 +16615,14 @@ fn a_scoped_merge_resolves_an_out_of_scope_directory_to_file_flip_by_hash() {
     assert_success(&warehouse.run(&["shift", "main"]));
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     std::fs::write(scoped_dir.join("src/api/a.txt"), "api a v2\n").unwrap();
     assert_success(&warehouse.run_at(&scoped_dir, &["load", "."]));
@@ -13840,10 +16632,14 @@ fn a_scoped_merge_resolves_an_out_of_scope_directory_to_file_flip_by_hash() {
     let scoped_head = pallet_head_hash(&warehouse, "scoped");
     let (merged_web_hash, merged_web_type) = path_object_entry(&warehouse, &scoped_head, "src/web");
 
-    assert_eq!(merged_web_type, "normal",
-        "the merge must resolve src/web to theirs' FILE, not omit it or keep the stale directory");
-    assert_eq!(merged_web_hash, theirs_web_hash,
-        "the merge must adopt theirs' exact file content by hash");
+    assert_eq!(
+        merged_web_type, "normal",
+        "the merge must resolve src/web to theirs' FILE, not omit it or keep the stale directory"
+    );
+    assert_eq!(
+        merged_web_hash, theirs_web_hash,
+        "the merge must adopt theirs' exact file content by hash"
+    );
 }
 
 #[test]
@@ -13871,12 +16667,21 @@ fn a_scoped_merge_resolves_an_out_of_scope_file_to_directory_flip_by_hash() {
     std::fs::create_dir_all(theirs_dir.join("src/web")).unwrap();
     std::fs::write(theirs_dir.join("src/web/inner.txt"), "inner v1\n").unwrap();
     assert_success(&warehouse.run_at(&theirs_dir, &["load", "."]));
-    assert_success(&warehouse.run_at(&theirs_dir, &["stack", "-m", "theirs turns src/web into a directory"]));
+    assert_success(
+        &warehouse.run_at(&theirs_dir, &["stack", "-m", "theirs turns src/web into a directory"]),
+    );
 
     let full_dir = warehouse.home.join("bay-full");
     let scoped_dir = warehouse.home.join("bay-scoped");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     std::fs::write(full_dir.join("src/api/a.txt"), "api a v2\n").unwrap();
     assert_success(&warehouse.run_at(&full_dir, &["load", "."]));
@@ -13890,9 +16695,11 @@ fn a_scoped_merge_resolves_an_out_of_scope_file_to_directory_flip_by_hash() {
     assert_success(&warehouse.run_at(&scoped_dir, &["consolidate", "theirs"]));
     let scoped_tree = parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"));
 
-    assert_eq!(full_tree, scoped_tree,
+    assert_eq!(
+        full_tree, scoped_tree,
         "a scoped merge must resolve a one-sided out-of-scope file-to-directory flip \
-        identically to a full merge");
+        identically to a full merge"
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -13930,7 +16737,14 @@ fn a_stack_refuses_when_consolidation_state_exists_but_the_skeleton_file_is_gone
     assert_success(&warehouse.run(&["shift", "main"]));
 
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     // A conflicting in-scope edit: the scoped bay changes a.txt differently than theirs did.
     std::fs::write(scoped_dir.join("src/api/a.txt"), "api a v2 from scoped\n").unwrap();
@@ -13939,15 +16753,22 @@ fn a_stack_refuses_when_consolidation_state_exists_but_the_skeleton_file_is_gone
 
     let consolidated = warehouse.run_at(&scoped_dir, &["--json", "consolidate", "theirs"]);
     assert_success(&consolidated);
-    assert_eq!(json(&consolidated)["data"]["outcome"], "conflicts",
-        "the in-scope edit must conflict, keeping the consolidation in progress: {}", stdout(&consolidated));
+    assert_eq!(
+        json(&consolidated)["data"]["outcome"],
+        "conflicts",
+        "the in-scope edit must conflict, keeping the consolidation in progress: {}",
+        stdout(&consolidated)
+    );
 
     // Both files exist after the conflicting consolidate — the merge is not yet complete.
     let bay_data_dir = warehouse.root.join(".forklift").join("bays").join("scoped");
     let state_path = bay_data_dir.join("consolidation");
     let skeleton_path = bay_data_dir.join("consolidation-skeleton");
     assert!(state_path.exists(), "consolidation state must exist while conflicts are unresolved");
-    assert!(skeleton_path.exists(), "the skeleton file must exist too, even before the conflict is resolved");
+    assert!(
+        skeleton_path.exists(),
+        "the skeleton file must exist too, even before the conflict is resolved"
+    );
 
     // Simulate the interrupted write: the skeleton vanishes, the state does not.
     forklift_core::util::file_utils::remove_file(&skeleton_path).unwrap();
@@ -13961,10 +16782,17 @@ fn a_stack_refuses_when_consolidation_state_exists_but_the_skeleton_file_is_gone
 
     assert!(!refused.status.success(), "a stack with state-present/skeleton-absent must refuse");
     assert!(
-        stdout(&refused).to_lowercase().contains("skeleton") || stderr(&refused).to_lowercase().contains("skeleton"),
-        "the refusal must name the broken invariant: stdout={} stderr={}", stdout(&refused), stderr(&refused)
+        stdout(&refused).to_lowercase().contains("skeleton")
+            || stderr(&refused).to_lowercase().contains("skeleton"),
+        "the refusal must name the broken invariant: stdout={} stderr={}",
+        stdout(&refused),
+        stderr(&refused)
     );
-    assert_eq!(pallet_head_hash(&warehouse, "scoped"), head_before, "a refused stack must commit nothing");
+    assert_eq!(
+        pallet_head_hash(&warehouse, "scoped"),
+        head_before,
+        "a refused stack must commit nothing"
+    );
 }
 
 /// The skeleton records out-of-scope paths, and a tree name may hold a line break. A scoped
@@ -13992,7 +16820,14 @@ fn a_scoped_merge_resumed_after_a_conflict_keeps_an_out_of_scope_name_holding_a_
     let full_dir = warehouse.home.join("bay-full");
     let scoped_dir = warehouse.home.join("bay-scoped");
     assert_success(&warehouse.run(&["bay", "add", "full", full_dir.to_str().unwrap()]));
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
 
     let mut trees = Vec::new();
     for (bay, dir) in [("full", &full_dir), ("scoped", &scoped_dir)] {
@@ -14002,7 +16837,12 @@ fn a_scoped_merge_resumed_after_a_conflict_keeps_an_out_of_scope_name_holding_a_
 
         let consolidated = warehouse.run_at(dir, &["--json", "consolidate", "theirs"]);
         assert_success(&consolidated);
-        assert_eq!(json(&consolidated)["data"]["outcome"], "conflicts", "{}", stdout(&consolidated));
+        assert_eq!(
+            json(&consolidated)["data"]["outcome"],
+            "conflicts",
+            "{}",
+            stdout(&consolidated)
+        );
 
         std::fs::write(dir.join("src/api/a.txt"), "api a resolved\n").unwrap();
         assert_success(&warehouse.run_at(dir, &["load", "."]));
@@ -14010,8 +16850,10 @@ fn a_scoped_merge_resumed_after_a_conflict_keeps_an_out_of_scope_name_holding_a_
         trees.push(parcel_tree_hash(&warehouse, &pallet_head_hash(&warehouse, bay)));
     }
 
-    assert_eq!(trees[0], trees[1],
-        "the scoped merge must commit theirs' out-of-scope directory under its exact name");
+    assert_eq!(
+        trees[0], trees[1],
+        "the scoped merge must commit theirs' out-of-scope directory under its exact name"
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -14049,7 +16891,8 @@ fn compact_all_tolerates_a_sparse_store_and_a_later_scoped_stack_still_works() {
     // Make them unreadable, the way a sparsely-fetched store holds them: sealed by hash in the
     // signed head, never downloaded.
     for hash in [&web_tree, &web_blob, &readme_blob] {
-        forklift_core::util::file_utils::remove_file(object_store_path(&warehouse, hash)).expect("the out-of-scope object existed");
+        forklift_core::util::file_utils::remove_file(object_store_path(&warehouse, hash))
+            .expect("the out-of-scope object existed");
     }
 
     // The repack must not error on the absent-but-reachable subtree: it packs the present live set.
@@ -14063,31 +16906,51 @@ fn compact_all_tolerates_a_sparse_store_and_a_later_scoped_stack_still_works() {
     // pack id is layout-derived, so an unchanged repack neither churns the name nor loses an
     // object) — the determinism contract, holding with objects legitimately missing.
     assert_success(&warehouse.run(&["store", "compact", "--all"]));
-    assert_eq!(count_packs(&objects), 1, "an idempotent repack on a sparse store keeps the one pack");
+    assert_eq!(
+        count_packs(&objects),
+        1,
+        "an idempotent repack on a sparse store keeps the one pack"
+    );
 
     // The live, present history still reads back after the repack; the deleted objects stay gone
     // (the repack neither collected the sealed spine nor resurrected the unfetched objects).
     assert_success(&warehouse.run(&["store", "peek", &head]));
     assert_eq!(
         json(&warehouse.run(&["--json", "history"]))["data"]["entries"].as_array().unwrap().len(),
-        1, "the one live parcel survives the sparse repack"
+        1,
+        "the one live parcel survives the sparse repack"
     );
-    assert!(!object_store_path(&warehouse, &web_tree).exists(), "the repack must not recreate an unfetched object");
+    assert!(
+        !object_store_path(&warehouse, &web_tree).exists(),
+        "the repack must not recreate an unfetched object"
+    );
 
     // A subsequent scoped stack still works on the compacted sparse store: the overlay reads the
     // out-of-scope sibling's hash off the (now packed) spine tree and carries it forward by hash,
     // never touching the absent object.
     let scoped_dir = warehouse.home.join("bay-scoped");
-    assert_success(&warehouse.run(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "src/api"]));
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        scoped_dir.to_str().unwrap(),
+        "--scope",
+        "src/api",
+    ]));
     std::fs::write(scoped_dir.join("src/api/a.txt"), "api a v2\n").unwrap();
     assert_success(&warehouse.run_at(&scoped_dir, &["load", "."]));
-    assert_success(&warehouse.run_at(&scoped_dir, &["stack", "-m", "edit api after a sparse repack"]));
+    assert_success(
+        &warehouse.run_at(&scoped_dir, &["stack", "-m", "edit api after a sparse repack"]),
+    );
 
     // The new head still commits the out-of-scope sibling at its original, never-fetched hash — the
     // seal survived both the compaction and the scoped stack, with the object absent throughout.
     let scoped_head = pallet_head_hash(&warehouse, "scoped");
-    assert_eq!(path_object_hash(&warehouse, &scoped_head, "src/web"), web_tree,
-        "the sealed out-of-scope subtree hash must carry forward unchanged");
+    assert_eq!(
+        path_object_hash(&warehouse, &scoped_head, "src/web"),
+        web_tree,
+        "the sealed out-of-scope subtree hash must carry forward unchanged"
+    );
 }
 
 // =================================================================================================
@@ -14147,17 +17010,34 @@ fn large_file_threshold_classifies_by_hashed_length() {
         out
     });
 
-    assert_eq!(entry_object_type(&warehouse, &parcel, "under.bin"), "blob",
-               "just under the threshold must stay a blob");
-    assert_eq!(entry_object_type(&warehouse, &parcel, "exact.bin"), "recipe",
-               "exactly at the threshold must be chunked");
-    assert_eq!(entry_object_type(&warehouse, &parcel, "over.bin"), "recipe",
-               "above the threshold must be chunked");
+    assert_eq!(
+        entry_object_type(&warehouse, &parcel, "under.bin"),
+        "blob",
+        "just under the threshold must stay a blob"
+    );
+    assert_eq!(
+        entry_object_type(&warehouse, &parcel, "exact.bin"),
+        "recipe",
+        "exactly at the threshold must be chunked"
+    );
+    assert_eq!(
+        entry_object_type(&warehouse, &parcel, "over.bin"),
+        "recipe",
+        "above the threshold must be chunked"
+    );
 
     // The warehouse reports clean after loading and stacking a chunked file.
     let status = stdout(&warehouse.run(&["stocktake"]));
-    assert!(status.contains("The inventory matches the pallet head"), "staged must be clean: {}", status);
-    assert!(status.contains("The working directory matches the inventory"), "unstaged must be clean: {}", status);
+    assert!(
+        status.contains("The inventory matches the pallet head"),
+        "staged must be clean: {}",
+        status
+    );
+    assert!(
+        status.contains("The working directory matches the inventory"),
+        "unstaged must be clean: {}",
+        status
+    );
 }
 
 #[test]
@@ -14193,7 +17073,11 @@ fn chunked_file_round_trips_byte_identical_through_shift() {
 
     // Clean after the round trip.
     let status = stdout(&warehouse.run(&["stocktake"]));
-    assert!(status.contains("The working directory matches the inventory"), "must be clean: {}", status);
+    assert!(
+        status.contains("The working directory matches the inventory"),
+        "must be clean: {}",
+        status
+    );
 }
 
 #[test]
@@ -14219,9 +17103,11 @@ fn identical_chunked_files_dedup_their_chunks() {
     // The only new objects are the tree(s) and the parcel — no new chunk or recipe objects, since
     // identical content produces the identical recipe hash and identical chunk hashes.
     let added = after_second - after_first;
-    assert!(added <= 3,
-            "a byte-identical second chunked file should add only structural objects (trees/parcel), added {}",
-            added);
+    assert!(
+        added <= 3,
+        "a byte-identical second chunked file should add only structural objects (trees/parcel), added {}",
+        added
+    );
 }
 
 #[test]
@@ -14243,7 +17129,10 @@ fn compact_leaves_chunks_loose_and_the_file_still_materializes() {
     let recipe_hash = path_object_hash(&warehouse, &parcel, "big.bin");
     let peeked = warehouse.run(&["--json", "store", "peek", &recipe_hash]);
     assert_success(&peeked);
-    let chunk_hashes: Vec<String> = json(&peeked)["data"]["chunks"].as_array().unwrap().iter()
+    let chunk_hashes: Vec<String> = json(&peeked)["data"]["chunks"]
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|c| c["hash"].as_str().unwrap().to_string())
         .collect();
     assert!(chunk_hashes.len() >= 2, "a chunked file is at least two chunks");
@@ -14253,8 +17142,11 @@ fn compact_leaves_chunks_loose_and_the_file_still_materializes() {
     assert_success(&warehouse.run(&["store", "compact", "--all"]));
 
     for chunk in &chunk_hashes {
-        assert!(object_store_path(&warehouse, chunk).exists(),
-                "chunk {} must remain a loose object after compact (never packed)", chunk);
+        assert!(
+            object_store_path(&warehouse, chunk).exists(),
+            "chunk {} must remain a loose object after compact (never packed)",
+            chunk
+        );
     }
 
     // The file still materializes byte-identically after compaction.
@@ -14263,8 +17155,11 @@ fn compact_leaves_chunks_loose_and_the_file_still_materializes() {
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "no giant"]));
     assert_success(&warehouse.run(&["shift", "main"]));
-    assert_eq!(std::fs::read(warehouse.root.join("big.bin")).unwrap(), big,
-               "the chunked file must still assemble after compact");
+    assert_eq!(
+        std::fs::read(warehouse.root.join("big.bin")).unwrap(),
+        big,
+        "the chunked file must still assemble after compact"
+    );
 }
 
 #[test]
@@ -14303,9 +17198,15 @@ fn a_corrupt_chunk_makes_materialization_fail_loudly() {
     // longer verifies), and — durable-before-destructive — the working copy is left intact rather
     // than half-written or destroyed.
     let shift_back = warehouse.run(&["shift", "main"]);
-    assert!(!shift_back.status.success(), "a corrupt chunk must fail materialization, not corrupt the file");
-    assert_eq!(std::fs::read(warehouse.root.join("big.bin")).unwrap(), b"sentinel content\n",
-               "a failed chunked materialization must not destroy the working copy");
+    assert!(
+        !shift_back.status.success(),
+        "a corrupt chunk must fail materialization, not corrupt the file"
+    );
+    assert_eq!(
+        std::fs::read(warehouse.root.join("big.bin")).unwrap(),
+        b"sentinel content\n",
+        "a failed chunked materialization must not destroy the working copy"
+    );
 }
 
 #[test]
@@ -14320,8 +17221,11 @@ fn blame_refuses_a_chunked_file() {
 
     let blame = warehouse.run(&["blame", "big.bin"]);
     assert!(!blame.status.success(), "blame must refuse a chunked file");
-    assert!(stderr(&blame).contains("large binary file") || stderr(&blame).contains("text files"),
-            "blame refusal must be clear: {}", stderr(&blame));
+    assert!(
+        stderr(&blame).contains("large binary file") || stderr(&blame).contains("text files"),
+        "blame refusal must be clear: {}",
+        stderr(&blame)
+    );
 }
 
 #[test]
@@ -14351,9 +17255,11 @@ fn blame_succeeds_at_a_plain_head_with_a_chunked_ancestor() {
     let lines = parsed["data"]["lines"].as_array().unwrap();
     assert_eq!(lines.len(), 3);
     for line in lines {
-        assert_eq!(line["parcel"], second,
-                   "no line may cross the chunked-ancestor boundary; every line attributes to \
-                   the parcel that (re)introduced text");
+        assert_eq!(
+            line["parcel"], second,
+            "no line may cross the chunked-ancestor boundary; every line attributes to \
+                   the parcel that (re)introduced text"
+        );
     }
 
     // The human form must not leak the raw internal error either.
@@ -14375,7 +17281,11 @@ fn diff_reports_a_changed_chunked_file_as_binary() {
     write_bytes(&warehouse, "big.bin", &large_bytes(12, CHUNK_THRESHOLD + 20_000));
     let diff = warehouse.run(&["diff"]);
     assert_success(&diff);
-    assert!(stdout(&diff).contains("binary contents"), "a changed chunked file is binary: {}", stdout(&diff));
+    assert!(
+        stdout(&diff).contains("binary contents"),
+        "a changed chunked file is binary: {}",
+        stdout(&diff)
+    );
 }
 
 #[test]
@@ -14402,19 +17312,32 @@ fn a_file_flips_between_chunked_and_plain_across_revisions() {
         assert_success(&out);
         out
     });
-    assert_eq!(entry_object_type(&warehouse, &plain_parcel, "x.bin"), "blob",
-               "the flipped entry is now a plain blob");
+    assert_eq!(
+        entry_object_type(&warehouse, &plain_parcel, "x.bin"),
+        "blob",
+        "the flipped entry is now a plain blob"
+    );
 
     // Shift both ways: content and type compose with the deletes-before-writes flip machinery.
     assert_success(&warehouse.run(&["shift", "main"]));
-    assert_eq!(std::fs::read(warehouse.root.join("x.bin")).unwrap(),
-               large_bytes(21, CHUNK_THRESHOLD + 50_000), "chunked content restored");
+    assert_eq!(
+        std::fs::read(warehouse.root.join("x.bin")).unwrap(),
+        large_bytes(21, CHUNK_THRESHOLD + 50_000),
+        "chunked content restored"
+    );
 
     assert_success(&warehouse.run(&["shift", "plain"]));
-    assert_eq!(std::fs::read(warehouse.root.join("x.bin")).unwrap(), b"now i am small\n",
-               "plain content restored");
+    assert_eq!(
+        std::fs::read(warehouse.root.join("x.bin")).unwrap(),
+        b"now i am small\n",
+        "plain content restored"
+    );
     let status = stdout(&warehouse.run(&["stocktake"]));
-    assert!(status.contains("The working directory matches the inventory"), "clean after flip: {}", status);
+    assert!(
+        status.contains("The working directory matches the inventory"),
+        "clean after flip: {}",
+        status
+    );
 }
 
 #[test]
@@ -14445,8 +17368,11 @@ fn a_chunked_file_directory_flip_shift_succeeds() {
     assert_success(&shift_back);
 
     assert!(!warehouse.root.join("node").is_dir(), "\"node\" must now be a file, not a directory");
-    assert_eq!(std::fs::read(warehouse.root.join("node")).unwrap(), giant,
-               "the chunked file's content must be materialized exactly");
+    assert_eq!(
+        std::fs::read(warehouse.root.join("node")).unwrap(),
+        giant,
+        "the chunked file's content must be materialized exactly"
+    );
 
     let status = stdout(&warehouse.run(&["stocktake"]));
     assert!(status.contains("The inventory matches the pallet head"), "status: {}", status);
@@ -14560,7 +17486,11 @@ fn show_reports_chunked_metadata_without_assembling_the_file() {
     let human = warehouse.run(&["show", "main:big.bin"]);
     assert_success(&human);
     let text = stdout(&human);
-    assert!(text.contains("chunked file") && text.contains("chunks"), "unexpected output: {}", text);
+    assert!(
+        text.contains("chunked file") && text.contains("chunks"),
+        "unexpected output: {}",
+        text
+    );
 }
 
 #[test]
@@ -14610,18 +17540,27 @@ fn show_reports_a_clean_error_for_a_missing_path_or_revision() {
 
     let missing_path = warehouse.run(&["show", "main:nope.txt"]);
     assert!(!missing_path.status.success());
-    assert!(stderr(&missing_path).contains("was not found"), "unexpected error: {}", stderr(&missing_path));
+    assert!(
+        stderr(&missing_path).contains("was not found"),
+        "unexpected error: {}",
+        stderr(&missing_path)
+    );
 
     let missing_revision = warehouse.run(&["show", "nope:src/app.rs"]);
     assert!(!missing_revision.status.success());
     assert!(
         stderr(&missing_revision).contains("neither a pallet nor a parcel hash"),
-        "unexpected error: {}", stderr(&missing_revision)
+        "unexpected error: {}",
+        stderr(&missing_revision)
     );
 
     let malformed = warehouse.run(&["show", "no-colon-here"]);
     assert!(!malformed.status.success());
-    assert!(stderr(&malformed).contains("is not \"<revision>:<path>\""), "unexpected error: {}", stderr(&malformed));
+    assert!(
+        stderr(&malformed).contains("is not \"<revision>:<path>\""),
+        "unexpected error: {}",
+        stderr(&malformed)
+    );
 }
 
 #[test]
@@ -14712,7 +17651,11 @@ fn taint_dir_path(warehouse: &TestWarehouse) -> PathBuf {
 fn plant_taint(warehouse: &TestWarehouse, paths: &[&str]) {
     let dir = taint_dir_path(warehouse);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(paths)).unwrap();
+    std::fs::write(
+        dir.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes(paths),
+    )
+    .unwrap();
 }
 
 /// A full warehouse keeps no fetch scope, so a taint naming one that is gone is resolved by heal
@@ -14732,9 +17675,13 @@ fn heal_clears_a_taint_naming_a_full_warehouses_lost_fetch_scope() {
     assert!(healed.status.success(), "heal resolves the lost fetch scope: {}", said);
     assert!(said.contains("the fetch scope \"config/fetch-scope\" is gone; the warehouse is recorded as full, which keeps no fetch scope"),
         "{}", said);
-    let left: Vec<_> = std::fs::read_dir(taint_dir_path(&warehouse)).map(|dir| dir.collect()).unwrap_or_default();
+    let left: Vec<_> =
+        std::fs::read_dir(taint_dir_path(&warehouse)).map(|dir| dir.collect()).unwrap_or_default();
     assert!(left.is_empty(), "nothing stays recorded: {:?}", left);
-    assert!(!warehouse.root.join(".forklift").join("config").join("fetch-scope").exists(), "heal writes no fetch scope");
+    assert!(
+        !warehouse.root.join(".forklift").join("config").join("fetch-scope").exists(),
+        "heal writes no fetch scope"
+    );
     assert_success(&warehouse.run(&["status"]));
 }
 
@@ -14760,7 +17707,8 @@ fn a_tainted_root_exits_21_with_the_durability_taint_code() {
     assert_eq!(value["error"]["code"], "durability_taint");
     assert!(
         value["error"]["message"].as_str().unwrap().contains("vanished"),
-        "the message names the unhealable verdict: {}", value["error"]["message"]
+        "the message names the unhealable verdict: {}",
+        value["error"]["message"]
     );
     assert!(value["error"]["next_step"].as_str().unwrap().contains("forklift heal"));
 
@@ -14823,9 +17771,14 @@ fn recorded_taint_paths(warehouse: &TestWarehouse) -> Vec<String> {
             continue;
         }
         let content = std::fs::read_to_string(entry.path()).unwrap();
-        paths.extend(content.lines()
-            .filter(|line| !line.starts_with("digest ") && !line.starts_with("/forklift-taint "))
-            .map(|line| line.to_string()));
+        paths.extend(
+            content
+                .lines()
+                .filter(|line| {
+                    !line.starts_with("digest ") && !line.starts_with("/forklift-taint ")
+                })
+                .map(|line| line.to_string()),
+        );
     }
     paths
 }
@@ -14860,11 +17813,14 @@ fn heal_reaches_a_tainted_root_and_clears_a_vanished_unreferenced_object() {
     assert_eq!(value["data"]["was_tainted"], true);
     assert!(
         value["data"]["resolved"].as_array().unwrap().iter().any(|v| v == &fake_hash),
-        "the fabricated hash must be reported resolved (absent and unreferenced): {}", value
+        "the fabricated hash must be reported resolved (absent and unreferenced): {}",
+        value
     );
 
-    assert!(!taint_dir_path(&warehouse).exists() || recorded_taint_paths(&warehouse).is_empty(),
-        "the taint must be fully cleared");
+    assert!(
+        !taint_dir_path(&warehouse).exists() || recorded_taint_paths(&warehouse).is_empty(),
+        "the taint must be fully cleared"
+    );
 
     // The warehouse is fully usable again, including the mutating write path a taint exists to
     // protect — not just a read-only command.
@@ -14888,18 +17844,29 @@ fn a_refusing_heal_says_the_notes_of_what_it_resolved() {
     plant_taint(&warehouse, &[&sidecar, "something/unexpected.txt"]);
     // Paths render with the platform's separator; compared with "/".
     let note = format!("Note: the signature file \"{}\" is gone", sidecar);
-    let message_of = |output: &std::process::Output| json(output)["error"]["message"].as_str().unwrap().replace('\\', "/");
+    let message_of = |output: &std::process::Output| {
+        json(output)["error"]["message"].as_str().unwrap().replace('\\', "/")
+    };
 
     let first = warehouse.run(&["heal", "--json"]);
     assert_eq!(first.status.code(), Some(21));
     let message = message_of(&first);
-    assert_eq!(message.matches(&note).count(), 1, "the refusal says the resolved sidecar's note once: {}", message);
+    assert_eq!(
+        message.matches(&note).count(),
+        1,
+        "the refusal says the resolved sidecar's note once: {}",
+        message
+    );
     assert!(message.contains("something/unexpected.txt"), "{}", message);
 
     let second = warehouse.run(&["heal", "--json"]);
     assert_eq!(second.status.code(), Some(21));
     let message = message_of(&second);
-    assert!(!message.contains(&note), "the sidecar's record is gone, so nothing says it again: {}", message);
+    assert!(
+        !message.contains(&note),
+        "the sidecar's record is gone, so nothing says it again: {}",
+        message
+    );
 }
 
 #[test]
@@ -14917,7 +17884,8 @@ fn heal_reports_a_vanished_but_referenced_object_and_everything_still_refuses() 
     // The pallet head is a durable ref by construction, so vanishing (and taining) its own
     // parcel object is the simplest "still referenced" case: it is the walk's own root.
     let relative = loose_object_relative_path(&parcel_hash);
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join(&relative)).unwrap();
+    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join(&relative))
+        .unwrap();
     plant_taint(&warehouse, &[&relative]);
 
     let status = warehouse.run(&["heal", "--json"]);
@@ -14926,7 +17894,8 @@ fn heal_reports_a_vanished_but_referenced_object_and_everything_still_refuses() 
     assert_eq!(value["error"]["code"], "durability_taint");
     assert!(
         value["error"]["message"].as_str().unwrap().contains("vanished and still referenced"),
-        "unexpected message: {}", value
+        "unexpected message: {}",
+        value
     );
     // No remote is configured here, so `heal` never attempts the §3.2 heal-driven refetch —
     // the message says so honestly, and (post-§3.2) never tells the operator to run a fetch by
@@ -14934,7 +17903,8 @@ fn heal_reports_a_vanished_but_referenced_object_and_everything_still_refuses() 
     // comment for why that would now be false prose).
     assert!(
         value["error"]["message"].as_str().unwrap().contains("no remote is configured"),
-        "unexpected message: {}", value
+        "unexpected message: {}",
+        value
     );
     assert!(!value["error"]["message"].as_str().unwrap().contains("forklift lower"));
     // Machine-coded remedies, not an exitless refusal.
@@ -14942,8 +17912,10 @@ fn heal_reports_a_vanished_but_referenced_object_and_everything_still_refuses() 
     assert!(next_step.contains("clone") && next_step.contains("accept the loss"));
     assert!(!next_step.contains("forklift lower"));
 
-    assert!(recorded_taint_paths(&warehouse).contains(&relative),
-        "the taint must survive with the still-dangling path recorded");
+    assert!(
+        recorded_taint_paths(&warehouse).contains(&relative),
+        "the taint must survive with the still-dangling path recorded"
+    );
 
     // Every ordinary command still refuses too — the taint was never lifted — including the
     // mutating write path (`stack`) a taint exists specifically to protect. The chokepoint runs
@@ -14969,7 +17941,10 @@ fn heal_partial_clear_leaves_exactly_the_unresolved_remainder_recorded() {
     assert_success(&stack_out);
     let parcel_hash = extract_parcel_hash(&stack_out);
     let referenced_relative = loose_object_relative_path(&parcel_hash);
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join(&referenced_relative)).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift").join(&referenced_relative),
+    )
+    .unwrap();
 
     let fake_hash = "2".repeat(64);
     let unreferenced_relative = loose_object_relative_path(&fake_hash);
@@ -14982,8 +17957,11 @@ fn heal_partial_clear_leaves_exactly_the_unresolved_remainder_recorded() {
     // Exactly the unresolved remainder is recorded afterwards — the resolved (unreferenced)
     // path must be gone, the still-dangling one must remain, and nothing extra appears.
     let remaining = recorded_taint_paths(&warehouse);
-    assert_eq!(remaining, vec![referenced_relative.clone()],
-        "the remainder must be exactly the still-dangling path, no more and no less");
+    assert_eq!(
+        remaining,
+        vec![referenced_relative.clone()],
+        "the remainder must be exactly the still-dangling path, no more and no less"
+    );
 }
 
 #[test]
@@ -15000,8 +17978,11 @@ fn audit_runs_while_tainted() {
     plant_taint(&warehouse, &[&loose_object_relative_path(&"3".repeat(64))]);
 
     let status = warehouse.run(&["audit", "--json"]);
-    assert_ne!(status.status.code(), Some(21),
-        "audit must bypass the taint chokepoint, not inherit its exit code");
+    assert_ne!(
+        status.status.code(),
+        Some(21),
+        "audit must bypass the taint chokepoint, not inherit its exit code"
+    );
     let value = json(&status);
     assert_eq!(value["ok"], false);
     assert_ne!(value["error"]["code"], "durability_taint");
@@ -15034,8 +18015,10 @@ fn heal_on_a_torn_taint_over_an_intact_store_rescans_and_clears() {
     let value = json(&status);
     assert_eq!(value["data"]["was_tainted"], true);
 
-    assert!(!taint_dir_path(&warehouse).exists() || recorded_taint_paths(&warehouse).is_empty(),
-        "the taint must be fully cleared, including the torn file itself");
+    assert!(
+        !taint_dir_path(&warehouse).exists() || recorded_taint_paths(&warehouse).is_empty(),
+        "the taint must be fully cleared, including the torn file itself"
+    );
 
     // The warehouse is fully usable again, including the mutating write path a taint exists to
     // protect.
@@ -15065,7 +18048,8 @@ fn heal_on_a_torn_taint_with_a_dangling_reference_rescans_into_a_named_remainder
     // The pallet head is a durable ref by construction — vanishing its own parcel object is the
     // simplest genuinely-dangling fixture.
     let relative = loose_object_relative_path(&parcel_hash);
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join(&relative)).unwrap();
+    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift").join(&relative))
+        .unwrap();
 
     // Torn, and its surviving prefix deliberately does NOT mention the vanished parcel — proving
     // the rescan finds it by walking ref sources (§8.1's targetless enumerator), not by trusting
@@ -15083,23 +18067,38 @@ fn heal_on_a_torn_taint_with_a_dangling_reference_rescans_into_a_named_remainder
     assert_eq!(value["error"]["code"], "durability_taint");
     let message = value["error"]["message"].as_str().unwrap();
     assert!(message.contains("torn"), "the message must still name the torn origin: {}", message);
-    assert!(message.contains(&parcel_hash) && message.contains("still unresolved"),
-        "the message must name the dangling hash the rescan found: {}", message);
+    assert!(
+        message.contains(&parcel_hash) && message.contains("still unresolved"),
+        "the message must name the dangling hash the rescan found: {}",
+        message
+    );
 
     let next_step = value["error"]["next_step"].as_str().unwrap();
-    assert!(next_step.contains("no longer torn") && next_step.contains("forklift heal"),
-        "the next step must direct to a plain re-run, now that the scope is known: {}", next_step);
-    assert!(next_step.contains("clone") && next_step.contains("accept the loss"),
-        "the heavyweight exits must still be named for what a re-run cannot resolve: {}", next_step);
+    assert!(
+        next_step.contains("no longer torn") && next_step.contains("forklift heal"),
+        "the next step must direct to a plain re-run, now that the scope is known: {}",
+        next_step
+    );
+    assert!(
+        next_step.contains("clone") && next_step.contains("accept the loss"),
+        "the heavyweight exits must still be named for what a re-run cannot resolve: {}",
+        next_step
+    );
     // No remote is configured, and the rescan itself never drives the §3.2 refetch (that is the
     // *next* heal's job, against the now-known remainder) — "forklift lower" must never be named.
     assert!(!next_step.contains("forklift lower"));
-    assert!(!message.contains("heavyweight recovery"),
-        "the torn refusal must never name a heavyweight recovery mode that does not exist: {}", message);
+    assert!(
+        !message.contains("heavyweight recovery"),
+        "the torn refusal must never name a heavyweight recovery mode that does not exist: {}",
+        message
+    );
 
     // The taint survives, no longer torn, recording exactly the dangling path.
-    assert_eq!(recorded_taint_paths(&warehouse), vec![relative],
-        "the remainder must name exactly the dangling parcel's path — not empty, not the whole store");
+    assert_eq!(
+        recorded_taint_paths(&warehouse),
+        vec![relative],
+        "the remainder must name exactly the dangling parcel's path — not empty, not the whole store"
+    );
 }
 
 #[test]
@@ -15130,9 +18129,11 @@ fn a_mutating_command_reports_the_lock_before_the_taint_when_both_apply() {
     // Mutating: the lock wins the race — `WarehouseLocked`, not `durability_taint`.
     let locked = warehouse.run(&["load", "."]);
     assert!(!locked.status.success());
-    assert!(stderr(&locked).contains("holds the warehouse lock"),
+    assert!(
+        stderr(&locked).contains("holds the warehouse lock"),
         "a mutating command must report the lock before its own entry-heal runs, got: {}",
-        stderr(&locked));
+        stderr(&locked)
+    );
 
     // Read-only: unaffected by the lock (it never takes it) — the taint still wins, unchanged.
     let read_only = warehouse.run(&["stocktake", "--json"]);
@@ -15181,11 +18182,16 @@ fn entry_heal_escalates_a_non_content_addressed_taint_instead_of_restaging_it_lo
     // The file must be untouched — no lock-free rewrite, not even an idempotent one.
     assert_eq!(std::fs::read(&pack_file).unwrap(), bytes_before);
     #[cfg(unix)]
-    assert_eq!(std::fs::metadata(&pack_file).unwrap().ino(), inode_before,
-        "the dentry must never be rewritten lock-free for a non-content-addressed path");
+    assert_eq!(
+        std::fs::metadata(&pack_file).unwrap().ino(),
+        inode_before,
+        "the dentry must never be rewritten lock-free for a non-content-addressed path"
+    );
 
-    assert!(recorded_taint_paths(&warehouse).contains(&"objects/pack/fake.pack".to_string()),
-        "the taint must survive escalation");
+    assert!(
+        recorded_taint_paths(&warehouse).contains(&"objects/pack/fake.pack".to_string()),
+        "the taint must survive escalation"
+    );
 
     // The heal verb, under the lock, DOES restage this same shape.
     let heal_status = warehouse.run(&["heal", "--json"]);
@@ -15219,8 +18225,10 @@ fn entry_heal_still_restages_a_content_addressed_object_inline_with_no_escalatio
     let status = warehouse.run(&["stocktake", "--json"]);
     assert_success(&status);
 
-    assert!(!taint_dir_path(&warehouse).exists() || recorded_taint_paths(&warehouse).is_empty(),
-        "the taint must be fully cleared by the inline restage");
+    assert!(
+        !taint_dir_path(&warehouse).exists() || recorded_taint_paths(&warehouse).is_empty(),
+        "the taint must be fully cleared by the inline restage"
+    );
 }
 
 // ---- Multi-bay durable-taint soundness audit ----
@@ -15283,7 +18291,8 @@ fn heal_is_never_serialized_against_another_bays_warehouse_lock_or_the_shared_st
     assert_eq!(value["data"]["was_tainted"], true);
     assert!(
         value["data"]["resolved"].as_array().unwrap().iter().any(|v| v == &fake_hash),
-        "bay A's heal must actually run its recovery logic (not merely happen to exit 0): {}", value
+        "bay A's heal must actually run its recovery logic (not merely happen to exit 0): {}",
+        value
     );
 
     drop((bay_b_lock, store_lock));
@@ -15295,7 +18304,8 @@ fn pack_data_files(warehouse: &TestWarehouse) -> Vec<PathBuf> {
     if !pack_dir.exists() {
         return Vec::new();
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&pack_dir).unwrap()
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&pack_dir)
+        .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("pack"))
@@ -15330,7 +18340,11 @@ fn heal_resurrecting_a_compact_superseded_pack_only_duplicates_content_the_new_p
     // Pack parcel one's loose objects into a first pack (P1).
     assert_success(&warehouse.run(&["store", "compact"]));
     let packs_after_first_compact = pack_data_files(&warehouse);
-    assert_eq!(packs_after_first_compact.len(), 1, "sanity: exactly one pack after the first compact");
+    assert_eq!(
+        packs_after_first_compact.len(),
+        1,
+        "sanity: exactly one pack after the first compact"
+    );
     let p1_data = packs_after_first_compact[0].clone();
     let p1_index = p1_data.with_extension("idx");
     let p1_data_bytes = std::fs::read(&p1_data).unwrap();
@@ -15349,7 +18363,10 @@ fn heal_resurrecting_a_compact_superseded_pack_only_duplicates_content_the_new_p
     assert!(!p1_index.exists(), "sanity: the repack physically deleted the superseded index");
     let packs_after_repack = pack_data_files(&warehouse);
     assert_eq!(packs_after_repack.len(), 1, "sanity: the repack consolidated into one new pack");
-    assert_ne!(packs_after_repack[0], p1_data, "sanity: the new pack is a distinct, differently-named file");
+    assert_ne!(
+        packs_after_repack[0], p1_data,
+        "sanity: the new pack is a distinct, differently-named file"
+    );
 
     // Baselines, taken after the repack, before the resurrection.
     let content_before = stdout(&warehouse.run(&["show", "main:a.txt"]));
@@ -15360,14 +18377,20 @@ fn heal_resurrecting_a_compact_superseded_pack_only_duplicates_content_the_new_p
     // after the repack has already deleted it and published the new pack in its place.
     std::fs::write(&p1_data, &p1_data_bytes).unwrap();
     std::fs::write(&p1_index, &p1_index_bytes).unwrap();
-    assert_eq!(pack_data_files(&warehouse).len(), 2,
-        "sanity: the store now holds both the new pack and the resurrected old one");
+    assert_eq!(
+        pack_data_files(&warehouse).len(),
+        2,
+        "sanity: the store now holds both the new pack and the resurrected old one"
+    );
 
     // (a) No corruption: every read observes byte-identical content and history to before the
     // resurrection — the resurrected pack is not consulted for anything the new pack already
     // answers, and its presence does not confuse object resolution.
-    assert_eq!(stdout(&warehouse.run(&["show", "main:a.txt"])), content_before,
-        "resurrecting the old pack must not change what a read returns");
+    assert_eq!(
+        stdout(&warehouse.run(&["show", "main:a.txt"])),
+        content_before,
+        "resurrecting the old pack must not change what a read returns"
+    );
     assert_eq!(stdout(&warehouse.run(&["history"])), history_before);
     assert_success(&warehouse.run(&["stocktake"]));
 
@@ -15380,9 +18403,11 @@ fn heal_resurrecting_a_compact_superseded_pack_only_duplicates_content_the_new_p
     // duplicate. This is the evidence for "benign, self-correcting gc-food," not merely an
     // assumption: the resurrected pack does not survive the next maintenance pass.
     assert_success(&warehouse.run(&["store", "compact", "--all"]));
-    assert!(!p1_data.exists(),
+    assert!(
+        !p1_data.exists(),
         "a later repack must clean up the resurrected duplicate pack again — it is inert, \
-        self-correcting duplication, not a permanent or escalating problem");
+        self-correcting duplication, not a permanent or escalating problem"
+    );
     assert!(!p1_index.exists());
     assert_eq!(pack_data_files(&warehouse).len(), 1);
 
@@ -15413,10 +18438,15 @@ fn a_stack_in_a_named_bay_locks_the_shared_refs() {
     assert_success(&warehouse.run_at(&bay_dir, &["stack", "-m", "in the bay"]));
 
     assert!(shared.is_file(), "the bay's stack must lock the shared refs");
-    assert!(!warehouse.root.join(".forklift").join("bays").join("feature").join("refs.lock").exists(),
-        "the ref lock must not be bay-local");
-    assert!(!bay_dir.join("refs.lock").exists() && !bay_dir.join(".forklift").join("refs.lock").exists(),
-        "the ref lock must not land in the bay's working tree");
+    assert!(
+        !warehouse.root.join(".forklift").join("bays").join("feature").join("refs.lock").exists(),
+        "the ref lock must not be bay-local"
+    );
+    assert!(
+        !bay_dir.join("refs.lock").exists()
+            && !bay_dir.join(".forklift").join("refs.lock").exists(),
+        "the ref lock must not land in the bay's working tree"
+    );
 }
 
 // FORK-77: one portable name grammar. A pallet or bay name must be lowercase ASCII, digits and
@@ -15480,20 +18510,32 @@ fn a_bays_shards_rollup_clears_and_load_marker_are_written_in_the_bays_inventory
     // Every shard file under `.forklift/<relative>`, with its bytes.
     let shards = |relative: &str| -> Vec<(String, Vec<u8>)> {
         let base = warehouse.root.join(".forklift").join(relative);
-        metadata_listing(&warehouse, relative).into_iter()
+        metadata_listing(&warehouse, relative)
+            .into_iter()
             .filter(|path| path.ends_with("/data") && base.join(path).is_file())
-            .map(|path| { let bytes = std::fs::read(base.join(&path)).unwrap(); (path, bytes) })
+            .map(|path| {
+                let bytes = std::fs::read(base.join(&path)).unwrap();
+                (path, bytes)
+            })
             .collect()
     };
     let main_inventory = || -> Vec<(String, Vec<u8>)> {
         let base = warehouse.root.join(".forklift").join("inventory");
-        metadata_listing(&warehouse, "inventory").into_iter()
+        metadata_listing(&warehouse, "inventory")
+            .into_iter()
             .filter(|relative| base.join(relative).is_file())
-            .map(|relative| { let bytes = std::fs::read(base.join(&relative)).unwrap(); (relative, bytes) })
+            .map(|relative| {
+                let bytes = std::fs::read(base.join(&relative)).unwrap();
+                (relative, bytes)
+            })
             .collect()
     };
     let before = main_inventory();
-    assert!(before.iter().any(|(relative, _)| relative.ends_with("/data")), "the main tree has shards: {:?}", before);
+    assert!(
+        before.iter().any(|(relative, _)| relative.ends_with("/data")),
+        "the main tree has shards: {:?}",
+        before
+    );
 
     std::fs::write(bay_dir.join("dir/sub/a.txt"), "v2\n").unwrap();
     assert_success(&warehouse.run_at(&bay_dir, &["load", "."]));
@@ -15503,26 +18545,47 @@ fn a_bays_shards_rollup_clears_and_load_marker_are_written_in_the_bays_inventory
     std::fs::write(bay_dir.join("dir/sub/a.txt"), "v3\n").unwrap();
     assert_success(&warehouse.run_at(&bay_dir, &["load", "dir/sub/a.txt"]));
     let bay_after = shards("bays/b1/inventory");
-    assert_eq!(bay_before.iter().map(|(path, _)| path).collect::<Vec<_>>(),
-        bay_after.iter().map(|(path, _)| path).collect::<Vec<_>>(), "the load keeps the bay's shard set");
+    assert_eq!(
+        bay_before.iter().map(|(path, _)| path).collect::<Vec<_>>(),
+        bay_after.iter().map(|(path, _)| path).collect::<Vec<_>>(),
+        "the load keeps the bay's shard set"
+    );
     let rewritten = bay_before.iter().zip(&bay_after).filter(|(old, new)| old.1 != new.1).count();
     // The shard of "dir/sub", and the rollup clears of "dir" and the root.
-    assert_eq!(rewritten, 3, "the load rewrote the bay's shards: {:?}", bay_after.iter().map(|(path, _)| path).collect::<Vec<_>>());
+    assert_eq!(
+        rewritten,
+        3,
+        "the load rewrote the bay's shards: {:?}",
+        bay_after.iter().map(|(path, _)| path).collect::<Vec<_>>()
+    );
     assert!(main_inventory() == before, "a bay's stack and load wrote the main tree's inventory");
 
     let blocked = bay_dir.join("dir").join("blocked.txt");
     std::fs::write(&blocked, "unreadable\n").unwrap();
     std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    assert!(!warehouse.run_at(&bay_dir, &["load", "."]).status.success(), "the load fails on the unreadable file");
+    assert!(
+        !warehouse.run_at(&bay_dir, &["load", "."]).status.success(),
+        "the load fails on the unreadable file"
+    );
     std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     let forklift = warehouse.root.join(".forklift");
-    assert!(forklift.join("bays/b1/inventory/incomplete-load").is_file(), "the failed load's marker is in the bay");
-    assert!(!forklift.join("inventory/incomplete-load").exists(), "the main tree records no incomplete load");
+    assert!(
+        forklift.join("bays/b1/inventory/incomplete-load").is_file(),
+        "the failed load's marker is in the bay"
+    );
+    assert!(
+        !forklift.join("inventory/incomplete-load").exists(),
+        "the main tree records no incomplete load"
+    );
     assert!(main_inventory() == before, "a bay's failed load wrote the main tree's inventory");
 
     let stacked = warehouse.run_at(&bay_dir, &["stack", "-m", "attempt", "--json"]);
-    assert_eq!(json(&stacked)["error"]["code"], "incomplete_load", "the bay's own stack is refused");
+    assert_eq!(
+        json(&stacked)["error"]["code"],
+        "incomplete_load",
+        "the bay's own stack is refused"
+    );
 }
 
 #[test]
@@ -15531,20 +18594,35 @@ fn naming_commands_refuse_a_name_outside_the_grammar_and_suggest_the_lowercase_o
     let pallets_before = metadata_listing(&warehouse, "pallets");
 
     for args in [
-        vec!["pallet", "create", "Main"], vec!["pallet", "create", "feature/X"], vec!["pallet", "create", "con.txt"],
-        vec!["pallet", "create", "main."], vec!["shift", "Main"],
+        vec!["pallet", "create", "Main"],
+        vec!["pallet", "create", "feature/X"],
+        vec!["pallet", "create", "con.txt"],
+        vec!["pallet", "create", "main."],
+        vec!["shift", "Main"],
     ] {
         let output = warehouse.run(&args);
         assert!(!output.status.success(), "{:?} must be refused", args);
-        assert!(stderr(&output).contains("is not a valid pallet name"), "{:?}: {}", args, stderr(&output));
+        assert!(
+            stderr(&output).contains("is not a valid pallet name"),
+            "{:?}: {}",
+            args,
+            stderr(&output)
+        );
     }
-    assert!(stderr(&warehouse.run(&["pallet", "create", "Main"])).contains("the lowercase \"main\" is valid"));
+    assert!(
+        stderr(&warehouse.run(&["pallet", "create", "Main"]))
+            .contains("the lowercase \"main\" is valid")
+    );
 
     for name in ["Review", "feature/x"] {
         let bay_dir = warehouse.home.join("bay-refused");
         let added = warehouse.run(&["bay", "add", name, bay_dir.to_str().unwrap()]);
         assert!(!added.status.success(), "bay name \"{}\" must be refused", name);
-        assert!(!bay_dir.join(".forklift").exists(), "the refused bay \"{}\" wrote no redirect", name);
+        assert!(
+            !bay_dir.join(".forklift").exists(),
+            "the refused bay \"{}\" wrote no redirect",
+            name
+        );
     }
 
     assert_eq!(metadata_listing(&warehouse, "pallets"), pallets_before, "no ref was written");
@@ -15561,12 +18639,21 @@ fn bay_remove_of_a_dot_name_or_a_path_removes_nothing() {
     for name in ["..", ".", "b1/..", "b1/", "./b1", "B1", "b1.", "b1 "] {
         let output = warehouse.run(&["bay", "remove", name]);
         assert!(!output.status.success(), "\"{}\" must not resolve to a bay", name);
-        assert!(stderr(&output).contains("There is no bay named"), "\"{}\": {}", name, stderr(&output));
+        assert!(
+            stderr(&output).contains("There is no bay named"),
+            "\"{}\": {}",
+            name,
+            stderr(&output)
+        );
 
         assert!(forklift.join("objects").is_dir(), "\"{}\" removed the objects", name);
         assert!(forklift.join("pallets").is_dir(), "\"{}\" removed the pallets", name);
         assert!(forklift.join("bays").join("b1").is_dir(), "\"{}\" removed bay b1's state", name);
-        assert!(bay_dir.join(".forklift").join("redirect").is_file(), "\"{}\" removed bay b1's redirect", name);
+        assert!(
+            bay_dir.join(".forklift").join("redirect").is_file(),
+            "\"{}\" removed bay b1's redirect",
+            name
+        );
     }
 
     assert_success(&warehouse.run(&["stocktake"]));
@@ -15628,8 +18715,11 @@ fn a_bay_redirect_naming_an_invalid_bay_refuses_to_enter_it() {
     let (warehouse, bay_dir) = warehouse_with_a_bay("bay-invalid-redirect");
     let redirect = bay_dir.join(".forklift").join("redirect");
     let bytes = std::fs::read(&redirect).unwrap();
-    let content = std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes)).unwrap();
-    let rewritten: Vec<&str> = content.lines().map(|line| if line == "b1" { "B1" } else { line }).collect();
+    let content =
+        std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes))
+            .unwrap();
+    let rewritten: Vec<&str> =
+        content.lines().map(|line| if line == "b1" { "B1" } else { line }).collect();
     assert_ne!(rewritten.join("\n"), content.trim_end(), "the redirect names b1 on its own line");
     let rewritten = format!("{}\n", rewritten.join("\n")).into_bytes();
     std::fs::write(&redirect, forklift_core::util::record_utils::with_digest(rewritten)).unwrap();
@@ -15663,16 +18753,26 @@ fn an_old_format_bay_redirect_is_refused_with_a_conversion_that_works() {
     std::fs::write(bay_dir.join("redirect"), "the bay's own file\n").unwrap();
     // The bay's tree holds the remedy's first-choice name, so the remedy names another.
     std::fs::create_dir(bay_dir.join(".forklift.new")).unwrap();
-    std::fs::write(bay_dir.join(".forklift.new").join("keep.txt"), "the bay's own folder\n").unwrap();
+    std::fs::write(bay_dir.join(".forklift.new").join("keep.txt"), "the bay's own folder\n")
+        .unwrap();
 
     let bay = TestWarehouse { root: bay_dir.clone(), home: warehouse.home.clone() };
     let refused = bay.run(&["stocktake"]);
     let message = stderr(&refused);
-    assert!(message.contains("older version of Forklift")
-        && message.contains("create the new folder") && message.contains(".forklift.new-1\"")
-        && message.contains(&format!(".forklift.new-1{}redirect\"", std::path::MAIN_SEPARATOR))
-        && message.contains("then rename"), "the refusal must name the conversion: {}", message);
-    assert!(!message.contains(".forklift.new\""), "the remedy must not name a folder the tree holds: {}", message);
+    assert!(
+        message.contains("older version of Forklift")
+            && message.contains("create the new folder")
+            && message.contains(".forklift.new-1\"")
+            && message.contains(&format!(".forklift.new-1{}redirect\"", std::path::MAIN_SEPARATOR))
+            && message.contains("then rename"),
+        "the refusal must name the conversion: {}",
+        message
+    );
+    assert!(
+        !message.contains(".forklift.new\""),
+        "the remedy must not name a folder the tree holds: {}",
+        message
+    );
     assert!(!refused.status.success());
 
     let staging = bay_dir.join(".forklift.new-1");
@@ -15681,10 +18781,17 @@ fn an_old_format_bay_redirect_is_refused_with_a_conversion_that_works() {
     forklift_core::util::file_utils::rename(&staging, &forklift).unwrap();
 
     let untracked = changes(&bay, "unstaged");
-    assert!(untracked.contains(&("untracked".to_string(), "redirect".to_string()))
-        && untracked.iter().all(|(kind, _)| kind == "untracked"), "{:?}", untracked);
+    assert!(
+        untracked.contains(&("untracked".to_string(), "redirect".to_string()))
+            && untracked.iter().all(|(kind, _)| kind == "untracked"),
+        "{:?}",
+        untracked
+    );
     assert_eq!(std::fs::read_to_string(bay_dir.join("redirect")).unwrap(), "the bay's own file\n");
-    assert_eq!(std::fs::read_to_string(bay_dir.join(".forklift.new").join("keep.txt")).unwrap(), "the bay's own folder\n");
+    assert_eq!(
+        std::fs::read_to_string(bay_dir.join(".forklift.new").join("keep.txt")).unwrap(),
+        "the bay's own folder\n"
+    );
 }
 
 /// `bay remove` first moves the bay's `.forklift` folder aside: while that fails, the directory
@@ -15708,18 +18815,28 @@ fn a_bay_whose_folder_cannot_be_moved_aside_is_kept() {
     std::fs::set_permissions(&bay_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(warehouse.root.join(".forklift/bays/b1").is_dir(), "the bay's state must be kept");
-    assert!(bay_dir.join(".forklift").join("redirect").is_file(), "the directory must still be the bay");
+    assert!(
+        bay_dir.join(".forklift").join("redirect").is_file(),
+        "the directory must still be the bay"
+    );
     assert!(stderr(&removed).contains("was kept"), "{}", stderr(&removed));
-    let way_out = format!("delete the folder \"{}\" by hand, then run this command again",
-                          bay_dir.join(".forklift").to_string_lossy());
-    assert!(stderr(&removed).contains(&way_out), "the refusal must name the way out: {}", stderr(&removed));
+    let way_out = format!(
+        "delete the folder \"{}\" by hand, then run this command again",
+        bay_dir.join(".forklift").to_string_lossy()
+    );
+    assert!(
+        stderr(&removed).contains(&way_out),
+        "the refusal must name the way out: {}",
+        stderr(&removed)
+    );
     assert!(!removed.status.success());
 
     // Followed literally, the way out removes the bay.
     forklift_core::util::file_utils::remove_dir_all(bay_dir.join(".forklift")).unwrap();
     assert_success(&warehouse.run(&["bay", "remove", "b1"]));
     assert!(!warehouse.root.join(".forklift/bays/b1").exists());
-    let left: Vec<String> = std::fs::read_dir(&bay_dir).unwrap()
+    let left: Vec<String> = std::fs::read_dir(&bay_dir)
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with(".forklift"))
         .collect();
@@ -15741,8 +18858,11 @@ fn removing_a_bay_whose_directory_now_holds_a_warehouse_leaves_that_warehouse_al
 
     assert_eq!(metadata_listing(&reused, ""), before, "the other warehouse must be left whole");
     assert!(!warehouse.root.join(".forklift/bays/b1").exists(), "the bay's state is removed");
-    assert!(stderr(&removed).contains("was left in place") && stderr(&removed).contains("was removed"),
-            "the entry must be named: {}", stderr(&removed));
+    assert!(
+        stderr(&removed).contains("was left in place") && stderr(&removed).contains("was removed"),
+        "the entry must be named: {}",
+        stderr(&removed)
+    );
     assert!(!removed.status.success());
 }
 
@@ -15752,7 +18872,8 @@ fn removing_a_bay_whose_directory_now_holds_a_warehouse_leaves_that_warehouse_al
 fn prepare_refuses_a_bay_and_creates_nothing() {
     let (warehouse, bay_dir) = warehouse_with_a_bay("bay-prepare");
     let listing = || {
-        let mut names: Vec<String> = std::fs::read_dir(bay_dir.join(".forklift")).unwrap()
+        let mut names: Vec<String> = std::fs::read_dir(bay_dir.join(".forklift"))
+            .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
@@ -15801,12 +18922,14 @@ fn git_repo_with_branches(dir: &std::path::Path, branches: &[&str]) {
     }
     // The file declares itself sorted (git binary-searches it), so it is kept sorted by ref name.
     let packed = std::fs::read_to_string(dir.join(".git").join("packed-refs")).unwrap();
-    let (header, refs): (Vec<&str>, Vec<&str>) = packed.lines().partition(|line| line.starts_with('#'));
+    let (header, refs): (Vec<&str>, Vec<&str>) =
+        packed.lines().partition(|line| line.starts_with('#'));
     let mut refs: Vec<String> = refs.iter().map(|line| line.to_string()).collect();
     refs.extend(branches.iter().map(|branch| format!("{} refs/heads/{}", head, branch)));
     refs.sort_by(|a, b| a.split(' ').nth(1).cmp(&b.split(' ').nth(1)));
     let lines: Vec<String> = header.iter().map(|line| line.to_string()).chain(refs).collect();
-    std::fs::write(dir.join(".git").join("packed-refs"), format!("{}\n", lines.join("\n"))).unwrap();
+    std::fs::write(dir.join(".git").join("packed-refs"), format!("{}\n", lines.join("\n")))
+        .unwrap();
 }
 
 /// git import maps and checks every branch before converting anything: a branch that maps outside
@@ -15822,7 +18945,11 @@ fn import_git_refuses_an_unmappable_branch_set_before_writing_anything() {
         ("repo-collide", &["a+b", "a-b"], &["\"a+b\"", "\"a-b\"", "all map to pallet \"a-b\""]),
         ("repo-device", &["con"], &["Branch \"con\" cannot be imported", "reserved device name"]),
         // Distinct names that nest once mapped: `a-b` would be both a ref file and a folder.
-        ("repo-nested", &["a+b", "a-b/x"], &["\"a+b\"", "\"a-b/x\"", "cannot also be a folder of another"]),
+        (
+            "repo-nested",
+            &["a+b", "a-b/x"],
+            &["\"a+b\"", "\"a-b/x\"", "cannot also be a folder of another"],
+        ),
     ];
     for (repo, branches, expected) in cases {
         let dir = warehouse.home.join(repo);
@@ -15836,8 +18963,18 @@ fn import_git_refuses_an_unmappable_branch_set_before_writing_anything() {
         for text in expected {
             assert!(stderr(&output).contains(text), "{}: {}", repo, stderr(&output));
         }
-        assert_eq!(metadata_listing(&warehouse, "objects"), objects_before, "{}: no object written", repo);
-        assert_eq!(metadata_listing(&warehouse, "pallets"), pallets_before, "{}: no ref written", repo);
+        assert_eq!(
+            metadata_listing(&warehouse, "objects"),
+            objects_before,
+            "{}: no object written",
+            repo
+        );
+        assert_eq!(
+            metadata_listing(&warehouse, "pallets"),
+            pallets_before,
+            "{}: no ref written",
+            repo
+        );
     }
 
     // A branch that maps onto a pallet the warehouse already has.
@@ -15849,7 +18986,11 @@ fn import_git_refuses_an_unmappable_branch_set_before_writing_anything() {
     let objects_before = metadata_listing(&warehouse, "objects");
     let output = warehouse.run(&["git", "import", dir.to_str().unwrap()]);
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("maps to pallet \"main\", which already exists"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("maps to pallet \"main\", which already exists"),
+        "{}",
+        stderr(&output)
+    );
     assert_eq!(metadata_listing(&warehouse, "objects"), objects_before, "no object written");
 
     // A branch that maps to a name nesting in an existing pallet (`main/x` inside `main`).
@@ -15860,8 +19001,13 @@ fn import_git_refuses_an_unmappable_branch_set_before_writing_anything() {
     git_in(&dir, &["branch", "-m", "tmp", "Main/X"]);
     let output = warehouse.run(&["git", "import", dir.to_str().unwrap()]);
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("Branch \"Main/X\" maps to pallet \"main/x\", which nests with the pallet \"main\""),
-        "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains(
+            "Branch \"Main/X\" maps to pallet \"main/x\", which nests with the pallet \"main\""
+        ),
+        "{}",
+        stderr(&output)
+    );
     assert_eq!(metadata_listing(&warehouse, "objects"), objects_before, "no object written");
 }
 
@@ -15884,11 +19030,21 @@ fn import_git_lowercases_a_branch_and_keeps_a_lowercase_one() {
     // A component that would start with "-" is anchored alike at every level.
     let pallets = stdout(&warehouse.run(&["pallet", "list"]));
     for name in ["main", "feature/login", "fix/fork-17", "branch-wip", "feature/branch-wip"] {
-        assert!(pallets.lines().any(|line| line.trim_start_matches('*').trim() == name), "{}: {}", name, pallets);
+        assert!(
+            pallets.lines().any(|line| line.trim_start_matches('*').trim() == name),
+            "{}: {}",
+            name,
+            pallets
+        );
     }
     assert!(!pallets.contains("Feature") && !pallets.contains("heads/"), "{}", pallets);
-    assert!(pallets.lines().any(|line| line.starts_with('*') && line.trim_start_matches('*').trim() == "main"),
-        "the default branch is checked out: {}", pallets);
+    assert!(
+        pallets
+            .lines()
+            .any(|line| line.starts_with('*') && line.trim_start_matches('*').trim() == "main"),
+        "the default branch is checked out: {}",
+        pallets
+    );
 }
 
 #[test]
@@ -15916,8 +19072,16 @@ fn stack_one(warehouse: &TestWarehouse, path: &str, content: &str) -> String {
 /// The user pallets `pallet create` lists, with their heads.
 fn pallet_heads(warehouse: &TestWarehouse) -> Vec<(String, String)> {
     let listed = json(&warehouse.run(&["--json", "pallet", "list"]));
-    listed["data"]["pallets"].as_array().unwrap().iter()
-        .map(|pallet| (pallet["name"].as_str().unwrap().to_string(), pallet["head"].as_str().unwrap_or_default().to_string()))
+    listed["data"]["pallets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pallet| {
+            (
+                pallet["name"].as_str().unwrap().to_string(),
+                pallet["head"].as_str().unwrap_or_default().to_string(),
+            )
+        })
         .collect()
 }
 
@@ -15997,7 +19161,11 @@ fn a_delete_refuses_a_meta_pallet_one_a_checkout_stands_on_and_unheld_work() {
 
     let current = warehouse.run(&["pallet", "delete", "main"]);
     assert!(!current.status.success());
-    assert!(stderr(&current).contains("The warehouse's own working tree stands on pallet \"main\""), "{}", stderr(&current));
+    assert!(
+        stderr(&current).contains("The warehouse's own working tree stands on pallet \"main\""),
+        "{}",
+        stderr(&current)
+    );
 
     let bay = open_bay(&warehouse, "b2");
     let in_bay = warehouse.run(&["pallet", "delete", "b2"]);
@@ -16005,7 +19173,11 @@ fn a_delete_refuses_a_meta_pallet_one_a_checkout_stands_on_and_unheld_work() {
     assert!(stderr(&in_bay).contains("Bay \"b2\" stands on pallet \"b2\""), "{}", stderr(&in_bay));
     assert_success(&bay.run(&["shift", "side"]));
     let from_main = warehouse.run(&["pallet", "delete", "side"]);
-    assert!(stderr(&from_main).contains("Bay \"b2\" stands on pallet \"side\""), "{}", stderr(&from_main));
+    assert!(
+        stderr(&from_main).contains("Bay \"b2\" stands on pallet \"side\""),
+        "{}",
+        stderr(&from_main)
+    );
     assert_success(&bay.run(&["shift", "b2"]));
 
     let missing = warehouse.run(&["pallet", "delete", "nope"]);
@@ -16019,10 +19191,17 @@ fn a_delete_refuses_a_meta_pallet_one_a_checkout_stands_on_and_unheld_work() {
     let unheld = warehouse.run(&["pallet", "delete", "lone"]);
     assert!(!unheld.status.success());
     let message = stderr(&unheld);
-    assert!(message.contains("No other pallet here holds the work on pallet \"lone\""), "{}", message);
+    assert!(
+        message.contains("No other pallet here holds the work on pallet \"lone\""),
+        "{}",
+        message
+    );
     assert!(message.contains("\"--force\""), "{}", message);
     assert!(message.contains("100 later journaled operations"), "{}", message);
-    assert!(pallet_heads(&warehouse).contains(&("lone".to_string(), lone.clone())), "a refused delete removes nothing");
+    assert!(
+        pallet_heads(&warehouse).contains(&("lone".to_string(), lone.clone())),
+        "a refused delete removes nothing"
+    );
 
     let forced = warehouse.run(&["--json", "pallet", "delete", "lone", "--force"]);
     assert_success(&forced);
@@ -16054,8 +19233,13 @@ fn a_delete_refuses_an_open_hauls_pallets_and_names_a_merged_haul() {
     assert_success(&warehouse.run(&["shift", "main"]));
     assert_success(&warehouse.run(&["pallet", "create", "release"]));
 
-    assert_success(&warehouse.run(&["haul", "open", "--target", "release", "--source", "feature", "--title", "Ship it"]));
-    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    assert_success(&warehouse.run(&[
+        "haul", "open", "--target", "release", "--source", "feature", "--title", "Ship it",
+    ]));
+    let id = json(&warehouse.run(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_success(&warehouse.run(&["shift", "main"]));
 
     for pallet in ["feature", "release"] {
@@ -16071,7 +19255,12 @@ fn a_delete_refuses_an_open_hauls_pallets_and_names_a_merged_haul() {
 
     let deleted = warehouse.run(&["--json", "pallet", "delete", "release", "--force"]);
     assert_success(&deleted);
-    assert_eq!(json(&deleted)["data"]["merged_hauls"], serde_json::json!([id]), "{}", stdout(&deleted));
+    assert_eq!(
+        json(&deleted)["data"]["merged_hauls"],
+        serde_json::json!([id]),
+        "{}",
+        stdout(&deleted)
+    );
 }
 
 // Revert: count a found head other than the deleted one as restored in settle_on → the undo pops and
@@ -16094,11 +19283,18 @@ fn undo_of_a_delete_refuses_a_name_taken_since_and_undo_as_brings_it_back_elsewh
     assert!(message.contains(&base), "the deleted head is named: {}", message);
     assert!(message.contains("forklift undo --as <new-name>"), "{}", message);
     assert_eq!(journal_len(&warehouse), entries, "a refused undo keeps its entry");
-    assert!(pallet_heads(&warehouse).contains(&("side".to_string(), second.clone())), "theirs stands");
+    assert!(
+        pallet_heads(&warehouse).contains(&("side".to_string(), second.clone())),
+        "theirs stands"
+    );
 
     for taken in ["side", "main"] {
         let refused = warehouse.run(&["undo", "--as", taken]);
-        assert!(stderr(&refused).contains(&format!("Pallet \"{}\" already exists", taken)), "{}", stderr(&refused));
+        assert!(
+            stderr(&refused).contains(&format!("Pallet \"{}\" already exists", taken)),
+            "{}",
+            stderr(&refused)
+        );
         assert_eq!(journal_len(&warehouse), entries);
     }
     assert!(!warehouse.run(&["undo", "--as", "Not Valid"]).status.success());
@@ -16110,7 +19306,11 @@ fn undo_of_a_delete_refuses_a_name_taken_since_and_undo_as_brings_it_back_elsewh
     assert_eq!(value["data"]["restored"], "side", "{}", value);
     assert_eq!(value["data"]["restored_as"], "side-old", "{}", value);
     assert!(pallet_heads(&warehouse).contains(&("side-old".to_string(), base.clone())));
-    assert_eq!(std::fs::read(warehouse.root.join(".forklift/position")).unwrap(), position, "the bay stays where it is");
+    assert_eq!(
+        std::fs::read(warehouse.root.join(".forklift/position")).unwrap(),
+        position,
+        "the bay stays where it is"
+    );
     assert_eq!(journal_len(&warehouse), entries - 1);
 
     // The next entry is the stack: "--as" is for a delete only.
@@ -16164,7 +19364,10 @@ fn undo_of_a_delete_refuses_a_bay_on_the_name_out_of_step_and_leaves_one_at_the_
     let message = stderr(&refused);
     assert!(message.contains("Bay \"b2\" stands on pallet \"side\" at"), "{}", message);
     assert!(message.contains("run \"forklift undo\" again, then shift it back"), "{}", message);
-    assert!(!pallet_heads(&warehouse).iter().any(|(name, _)| name == "side"), "nothing was created");
+    assert!(
+        !pallet_heads(&warehouse).iter().any(|(name, _)| name == "side"),
+        "nothing was created"
+    );
 
     // "--as" judges the bays on the name it creates: one standing on "side-new" at another base refuses.
     assert_success(&bay.run(&["pallet", "create", "side-new"]));
@@ -16173,14 +19376,22 @@ fn undo_of_a_delete_refuses_a_bay_on_the_name_out_of_step_and_leaves_one_at_the_
     assert_success(&bay.run(&["pallet", "delete", "side-new"]));
     std::fs::write(bay_position_file(&warehouse, "b2"), &on_new).unwrap();
     let refused = warehouse.run(&["undo", "--as", "side-new"]);
-    assert!(stderr(&refused).contains("Bay \"b2\" stands on pallet \"side-new\""), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("Bay \"b2\" stands on pallet \"side-new\""),
+        "{}",
+        stderr(&refused)
+    );
     assert!(stderr(&refused).contains("forklift undo --as side-new"), "{}", stderr(&refused));
 
     // A bay at exactly the deleted head is the restore's to put back in step.
     std::fs::write(bay_position_file(&warehouse, "b2"), &at_head).unwrap();
     assert_success(&warehouse.run(&["undo"]));
     assert!(pallet_heads(&warehouse).contains(&("side".to_string(), head)));
-    assert_eq!(std::fs::read(bay_position_file(&warehouse, "b2")).unwrap(), at_head, "the bay is left alone");
+    assert_eq!(
+        std::fs::read(bay_position_file(&warehouse, "b2")).unwrap(),
+        at_head,
+        "the bay is left alone"
+    );
 }
 
 // Revert: drop the trust check in restore_deleted → both undos bring back unsigned work past enroll.
@@ -16196,7 +19407,11 @@ fn undo_of_a_delete_refuses_history_enrollment_left_out_and_survives_an_admit() 
     for args in [&["undo"][..], &["undo", "--as", "side-old"][..]] {
         let refused = warehouse.run(args);
         assert!(!refused.status.success());
-        assert!(stderr(&refused).contains("no longer passes this warehouse's trust check"), "{}", stderr(&refused));
+        assert!(
+            stderr(&refused).contains("no longer passes this warehouse's trust check"),
+            "{}",
+            stderr(&refused)
+        );
     }
     assert!(!pallet_heads(&warehouse).iter().any(|(name, _)| name.starts_with("side")));
 
@@ -16231,7 +19446,8 @@ fn a_repack_keeps_a_deleted_head_until_the_bay_that_deleted_it_is_removed() {
     std::fs::write(
         warehouse.root.join(".forklift/config/warehouse.toml"),
         "[maintenance]\nloose = \"100000\"\npacks = \"0\"\n",
-    ).unwrap();
+    )
+    .unwrap();
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["store", "compact", "--all"]));
     assert_success(&warehouse.run(&["show", &format!("{}:side.txt", head)]));
@@ -16246,7 +19462,10 @@ fn a_repack_keeps_a_deleted_head_until_the_bay_that_deleted_it_is_removed() {
     assert_success(&warehouse.run(&["show", &format!("{}:side.txt", head)]));
     assert_success(&warehouse.run(&["bay", "remove", "b2"]));
     assert_success(&warehouse.run(&["store", "compact", "--all"]));
-    assert!(!warehouse.run(&["show", &format!("{}:side.txt", head)]).status.success(), "the head is freed once its window ends");
+    assert!(
+        !warehouse.run(&["show", &format!("{}:side.txt", head)]).status.success(),
+        "the head is freed once its window ends"
+    );
 }
 
 // Revert: read a version-3 journal as this version's → its entries are read under today's
@@ -16263,7 +19482,11 @@ fn an_older_journal_is_refused_by_its_version() {
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("has format version 4"), "{:?}", refused);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("has format version 4"),
+        "{:?}",
+        refused
+    );
 }
 
 #[test]
@@ -16279,7 +19502,11 @@ fn older_entries_after_undo_as_act_on_whatever_the_old_name_holds() {
 
     let renamed = warehouse.run(&["undo", "--as", "y"]);
     assert_success(&renamed);
-    assert!(stdout(&renamed).contains("Older undo entries still refer to \"x\""), "{}", stdout(&renamed));
+    assert!(
+        stdout(&renamed).contains("Older undo entries still refer to \"x\""),
+        "{}",
+        stdout(&renamed)
+    );
 
     // The shift back onto "x" refuses while no pallet has that name.
     let refused = warehouse.run(&["undo"]);
@@ -16291,7 +19518,11 @@ fn older_entries_after_undo_as_act_on_whatever_the_old_name_holds() {
     let bay = open_bay(&warehouse, "b2");
     assert_success(&bay.run(&["pallet", "create", "x", &base]));
     assert_success(&warehouse.run(&["undo"]));
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("x.txt")).ok(), None, "the bay is on the new x");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("x.txt")).ok(),
+        None,
+        "the bay is on the new x"
+    );
 
     let moved = warehouse.run(&["undo"]);
     assert!(!moved.status.success());
@@ -16362,7 +19593,9 @@ fn a_repack_keeps_the_head_an_open_or_closed_haul_proposes_after_its_source_move
         assert_success(&warehouse.run(&["pallet", "create", source]));
         let file = format!("{}.txt", source);
         let proposed = stack_one(&warehouse, &file, &format!("{} only here\n", source));
-        let opened = warehouse.run(&["--json", "haul", "open", "--target", "main", "--source", source, "--title", source]);
+        let opened = warehouse.run(&[
+            "--json", "haul", "open", "--target", "main", "--source", source, "--title", source,
+        ]);
         assert_success(&opened);
         hauls.push((json(&opened)["data"]["id"].as_str().unwrap().to_string(), proposed));
 
@@ -16401,7 +19634,9 @@ fn haul_merge_of_a_head_this_warehouse_does_not_hold_names_where_to_get_it() {
 
     assert_success(&warehouse.run(&["pallet", "create", "feature"]));
     let proposed = stack_one(&warehouse, "feature.txt", "feature only here\n");
-    let opened = warehouse.run(&["--json", "haul", "open", "--target", "main", "--source", "feature", "--title", "feature"]);
+    let opened = warehouse.run(&[
+        "--json", "haul", "open", "--target", "main", "--source", "feature", "--title", "feature",
+    ]);
     assert_success(&opened);
     let id = json(&opened)["data"]["id"].as_str().unwrap().to_string();
     assert_success(&warehouse.run(&["undo"]));
@@ -16410,7 +19645,10 @@ fn haul_merge_of_a_head_this_warehouse_does_not_hold_names_where_to_get_it() {
     assert_success(&warehouse.run(&["shift", "main"]));
 
     // As if the haul had been opened elsewhere and its head never fetched here.
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/objects").join(&proposed[..2]).join(&proposed[2..])).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift/objects").join(&proposed[..2]).join(&proposed[2..]),
+    )
+    .unwrap();
 
     let merged = warehouse.run(&["haul", "consolidate", &id]);
     assert!(!merged.status.success());
@@ -16428,7 +19666,12 @@ fn prepare_marks_the_warehouse_and_staging_leftovers_are_never_tracked() {
     let warehouse = TestWarehouse::new("staging-leftovers");
     assert_success(&warehouse.run(&["prepare"]));
     for name in [".forklift/warehouse", ".forklift/warehouse-copy"] {
-        assert_eq!(std::fs::read(warehouse.root.join(name)).unwrap(), forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n"), "{}", name);
+        assert_eq!(
+            std::fs::read(warehouse.root.join(name)).unwrap(),
+            forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n"),
+            "{}",
+            name
+        );
     }
 
     warehouse.write_file(".forklift.tmp~9-9/lock", "");
@@ -16437,11 +19680,21 @@ fn prepare_marks_the_warehouse_and_staging_leftovers_are_never_tracked() {
     warehouse.write_file("sub/keep.txt", "kept\n");
 
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    assert_eq!(status["data"]["unstaged"], serde_json::json!([{"kind": "untracked", "path": "sub/"}]), "{}", status);
+    assert_eq!(
+        status["data"]["unstaged"],
+        serde_json::json!([{"kind": "untracked", "path": "sub/"}]),
+        "{}",
+        status
+    );
 
     assert_success(&warehouse.run(&["load", "."]));
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    assert_eq!(status["data"]["staged"], serde_json::json!([{"kind": "added", "path": "sub/keep.txt"}]), "{}", status);
+    assert_eq!(
+        status["data"]["staged"],
+        serde_json::json!([{"kind": "added", "path": "sub/keep.txt"}]),
+        "{}",
+        status
+    );
 }
 
 /// A warehouse on "main" holding a consolidation of "other" stopped at a conflict on f.txt; h.txt
@@ -16467,8 +19720,11 @@ fn a_conflicted_consolidation(name: &str) -> TestWarehouse {
 
     let merge = warehouse.run(&["consolidate", "other"]);
     assert_success(&merge);
-    assert!(stdout(&merge).contains("conflict: f.txt") && stdout(&merge).contains("forklift abort"),
-        "the conflict report names the abort: {}", stdout(&merge));
+    assert!(
+        stdout(&merge).contains("conflict: f.txt") && stdout(&merge).contains("forklift abort"),
+        "the conflict report names the abort: {}",
+        stdout(&merge)
+    );
 
     warehouse
 }
@@ -16476,9 +19732,14 @@ fn a_conflicted_consolidation(name: &str) -> TestWarehouse {
 /// The paths `stocktake --json` lists as staged and as unstaged.
 fn staged_and_unstaged(warehouse: &TestWarehouse) -> (Vec<String>, Vec<String>) {
     let status = json(&warehouse.run(&["--json", "stocktake"]));
-    let paths = |key: &str| status["data"][key].as_array().into_iter().flatten()
-        .map(|change| change["path"].as_str().unwrap().to_string())
-        .collect::<Vec<_>>();
+    let paths = |key: &str| {
+        status["data"][key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|change| change["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
 
     (paths("staged"), paths("unstaged"))
 }
@@ -16497,18 +19758,34 @@ fn abort_puts_back_what_the_merge_touched_and_keeps_every_other_change() {
 
     let aborted = warehouse.run(&["abort"]);
     assert_success(&aborted);
-    assert!(stdout(&aborted).contains("Aborted the consolidation of \"other\" into \"main\""), "{}", stdout(&aborted));
+    assert!(
+        stdout(&aborted).contains("Aborted the consolidation of \"other\" into \"main\""),
+        "{}",
+        stdout(&aborted)
+    );
 
     assert_eq!(read(&warehouse, "f.txt"), "ours\n");
-    assert_eq!((read(&warehouse, "h.txt"), read(&warehouse, "g.txt"), read(&warehouse, "k.txt")),
-        ("h edited\n".to_string(), "new\n".to_string(), "k edited\n".to_string()));
-    assert_eq!(staged_and_unstaged(&warehouse), (vec!["g.txt".to_string(), "h.txt".to_string()], vec!["k.txt".to_string()]),
-        "staged changes stay staged and the unstaged one stays unstaged");
-    assert!(!stdout(&warehouse.run(&["stocktake"])).contains("in progress"), "no consolidation stays in progress");
+    assert_eq!(
+        (read(&warehouse, "h.txt"), read(&warehouse, "g.txt"), read(&warehouse, "k.txt")),
+        ("h edited\n".to_string(), "new\n".to_string(), "k edited\n".to_string())
+    );
+    assert_eq!(
+        staged_and_unstaged(&warehouse),
+        (vec!["g.txt".to_string(), "h.txt".to_string()], vec!["k.txt".to_string()]),
+        "staged changes stay staged and the unstaged one stays unstaged"
+    );
+    assert!(
+        !stdout(&warehouse.run(&["stocktake"])).contains("in progress"),
+        "no consolidation stays in progress"
+    );
 
     let again = warehouse.run(&["abort"]);
     assert_eq!(again.status.code(), Some(1));
-    assert!(stderr(&again).contains("No consolidation or pick is in progress"), "{}", stderr(&again));
+    assert!(
+        stderr(&again).contains("No consolidation or pick is in progress"),
+        "{}",
+        stderr(&again)
+    );
 
     // Nothing of the abandoned merge is recorded: consolidating again meets the same conflict.
     assert_success(&warehouse.run(&["load", "k.txt"]));
@@ -16541,8 +19818,16 @@ fn abort_puts_back_a_merge_that_conflicted_on_the_ignore_file() {
     assert_success(&warehouse.run(&["stack", "-m", "ours"]));
 
     let merge = warehouse.run(&["consolidate", "other"]);
-    assert!(stdout(&merge).contains("conflict: .forkliftignore"), "{}{}", stdout(&merge), stderr(&merge));
-    assert!(read(&warehouse, ".forkliftignore").contains("<<<<<<<"), "the conflict leaves markers in the file");
+    assert!(
+        stdout(&merge).contains("conflict: .forkliftignore"),
+        "{}{}",
+        stdout(&merge),
+        stderr(&merge)
+    );
+    assert!(
+        read(&warehouse, ".forkliftignore").contains("<<<<<<<"),
+        "the conflict leaves markers in the file"
+    );
     let refused = warehouse.run(&["stocktake"]);
     assert!(!refused.status.success(), "the markers must stay refused: {}", stdout(&refused));
 
@@ -16551,13 +19836,20 @@ fn abort_puts_back_a_merge_that_conflicted_on_the_ignore_file() {
     assert_success(&aborted);
     assert_eq!(read(&warehouse, ".forkliftignore"), "ours/\n");
     assert_eq!(read(&warehouse, "k.txt"), "k edited\n");
-    assert_eq!(staged_and_unstaged(&warehouse), (Vec::new(), vec!["k.txt".to_string()]),
-        "the edit the merge left alone stays an unstaged change");
+    assert_eq!(
+        staged_and_unstaged(&warehouse),
+        (Vec::new(), vec!["k.txt".to_string()]),
+        "the edit the merge left alone stays an unstaged change"
+    );
 }
 
 /// A warehouse holding `files` and `c.txt` stacked on `main`, with a consolidation of `other`
 /// stopped at a conflict on `c.txt`, where `other` changed the files as `theirs` does.
-fn a_consolidation_over(name: &str, files: &[(&str, &str)], theirs: impl FnOnce(&TestWarehouse)) -> TestWarehouse {
+fn a_consolidation_over(
+    name: &str,
+    files: &[(&str, &str)],
+    theirs: impl FnOnce(&TestWarehouse),
+) -> TestWarehouse {
     let warehouse = TestWarehouse::new(name);
     for (path, content) in files {
         warehouse.write_file(path, content);
@@ -16588,9 +19880,19 @@ fn assert_abort_refused(warehouse: &TestWarehouse, named: &[&str], case: &str) {
     let refused = warehouse.run(&["abort", "--confirm"]);
     assert!(!refused.status.success(), "{}: {}", case, stdout(&refused));
     for needle in named {
-        assert!(stderr(&refused).contains(needle), "{}: no {:?} in: {}", case, needle, stderr(&refused));
+        assert!(
+            stderr(&refused).contains(needle),
+            "{}: no {:?} in: {}",
+            case,
+            needle,
+            stderr(&refused)
+        );
     }
-    assert!(stdout(&warehouse.run(&["stocktake"])).contains("in progress"), "{}: the consolidation stays in progress", case);
+    assert!(
+        stdout(&warehouse.run(&["stocktake"])).contains("in progress"),
+        "{}: the consolidation stays in progress",
+        case
+    );
 }
 
 /// What stands at `d`, where the head has a folder the merge removed.
@@ -16626,10 +19928,15 @@ impl FileAtD {
 #[test]
 fn abort_refuses_over_a_file_where_the_head_has_a_folder() {
     for case in [FileAtD::Untracked, FileAtD::Moved, FileAtD::HardLinked, FileAtD::Respelled] {
-        let warehouse = a_consolidation_over(&format!("abort-file-in-folder-{:?}", case), &[("d/z.txt", "z\n"), ("y.txt", "y\n")], |warehouse| {
-            forklift_core::util::file_utils::remove_file(warehouse.root.join("d/z.txt")).unwrap();
-            warehouse.write_file("new.txt", "added\n");
-        });
+        let warehouse = a_consolidation_over(
+            &format!("abort-file-in-folder-{:?}", case),
+            &[("d/z.txt", "z\n"), ("y.txt", "y\n")],
+            |warehouse| {
+                forklift_core::util::file_utils::remove_file(warehouse.root.join("d/z.txt"))
+                    .unwrap();
+                warehouse.write_file("new.txt", "added\n");
+            },
+        );
         assert!(!warehouse.root.join("d").exists(), "{:?}: the merge removed the folder", case);
         if matches!(case, FileAtD::Respelled) && !warehouse.root.join("C.TXT").exists() {
             continue;
@@ -16637,14 +19944,29 @@ fn abort_refuses_over_a_file_where_the_head_has_a_folder() {
         let name = case.name();
         match case {
             FileAtD::Untracked | FileAtD::Respelled => warehouse.write_file(name, "untracked\n"),
-            FileAtD::Moved => forklift_core::util::file_utils::rename(warehouse.root.join("y.txt"), warehouse.root.join(name)).unwrap(),
-            FileAtD::HardLinked => std::fs::hard_link(warehouse.root.join("new.txt"), warehouse.root.join(name)).unwrap(),
+            FileAtD::Moved => forklift_core::util::file_utils::rename(
+                warehouse.root.join("y.txt"),
+                warehouse.root.join(name),
+            )
+            .unwrap(),
+            FileAtD::HardLinked => {
+                std::fs::hard_link(warehouse.root.join("new.txt"), warehouse.root.join(name))
+                    .unwrap()
+            }
         }
 
-        assert_abort_refused(&warehouse, &[&format!("\"{}\"", name), "Move it aside first"], &format!("{:?}", case));
+        assert_abort_refused(
+            &warehouse,
+            &[&format!("\"{}\"", name), "Move it aside first"],
+            &format!("{:?}", case),
+        );
         assert!(warehouse.root.join(name).is_file(), "{:?}: a refused abort changes nothing", case);
 
-        forklift_core::util::file_utils::rename(warehouse.root.join(name), warehouse.root.join("aside")).unwrap();
+        forklift_core::util::file_utils::rename(
+            warehouse.root.join(name),
+            warehouse.root.join("aside"),
+        )
+        .unwrap();
         assert_success(&warehouse.run(&["abort", "--confirm"]));
         assert_eq!(read(&warehouse, "d/z.txt"), "z\n", "{:?}", case);
         assert_eq!(read(&warehouse, "c.txt"), "ours\n", "{:?}", case);
@@ -16658,10 +19980,14 @@ fn abort_refuses_over_a_file_where_the_head_has_a_folder() {
 #[test]
 fn abort_puts_back_a_folder_the_other_side_made_a_file() {
     for (file, case) in [("d", "lower"), ("D", "upper")] {
-        let warehouse = a_consolidation_over(&format!("abort-folder-made-file-{}", case), &[("d/z.txt", "z\n")], |warehouse| {
-            forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d")).unwrap();
-            warehouse.write_file(file, "a file now\n");
-        });
+        let warehouse = a_consolidation_over(
+            &format!("abort-folder-made-file-{}", case),
+            &[("d/z.txt", "z\n")],
+            |warehouse| {
+                forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d")).unwrap();
+                warehouse.write_file(file, "a file now\n");
+            },
+        );
         assert!(warehouse.root.join(file).is_file(), "{}: the merge made the folder a file", file);
 
         assert_success(&warehouse.run(&["abort", "--confirm"]));
@@ -16672,15 +19998,24 @@ fn abort_puts_back_a_folder_the_other_side_made_a_file() {
 
 /// The names the working directory's root lists.
 fn root_names(warehouse: &TestWarehouse) -> Vec<String> {
-    std::fs::read_dir(&warehouse.root).unwrap()
+    std::fs::read_dir(&warehouse.root)
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect()
 }
 
 /// Rename `from` to `to`, which may differ from it only in case, by way of a third name.
 fn rename_by_case(warehouse: &TestWarehouse, from: &str, to: &str) {
-    forklift_core::util::file_utils::rename(warehouse.root.join(from), warehouse.root.join("case-rename")).unwrap();
-    forklift_core::util::file_utils::rename(warehouse.root.join("case-rename"), warehouse.root.join(to)).unwrap();
+    forklift_core::util::file_utils::rename(
+        warehouse.root.join(from),
+        warehouse.root.join("case-rename"),
+    )
+    .unwrap();
+    forklift_core::util::file_utils::rename(
+        warehouse.root.join("case-rename"),
+        warehouse.root.join(to),
+    )
+    .unwrap();
 }
 
 /// One state in which the head's folder `D` stands on disk as `d`, a volume that folds case
@@ -16715,17 +20050,30 @@ fn abort_refuses_where_a_folder_respelled_by_case_would_stay() {
             theirs: renamed_by_merge,
             left: |warehouse| warehouse.write_file("d/u.txt", "untracked\n"),
             named: &["\"d/u.txt\"", "\"d\"", "Move it aside first"],
-            way_out: |warehouse| forklift_core::util::file_utils::rename(warehouse.root.join("d/u.txt"), warehouse.root.join("aside")).unwrap(),
+            way_out: |warehouse| {
+                forklift_core::util::file_utils::rename(
+                    warehouse.root.join("d/u.txt"),
+                    warehouse.root.join("aside"),
+                )
+                .unwrap()
+            },
         },
         Respelled {
             name: "file-in-folder",
             theirs: renamed_by_merge,
             left: |warehouse| {
-                forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d/x")).unwrap();
+                forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d/x"))
+                    .unwrap();
                 warehouse.write_file("d/x", "untracked\n");
             },
             named: &["\"d/x\"", "Move it aside first"],
-            way_out: |warehouse| forklift_core::util::file_utils::rename(warehouse.root.join("d/x"), warehouse.root.join("aside")).unwrap(),
+            way_out: |warehouse| {
+                forklift_core::util::file_utils::rename(
+                    warehouse.root.join("d/x"),
+                    warehouse.root.join("aside"),
+                )
+                .unwrap()
+            },
         },
         Respelled {
             name: "renamed-by-hand",
@@ -16737,22 +20085,40 @@ fn abort_refuses_where_a_folder_respelled_by_case_would_stay() {
     ];
 
     for case in cases {
-        let warehouse = a_consolidation_over(&format!("abort-respelled-{}", case.name), &[("D/x/y", "y\n")], case.theirs);
+        let warehouse = a_consolidation_over(
+            &format!("abort-respelled-{}", case.name),
+            &[("D/x/y", "y\n")],
+            case.theirs,
+        );
         if !warehouse.root.join("C.TXT").exists() {
             return;
         }
         (case.left)(&warehouse);
         let names = root_names(&warehouse);
-        assert!(names.contains(&"d".to_string()) && !names.contains(&"D".to_string()), "{}: the folder is spelled d: {:?}", case.name, names);
+        assert!(
+            names.contains(&"d".to_string()) && !names.contains(&"D".to_string()),
+            "{}: the folder is spelled d: {:?}",
+            case.name,
+            names
+        );
 
         assert_abort_refused(&warehouse, case.named, case.name);
-        assert!(root_names(&warehouse).contains(&"d".to_string()), "{}: a refused abort changes nothing", case.name);
+        assert!(
+            root_names(&warehouse).contains(&"d".to_string()),
+            "{}: a refused abort changes nothing",
+            case.name
+        );
 
         (case.way_out)(&warehouse);
         assert_success(&warehouse.run(&["abort", "--confirm"]));
         assert_eq!(read(&warehouse, "D/x/y"), "y\n", "{}", case.name);
         let names = root_names(&warehouse);
-        assert!(names.contains(&"D".to_string()) && !names.contains(&"d".to_string()), "{}: the head's spelling is back: {:?}", case.name, names);
+        assert!(
+            names.contains(&"D".to_string()) && !names.contains(&"d".to_string()),
+            "{}: the head's spelling is back: {:?}",
+            case.name,
+            names
+        );
     }
 }
 
@@ -16764,9 +20130,13 @@ fn abort_refuses_where_a_folder_respelled_by_case_would_stay() {
 #[test]
 fn abort_refuses_a_file_renamed_by_case_until_it_is_renamed_back() {
     for edited in [false, true] {
-        let warehouse = a_consolidation_over(&format!("abort-aliased-leaf-{}", edited), &[("A.txt", "head\n")], |warehouse| {
-            warehouse.write_file("A.txt", "theirs\n");
-        });
+        let warehouse = a_consolidation_over(
+            &format!("abort-aliased-leaf-{}", edited),
+            &[("A.txt", "head\n")],
+            |warehouse| {
+                warehouse.write_file("A.txt", "theirs\n");
+            },
+        );
         if !warehouse.root.join("C.TXT").exists() {
             return;
         }
@@ -16777,9 +20147,18 @@ fn abort_refuses_a_file_renamed_by_case_until_it_is_renamed_back() {
         let refused = warehouse.run(&["abort"]);
         assert!(!refused.status.success(), "edited: {}: the abort went through", edited);
         for named in ["\"a.txt\"", "\"A.txt\"", "Rename it to \"A.txt\" first"] {
-            assert!(stderr(&refused).contains(named), "edited: {}: no {} in: {}", edited, named, stderr(&refused));
+            assert!(
+                stderr(&refused).contains(named),
+                "edited: {}: no {} in: {}",
+                edited,
+                named,
+                stderr(&refused)
+            );
         }
-        assert!(root_names(&warehouse).contains(&"a.txt".to_string()), "a refused abort leaves the spelling");
+        assert!(
+            root_names(&warehouse).contains(&"a.txt".to_string()),
+            "a refused abort leaves the spelling"
+        );
         assert_eq!(read(&warehouse, "a.txt"), held, "a refused abort changes nothing");
 
         // The abort below succeeding shows the refusal left the consolidation in progress.
@@ -16789,14 +20168,23 @@ fn abort_refuses_a_file_renamed_by_case_until_it_is_renamed_back() {
             false => assert_success(&aborted),
             true => {
                 assert_eq!(aborted.status.code(), Some(39), "{}", stderr(&aborted));
-                assert!(stdout(&aborted).contains("  A.txt"), "the refusal lists the renamed file: {}", stdout(&aborted));
+                assert!(
+                    stdout(&aborted).contains("  A.txt"),
+                    "the refusal lists the renamed file: {}",
+                    stdout(&aborted)
+                );
                 assert_eq!(read(&warehouse, "A.txt"), "mine\n", "a refused abort changes nothing");
                 assert_success(&warehouse.run(&["abort", "--confirm"]));
-            },
+            }
         }
         assert_eq!(read(&warehouse, "A.txt"), "head\n", "edited: {}", edited);
         let names = root_names(&warehouse);
-        assert!(names.contains(&"A.txt".to_string()) && !names.contains(&"a.txt".to_string()), "edited: {}: the head's spelling: {:?}", edited, names);
+        assert!(
+            names.contains(&"A.txt".to_string()) && !names.contains(&"a.txt".to_string()),
+            "edited: {}: the head's spelling: {:?}",
+            edited,
+            names
+        );
     }
 }
 
@@ -16805,18 +20193,27 @@ fn abort_refuses_a_file_renamed_by_case_until_it_is_renamed_back() {
 /// the head's spelling comes back.
 #[test]
 fn abort_puts_back_a_file_the_merge_renamed_by_case() {
-    let warehouse = a_consolidation_over("abort-merge-renamed-file", &[("A.txt", "head\n")], |warehouse| {
-        rename_by_case(warehouse, "A.txt", "a.txt");
-    });
+    let warehouse =
+        a_consolidation_over("abort-merge-renamed-file", &[("A.txt", "head\n")], |warehouse| {
+            rename_by_case(warehouse, "A.txt", "a.txt");
+        });
     if !warehouse.root.join("C.TXT").exists() {
         return;
     }
-    assert!(root_names(&warehouse).contains(&"a.txt".to_string()), "the merge wrote its spelling: {:?}", root_names(&warehouse));
+    assert!(
+        root_names(&warehouse).contains(&"a.txt".to_string()),
+        "the merge wrote its spelling: {:?}",
+        root_names(&warehouse)
+    );
 
     assert_success(&warehouse.run(&["abort"]));
     assert_eq!(read(&warehouse, "A.txt"), "head\n");
     let names = root_names(&warehouse);
-    assert!(names.contains(&"A.txt".to_string()) && !names.contains(&"a.txt".to_string()), "the head's spelling: {:?}", names);
+    assert!(
+        names.contains(&"A.txt".to_string()) && !names.contains(&"a.txt".to_string()),
+        "the head's spelling: {:?}",
+        names
+    );
 }
 
 /// The other side turned the head's file `p` into a folder, named `p`, or `P`, which on a volume
@@ -16827,10 +20224,14 @@ fn abort_puts_back_a_file_the_merge_renamed_by_case() {
 fn abort_refuses_over_a_folder_that_holds_more_than_the_merge_wrote() {
     for (index, left) in ["p/u.txt", "p/e", "P/e"].into_iter().enumerate() {
         let folder = &left[..1];
-        let warehouse = a_consolidation_over(&format!("abort-folder-holds-{}", index), &[("p", "head\n")], |warehouse| {
-            forklift_core::util::file_utils::remove_file(warehouse.root.join("p")).unwrap();
-            warehouse.write_file(&format!("{}/q.txt", folder), "theirs\n");
-        });
+        let warehouse = a_consolidation_over(
+            &format!("abort-folder-holds-{}", index),
+            &[("p", "head\n")],
+            |warehouse| {
+                forklift_core::util::file_utils::remove_file(warehouse.root.join("p")).unwrap();
+                warehouse.write_file(&format!("{}/q.txt", folder), "theirs\n");
+            },
+        );
         if folder == "P" && !warehouse.root.join("C.TXT").exists() {
             continue;
         }
@@ -16843,7 +20244,11 @@ fn abort_refuses_over_a_folder_that_holds_more_than_the_merge_wrote() {
         assert_abort_refused(&warehouse, &[&format!("\"{}\"", left), "Move it aside first"], left);
         assert!(warehouse.root.join(left).exists(), "{}: a refused abort changes nothing", left);
 
-        forklift_core::util::file_utils::rename(warehouse.root.join(left), warehouse.root.join("aside")).unwrap();
+        forklift_core::util::file_utils::rename(
+            warehouse.root.join(left),
+            warehouse.root.join("aside"),
+        )
+        .unwrap();
         assert_success(&warehouse.run(&["abort", "--confirm"]));
         assert_eq!(read(&warehouse, "p"), "head\n", "{}", left);
     }
@@ -16854,7 +20259,9 @@ fn abort_refuses_over_a_folder_that_holds_more_than_the_merge_wrote() {
 /// content.
 #[test]
 fn abort_leaves_a_folder_where_the_head_has_nothing() {
-    let warehouse = a_consolidation_over("abort-folder-head-lacks", &[], |warehouse| warehouse.write_file("n.txt", "theirs\n"));
+    let warehouse = a_consolidation_over("abort-folder-head-lacks", &[], |warehouse| {
+        warehouse.write_file("n.txt", "theirs\n")
+    });
     forklift_core::util::file_utils::remove_file(warehouse.root.join("n.txt")).unwrap();
     warehouse.write_file("n.txt/u.txt", "mine\n");
 
@@ -16862,7 +20269,6 @@ fn abort_leaves_a_folder_where_the_head_has_nothing() {
     assert_eq!(read(&warehouse, "n.txt/u.txt"), "mine\n");
     assert_eq!(read(&warehouse, "c.txt"), "ours\n");
 }
-
 
 #[test]
 fn abort_refuses_to_discard_a_resolution_until_confirmed() {
@@ -16872,10 +20278,17 @@ fn abort_refuses_to_discard_a_resolution_until_confirmed() {
 
     let refused = warehouse.run(&["abort"]);
     assert_eq!(refused.status.code(), Some(39), "{}", stderr(&refused));
-    assert!(stdout(&refused).contains("  f.txt"), "the refusal lists the resolution: {}", stdout(&refused));
+    assert!(
+        stdout(&refused).contains("  f.txt"),
+        "the refusal lists the resolution: {}",
+        stdout(&refused)
+    );
     assert!(stderr(&refused).contains("forklift abort --confirm"), "{}", stderr(&refused));
     assert_eq!(read(&warehouse, "f.txt"), "resolved\n", "a refused abort changes nothing");
-    assert!(stdout(&warehouse.run(&["stocktake"])).contains("in progress"), "the consolidation stays in progress");
+    assert!(
+        stdout(&warehouse.run(&["stocktake"])).contains("in progress"),
+        "the consolidation stays in progress"
+    );
 
     // The refusal is about the resolution, not the merge's own conflict output.
     let confirmed = warehouse.run(&["abort", "--confirm"]);
@@ -16900,13 +20313,21 @@ fn undo_of_a_conflicted_consolidate_aborts_it_and_then_reaches_the_stack_before(
     warehouse.write_file("f.txt", &conflicted);
     let undone = warehouse.run(&["undo"]);
     assert_success(&undone);
-    assert!(stdout(&undone).contains("Undid consolidate") && stdout(&undone).contains("aborted"), "{}", stdout(&undone));
+    assert!(
+        stdout(&undone).contains("Undid consolidate") && stdout(&undone).contains("aborted"),
+        "{}",
+        stdout(&undone)
+    );
     assert_eq!(read(&warehouse, "f.txt"), "ours\n");
     assert_eq!(staged_and_unstaged(&warehouse), (vec![], vec![]));
 
     let next = warehouse.run(&["undo"]);
     assert_success(&next);
-    assert!(stdout(&next).contains("Undid stack") && stdout(&next).contains("(ours)"), "{}", stdout(&next));
+    assert!(
+        stdout(&next).contains("Undid stack") && stdout(&next).contains("(ours)"),
+        "{}",
+        stdout(&next)
+    );
 }
 
 /// T-e and T-f. An undo of the stack that completed a consolidation wrote the consolidation back
@@ -16916,7 +20337,10 @@ fn undo_of_a_conflicted_consolidate_aborts_it_and_then_reaches_the_stack_before(
 /// consolidation back.
 #[test]
 fn an_abort_of_the_consolidation_a_stopped_undo_put_back_leaves_it_refused() {
-    for (name, abort) in [("abort-resumed-undo", &["abort", "--confirm"][..]), ("abandon-resumed-undo", &["abort", "--keep-files"][..])] {
+    for (name, abort) in [
+        ("abort-resumed-undo", &["abort", "--confirm"][..]),
+        ("abandon-resumed-undo", &["abort", "--keep-files"][..]),
+    ] {
         let warehouse = a_conflicted_consolidation(name);
         warehouse.write_file("f.txt", "resolved\n");
         assert_success(&warehouse.run(&["load", "f.txt"]));
@@ -16938,7 +20362,12 @@ fn an_abort_of_the_consolidation_a_stopped_undo_put_back_leaves_it_refused() {
 
         let undone = warehouse.run(&["undo"]);
         assert!(!undone.status.success(), "{}: {}", name, stdout(&undone));
-        assert!(stderr(&undone).contains("has moved since that operation"), "{}: {}", name, stderr(&undone));
+        assert!(
+            stderr(&undone).contains("has moved since that operation"),
+            "{}: {}",
+            name,
+            stderr(&undone)
+        );
         assert!(!consolidation.exists(), "{}: the aborted consolidation is not written back", name);
     }
 }
@@ -16956,8 +20385,11 @@ fn an_abort_under_a_pallet_delete_leaves_both_undoable() {
 
     let unstack = warehouse.run(&["undo"]);
     assert_success(&unstack);
-    assert!(stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"),
-        "the consolidate's entry went with the abort: {}", stdout(&unstack));
+    assert!(
+        stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"),
+        "the consolidate's entry went with the abort: {}",
+        stdout(&unstack)
+    );
 }
 
 /// `undo` reads the skeleton with the consolidation, and with no copy of it left for heal to
@@ -16965,18 +20397,31 @@ fn an_abort_under_a_pallet_delete_leaves_both_undoable() {
 #[test]
 fn abort_works_with_the_skeleton_missing() {
     let warehouse = a_conflicted_consolidation("abort-no-skeleton");
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/consolidation-skeleton")).unwrap();
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/consolidation-skeleton-copy")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift/consolidation-skeleton"),
+    )
+    .unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift/consolidation-skeleton-copy"),
+    )
+    .unwrap();
 
     let undo = warehouse.run(&["undo"]);
-    assert!(!undo.status.success() && stderr(&undo).contains("Next step: forklift abort\n"),
-        "the skeleton refusal names the abort: {}", stderr(&undo));
+    assert!(
+        !undo.status.success() && stderr(&undo).contains("Next step: forklift abort\n"),
+        "the skeleton refusal names the abort: {}",
+        stderr(&undo)
+    );
 
     assert_success(&warehouse.run(&["abort"]));
     assert_eq!(read(&warehouse, "f.txt"), "ours\n");
 
     let unstack = warehouse.run(&["undo"]);
-    assert!(stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"), "{}", stderr(&unstack));
+    assert!(
+        stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"),
+        "{}",
+        stderr(&unstack)
+    );
 }
 
 #[test]
@@ -17023,7 +20468,11 @@ fn abort_puts_back_a_conflicted_pick() {
 
     let pick = warehouse.run(&["pick", &source]);
     assert_success(&pick);
-    assert!(stdout(&pick).contains("forklift abort"), "the conflict report names the abort: {}", stdout(&pick));
+    assert!(
+        stdout(&pick).contains("forklift abort"),
+        "the conflict report names the abort: {}",
+        stdout(&pick)
+    );
 
     let aborted = warehouse.run(&["abort"]);
     assert_success(&aborted);
@@ -17032,7 +20481,11 @@ fn abort_puts_back_a_conflicted_pick() {
     assert_eq!(staged_and_unstaged(&warehouse), (vec![], vec![]));
 
     let unstack = warehouse.run(&["undo"]);
-    assert!(stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"), "{}", stdout(&unstack));
+    assert!(
+        stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"),
+        "{}",
+        stdout(&unstack)
+    );
 }
 
 /// A damaged record of the merge in progress — the consolidation's state file or the pick's — with
@@ -17057,14 +20510,29 @@ fn a_damaged_merge_record_is_refused_and_abort_keep_files_drops_it_keeping_every
         warehouse.write_file("f.txt", "resolved\n");
         assert_success(&warehouse.run(&["load", "f.txt"]));
         std::fs::write(warehouse.root.join(state), b"/forklift-garbled\n").unwrap();
-        std::fs::write(warehouse.root.join(format!("{}-copy", state)), b"/forklift-garbled\n").unwrap();
+        std::fs::write(warehouse.root.join(format!("{}-copy", state)), b"/forklift-garbled\n")
+            .unwrap();
 
         for command in [&["stack", "-m", "resolved"][..], &["abort"], &["undo"]] {
             let refused = warehouse.run(&[&["--json"][..], command].concat());
-            assert_eq!(refused.status.code(), Some(68), "{} {:?}: {}{}", kind, command, stdout(&refused), stderr(&refused));
+            assert_eq!(
+                refused.status.code(),
+                Some(68),
+                "{} {:?}: {}{}",
+                kind,
+                command,
+                stdout(&refused),
+                stderr(&refused)
+            );
             let error = json(&refused)["error"].clone();
-            assert_eq!((error["code"].as_str(), error["next_step"].as_str()), (Some("merge_state_damaged"), Some("forklift abort --keep-files")),
-                "{} {:?}: {}", kind, command, error);
+            assert_eq!(
+                (error["code"].as_str(), error["next_step"].as_str()),
+                (Some("merge_state_damaged"), Some("forklift abort --keep-files")),
+                "{} {:?}: {}",
+                kind,
+                command,
+                error
+            );
         }
 
         // An inventory it cannot count conflicts in refuses the abandon, changing nothing, rather
@@ -17073,26 +20541,58 @@ fn a_damaged_merge_record_is_refused_and_abort_keep_files_drops_it_keeping_every
         let intact = std::fs::read(&metadata).unwrap();
         std::fs::write(&metadata, b"/forklift-garbled\n").unwrap();
         let uncounted = warehouse.run(&["--json", "abort", "--keep-files"]);
-        assert_eq!(json(&uncounted)["error"]["code"].as_str(), Some("inventory_damaged"), "{}", stdout(&uncounted));
+        assert_eq!(
+            json(&uncounted)["error"]["code"].as_str(),
+            Some("inventory_damaged"),
+            "{}",
+            stdout(&uncounted)
+        );
         assert!(warehouse.root.join(state).exists(), "a refused abandon leaves the record");
         std::fs::write(&metadata, intact).unwrap();
 
         let abandoned = warehouse.run(&["--json", "abort", "--keep-files"]);
         assert_success(&abandoned);
-        assert_eq!(json(&abandoned)["data"], serde_json::json!({"abandoned": [kind], "conflicts": 0}), "{}", stdout(&abandoned));
+        assert_eq!(
+            json(&abandoned)["data"],
+            serde_json::json!({"abandoned": [kind], "conflicts": 0}),
+            "{}",
+            stdout(&abandoned)
+        );
         assert!(!warehouse.root.join(state).exists(), "{}: the record is gone", kind);
-        assert!(!warehouse.root.join(format!("{}-copy", state)).exists(), "{}: its copy is gone", kind);
-        assert!(!warehouse.root.join(".forklift/consolidation-skeleton").exists(), "{}: no skeleton stays behind", kind);
+        assert!(
+            !warehouse.root.join(format!("{}-copy", state)).exists(),
+            "{}: its copy is gone",
+            kind
+        );
+        assert!(
+            !warehouse.root.join(".forklift/consolidation-skeleton").exists(),
+            "{}: no skeleton stays behind",
+            kind
+        );
         assert_eq!(read(&warehouse, "f.txt"), "resolved\n", "{}: the file is left as it is", kind);
-        assert_eq!(staged_and_unstaged(&warehouse), (vec!["f.txt".to_string()], vec![]), "{}: the inventory is left as it is", kind);
+        assert_eq!(
+            staged_and_unstaged(&warehouse),
+            (vec!["f.txt".to_string()], vec![]),
+            "{}: the inventory is left as it is",
+            kind
+        );
 
         let unstack = warehouse.run(&["undo"]);
-        assert!(stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"),
-            "{}: the entry that started the merge went with it: {}{}", kind, stdout(&unstack), stderr(&unstack));
+        assert!(
+            stdout(&unstack).contains("Undid stack") && stdout(&unstack).contains("(ours)"),
+            "{}: the entry that started the merge went with it: {}{}",
+            kind,
+            stdout(&unstack),
+            stderr(&unstack)
+        );
 
         let nothing = warehouse.run(&["abort", "--keep-files"]);
         assert_eq!(nothing.status.code(), Some(1), "{}", stderr(&nothing));
-        assert!(stderr(&nothing).contains("No consolidation or pick is in progress"), "{}", stderr(&nothing));
+        assert!(
+            stderr(&nothing).contains("No consolidation or pick is in progress"),
+            "{}",
+            stderr(&nothing)
+        );
     }
 }
 
@@ -17104,13 +20604,23 @@ fn a_damaged_skeleton_is_refused_naming_the_abort() {
     let warehouse = a_conflicted_consolidation("damaged-skeleton");
     warehouse.write_file("f.txt", "resolved\n");
     assert_success(&warehouse.run(&["load", "f.txt"]));
-    std::fs::write(warehouse.root.join(".forklift/consolidation-skeleton"), b"/forklift-garbled\n").unwrap();
-    std::fs::write(warehouse.root.join(".forklift/consolidation-skeleton-copy"), b"/forklift-garbled\n").unwrap();
+    std::fs::write(warehouse.root.join(".forklift/consolidation-skeleton"), b"/forklift-garbled\n")
+        .unwrap();
+    std::fs::write(
+        warehouse.root.join(".forklift/consolidation-skeleton-copy"),
+        b"/forklift-garbled\n",
+    )
+    .unwrap();
 
     let refused = warehouse.run(&["--json", "undo"]);
     assert_eq!(refused.status.code(), Some(68), "{}{}", stdout(&refused), stderr(&refused));
     let error = json(&refused)["error"].clone();
-    assert_eq!((error["code"].as_str(), error["next_step"].as_str()), (Some("merge_state_damaged"), Some("forklift abort")), "{}", error);
+    assert_eq!(
+        (error["code"].as_str(), error["next_step"].as_str()),
+        (Some("merge_state_damaged"), Some("forklift abort")),
+        "{}",
+        error
+    );
 
     // The named step runs as it always does: the resolution is a change since the merge, so it asks
     // first, naming its own next step, and never reads the skeleton.
@@ -17118,7 +20628,13 @@ fn a_damaged_skeleton_is_refused_naming_the_abort() {
     assert_eq!(asked.status.code(), Some(39), "{}{}", stdout(&asked), stderr(&asked));
     let error = json(&asked)["error"].clone();
     assert_eq!(error["code"].as_str(), Some("confirmation_required"), "{}", error);
-    assert!(error["next_step"].as_str().is_some_and(|step| step.contains("\"forklift abort --confirm\"")), "{}", error);
+    assert!(
+        error["next_step"]
+            .as_str()
+            .is_some_and(|step| step.contains("\"forklift abort --confirm\"")),
+        "{}",
+        error
+    );
 
     assert_success(&warehouse.run(&["abort", "--confirm"]));
     assert_eq!(read(&warehouse, "f.txt"), "ours\n");
@@ -17136,7 +20652,11 @@ fn park_refuses_a_pick_in_progress_even_with_its_conflicts_resolved() {
 
     let refused = warehouse.run(&["park"]);
     assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
-    assert!(stderr(&refused).contains("A pick is in progress") && stderr(&refused).contains("forklift abort"),
-        "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains("A pick is in progress")
+            && stderr(&refused).contains("forklift abort"),
+        "{}",
+        stderr(&refused)
+    );
     assert_eq!(read(&warehouse, "f.txt"), "resolved\n", "nothing was parked");
 }

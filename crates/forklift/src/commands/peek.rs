@@ -1,10 +1,9 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::enums::object::parsed_object::ParsedObject;
-use forklift_core::error::sanitize;
 use forklift_core::enums::object_type::ObjectType;
+use forklift_core::error::sanitize;
 use forklift_core::model::blob::Blob;
 use forklift_core::model::chunk::Chunk;
-use forklift_core::util::path_utils::WarehousePath;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::parcel_action::ParcelAction;
 use forklift_core::model::recipe::Recipe;
@@ -12,9 +11,10 @@ use forklift_core::model::tree_item::TreeItem;
 use forklift_core::parser;
 use forklift_core::parser::inventory::inventory_parser;
 use forklift_core::util::file_utils;
-use crate::output::{self, CommandOutput};
+use forklift_core::util::path_utils::WarehousePath;
+use serde::Serialize;
 
-const PARCEL_FIELD_TREE: &str =   "tree  ";
+const PARCEL_FIELD_TREE: &str = "tree  ";
 const PARCEL_FIELD_PARENT: &str = "parent";
 const PARCEL_FIELD_ACTION: &str = "action";
 
@@ -28,9 +28,11 @@ const PARCEL_FIELD_ACTION: &str = "action";
 /// # Returns
 /// * `Ok(())`      - If the command was handled successfully.
 /// * `Err(String)` - If an error occurred while handling the command.
-pub fn handle_command(inventory: Option<String>,
-                      object: Option<String>,
-                      verbose: bool) -> Result<(), String> {
+pub fn handle_command(
+    inventory: Option<String>,
+    object: Option<String>,
+    verbose: bool,
+) -> Result<(), String> {
     match (inventory, object) {
         (Some(path), _) => peek_inventory(&path, verbose),
         (None, Some(hash)) => peek_object(&hash),
@@ -54,7 +56,8 @@ fn peek_inventory(path: &str, verbose: bool) -> Result<(), String> {
     let inventory = inventory_parser::parse_inventory(&saved_inventory)?;
 
     if output::is_json() {
-        let items = inventory.get_items()
+        let items = inventory
+            .get_items()
             .map(|(name, item)| PeekInventoryItem {
                 state: item.state.to_string(),
                 hash: item.hash.clone(),
@@ -152,7 +155,9 @@ fn peek_object_json(object: ParsedObject) -> Result<(), String> {
             }
         }
         ParsedObject::Tree(tree) => {
-            let entries = tree.get_files().chain(tree.get_subtrees())
+            let entries = tree
+                .get_files()
+                .chain(tree.get_subtrees())
                 .map(|(_, item)| PeekTreeEntry {
                     item_type: item.item_type.get_name_for_peek().to_string(),
                     hash: item.hash.clone(),
@@ -163,12 +168,16 @@ fn peek_object_json(object: ParsedObject) -> Result<(), String> {
             PeekObject { entries, ..PeekObject::empty(object_type) }
         }
         ParsedObject::Parcel(parcel) => {
-            let actions = parcel.actions.iter().map(|action| PeekAction {
-                action: action.action.get_name_for_peek().to_string(),
-                operator: action.operator.identifier.clone(),
-                timestamp: action.timestamp.to_rfc3339(),
-                description: action.description.clone().filter(|d| !d.is_empty()),
-            }).collect();
+            let actions = parcel
+                .actions
+                .iter()
+                .map(|action| PeekAction {
+                    action: action.action.get_name_for_peek().to_string(),
+                    operator: action.operator.identifier.clone(),
+                    timestamp: action.timestamp.to_rfc3339(),
+                    description: action.description.clone().filter(|d| !d.is_empty()),
+                })
+                .collect();
 
             PeekObject {
                 tree: Some(parcel.tree_hash.clone()),
@@ -179,7 +188,9 @@ fn peek_object_json(object: ParsedObject) -> Result<(), String> {
             }
         }
         ParsedObject::Recipe(recipe) => {
-            let chunks = recipe.chunks.iter()
+            let chunks = recipe
+                .chunks
+                .iter()
                 .map(|chunk| PeekChunk { hash: chunk.hash.clone(), size: chunk.size })
                 .collect();
 
@@ -391,7 +402,9 @@ fn peek_tree(tree: TreeItem) -> Result<(), String> {
 fn print_tree_item(tree_item: &TreeItem) {
     println!(
         "{} {}\t{}",
-        tree_item.item_type.get_name_for_peek(), sanitize(&tree_item.hash), sanitize(&tree_item.name)
+        tree_item.item_type.get_name_for_peek(),
+        sanitize(&tree_item.hash),
+        sanitize(&tree_item.name)
     );
 }
 
@@ -451,7 +464,6 @@ fn print_lines(text: &str) {
         println!("{}", sanitize(line));
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]

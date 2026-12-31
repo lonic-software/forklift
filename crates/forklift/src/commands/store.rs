@@ -1,6 +1,6 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput, human_bytes};
 use forklift_core::util::pack_utils::{self, StoreStatus};
-use crate::output::{self, human_bytes, CommandOutput};
+use serde::Serialize;
 
 /// Handle the `store` command: report the object store's health — loose vs packed object
 /// counts, per-pack delta density, on-disk sizes, and whether an incremental compaction or a
@@ -138,12 +138,16 @@ impl From<StoreStatus> for StoreReport {
             deltas: status.deltas,
             pack_bytes: status.pack_bytes,
             total_bytes: status.loose_bytes + status.pack_bytes,
-            packs: status.packs.into_iter().map(|pack| PackReport {
-                id: pack.id,
-                objects: pack.objects,
-                deltas: pack.deltas,
-                bytes: pack.bytes,
-            }).collect(),
+            packs: status
+                .packs
+                .into_iter()
+                .map(|pack| PackReport {
+                    id: pack.id,
+                    objects: pack.objects,
+                    deltas: pack.deltas,
+                    bytes: pack.bytes,
+                })
+                .collect(),
             maintenance: Maintenance {
                 auto: status.auto_enabled,
                 loose_threshold: status.loose_threshold,
@@ -153,34 +157,43 @@ impl From<StoreStatus> for StoreReport {
                 repack_due: status.repack_due,
             },
             densify_suggested: status.densify_pending,
-            quarantined_packs: status.quarantined_packs.into_iter().map(|p| PackIndexIssue {
-                index_path: p.index_path,
-                error: p.error,
-            }).collect(),
-            damaged_packs: status.damaged_packs.into_iter().map(|p| PackIndexIssue {
-                index_path: p.index_path,
-                error: p.error,
-            }).collect(),
-            unenumerable_indexes: status.unenumerable_indexes.into_iter().map(|p| PackIndexIssue {
-                index_path: p.index_path,
-                error: p.error,
-            }).collect(),
-            foreign_version_indexes: status.foreign_version_indexes.into_iter().map(|p| PackIndexIssue {
-                index_path: p.index_path,
-                error: p.error,
-            }).collect(),
+            quarantined_packs: status
+                .quarantined_packs
+                .into_iter()
+                .map(|p| PackIndexIssue { index_path: p.index_path, error: p.error })
+                .collect(),
+            damaged_packs: status
+                .damaged_packs
+                .into_iter()
+                .map(|p| PackIndexIssue { index_path: p.index_path, error: p.error })
+                .collect(),
+            unenumerable_indexes: status
+                .unenumerable_indexes
+                .into_iter()
+                .map(|p| PackIndexIssue { index_path: p.index_path, error: p.error })
+                .collect(),
+            foreign_version_indexes: status
+                .foreign_version_indexes
+                .into_iter()
+                .map(|p| PackIndexIssue { index_path: p.index_path, error: p.error })
+                .collect(),
             signature_tables: status.signature_tables,
             partial_signature_tables: status.partial_signature_tables,
             loose_signatures: status.loose_signatures,
-            unreadable_signature_tables: status.unreadable_signature_tables.into_iter().map(|p| PackIndexIssue {
-                index_path: p.index_path,
-                error: p.error,
-            }).collect(),
-            signature_conflicts: status.signature_conflicts.into_iter().map(|c| SignatureConflictIssue {
-                parcel: c.parcel,
-                sidecar_path: c.sidecar_path,
-                reason: c.reason,
-            }).collect(),
+            unreadable_signature_tables: status
+                .unreadable_signature_tables
+                .into_iter()
+                .map(|p| PackIndexIssue { index_path: p.index_path, error: p.error })
+                .collect(),
+            signature_conflicts: status
+                .signature_conflicts
+                .into_iter()
+                .map(|c| SignatureConflictIssue {
+                    parcel: c.parcel,
+                    sidecar_path: c.sidecar_path,
+                    reason: c.reason,
+                })
+                .collect(),
         }
     }
 }
@@ -188,11 +201,8 @@ impl From<StoreStatus> for StoreReport {
 impl CommandOutput for StoreReport {
     fn render_human(&self) {
         let total_objects = self.loose_objects + self.packed_objects;
-        let percent_packed = if total_objects == 0 {
-            100
-        } else {
-            self.packed_objects * 100 / total_objects
-        };
+        let percent_packed =
+            if total_objects == 0 { 100 } else { self.packed_objects * 100 / total_objects };
 
         println!("Object store");
         println!(
@@ -208,7 +218,11 @@ impl CommandOutput for StoreReport {
             self.pack_files,
             plural(self.pack_files),
             human_bytes(self.pack_bytes),
-            if self.deltas > 0 { format!(", {} delta{}", self.deltas, plural(self.deltas)) } else { String::new() },
+            if self.deltas > 0 {
+                format!(", {} delta{}", self.deltas, plural(self.deltas))
+            } else {
+                String::new()
+            },
             percent_packed,
         );
         println!("  total:   {} on disk", human_bytes(self.total_bytes));
@@ -230,13 +244,24 @@ impl CommandOutput for StoreReport {
         } else {
             (self.loose_objects, "loose objects")
         };
-        if pack_utils::signature_tables_due(self.partial_signature_tables, m.signature_table_threshold) {
+        if pack_utils::signature_tables_due(
+            self.partial_signature_tables,
+            m.signature_table_threshold,
+        ) {
             println!(
                 "    compaction  {}",
-                verdict(true, self.partial_signature_tables, m.signature_table_threshold, "small signature tables"),
+                verdict(
+                    true,
+                    self.partial_signature_tables,
+                    m.signature_table_threshold,
+                    "small signature tables"
+                ),
             );
         } else {
-            println!("    compaction  {}", verdict(m.compaction_due, loose, m.loose_threshold, noun));
+            println!(
+                "    compaction  {}",
+                verdict(m.compaction_due, loose, m.loose_threshold, noun)
+            );
         }
         println!(
             "    repack      {}",
@@ -249,7 +274,12 @@ impl CommandOutput for StoreReport {
         }
 
         // FORK-47: surfaced unconditionally whenever any list is non-empty — never silent.
-        let problems = [&self.quarantined_packs, &self.damaged_packs, &self.unenumerable_indexes, &self.foreign_version_indexes];
+        let problems = [
+            &self.quarantined_packs,
+            &self.damaged_packs,
+            &self.unenumerable_indexes,
+            &self.foreign_version_indexes,
+        ];
         if problems.iter().any(|list| !list.is_empty()) {
             println!();
             println!("  pack problems:");
@@ -307,11 +337,8 @@ fn verdict(due: bool, current: usize, threshold: usize, noun: &str) -> String {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<StoreReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<StoreReport>()]
 }

@@ -71,9 +71,8 @@ const MASK_S: u64 = mask_from_positions(&[
 /// The looser judgment mask, applied **after** the average chunk size: it sets 18 bits (a subset
 /// of [`MASK_S`]'s), so boundaries become *more* likely once a chunk has already grown past the
 /// average, again biasing chunks toward the average. Frozen for `RECIPE_FORMAT_V1`.
-const MASK_L: u64 = mask_from_positions(&[
-    15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49,
-]);
+const MASK_L: u64 =
+    mask_from_positions(&[15, 17, 19, 21, 23, 25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45, 47, 49]);
 
 /// Build a 64-bit mask from a list of set-bit positions (a `const fn` so the masks above are
 /// compile-time constants). Positions are assumed in range; this is only ever called with the
@@ -203,7 +202,10 @@ mod tests {
         // RECIPE_FORMAT_V1.
         assert_eq!(GEAR[0], 0x43c3_c616_fa9f_0180, "GEAR[0] changed — the gear table is frozen");
         assert_eq!(GEAR[1], 0x8295_817e_ebfa_528d, "GEAR[1] changed — the gear table is frozen");
-        assert_eq!(GEAR[255], 0x0942_f1b0_d84e_e831, "GEAR[255] changed — the gear table is frozen");
+        assert_eq!(
+            GEAR[255], 0x0942_f1b0_d84e_e831,
+            "GEAR[255] changed — the gear table is frozen"
+        );
 
         // Every entry is present and the table is exactly 256 wide (a byte's index).
         assert_eq!(GEAR.len(), 256);
@@ -265,8 +267,12 @@ mod tests {
         let data = deterministic_bytes(0x0BAD_C0DE_F00D, 12 * 1024 * 1024);
         let lengths = chunk_lengths(&data);
 
-        let offsets: Vec<usize> = lengths.iter()
-            .scan(0usize, |acc, &len| { *acc += len; Some(*acc) })
+        let offsets: Vec<usize> = lengths
+            .iter()
+            .scan(0usize, |acc, &len| {
+                *acc += len;
+                Some(*acc)
+            })
             .collect();
 
         assert_eq!(
@@ -290,7 +296,13 @@ mod tests {
         // Collect the absolute boundary offsets of both and count how many are shared. A
         // fixed-size scheme would share ~none; CDC re-syncs and shares the vast majority.
         let offsets = |lengths: &[usize]| -> std::collections::HashSet<usize> {
-            lengths.iter().scan(0usize, |acc, &len| { *acc += len; Some(*acc) }).collect()
+            lengths
+                .iter()
+                .scan(0usize, |acc, &len| {
+                    *acc += len;
+                    Some(*acc)
+                })
+                .collect()
         };
         let original_offsets = offsets(&original);
         // The prepended stream's boundaries are one byte later; subtract one to compare content
@@ -302,14 +314,14 @@ mod tests {
         assert!(
             shared * 2 >= original_offsets.len(),
             "content-defined chunking must re-sync after an insertion (shared {} of {})",
-            shared, original_offsets.len()
+            shared,
+            original_offsets.len()
         );
     }
 
     /// The frozen boundary offsets for `deterministic_bytes(0x0BADC0DE_F00D, 12 MiB)`. Generated
     /// once from this exact algorithm and pinned; see `golden_boundary_offsets_are_frozen_for_v1`.
     const GOLDEN_OFFSETS_SEED_0BADC0DE: &[usize] = &[
-        1476381, 2561944, 3999733, 5327010, 6924884,
-        8084246, 9158764, 10309087, 11415640, 12582912,
+        1476381, 2561944, 3999733, 5327010, 6924884, 8084246, 9158764, 10309087, 11415640, 12582912,
     ];
 }

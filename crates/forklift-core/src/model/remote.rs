@@ -2,9 +2,9 @@
 //! Shared by the client engine (`util::remote_utils`) and every server implementation
 //! (the reference `forklift-server`, and the hosted control plane).
 
-use std::collections::BTreeMap;
-use serde::{Deserialize, Serialize};
 use crate::util::office_utils::TrustAnchor;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The protocol version spoken by this build. A client refuses a remote whose version
 /// it does not know; the version only changes when the wire format changes.
@@ -238,7 +238,9 @@ impl WarehouseInfo {
     /// The hashes of the redactions this head reports applied: content it refuses, so a lift never
     /// offers it.
     pub fn applied_redactions(&self) -> std::collections::BTreeSet<&str> {
-        self.redactions.iter().flatten()
+        self.redactions
+            .iter()
+            .flatten()
             .filter(|redaction| redaction.state.is_applied())
             .map(|redaction| redaction.hash.as_str())
             .collect()
@@ -313,7 +315,8 @@ impl TrustAnchorDto {
 
             return Err(format!(
                 "The trust anchor is malformed: its {} is not an object hash ({}).",
-                index.map_or(field.to_string(), |i| format!("{}[{}]", field, i)), problem
+                index.map_or(field.to_string(), |i| format!("{}[{}]", field, i)),
+                problem
             ));
         }
 
@@ -515,15 +518,17 @@ pub const MAX_RESOLVE_IDENTIFIERS: usize = 10_000;
 /// A resolve request's identifiers, each once and sorted, or the refusal every head gives a
 /// request naming more than [`MAX_RESOLVE_IDENTIFIERS`] distinct ones (which says how many it
 /// named). Borrowed, so a head that only checks the limit copies nothing.
-pub fn distinct_resolve_identifiers(identifiers: &[String])
-                                    -> Result<std::collections::BTreeSet<&String>, String> {
+pub fn distinct_resolve_identifiers(
+    identifiers: &[String],
+) -> Result<std::collections::BTreeSet<&String>, String> {
     let distinct: std::collections::BTreeSet<&String> = identifiers.iter().collect();
 
     if distinct.len() > MAX_RESOLVE_IDENTIFIERS {
         return Err(format!(
             "This resolve request names {} distinct identifiers; at most {} are allowed per \
             request, so batch larger sets.",
-            distinct.len(), MAX_RESOLVE_IDENTIFIERS
+            distinct.len(),
+            MAX_RESOLVE_IDENTIFIERS
         ));
     }
 
@@ -539,11 +544,15 @@ pub const RESOLVE_ANSWER_BYTES_PER_IDENTIFIER: u64 = 1024;
 /// [`RESOLVE_ANSWER_BYTES_PER_IDENTIFIER`], plus the envelope. Sized from the identifiers' bytes,
 /// not their count alone, so a long one cannot overflow the answer for the whole request.
 pub fn resolve_answer_cap(identifiers: &[String]) -> u64 {
-    let identifier_bytes = identifiers.iter()
+    let identifier_bytes = identifiers
+        .iter()
         .fold(0u64, |sum, id| sum.saturating_add((id.len() as u64).saturating_mul(6)));
 
-    crate::util::body_utils::per_item_body_cap(identifiers.len(), RESOLVE_ANSWER_BYTES_PER_IDENTIFIER)
-        .saturating_add(identifier_bytes)
+    crate::util::body_utils::per_item_body_cap(
+        identifiers.len(),
+        RESOLVE_ANSWER_BYTES_PER_IDENTIFIER,
+    )
+    .saturating_add(identifier_bytes)
 }
 
 /// The response of `POST /v1/resolve`: the names the caller is allowed to see (the
@@ -584,14 +593,26 @@ mod tests {
     #[test]
     fn a_tombstone_stands_in_for_a_pallet_the_remote_no_longer_lists() {
         let mut info: WarehouseInfo = serde_json::from_str(
-            r#"{"protocol": "1", "pallets": {"live": "l", "both": "b"}, "default_pallet": "live"}"#
-        ).unwrap();
-        assert_eq!(info.held_pallet_heads(), info.pallets, "a head that cannot delete adds nothing");
+            r#"{"protocol": "1", "pallets": {"live": "l", "both": "b"}, "default_pallet": "live"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            info.held_pallet_heads(),
+            info.pallets,
+            "a head that cannot delete adds nothing"
+        );
 
-        info.tombstones = Some(BTreeMap::from([("gone".to_string(), "g".to_string()), ("both".to_string(), "t".to_string())]));
+        info.tombstones = Some(BTreeMap::from([
+            ("gone".to_string(), "g".to_string()),
+            ("both".to_string(), "t".to_string()),
+        ]));
         let held = info.held_pallet_heads();
         assert_eq!(held.get("gone").map(String::as_str), Some("g"));
-        assert_eq!(held.get("both").map(String::as_str), Some("b"), "a live ref is taken at its head");
+        assert_eq!(
+            held.get("both").map(String::as_str),
+            Some("b"),
+            "a live ref is taken at its head"
+        );
         assert_eq!(held.len(), 3);
     }
 
@@ -599,8 +620,8 @@ mod tests {
     /// must read them as absent (`#[serde(default)]`) rather than fail to parse.
     #[test]
     fn error_response_without_code_reads_as_none() {
-        let body: ErrorResponse = serde_json::from_str(r#"{ "error": "boom" }"#)
-            .expect("an old-shape error body parses");
+        let body: ErrorResponse =
+            serde_json::from_str(r#"{ "error": "boom" }"#).expect("an old-shape error body parses");
         assert_eq!(body.error, "boom");
         assert!(body.code.is_none());
         assert!(body.next_step.is_none());
@@ -690,7 +711,8 @@ mod tests {
     fn commit_lift_request_without_more_reads_as_false() {
         let json = r#"{ "control_plane": [], "blobs": [] }"#;
 
-        let request: CommitLiftRequest = serde_json::from_str(json).expect("old-client commit parses");
+        let request: CommitLiftRequest =
+            serde_json::from_str(json).expect("old-client commit parses");
         assert!(!request.more, "an absent more field defaults to false (single-shot, sweeps)");
     }
 
@@ -726,7 +748,8 @@ mod tests {
         assert_eq!(anchor(&hash, vec![hash.clone()], None).validate(), Ok(()));
 
         // A re-genesis pins the office head it adopts.
-        let regenesis = TrustAnchorDto { adopts: Some(hash.clone()), ..anchor(&hash, vec![], Some(&hash)) };
+        let regenesis =
+            TrustAnchorDto { adopts: Some(hash.clone()), ..anchor(&hash, vec![], Some(&hash)) };
         assert_eq!(regenesis.validate(), Ok(()));
         let problem = anchor(&hash, vec![], Some(&hash)).validate().unwrap_err();
         assert!(problem.contains("names a prior genesis but adopts no office head"), "{}", problem);
@@ -739,7 +762,10 @@ mod tests {
         assert!(anchor(&hash, vec![bidi.clone()], None).validate().is_err());
         assert!(anchor(&hash, vec![], Some("abc")).validate().is_err());
         for adopts in [escape.as_str(), ""] {
-            let regenesis = TrustAnchorDto { adopts: Some(adopts.to_string()), ..anchor(&hash, vec![], Some(&hash)) };
+            let regenesis = TrustAnchorDto {
+                adopts: Some(adopts.to_string()),
+                ..anchor(&hash, vec![], Some(&hash))
+            };
             let problem = regenesis.validate().unwrap_err();
             assert!(problem.contains("adopts") && !problem.contains('\u{1b}'), "{}", problem);
         }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use crate::common;
-use common::{forklift_command, repository_root, server_binary, ServerProcess};
+use common::{ServerProcess, forklift_command, repository_root, server_binary};
 
 struct Area {
     root: PathBuf,
@@ -15,7 +15,8 @@ struct Area {
 
 impl Area {
     fn new(name: &str) -> Area {
-        let root = std::env::temp_dir().join(format!("forklift-recovery-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-recovery-{}-{}", name, std::process::id()));
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         Area { root }
@@ -46,7 +47,14 @@ impl Area {
     #[track_caller]
     fn refused(&self, dir: &str, args: &[&str], code: &str, exit: i32) -> serde_json::Value {
         let output = self.run(dir, &[&["--json"][..], args].concat());
-        assert_eq!(output.status.code(), Some(exit), "{:?}: {}{}", args, stdout(&output), stderr(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{:?}: {}{}",
+            args,
+            stdout(&output),
+            stderr(&output)
+        );
         let value: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
         assert_eq!(value["error"]["code"], code, "{}", value);
         value["error"].clone()
@@ -71,7 +79,8 @@ impl Area {
     /// The one pack `store compact --all` left, without its extension.
     fn only_pack(&self, dir: &str) -> PathBuf {
         let folder = self.path(dir).join(".forklift/objects/pack");
-        let packs: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap()
+        let packs: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|extension| extension == "pack"))
             .collect();
@@ -118,7 +127,8 @@ impl Server {
     fn start(area: &Area, name: &str) -> Server {
         let root = area.path(name);
         let root = root.to_str().unwrap();
-        let prepared = Command::new(server_binary()).args(["prepare", "--root", root]).output().unwrap();
+        let prepared =
+            Command::new(server_binary()).args(["prepare", "--root", root]).output().unwrap();
         assert!(prepared.status.success(), "{}", stderr(&prepared));
         Server::serve(root)
     }
@@ -128,13 +138,23 @@ impl Server {
     const SECRET_SHA256: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 
     fn serve(root: &str) -> Server {
-        let mut process = ServerProcess::new(Command::new(server_binary())
-            .args(["serve", "--token-sha256", Self::SECRET_SHA256, "--root", root, "--addr", "127.0.0.1:0"])
-            .env("FORKLIFT_FSYNC", "0")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap());
+        let mut process = ServerProcess::new(
+            Command::new(server_binary())
+                .args([
+                    "serve",
+                    "--token-sha256",
+                    Self::SECRET_SHA256,
+                    "--root",
+                    root,
+                    "--addr",
+                    "127.0.0.1:0",
+                ])
+                .env("FORKLIFT_FSYNC", "0")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
         let mut line = String::new();
         BufReader::new(process.child().stdout.take().unwrap()).read_line(&mut line).unwrap();
         let url = line.trim().rsplit(' ').next().unwrap().to_string();
@@ -156,8 +176,10 @@ fn two_clones(area: &Area) -> Server {
 
 /// The `(code, exit)` of each row of the generated table.
 fn table_codes() -> Vec<(String, String)> {
-    let table = std::fs::read_to_string(repository_root().join("docs/generated/errors.md")).unwrap();
-    table.lines()
+    let table =
+        std::fs::read_to_string(repository_root().join("docs/generated/errors.md")).unwrap();
+    table
+        .lines()
         .filter_map(|line| line.strip_prefix("| `"))
         .map(|row| {
             let mut cells = row.split('|');
@@ -177,7 +199,11 @@ fn the_page_has_an_entry_for_every_code_with_its_exit() {
     assert!(table.len() > 30, "the table was not read: {:?}", table);
     for (code, exit) in &table {
         let entry = format!("`{}` (exit {})", code, exit);
-        assert!(headings.iter().any(|heading| heading.contains(&entry)), "no heading holds {}", entry);
+        assert!(
+            headings.iter().any(|heading| heading.contains(&entry)),
+            "no heading holds {}",
+            entry
+        );
     }
     // And no entry names a code or an exit the table does not. Backticks alternate, so every odd
     // piece of a heading is a code and the piece after it holds that code's exit.
@@ -187,7 +213,12 @@ fn the_page_has_an_entry_for_every_code_with_its_exit() {
             let [code, rest] = pair else { continue };
             let Some(rest) = rest.strip_prefix(" (exit ") else { continue };
             let exit = rest.split(')').next().unwrap();
-            assert!(table.iter().any(|(c, e)| c == code && e == exit), "{} (exit {}) is not in the table", code, exit);
+            assert!(
+                table.iter().any(|(c, e)| c == code && e == exit),
+                "{} (exit {}) is not in the table",
+                code,
+                exit
+            );
         }
     }
 }
@@ -195,7 +226,13 @@ fn the_page_has_an_entry_for_every_code_with_its_exit() {
 /// Hold the kernel lock on the sidecar at `path` from this test process, as another forklift
 /// process that is still running would.
 fn hold_lock(path: &Path) -> std::fs::File {
-    let sidecar = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).unwrap();
+    let sidecar = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .unwrap();
     sidecar.try_lock().expect("the lock is free before the test holds it");
     sidecar
 }
@@ -212,16 +249,35 @@ fn a_held_lock_is_refused_until_its_holder_lets_go() {
     area.write("w/a.txt", "a\n");
 
     let cases: [(&str, &[&str], &str, &str); 3] = [
-        ("w/.forklift/lock", &["load", "a.txt"], "warehouse_locked", "Wait for the other forklift process to finish"),
-        ("w/.forklift/store.lock", &["store", "compact"], "store_locked", "Wait for that maintenance to finish"),
-        ("w/.forklift/serve.lock", &["store", "compact", "--all"], "serve_locked", "Stop the server serving it"),
+        (
+            "w/.forklift/lock",
+            &["load", "a.txt"],
+            "warehouse_locked",
+            "Wait for the other forklift process to finish",
+        ),
+        (
+            "w/.forklift/store.lock",
+            &["store", "compact"],
+            "store_locked",
+            "Wait for that maintenance to finish",
+        ),
+        (
+            "w/.forklift/serve.lock",
+            &["store", "compact", "--all"],
+            "serve_locked",
+            "Stop the server serving it",
+        ),
     ];
     for (lock, args, code, way_out) in cases {
         let held = hold_lock(&area.path(lock));
         let error = area.refused("w", args, code, 6);
         assert!(error["message"].as_str().unwrap().contains("still running"), "{}", error);
         assert!(error["next_step"].as_str().unwrap().starts_with(way_out), "{}", error);
-        assert!(!error.to_string().to_lowercase().contains("remov"), "the way out removes nothing: {}", error);
+        assert!(
+            !error.to_string().to_lowercase().contains("remov"),
+            "the way out removes nothing: {}",
+            error
+        );
 
         drop(held);
         area.ok("w", args);
@@ -240,10 +296,20 @@ fn a_lock_a_dead_process_held_refuses_nothing() {
 
     // Exits just before its first rename, holding the lock, with no destructor run.
     let mut load = forklift_command();
-    let crashed = load.args(["load", "a.txt"]).current_dir(area.path("w"))
-        .env("FORKLIFT_GLOBAL_CONFIG", area.path("global.toml")).env("FORKLIFT_KEYS_DIR", area.path("keys"))
-        .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", "1").output().unwrap();
-    assert_eq!(crashed.status.code(), Some(forklift_core::util::file_utils::CRASH_POINT_EXIT_CODE), "{}", stderr(&crashed));
+    let crashed = load
+        .args(["load", "a.txt"])
+        .current_dir(area.path("w"))
+        .env("FORKLIFT_GLOBAL_CONFIG", area.path("global.toml"))
+        .env("FORKLIFT_KEYS_DIR", area.path("keys"))
+        .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", "1")
+        .output()
+        .unwrap();
+    assert_eq!(
+        crashed.status.code(),
+        Some(forklift_core::util::file_utils::CRASH_POINT_EXIT_CODE),
+        "{}",
+        stderr(&crashed)
+    );
     assert!(area.path("w/.forklift/lock").exists(), "the dead holder's sidecar stays");
 
     area.ok("w", &["load", "a.txt"]);
@@ -366,7 +432,8 @@ fn a_quarantined_pack_comes_back_from_its_file_or_a_fresh_clone_and_heal_names_w
     let saved = area.path("saved.pack");
     forklift_core::util::file_utils::rename(&pack, &saved).unwrap();
 
-    let status: serde_json::Value = serde_json::from_str(&area.ok("a", &["--json", "store", "status"])).unwrap();
+    let status: serde_json::Value =
+        serde_json::from_str(&area.ok("a", &["--json", "store", "status"])).unwrap();
     assert_eq!(status["data"]["quarantined_packs"].as_array().unwrap().len(), 1, "{}", status);
 
     let error = area.refused("a", &["stocktake"], "object_unreadable", 57);
@@ -377,7 +444,11 @@ fn a_quarantined_pack_comes_back_from_its_file_or_a_fresh_clone_and_heal_names_w
     let lost = &error["details"]["objects_lost"];
     assert!(lost["unreadable"].as_u64().unwrap() > 0, "{}", error);
     assert_eq!(lost["pallets"], serde_json::json!(["main"]), "{}", error);
-    assert!(error["next_step"].as_str().unwrap().starts_with("restore the warehouse from a backup"), "{}", error);
+    assert!(
+        error["next_step"].as_str().unwrap().starts_with("restore the warehouse from a backup"),
+        "{}",
+        error
+    );
     area.ok("a", &["lower"]);
     assert!(!area.run("a", &["stocktake"]).status.success(), "lower would be a way out");
 
@@ -398,12 +469,18 @@ fn heal_rebuilds_a_lost_unparseable_or_damaged_index_from_its_data_file() {
     let index = area.only_pack("w").with_extension("idx");
     let original = std::fs::read(&index).unwrap();
     let status = |list: &str| -> usize {
-        let value: serde_json::Value = serde_json::from_str(&area.ok("w", &["--json", "store", "status"])).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&area.ok("w", &["--json", "store", "status"])).unwrap();
         value["data"][list].as_array().unwrap().len()
     };
-    let kept_aside = || std::fs::read_dir(index.parent().unwrap()).unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains(".idx.damaged-"))
-        .count();
+    let kept_aside = || {
+        std::fs::read_dir(index.parent().unwrap())
+            .unwrap()
+            .filter(|entry| {
+                entry.as_ref().unwrap().file_name().to_string_lossy().contains(".idx.damaged-")
+            })
+            .count()
+    };
 
     let mut unparsable = original.clone();
     unparsable[0] ^= 0xff;
@@ -411,7 +488,11 @@ fn heal_rebuilds_a_lost_unparseable_or_damaged_index_from_its_data_file() {
     let near_end = damaged.len() - 40;
     damaged[near_end] ^= 0xff;
 
-    for (what, bytes, list) in [("lost", None, None), ("unparsable", Some(&unparsable), Some("unenumerable_indexes")), ("damaged", Some(&damaged), Some("damaged_packs"))] {
+    for (what, bytes, list) in [
+        ("lost", None, None),
+        ("unparsable", Some(&unparsable), Some("unenumerable_indexes")),
+        ("damaged", Some(&damaged), Some("damaged_packs")),
+    ] {
         match bytes {
             Some(bytes) => std::fs::write(&index, bytes).unwrap(),
             None => forklift_core::util::file_utils::remove_file(&index).unwrap(),
@@ -430,8 +511,18 @@ fn heal_rebuilds_a_lost_unparseable_or_damaged_index_from_its_data_file() {
         }
 
         area.ok("w", &["heal"]);
-        assert_eq!(std::fs::read(&index).unwrap(), original, "{}: the index is rebuilt as it was written", what);
-        assert_eq!(kept_aside(), aside + usize::from(bytes.is_some()), "{}: a replaced index is kept", what);
+        assert_eq!(
+            std::fs::read(&index).unwrap(),
+            original,
+            "{}: the index is rebuilt as it was written",
+            what
+        );
+        assert_eq!(
+            kept_aside(),
+            aside + usize::from(bytes.is_some()),
+            "{}: a replaced index is kept",
+            what
+        );
         area.ok("w", &["history"]);
         area.ok("w", &["stack", "-m", what]);
         area.ok("w", &["stocktake"]);
@@ -461,15 +552,30 @@ fn heal_names_what_stopped_the_index_rebuild_before_calling_objects_lost() {
     let step = error["next_step"].as_str().unwrap();
     assert!(step.starts_with("fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: "), "{}", error);
     // Named by its file and its warehouse: the process spells the path natively, the test does not.
-    assert!(step.contains("store.lock") && step.contains("rebuild-stopped"), "the step names the lock file: {}", error);
+    assert!(
+        step.contains("store.lock") && step.contains("rebuild-stopped"),
+        "the step names the lock file: {}",
+        error
+    );
     // The index-less pack is said to wait on that failure, not to have failed its own rebuild.
-    assert!(error["details"]["notes"].to_string().contains("was not rebuilt from its data file this run because the rebuild could not run"),
-        "{}", error);
+    assert!(
+        error["details"]["notes"].to_string().contains(
+            "was not rebuilt from its data file this run because the rebuild could not run"
+        ),
+        "{}",
+        error
+    );
     assert!(!index.exists());
     forklift_core::util::file_utils::remove_dir(&store_lock).unwrap();
 
     // Another process holds the lock: a heal once it lets go.
-    let held = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&store_lock).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&store_lock)
+        .unwrap();
     held.try_lock().unwrap();
     let error = area.refused("w", &["heal"], "objects_lost", 58);
     assert_eq!(error["next_step"], "forklift heal", "{}", error);
@@ -538,11 +644,18 @@ fn a_clone_stopped_by_a_wrong_only_path_finishes_with_the_right_one() {
     area.ok("a", &["lift"]);
 
     for _ in 0..2 {
-        let error = area.refused(".", &["clone", &server.url, "partial", "--token", "secret", "--only", "nosuch"],
-            "clone_incomplete", 30);
+        let error = area.refused(
+            ".",
+            &["clone", &server.url, "partial", "--token", "secret", "--only", "nosuch"],
+            "clone_incomplete",
+            30,
+        );
         assert_eq!(error["details"]["cause_code"], "only_prefix_not_found", "{}", error);
         let objects = area.path("partial/.forklift/objects");
-        assert!(!objects.exists() || object_files(&objects).is_empty(), "the refused clone stored nothing");
+        assert!(
+            !objects.exists() || object_files(&objects).is_empty(),
+            "the refused clone stored nothing"
+        );
     }
 
     area.ok(".", &["clone", &server.url, "partial", "--token", "secret", "--only", "src"]);

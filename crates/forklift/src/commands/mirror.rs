@@ -1,20 +1,23 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
-use serde::Serialize;
-use forklift_core::error::{sanitize, CoreError, RefusalCode};
+use crate::commands::export_git::{
+    self, EXPORT_LAYOUT, Exporter, GitRepo, RedactedFile, SkippedTag, WithheldFile, WritableTag,
+};
+use crate::events;
+use crate::output::{self, CommandOutput};
+use forklift_core::error::{CoreError, RefusalCode, sanitize};
 use forklift_core::util::lock_utils::MirrorLock;
+use forklift_core::util::mirror_utils::RootsWrite;
 use forklift_core::util::office_utils::TrustReadMode;
 use forklift_core::util::progress_utils::Progress;
 use forklift_core::util::remote_utils::{self, RemoteClient};
-use forklift_core::util::{
-    applied_redactions, config_utils, file_utils, graph_utils, merge_utils, meta_tree, mirror_utils, object_utils,
-    pallet_utils, scope_utils, tag_utils, take_utils, unavailable, withholding,
-};
-use forklift_core::util::mirror_utils::RootsWrite;
 use forklift_core::util::take_utils::{FetchAt, TakeTrust};
-use crate::commands::export_git::{self, Exporter, GitRepo, RedactedFile, SkippedTag, WithheldFile, WritableTag, EXPORT_LAYOUT};
-use crate::events;
-use crate::output::{self, CommandOutput};
+use forklift_core::util::{
+    applied_redactions, config_utils, file_utils, graph_utils, merge_utils, meta_tree,
+    mirror_utils, object_utils, pallet_utils, scope_utils, tag_utils, take_utils, unavailable,
+    withholding,
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
 /// How many times one pallet's push is tried while git's branch keeps moving under it.
 const PUSH_ATTEMPTS: usize = 3;
@@ -73,30 +76,39 @@ pub async fn handle_command() -> Result<(), String> {
     let info = client.fetch_info().await?;
 
     // The configured set, else every user pallet the remote holds.
-    let pallets: Vec<String> = match config_utils::get_effective_value(config_utils::KEY_MIRROR_PALLETS)? {
-        Some((value, _)) => config_utils::parse_mirror_pallets(&value)?,
-        None => info.pallets.keys()
-            .filter(|name| !name.starts_with(pallet_utils::META_QUALIFIER))
-            .cloned()
-            .collect(),
-    };
+    let pallets: Vec<String> =
+        match config_utils::get_effective_value(config_utils::KEY_MIRROR_PALLETS)? {
+            Some((value, _)) => config_utils::parse_mirror_pallets(&value)?,
+            None => info
+                .pallets
+                .keys()
+                .filter(|name| !name.starts_with(pallet_utils::META_QUALIFIER))
+                .cloned()
+                .collect(),
+        };
 
     let trust = mirror_trust(&client, &info).await?;
 
-    let mut run = Run::start(&repo, &client, trust, url.clone(), false).map_err(Problem::into_message)?;
+    let mut run =
+        Run::start(&repo, &client, trust, url.clone(), false).map_err(Problem::into_message)?;
     let mut report = MirrorReport { url, pallets: Vec::new(), tags: TagsMirror::default() };
 
     for pallet in &pallets {
-        let outcome = run.mirror(pallet, info.pallets.get(pallet).map(String::as_str), &mut record).await;
+        let outcome =
+            run.mirror(pallet, info.pallets.get(pallet).map(String::as_str), &mut record).await;
         report.pallets.push(outcome);
     }
 
     // A tag goes over a commit git's branches already hold, so the tags follow the pallets.
-    let in_step: Vec<String> = report.pallets.iter()
+    let in_step: Vec<String> = report
+        .pallets
+        .iter()
         .filter(|outcome| outcome.status.is_in_step())
         .filter_map(|outcome| info.pallets.get(&outcome.pallet).cloned())
         .collect();
-    report.tags = run.mirror_tags(info.pallets.get(&tags_pallet_key()).map(String::as_str), &in_step, false).await;
+    report.tags = run
+        .mirror_tags(info.pallets.get(&tags_pallet_key()).map(String::as_str), &in_step, false)
+        .await;
 
     // The record keeps the configured set: a pallet that went through, or was refused or failed
     // after its export, holds the entry its export wrote; one that failed before it, or was
@@ -108,7 +120,8 @@ pub async fn handle_command() -> Result<(), String> {
     // A failure of this write joins the report: what the run did stays reported either way.
     let record_failure = finish_record(&record, &run.record_owed, &mut report.pallets);
 
-    let failed: Vec<&PalletMirror> = report.pallets.iter().filter(|outcome| outcome.status.is_failure()).collect();
+    let failed: Vec<&PalletMirror> =
+        report.pallets.iter().filter(|outcome| outcome.status.is_failure()).collect();
     if failed.is_empty() && !report.tags.is_failure() && record_failure.is_none() {
         output::emit(&report);
         return Ok(());
@@ -120,13 +133,24 @@ pub async fn handle_command() -> Result<(), String> {
 
     let mut lines: Vec<String> = Vec::new();
     if !failed.is_empty() {
-        lines.push(format!("Did not mirror {} of {} pallet(s):", failed.len(), report.pallets.len()));
+        lines.push(format!(
+            "Did not mirror {} of {} pallet(s):",
+            failed.len(),
+            report.pallets.len()
+        ));
         for outcome in &failed {
-            lines.push(format!("  \"{}\": {}", outcome.pallet, outcome.message.as_deref().unwrap_or_default()));
-            lines.extend(export_git::redacted_lines(&outcome.redacted).into_iter()
-                .chain(export_git::withheld_lines(&outcome.withheld))
-                .chain(export_git::withheld_here_lines(&outcome.withheld_here))
-                .map(|line| format!("    {line}")));
+            lines.push(format!(
+                "  \"{}\": {}",
+                outcome.pallet,
+                outcome.message.as_deref().unwrap_or_default()
+            ));
+            lines.extend(
+                export_git::redacted_lines(&outcome.redacted)
+                    .into_iter()
+                    .chain(export_git::withheld_lines(&outcome.withheld))
+                    .chain(export_git::withheld_here_lines(&outcome.withheld_here))
+                    .map(|line| format!("    {line}")),
+            );
         }
     }
     lines.extend(report.tags.failure_lines());
@@ -138,7 +162,8 @@ pub async fn handle_command() -> Result<(), String> {
         message,
         "Follow the step each line names, then run \"forklift git mirror\" again.",
         serde_json::json!(report),
-    ).into())
+    )
+    .into())
 }
 
 /// Mirror the pallet a lift just landed, at the head it landed (the lift trigger). Runs only when
@@ -152,16 +177,23 @@ pub async fn handle_command() -> Result<(), String> {
 /// # Returns
 /// * `Some(LiftMirror)` - What the mirror did.
 /// * `None`             - If no mirror applies to this pallet.
-pub(crate) async fn after_lift(client: &RemoteClient, pallet: &str, head: &str) -> Option<LiftMirror> {
+pub(crate) async fn after_lift(
+    client: &RemoteClient,
+    pallet: &str,
+    head: &str,
+) -> Option<LiftMirror> {
     let applies = || -> Result<Option<String>, String> {
         let Some(url) = mirror_url()? else { return Ok(None) };
 
-        if let Some((value, _)) = config_utils::get_effective_value(config_utils::KEY_MIRROR_AUTO)? {
+        if let Some((value, _)) = config_utils::get_effective_value(config_utils::KEY_MIRROR_AUTO)?
+        {
             if !config_utils::parse_switch(config_utils::KEY_MIRROR_AUTO, &value)? {
                 return Ok(None);
             }
         }
-        if let Some((value, _)) = config_utils::get_effective_value(config_utils::KEY_MIRROR_PALLETS)? {
+        if let Some((value, _)) =
+            config_utils::get_effective_value(config_utils::KEY_MIRROR_PALLETS)?
+        {
             if !config_utils::parse_mirror_pallets(&value)?.iter().any(|name| name == pallet) {
                 return Ok(None);
             }
@@ -173,21 +205,39 @@ pub(crate) async fn after_lift(client: &RemoteClient, pallet: &str, head: &str) 
     let url = match applies() {
         Ok(Some(url)) => url,
         Ok(None) => return None,
-        Err(why) => return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Failed, why))),
+        Err(why) => {
+            return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Failed, why)));
+        }
     };
 
-    match scope_utils::is_scoped().and_then(|scoped| Ok(scoped || scope_utils::content_may_be_absent()?)) {
+    match scope_utils::is_scoped()
+        .and_then(|scoped| Ok(scoped || scope_utils::content_may_be_absent()?))
+    {
         Ok(false) => {}
-        Ok(true) => return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Skipped,
+        Ok(true) => return Some(LiftMirror::pallet(PalletMirror::new(
+            pallet,
+            MirrorStatus::Skipped,
             "The mirror needs every file of the pallet, and this bay or warehouse may hold only \
-            part of it. Run \"forklift git mirror\" from a full workspace.".to_string()))),
-        Err(why) => return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Failed, why))),
+            part of it. Run \"forklift git mirror\" from a full workspace."
+                .to_string(),
+        ))),
+        Err(why) => {
+            return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Failed, why)));
+        }
     }
 
     let lock = match MirrorLock::try_acquire() {
         Ok(Some(lock)) => lock,
-        Ok(None) => return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Busy, busy_message()))),
-        Err(why) => return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Failed, why))),
+        Ok(None) => {
+            return Some(LiftMirror::pallet(PalletMirror::new(
+                pallet,
+                MirrorStatus::Busy,
+                busy_message(),
+            )));
+        }
+        Err(why) => {
+            return Some(LiftMirror::pallet(PalletMirror::new(pallet, MirrorStatus::Failed, why)));
+        }
     };
 
     let outcome = async {
@@ -203,12 +253,20 @@ pub(crate) async fn after_lift(client: &RemoteClient, pallet: &str, head: &str) 
         }
 
         let tags = match client.fetch_info().await {
-            Ok(info) => run.mirror_tags(info.pallets.get(&tags_pallet_key()).map(String::as_str), &[head.to_string()], true).await,
+            Ok(info) => {
+                run.mirror_tags(
+                    info.pallets.get(&tags_pallet_key()).map(String::as_str),
+                    &[head.to_string()],
+                    true,
+                )
+                .await
+            }
             Err(why) => TagsMirror { tags_error: Some(why), ..TagsMirror::default() },
         };
 
         Ok(LiftMirror { pallet: outcome, tags })
-    }.await;
+    }
+    .await;
     drop(lock);
 
     Some(outcome.unwrap_or_else(|problem| LiftMirror::pallet(problem.into_outcome(pallet))))
@@ -218,7 +276,11 @@ pub(crate) async fn after_lift(client: &RemoteClient, pallet: &str, head: &str) 
 /// ([`mirror_utils::update_mirror_roots`]), and then the put-backs takedown refusals could not
 /// make (`owed`), which the record in memory holds ([`put_back_owed`]). Returns the write's
 /// failure, for the caller to add to what it reports.
-fn finish_record(record: &BTreeMap<String, String>, owed: &[String], outcomes: &mut [PalletMirror]) -> Option<String> {
+fn finish_record(
+    record: &BTreeMap<String, String>,
+    owed: &[String],
+    outcomes: &mut [PalletMirror],
+) -> Option<String> {
     let written = mirror_utils::update_mirror_roots(record);
     put_back_owed(record, owed, Some(&written), outcomes);
 
@@ -231,7 +293,12 @@ fn finish_record(record: &BTreeMap<String, String>, owed: &[String], outcomes: &
 /// is the one said; otherwise they alone are tried again, with the compensating write
 /// ([`mirror_utils::put_back_owed_roots`]), and that is said. Nothing is written when nothing is
 /// owed.
-fn put_back_owed(record: &BTreeMap<String, String>, owed: &[String], last: Option<&RootsWrite>, outcomes: &mut [PalletMirror]) {
+fn put_back_owed(
+    record: &BTreeMap<String, String>,
+    owed: &[String],
+    last: Option<&RootsWrite>,
+    outcomes: &mut [PalletMirror],
+) {
     if owed.is_empty() {
         return;
     }
@@ -242,7 +309,7 @@ fn put_back_owed(record: &BTreeMap<String, String>, owed: &[String], last: Optio
         _ => {
             retried = mirror_utils::put_back_owed_roots(record, owed);
             &retried
-        },
+        }
     };
     note_put_backs(&settled.put_back(), owed, outcomes);
 }
@@ -281,8 +348,12 @@ fn put_back_on_takedown(
 
     match put_back(record) {
         RootsWrite::AlreadyRead => (refused, false),
-        written @ (RootsWrite::Landed | RootsWrite::NotDurable(_)) => (format!("{} {}", refused, written.put_back()), false),
-        RootsWrite::Failed(_) | RootsWrite::Unknown { .. } | RootsWrite::Unread(_) => (refused, true),
+        written @ (RootsWrite::Landed | RootsWrite::NotDurable(_)) => {
+            (format!("{} {}", refused, written.put_back()), false)
+        }
+        RootsWrite::Failed(_) | RootsWrite::Unknown { .. } | RootsWrite::Unread(_) => {
+            (refused, true)
+        }
     }
 }
 
@@ -296,8 +367,12 @@ fn tags_pallet_key() -> String {
 /// (verified against it, as a lower would), so a head signed by a newly admitted key verifies. With
 /// none held, the remote's own anchor and office — verified, never installed: a mirror adopts no
 /// trust.
-async fn mirror_trust(client: &RemoteClient, info: &forklift_core::model::remote::WarehouseInfo) -> Result<TakeTrust, String> {
-    let prepared = remote_utils::prepare_remote_trust(client, info, None, TrustReadMode::Checked).await?;
+async fn mirror_trust(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+) -> Result<TakeTrust, String> {
+    let prepared =
+        remote_utils::prepare_remote_trust(client, info, None, TrustReadMode::Checked).await?;
 
     if let Some(first_contact) = prepared.take_trust() {
         return Ok(first_contact);
@@ -339,7 +414,8 @@ fn mirror_url() -> Result<Option<String>, String> {
 
 fn busy_message() -> String {
     "Another mirror run is using this warehouse's mirror. Run \"forklift git mirror\" again \
-    once it finishes.".to_string()
+    once it finishes."
+        .to_string()
 }
 
 /// Why a mirror step stopped.
@@ -378,14 +454,18 @@ impl From<CoreError> for Problem {
 }
 
 fn damaged(what: String) -> Problem {
-    Problem::Damaged(format!("The mirror's repository .forklift/mirror.git {}. {}", what, DELETE_STEP))
+    Problem::Damaged(format!(
+        "The mirror's repository .forklift/mirror.git {}. {}",
+        what, DELETE_STEP
+    ))
 }
 
 /// Open the mirror's repository, creating it on first use (or when a run stopped before
 /// initializing it left only the folder).
 fn open_repository() -> Result<GitRepo, Problem> {
     let path = mirror_utils::mirror_repository_path();
-    let empty = path.is_dir() && path.read_dir().map(|mut entries| entries.next().is_none()).unwrap_or(false);
+    let empty = path.is_dir()
+        && path.read_dir().map(|mut entries| entries.next().is_none()).unwrap_or(false);
 
     if !path.exists() || empty {
         std::fs::create_dir_all(&path)
@@ -395,7 +475,8 @@ fn open_repository() -> Result<GitRepo, Problem> {
 
     // A folder git would not recognize is refused rather than handed to git, which would
     // otherwise search the folders around it for a repository.
-    if !path.join("HEAD").is_file() || !path.join("objects").is_dir() || !path.join("refs").is_dir() {
+    if !path.join("HEAD").is_file() || !path.join("objects").is_dir() || !path.join("refs").is_dir()
+    {
         return Err(damaged("is not a git repository".to_string()));
     }
 
@@ -404,11 +485,16 @@ fn open_repository() -> Result<GitRepo, Problem> {
 
 /// The mirror's exported refs: each pallet name with the commit its last export ended at.
 fn exported_refs(repo: &GitRepo) -> Result<Vec<(String, String)>, Problem> {
-    let listing = repo.run(&["for-each-ref", "--format=%(objectname) %(refname)", EXPORTED_PREFIX], None)?;
+    let listing =
+        repo.run(&["for-each-ref", "--format=%(objectname) %(refname)", EXPORTED_PREFIX], None)?;
 
-    Ok(listing.lines()
+    Ok(listing
+        .lines()
         .filter_map(|line| line.split_once(' '))
-        .filter_map(|(commit, name)| name.strip_prefix(EXPORTED_PREFIX).map(|pallet| (pallet.to_string(), commit.to_string())))
+        .filter_map(|(commit, name)| {
+            name.strip_prefix(EXPORTED_PREFIX)
+                .map(|pallet| (pallet.to_string(), commit.to_string()))
+        })
         .collect())
 }
 
@@ -454,7 +540,8 @@ impl RawCommit {
         let (parcel, layout) = rest.split_once(" export/")?;
         let numbered = !layout.is_empty() && layout.bytes().all(|byte| byte.is_ascii_digit());
 
-        (object_utils::is_object_hash(parcel) && numbered).then(|| (parcel.to_string(), layout.to_string()))
+        (object_utils::is_object_hash(parcel) && numbered)
+            .then(|| (parcel.to_string(), layout.to_string()))
     }
 
     /// Whether this commit ends in exactly the parcel line this build writes for `parcel`.
@@ -472,9 +559,13 @@ impl RawCommit {
                 commit, layout, EXPORT_LAYOUT
             ))),
             Some(_) => Err(damaged(format!(
-                "holds commit {}, whose last line is not the parcel line this build writes", commit
+                "holds commit {}, whose last line is not the parcel line this build writes",
+                commit
             ))),
-            None => Err(damaged(format!("holds commit {}, which does not name the parcel it was exported from", commit))),
+            None => Err(damaged(format!(
+                "holds commit {}, which does not name the parcel it was exported from",
+                commit
+            ))),
         }
     }
 }
@@ -483,7 +574,9 @@ fn read_commit(repo: &GitRepo, commit: &str) -> Result<RawCommit, Problem> {
     let output = repo.output(&["cat-file", "commit", commit])?;
     if !output.status.success() {
         return Err(damaged(format!(
-            "cannot read commit {}: {}", commit, String::from_utf8_lossy(&output.stderr).trim()
+            "cannot read commit {}: {}",
+            commit,
+            String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
 
@@ -507,7 +600,13 @@ fn read_commit(repo: &GitRepo, commit: &str) -> Result<RawCommit, Problem> {
 /// Check an exported ref's commit one level down: it has the parcel's distinct parents, each
 /// exported as that parent. A tip rewritten to name another parcel of the history fails here,
 /// since nothing above the tip says which parcel it must name.
-fn check_parents(repo: &GitRepo, commit: &str, raw: &RawCommit, parcel: &str, parents: &[String]) -> Result<(), Problem> {
+fn check_parents(
+    repo: &GitRepo,
+    commit: &str,
+    raw: &RawCommit,
+    parcel: &str,
+    parents: &[String],
+) -> Result<(), Problem> {
     let parents = export_git::distinct(parents);
     check_parent_count(commit, raw, parcel, parents.len())?;
 
@@ -523,11 +622,19 @@ fn check_parents(repo: &GitRepo, commit: &str, raw: &RawCommit, parcel: &str, pa
     Ok(())
 }
 
-fn check_parent_count(commit: &str, raw: &RawCommit, parcel: &str, distinct: usize) -> Result<(), Problem> {
+fn check_parent_count(
+    commit: &str,
+    raw: &RawCommit,
+    parcel: &str,
+    distinct: usize,
+) -> Result<(), Problem> {
     if distinct != raw.parents.len() {
         return Err(damaged(format!(
             "holds commit {} with {} parent(s), where parcel {} has {}",
-            commit, raw.parents.len(), parcel, distinct
+            commit,
+            raw.parents.len(),
+            parcel,
+            distinct
         )));
     }
 
@@ -588,15 +695,25 @@ impl<'a> Run<'a> {
     /// Start a run: every exported ref must end in this build's parcel line (D2), and those whose
     /// parcel is in the local store are the boundaries the export builds on. One that does not is
     /// set aside for its own pallet's outcome.
-    fn start(repo: &'a GitRepo, client: &'a RemoteClient, trust: TakeTrust, url: String, unattended: bool) -> Result<Run<'a>, Problem> {
+    fn start(
+        repo: &'a GitRepo,
+        client: &'a RemoteClient,
+        trust: TakeTrust,
+        url: String,
+        unattended: bool,
+    ) -> Result<Run<'a>, Problem> {
         let mut pending = Vec::new();
         let mut refused = BTreeMap::new();
         for (pallet, commit) in exported_refs(repo)? {
             let read = read_commit(repo, &commit)
                 .and_then(|raw| raw.exported_parcel(&commit).map(|parcel| (raw, parcel)));
             match read {
-                Ok((raw, parcel)) => pending.push(Pending { pallet, boundary: Boundary { parcel, commit }, raw }),
-                Err(problem) => { refused.insert(pallet, problem); }
+                Ok((raw, parcel)) => {
+                    pending.push(Pending { pallet, boundary: Boundary { parcel, commit }, raw })
+                }
+                Err(problem) => {
+                    refused.insert(pallet, problem);
+                }
             }
         }
 
@@ -608,8 +725,12 @@ impl<'a> Run<'a> {
             from: mirror_utils::warehouse_root(),
             unattended,
             // The unavailable record is read before each export, after the fetch that may add to it.
-            exporter: Exporter::new(repo, applied_redactions::read_applied()?, withholding::read_withheld()?,
-                unavailable::UnavailableSet::default()),
+            exporter: Exporter::new(
+                repo,
+                applied_redactions::read_applied()?,
+                withholding::read_withheld()?,
+                unavailable::UnavailableSet::default(),
+            ),
             boundaries: Vec::new(),
             pending,
             refused,
@@ -632,7 +753,9 @@ impl<'a> Run<'a> {
             match self.promote_one(&pending) {
                 Ok(true) => self.boundaries.push(pending.boundary),
                 Ok(false) => still_pending.push(pending),
-                Err(problem) => { self.refused.insert(pending.pallet, problem); }
+                Err(problem) => {
+                    self.refused.insert(pending.pallet, problem);
+                }
             }
         }
 
@@ -655,7 +778,12 @@ impl<'a> Run<'a> {
 
     /// Mirror one pallet at `remote_head` (its head on the Forklift remote), keeping `record` up to
     /// date: its entry is written once the pallet is exported, before the push.
-    async fn mirror(&mut self, pallet: &str, remote_head: Option<&str>, record: &mut BTreeMap<String, String>) -> PalletMirror {
+    async fn mirror(
+        &mut self,
+        pallet: &str,
+        remote_head: Option<&str>,
+        record: &mut BTreeMap<String, String>,
+    ) -> PalletMirror {
         let mut outcome = match self.try_mirror(pallet, remote_head, record).await {
             Ok(outcome) => outcome,
             Err(problem) => problem.into_outcome(pallet),
@@ -667,20 +795,28 @@ impl<'a> Run<'a> {
         outcome
     }
 
-    async fn try_mirror(&mut self, pallet: &str, remote_head: Option<&str>, record: &mut BTreeMap<String, String>)
-        -> Result<PalletMirror, Problem> {
+    async fn try_mirror(
+        &mut self,
+        pallet: &str,
+        remote_head: Option<&str>,
+        record: &mut BTreeMap<String, String>,
+    ) -> Result<PalletMirror, Problem> {
         // Checked before any ref is written: a valid pallet name git refuses as a branch name.
         let branch = format!("refs/heads/{}", pallet);
         if !self.repo.output(&["check-ref-format", &branch])?.status.success() {
-            return Ok(PalletMirror::new(pallet, MirrorStatus::Skipped, format!(
-                "git does not accept \"{}\" as a branch name.", pallet
-            )));
+            return Ok(PalletMirror::new(
+                pallet,
+                MirrorStatus::Skipped,
+                format!("git does not accept \"{}\" as a branch name.", pallet),
+            ));
         }
 
         let Some(head) = remote_head else {
-            return Ok(PalletMirror::new(pallet, MirrorStatus::Skipped, format!(
-                "The Forklift remote has no pallet \"{}\".", pallet
-            )));
+            return Ok(PalletMirror::new(
+                pallet,
+                MirrorStatus::Skipped,
+                format!("The Forklift remote has no pallet \"{}\".", pallet),
+            ));
         };
 
         // A tip found damaged at the start is refused before its history is fetched; one the
@@ -698,7 +834,8 @@ impl<'a> Run<'a> {
 
         // Before anything reaches git: a head the anchor does not vouch for is not exported. The
         // pallet's message carries the refusal's step, which the run's next step points at.
-        take_utils::verify_take(Some(self.client), &self.trust, head, pallet, FetchAt::Warehouse).await
+        take_utils::verify_take(Some(self.client), &self.trust, head, pallet, FetchAt::Warehouse)
+            .await
             .map_err(|refusal| Problem::Failed(CoreError::from(refusal).to_string()))?;
 
         let mut git = self.fetch_branch(pallet)?;
@@ -721,23 +858,47 @@ impl<'a> Run<'a> {
         // reported as such.
         for attempt in 0..=PUSH_ATTEMPTS {
             match self.classify(pallet, &commit, git.as_deref()).await? {
-                Verdict::UpToDate => return Ok(PalletMirror::in_step(pallet, MirrorStatus::UpToDate, &commit, exported)),
+                Verdict::UpToDate => {
+                    return Ok(PalletMirror::in_step(
+                        pallet,
+                        MirrorStatus::UpToDate,
+                        &commit,
+                        exported,
+                    ));
+                }
                 Verdict::AlreadyAhead => {
                     let tip = git.expect("git is ahead of the export");
-                    return Ok(PalletMirror::in_step(pallet, MirrorStatus::AlreadyAhead, &tip, exported));
+                    return Ok(PalletMirror::in_step(
+                        pallet,
+                        MirrorStatus::AlreadyAhead,
+                        &tip,
+                        exported,
+                    ));
                 }
-                Verdict::Diverged(foreign) => return Ok(PalletMirror::new(pallet, MirrorStatus::Diverged, format!(
-                    "git's branch \"{}\" holds commit {}, which is not part of this warehouse's export. \
+                Verdict::Diverged(foreign) => {
+                    return Ok(PalletMirror::new(
+                        pallet,
+                        MirrorStatus::Diverged,
+                        format!(
+                            "git's branch \"{}\" holds commit {}, which is not part of this warehouse's export. \
                     Nothing was pushed. Return the branch to an ancestor of {} (move {} to another \
                     branch, for instance), then run \"forklift git mirror\".",
-                    pallet, foreign, commit, foreign
-                ))),
-                Verdict::LayoutSkew(foreign, layout) => return Ok(PalletMirror::new(pallet, MirrorStatus::LayoutSkew, format!(
-                    "git's branch \"{}\" holds commit {}, written in export layout {}; this build \
+                            pallet, foreign, commit, foreign
+                        ),
+                    ));
+                }
+                Verdict::LayoutSkew(foreign, layout) => {
+                    return Ok(PalletMirror::new(
+                        pallet,
+                        MirrorStatus::LayoutSkew,
+                        format!(
+                            "git's branch \"{}\" holds commit {}, written in export layout {}; this build \
                     writes export layout {}. Nothing was pushed. Mirror this branch from builds that \
                     write one layout, or mirror to a new repository.",
-                    pallet, foreign, layout, EXPORT_LAYOUT
-                ))),
+                            pallet, foreign, layout, EXPORT_LAYOUT
+                        ),
+                    ));
+                }
                 Verdict::Push if attempt == PUSH_ATTEMPTS => break,
                 Verdict::Push => {}
             }
@@ -746,20 +907,36 @@ impl<'a> Run<'a> {
             // entry back, so a later run does not build on the commit or keep rooting its history
             // once those put-backs land.
             if let Err(refused) = self.exporter.check_removed() {
-                let (refused, owed) = put_back_on_takedown(record, pallet, previous_root.clone(), refused,
-                    mirror_utils::put_back_mirror_roots);
+                let (refused, owed) = put_back_on_takedown(
+                    record,
+                    pallet,
+                    previous_root.clone(),
+                    refused,
+                    mirror_utils::put_back_mirror_roots,
+                );
                 if owed {
                     self.record_owed.push(pallet.to_string());
                 }
-                self.put_back(&exported_ref, previous.as_deref(), &commit).map_err(|problem| match problem {
-                    Problem::Damaged(damage) => Problem::Damaged(format!("{} {}", refused, damage)),
-                    Problem::Failed(failed) => Problem::Failed(format!("{} {}", refused, failed)),
+                self.put_back(&exported_ref, previous.as_deref(), &commit).map_err(|problem| {
+                    match problem {
+                        Problem::Damaged(damage) => {
+                            Problem::Damaged(format!("{} {}", refused, damage))
+                        }
+                        Problem::Failed(failed) => {
+                            Problem::Failed(format!("{} {}", refused, failed))
+                        }
+                    }
                 })?;
                 return Err(Problem::Failed(refused));
             }
 
             let pushed = self.repo.network(
-                &["push", "--porcelain", &self.url, &format!("{}{}:{}", EXPORTED_PREFIX, pallet, branch)],
+                &[
+                    "push",
+                    "--porcelain",
+                    &self.url,
+                    &format!("{}{}:{}", EXPORTED_PREFIX, pallet, branch),
+                ],
                 &self.from,
                 self.unattended,
             )?;
@@ -772,16 +949,26 @@ impl<'a> Run<'a> {
             let why = push_failure(&pushed);
             let moved = match self.fetch_branch(pallet) {
                 Ok(now) if now != git => now,
-                _ => return Ok(PalletMirror::new(pallet, MirrorStatus::Failed, format!("{}\n{}", why, GIT_STEP))),
+                _ => {
+                    return Ok(PalletMirror::new(
+                        pallet,
+                        MirrorStatus::Failed,
+                        format!("{}\n{}", why, GIT_STEP),
+                    ));
+                }
             };
             git = moved;
         }
 
-        Ok(PalletMirror::new(pallet, MirrorStatus::Raced, format!(
-            "git's branch \"{}\" kept moving while the mirror pushed ({} attempts). Run \"forklift \
+        Ok(PalletMirror::new(
+            pallet,
+            MirrorStatus::Raced,
+            format!(
+                "git's branch \"{}\" kept moving while the mirror pushed ({} attempts). Run \"forklift \
             git mirror\" again.",
-            pallet, PUSH_ATTEMPTS
-        )))
+                pallet, PUSH_ATTEMPTS
+            ),
+        ))
     }
 
     /// The commit `name` names, or none when the ref does not exist.
@@ -804,7 +991,9 @@ impl<'a> Run<'a> {
             _ => Err(damaged(format!(
                 "has {} naming commit {}, which may hold content redacted or withheld during this run, \
                 and putting it back failed ({})",
-                name, commit, written.err().unwrap_or_else(|| "it still names that commit".to_string())
+                name,
+                commit,
+                written.err().unwrap_or_else(|| "it still names that commit".to_string())
             ))),
         }
     }
@@ -820,11 +1009,17 @@ impl<'a> Run<'a> {
         )?;
 
         if fetched.status.success() {
-            return Ok(Some(self.repo.run(&["rev-parse", "--verify", "-q", &local], None)?.trim().to_string()));
+            return Ok(Some(
+                self.repo.run(&["rev-parse", "--verify", "-q", &local], None)?.trim().to_string(),
+            ));
         }
 
         // Fetching a branch git does not have fails; tell that apart from a failure to reach git.
-        let listed = self.repo.network(&["ls-remote", &self.url, &format!("refs/heads/{}", pallet)], &self.from, self.unattended)?;
+        let listed = self.repo.network(
+            &["ls-remote", &self.url, &format!("refs/heads/{}", pallet)],
+            &self.from,
+            self.unattended,
+        )?;
         if listed.status.success() && listed.stdout.trim_ascii().is_empty() {
             self.repo.run(&["update-ref", "-d", &local], None)?;
             return Ok(None);
@@ -832,7 +1027,8 @@ impl<'a> Run<'a> {
 
         Err(Problem::Failed(format!(
             "git fetch from the mirror failed: {}\n{}",
-            String::from_utf8_lossy(&fetched.stderr).trim(), GIT_STEP
+            String::from_utf8_lossy(&fetched.stderr).trim(),
+            GIT_STEP
         )))
     }
 
@@ -903,7 +1099,8 @@ impl<'a> Run<'a> {
                         commit, parcel, named, layout
                     )),
                     None => damaged(format!(
-                        "holds commit {} where parcel {} was exported, but it names no parcel", commit, parcel
+                        "holds commit {} where parcel {} was exported, but it names no parcel",
+                        commit, parcel
                     )),
                 });
             }
@@ -924,11 +1121,19 @@ impl<'a> Run<'a> {
             }
         }
 
-        Err(damaged(format!("does not reach the commit of parcel {} from commit {}", target, boundary.commit)))
+        Err(damaged(format!(
+            "does not reach the commit of parcel {} from commit {}",
+            target, boundary.commit
+        )))
     }
 
     /// Compare git's tip `git` with the export's `commit` (D3).
-    async fn classify(&mut self, pallet: &str, commit: &str, git: Option<&str>) -> Result<Verdict, Problem> {
+    async fn classify(
+        &mut self,
+        pallet: &str,
+        commit: &str,
+        git: Option<&str>,
+    ) -> Result<Verdict, Problem> {
         let Some(git) = git else { return Ok(Verdict::Push) };
 
         if git == commit {
@@ -940,7 +1145,9 @@ impl<'a> Run<'a> {
 
         if !self.is_ancestor(commit, git)? {
             return Ok(match read_commit(self.repo, git)?.parcel_line() {
-                Some((_, layout)) if layout != EXPORT_LAYOUT.to_string() => Verdict::LayoutSkew(git.to_string(), layout),
+                Some((_, layout)) if layout != EXPORT_LAYOUT.to_string() => {
+                    Verdict::LayoutSkew(git.to_string(), layout)
+                }
                 _ => Verdict::Diverged(git.to_string()),
             });
         }
@@ -951,8 +1158,9 @@ impl<'a> Run<'a> {
         for ahead in self.repo.run(&["rev-list", "--reverse", &range], None)?.lines() {
             match read_commit(self.repo, ahead)?.parcel_line() {
                 None => return Ok(Verdict::Diverged(ahead.to_string())),
-                Some((_, layout)) if layout != EXPORT_LAYOUT.to_string() =>
-                    return Ok(Verdict::LayoutSkew(ahead.to_string(), layout)),
+                Some((_, layout)) if layout != EXPORT_LAYOUT.to_string() => {
+                    return Ok(Verdict::LayoutSkew(ahead.to_string(), layout));
+                }
                 Some(_) => {}
             }
         }
@@ -966,11 +1174,15 @@ impl<'a> Run<'a> {
         let Some(remote_head) = info.pallets.get(pallet) else {
             return Ok(Verdict::Diverged(git.to_string()));
         };
-        let roots: Vec<String> = self.boundaries.iter().map(|boundary| boundary.parcel.clone()).collect();
-        remote_utils::fetch_history_within(self.client, remote_head, &roots, &self.progress).await?;
+        let roots: Vec<String> =
+            self.boundaries.iter().map(|boundary| boundary.parcel.clone()).collect();
+        remote_utils::fetch_history_within(self.client, remote_head, &roots, &self.progress)
+            .await?;
         self.promote();
 
-        if file_utils::does_object_exist(&parcel)? && merge_utils::is_ancestor(&parcel, remote_head)? {
+        if file_utils::does_object_exist(&parcel)?
+            && merge_utils::is_ancestor(&parcel, remote_head)?
+        {
             return Ok(Verdict::AlreadyAhead);
         }
 
@@ -984,16 +1196,28 @@ impl<'a> Run<'a> {
     /// For a `lift`, which mirrors one pallet, a tag on no `in_step` head and a tag cell that
     /// cannot be read are passed over without being named (they may belong to any pallet), and
     /// tags the local office cannot verify name `forklift git mirror`, which brings it up first.
-    async fn mirror_tags(&mut self, tags_head: Option<&str>, in_step: &[String], lift: bool) -> TagsMirror {
+    async fn mirror_tags(
+        &mut self,
+        tags_head: Option<&str>,
+        in_step: &[String],
+        lift: bool,
+    ) -> TagsMirror {
         let Some(head) = tags_head else { return TagsMirror::default() };
 
         match self.try_mirror_tags(head, in_step, lift).await {
             Ok(tags) => tags,
-            Err(problem) => TagsMirror { tags_error: Some(problem.into_message()), ..TagsMirror::default() },
+            Err(problem) => {
+                TagsMirror { tags_error: Some(problem.into_message()), ..TagsMirror::default() }
+            }
         }
     }
 
-    async fn try_mirror_tags(&mut self, head: &str, in_step: &[String], lift: bool) -> Result<TagsMirror, Problem> {
+    async fn try_mirror_tags(
+        &mut self,
+        head: &str,
+        in_step: &[String],
+        lift: bool,
+    ) -> Result<TagsMirror, Problem> {
         let mut mirrored = TagsMirror::default();
 
         // Verified as a take of @tags is: git receives only tags the anchor vouches for, each
@@ -1002,7 +1226,9 @@ impl<'a> Run<'a> {
         let (anchor, office_head) = match &self.trust {
             TakeTrust::Untrusted => (None, None),
             TakeTrust::Held { anchor, office } => (Some(anchor), office.head()),
-            TakeTrust::FirstContact { anchor, office_head, .. } => (Some(anchor), Some(office_head.as_str())),
+            TakeTrust::FirstContact { anchor, office_head, .. } => {
+                (Some(anchor), Some(office_head.as_str()))
+            }
         };
         let office = meta_tree::verify_meta_update(
             tag_utils::TAGS_PALLET_NAME, &tag_utils::TagsRules, meta_tree::Admission::Audit, anchor, office_head, None, head,
@@ -1017,8 +1243,13 @@ impl<'a> Run<'a> {
 
         let read = tag_utils::read_tags_at(head, office.as_ref())?;
         if !lift {
-            mirrored.skipped_tags = read.unreadable.iter()
-                .map(|tag| SkippedTag { name: tag.name.clone(), reason: format!("it cannot be read: {}", tag.reason) })
+            mirrored.skipped_tags = read
+                .unreadable
+                .iter()
+                .map(|tag| SkippedTag {
+                    name: tag.name.clone(),
+                    reason: format!("it cannot be read: {}", tag.reason),
+                })
                 .collect();
         }
         if read.tags.is_empty() {
@@ -1033,14 +1264,20 @@ impl<'a> Run<'a> {
         let mut off_branch: HashSet<String> = HashSet::new();
         let mut failure: Option<Problem> = None;
         let (writable, skipped) = export_git::plan_tags(
-            repo, &read.tags, office.as_ref().ok_or("this warehouse holds no trust anchor"), &held_names,
+            repo,
+            &read.tags,
+            office.as_ref().ok_or("this warehouse holds no trust anchor"),
+            &held_names,
             |attributed| match failure.is_some() {
                 true => Err(String::new()),
                 false => match self.tag_commit(&attributed.tag.subject, in_step) {
                     Ok(Some(commit)) => Ok(commit),
                     Ok(None) => {
                         off_branch.insert(attributed.tag.name.clone());
-                        Err(format!("its parcel {} is on no branch the mirror holds in step with git", attributed.tag.subject))
+                        Err(format!(
+                            "its parcel {} is on no branch the mirror holds in step with git",
+                            attributed.tag.subject
+                        ))
                     }
                     Err(problem) => {
                         failure = Some(problem);
@@ -1052,8 +1289,9 @@ impl<'a> Run<'a> {
         if let Some(problem) = failure {
             return Err(problem);
         }
-        mirrored.skipped_tags.extend(skipped.into_iter()
-            .filter(|tag| !(lift && off_branch.contains(&tag.name))));
+        mirrored
+            .skipped_tags
+            .extend(skipped.into_iter().filter(|tag| !(lift && off_branch.contains(&tag.name))));
 
         let mut pushes: Vec<(String, String)> = Vec::new();
         for WritableTag { attributed, commit, tagger, signer, refname } in writable {
@@ -1083,8 +1321,14 @@ impl<'a> Run<'a> {
             let local = format!("{}{}", TAGS_PREFIX, name);
             match self.repo.run(&["update-ref", &local, &object], None) {
                 Ok(_) => pushes.push((name.clone(), format!("{}:{}", local, refname))),
-                Err(_) if self.repo.run(&["rev-parse", "--verify", "-q", &local], None)
-                    .is_ok_and(|landed| landed.trim() == object) => pushes.push((name.clone(), format!("{}:{}", local, refname))),
+                Err(_)
+                    if self
+                        .repo
+                        .run(&["rev-parse", "--verify", "-q", &local], None)
+                        .is_ok_and(|landed| landed.trim() == object) =>
+                {
+                    pushes.push((name.clone(), format!("{}:{}", local, refname)))
+                }
                 Err(refused) => mirrored.skipped_tags.push(skip(refused)),
             }
         }
@@ -1097,7 +1341,8 @@ impl<'a> Run<'a> {
         args.extend(pushes.iter().map(|(_, refspec)| refspec.as_str()));
         let pushed = self.repo.network(&args, &self.from, self.unattended)?;
         let stdout = String::from_utf8_lossy(&pushed.stdout).to_string();
-        let lines: HashMap<&str, (&str, &str)> = stdout.lines()
+        let lines: HashMap<&str, (&str, &str)> = stdout
+            .lines()
             .filter_map(|line| {
                 let mut fields = line.splitn(3, '\t');
                 let flag = fields.next()?;
@@ -1110,7 +1355,9 @@ impl<'a> Run<'a> {
             match lines.get(name.as_str()) {
                 Some(&("*", _)) => mirrored.tags.push(name),
                 Some(&("=", _)) => mirrored.tags_in_step += 1,
-                Some(&(_, summary)) if summary.contains("already exists") || summary.contains("fetch first") => {
+                Some(&(_, summary))
+                    if summary.contains("already exists") || summary.contains("fetch first") =>
+                {
                     let reason = tag_conflict(&name, None);
                     mirrored.refused_tags.push(SkippedTag { name, reason });
                 }
@@ -1154,15 +1401,21 @@ impl<'a> Run<'a> {
 
     /// Every tag git holds, by name, with its object.
     fn held_tags(&self) -> Result<BTreeMap<String, String>, Problem> {
-        let listed = self.repo.network(&["ls-remote", "--tags", "--refs", &self.url], &self.from, self.unattended)?;
+        let listed = self.repo.network(
+            &["ls-remote", "--tags", "--refs", &self.url],
+            &self.from,
+            self.unattended,
+        )?;
         if !listed.status.success() {
             return Err(Problem::Failed(format!(
                 "git ls-remote on the mirror failed: {}\n{}",
-                String::from_utf8_lossy(&listed.stderr).trim(), GIT_STEP
+                String::from_utf8_lossy(&listed.stderr).trim(),
+                GIT_STEP
             )));
         }
 
-        Ok(String::from_utf8_lossy(&listed.stdout).lines()
+        Ok(String::from_utf8_lossy(&listed.stdout)
+            .lines()
             .filter_map(|line| {
                 let (object, refname) = line.split_once('\t')?;
                 Some((refname.strip_prefix("refs/tags/")?.to_string(), object.to_string()))
@@ -1178,7 +1431,8 @@ impl<'a> Run<'a> {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
             _ => Err(Problem::Failed(format!(
-                "git merge-base failed: {}", String::from_utf8_lossy(&output.stderr).trim()
+                "git merge-base failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
             ))),
         }
     }
@@ -1189,20 +1443,29 @@ fn tag_conflict(name: &str, git: Option<&str>) -> String {
     format!(
         "git already holds a different tag \"{}\"{}. Nothing was pushed for it, and it is never \
         forced. Delete or rename git's tag, then run \"forklift git mirror\".",
-        name, git.map(|object| format!(" ({})", object)).unwrap_or_default()
+        name,
+        git.map(|object| format!(" ({})", object)).unwrap_or_default()
     )
 }
 
 /// What a failed push said: git's own message, with the rejected ref's porcelain line.
 fn push_failure(output: &std::process::Output) -> String {
-    let rejected: Vec<String> = String::from_utf8_lossy(&output.stdout).lines()
+    let rejected: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
         .filter(|line| line.starts_with('!'))
         .map(str::to_string)
         .collect();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
-    format!("git push to the mirror failed: {}", [stderr, rejected.join("\n")].iter()
-        .filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join("\n"))
+    format!(
+        "git push to the mirror failed: {}",
+        [stderr, rejected.join("\n")]
+            .iter()
+            .filter(|part| !part.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
 }
 
 /// What the mirror did with one pallet.
@@ -1288,14 +1551,28 @@ pub(crate) struct PalletMirror {
 
 impl PalletMirror {
     fn new(pallet: &str, status: MirrorStatus, message: String) -> PalletMirror {
-        PalletMirror { pallet: pallet.to_string(), status, commit: None, exported: 0, message: Some(message), redacted: Vec::new(),
-            withheld: Vec::new(), withheld_here: Vec::new() }
+        PalletMirror {
+            pallet: pallet.to_string(),
+            status,
+            commit: None,
+            exported: 0,
+            message: Some(message),
+            redacted: Vec::new(),
+            withheld: Vec::new(),
+            withheld_here: Vec::new(),
+        }
     }
 
     fn in_step(pallet: &str, status: MirrorStatus, commit: &str, exported: usize) -> PalletMirror {
         PalletMirror {
-            pallet: pallet.to_string(), status, commit: Some(commit.to_string()), exported, message: None, redacted: Vec::new(),
-            withheld: Vec::new(), withheld_here: Vec::new(),
+            pallet: pallet.to_string(),
+            status,
+            commit: Some(commit.to_string()),
+            exported,
+            message: None,
+            redacted: Vec::new(),
+            withheld: Vec::new(),
+            withheld_here: Vec::new(),
         }
     }
 
@@ -1306,9 +1583,12 @@ impl PalletMirror {
 
         match self.status {
             MirrorStatus::Pushed => println!(
-                "Mirrored \"{}\" to git at {} ({} commit(s) exported).", self.pallet, commit, self.exported
+                "Mirrored \"{}\" to git at {} ({} commit(s) exported).",
+                self.pallet, commit, self.exported
             ),
-            MirrorStatus::UpToDate => println!("Git already has \"{}\" at {}.", self.pallet, commit),
+            MirrorStatus::UpToDate => {
+                println!("Git already has \"{}\" at {}.", self.pallet, commit)
+            }
             MirrorStatus::AlreadyAhead => println!(
                 "Git is already ahead on \"{}\", at {}: another warehouse mirrored a later lift.",
                 self.pallet, commit
@@ -1388,7 +1668,11 @@ impl TagsMirror {
             println!("Git already has {} tag(s).", self.tags_in_step);
         }
         for skipped in &self.skipped_tags {
-            println!("  warning: tag \"{}\" was not mirrored: {}.", skipped.name, sanitize(&skipped.reason));
+            println!(
+                "  warning: tag \"{}\" was not mirrored: {}.",
+                skipped.name,
+                sanitize(&skipped.reason)
+            );
         }
     }
 
@@ -1397,7 +1681,11 @@ impl TagsMirror {
         let mut lines: Vec<String> = Vec::new();
         if !self.refused_tags.is_empty() {
             lines.push(format!("Did not mirror {} tag(s):", self.refused_tags.len()));
-            lines.extend(self.refused_tags.iter().map(|refused| format!("  tag \"{}\": {}", refused.name, refused.reason)));
+            lines.extend(
+                self.refused_tags
+                    .iter()
+                    .map(|refused| format!("  tag \"{}\": {}", refused.name, refused.reason)),
+            );
         }
         if let Some(why) = &self.tags_error {
             lines.push(format!("Did not mirror the tags: {}", why));
@@ -1450,9 +1738,7 @@ impl CommandOutput for MirrorReport {
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<MirrorReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<MirrorReport>()]
 }
 
 #[cfg(test)]
@@ -1470,7 +1756,10 @@ mod tests {
         ];
 
         note_put_backs("The mirror record was put back.", &["main".to_string()], &mut outcomes);
-        assert_eq!(outcomes[0].message.as_deref(), Some("Refused. The mirror record was put back."));
+        assert_eq!(
+            outcomes[0].message.as_deref(),
+            Some("Refused. The mirror record was put back.")
+        );
         assert_eq!(outcomes[1].message.as_deref(), Some("Other."));
     }
 
@@ -1486,15 +1775,25 @@ mod tests {
 
         // A put-back that does not land: the record still holds the stepped head.
         let mut record = stepped.clone();
-        let (refused, owed) = put_back_on_takedown(&mut record, "main", Some("a1".repeat(32)), "Refused.".to_string(),
-            |_| RootsWrite::Failed("Disk full.".to_string()));
+        let (refused, owed) = put_back_on_takedown(
+            &mut record,
+            "main",
+            Some("a1".repeat(32)),
+            "Refused.".to_string(),
+            |_| RootsWrite::Failed("Disk full.".to_string()),
+        );
         assert_eq!((refused.as_str(), owed), ("Refused.", true));
         assert_eq!(record, BTreeMap::from([("main".to_string(), "a1".repeat(32))]));
 
         // One that lands, for a pallet with no prior root.
         let mut record = stepped.clone();
-        let (refused, owed) = put_back_on_takedown(&mut record, "main", None, "Refused.".to_string(),
-            mirror_utils::put_back_mirror_roots);
+        let (refused, owed) = put_back_on_takedown(
+            &mut record,
+            "main",
+            None,
+            "Refused.".to_string(),
+            mirror_utils::put_back_mirror_roots,
+        );
         assert_eq!((refused.as_str(), owed), ("Refused. The mirror record was put back.", false));
         assert!(record.is_empty());
         assert!(mirror_utils::read_mirror_roots().unwrap().is_empty());
@@ -1509,23 +1808,35 @@ mod tests {
     fn a_takedown_put_back_is_said_in_the_words_the_later_writes_use() {
         let _warehouse = crate::test_support::Warehouse::storage_only("mirror-takedown-words");
         let mut record = BTreeMap::new();
-        let (refused, owed) = put_back_on_takedown(&mut record, "main", None, "Refused.".to_string(),
-            |_| RootsWrite::AlreadyRead);
+        let (refused, owed) =
+            put_back_on_takedown(&mut record, "main", None, "Refused.".to_string(), |_| {
+                RootsWrite::AlreadyRead
+            });
         assert_eq!((refused.as_str(), owed), ("Refused.", false));
 
-        let (refused, owed) = put_back_on_takedown(&mut record, "main", None, "Refused.".to_string(),
-            |_| RootsWrite::NotDurable("Sync failed.".to_string()));
-        assert_eq!((refused.as_str(), owed), (
-            "Refused. The mirror record reads as put back, but it may not be on disk durably yet (Sync failed.).",
-            false,
-        ));
+        let (refused, owed) =
+            put_back_on_takedown(&mut record, "main", None, "Refused.".to_string(), |_| {
+                RootsWrite::NotDurable("Sync failed.".to_string())
+            });
+        assert_eq!(
+            (refused.as_str(), owed),
+            (
+                "Refused. The mirror record reads as put back, but it may not be on disk durably yet (Sync failed.).",
+                false,
+            )
+        );
 
         for unsettled in [
-            RootsWrite::Unknown { failed: "Sync failed.".to_string(), unread: "Unreadable.".to_string() },
+            RootsWrite::Unknown {
+                failed: "Sync failed.".to_string(),
+                unread: "Unreadable.".to_string(),
+            },
             RootsWrite::Unread("Unreadable.".to_string()),
         ] {
-            let (refused, owed) = put_back_on_takedown(&mut record, "main", None, "Refused.".to_string(),
-                |_| unsettled.clone());
+            let (refused, owed) =
+                put_back_on_takedown(&mut record, "main", None, "Refused.".to_string(), |_| {
+                    unsettled.clone()
+                });
             assert_eq!((refused.as_str(), owed), ("Refused.", true), "{:?}", unsettled);
         }
     }
@@ -1544,19 +1855,28 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"not a record").unwrap();
         let record = BTreeMap::from([("main".to_string(), "a1".repeat(32))]);
-        let mut outcomes = vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
+        let mut outcomes =
+            vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
 
         assert_eq!(finish_record(&record, &["main".to_string()], &mut outcomes), None);
-        assert_eq!(outcomes[0].message.as_deref(), Some("Refused. The mirror record was put back."));
+        assert_eq!(
+            outcomes[0].message.as_deref(),
+            Some("Refused. The mirror record was put back.")
+        );
         assert_eq!(mirror_utils::read_mirror_roots().unwrap(), record);
 
         // A folder where the record belongs fails the last write, and the retry too.
         forklift_core::util::file_utils::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        let mut outcomes = vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
+        let mut outcomes =
+            vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
         assert!(finish_record(&record, &["main".to_string()], &mut outcomes).is_some());
         let said = outcomes[0].message.clone().unwrap();
-        assert!(said.starts_with("Refused. Whether the mirror record was put back is not known: "), "{}", said);
+        assert!(
+            said.starts_with("Refused. Whether the mirror record was put back is not known: "),
+            "{}",
+            said
+        );
     }
 
     /// A last write that landed but may not be on disk durably settles the owed put-backs: its
@@ -1569,12 +1889,20 @@ mod tests {
         let on_disk = BTreeMap::from([("main".to_string(), "b2".repeat(32))]);
         mirror_utils::write_mirror_roots(&on_disk).unwrap();
         let record = BTreeMap::from([("main".to_string(), "a1".repeat(32))]);
-        let mut outcomes = vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
+        let mut outcomes =
+            vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
 
-        put_back_owed(&record, &["main".to_string()], Some(&RootsWrite::NotDurable("Sync failed.".to_string())), &mut outcomes);
+        put_back_owed(
+            &record,
+            &["main".to_string()],
+            Some(&RootsWrite::NotDurable("Sync failed.".to_string())),
+            &mut outcomes,
+        );
         assert_eq!(
             outcomes[0].message.as_deref(),
-            Some("Refused. The mirror record reads as put back, but it may not be on disk durably yet (Sync failed.).")
+            Some(
+                "Refused. The mirror record reads as put back, but it may not be on disk durably yet (Sync failed.)."
+            )
         );
         assert_eq!(mirror_utils::read_mirror_roots().unwrap(), on_disk);
     }
@@ -1585,18 +1913,33 @@ mod tests {
     #[test]
     fn the_retry_writes_nothing_when_nothing_is_owed_and_only_the_owed_entries_otherwise() {
         let _warehouse = crate::test_support::Warehouse::storage_only("mirror-owed-retry");
-        let on_disk = BTreeMap::from([("main".to_string(), "b2".repeat(32)), ("feat".to_string(), "c3".repeat(32))]);
+        let on_disk = BTreeMap::from([
+            ("main".to_string(), "b2".repeat(32)),
+            ("feat".to_string(), "c3".repeat(32)),
+        ]);
         mirror_utils::write_mirror_roots(&on_disk).unwrap();
-        let record = BTreeMap::from([("main".to_string(), "a1".repeat(32)), ("feat".to_string(), "d4".repeat(32))]);
-        let mut outcomes = vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
+        let record = BTreeMap::from([
+            ("main".to_string(), "a1".repeat(32)),
+            ("feat".to_string(), "d4".repeat(32)),
+        ]);
+        let mut outcomes =
+            vec![PalletMirror::new("main", MirrorStatus::Failed, "Refused.".to_string())];
 
         put_back_owed(&record, &[], None, &mut outcomes);
         assert_eq!(mirror_utils::read_mirror_roots().unwrap(), on_disk);
         assert_eq!(outcomes[0].message.as_deref(), Some("Refused."));
 
         put_back_owed(&record, &["main".to_string()], None, &mut outcomes);
-        assert_eq!(mirror_utils::read_mirror_roots().unwrap(),
-            BTreeMap::from([("main".to_string(), "a1".repeat(32)), ("feat".to_string(), "c3".repeat(32))]));
-        assert_eq!(outcomes[0].message.as_deref(), Some("Refused. The mirror record was put back."));
+        assert_eq!(
+            mirror_utils::read_mirror_roots().unwrap(),
+            BTreeMap::from([
+                ("main".to_string(), "a1".repeat(32)),
+                ("feat".to_string(), "c3".repeat(32))
+            ])
+        );
+        assert_eq!(
+            outcomes[0].message.as_deref(),
+            Some("Refused. The mirror record was put back.")
+        );
     }
 }

@@ -21,12 +21,12 @@
 //! `heal` applies again once the store lacks its content ([`reapply`]); one whose content is still
 //! present reads as pending until `redact apply` deletes it.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
 use crate::globals;
 use crate::util::lock_utils::RefLock;
 use crate::util::redaction_utils::{self, HeadHolder, Redaction, RedactionsRead};
 use crate::util::{config_utils, file_utils, object_utils, record_utils, scope_utils};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 /// The record's file name in the shared forklift root, and its [`record_utils`] kind and version.
 const FILE_NAME_APPLIED: &str = "redactions-applied";
@@ -88,13 +88,18 @@ pub fn read_applied() -> Result<AppliedSet, String> {
         Err(e) => return Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e)),
     };
 
-    let entries = record_utils::from_bytes(&bytes, APPLIED_RECORD, APPLIED_VERSION).map_err(|e| format!(
-        "The record of applied redactions \"{}\" {} {}",
-        path.to_string_lossy(), e.describe(), match written_by_newer(&bytes) {
-            true => "This version of Forklift never writes over it.",
-            false => REBUILT_BY_HEAL,
-        }
-    ))?;
+    let entries =
+        record_utils::from_bytes(&bytes, APPLIED_RECORD, APPLIED_VERSION).map_err(|e| {
+            format!(
+                "The record of applied redactions \"{}\" {} {}",
+                path.to_string_lossy(),
+                e.describe(),
+                match written_by_newer(&bytes) {
+                    true => "This version of Forklift never writes over it.",
+                    false => REBUILT_BY_HEAL,
+                }
+            )
+        })?;
 
     let mut set = AppliedSet::default();
 
@@ -103,7 +108,9 @@ pub fn read_applied() -> Result<AppliedSet, String> {
             return Err(format!(
                 "The record of applied redactions \"{}\" holds an entry that is not an object hash: \
                 \"{}\". {}",
-                path.to_string_lossy(), entry.escape_debug(), REBUILT_BY_HEAL
+                path.to_string_lossy(),
+                entry.escape_debug(),
+                REBUILT_BY_HEAL
             ));
         }
 
@@ -149,7 +156,10 @@ pub struct Rebuilt {
 ///                         lock already.
 pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     if RefLock::held_by_this_thread() {
-        return Err("The record of applied redactions is not rebuilt while this thread holds the ref lock.".to_string());
+        return Err(
+            "The record of applied redactions is not rebuilt while this thread holds the ref lock."
+                .to_string(),
+        );
     }
 
     let path = applied_path();
@@ -159,7 +169,9 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e)),
+            Err(e) => {
+                return Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e));
+            }
         };
 
         Ok((read_applied().is_err() && !written_by_newer(&bytes)).then_some(bytes))
@@ -178,9 +190,10 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
         return Ok(None);
     };
 
-    let (hashes, mut dropped) = record_utils::salvage(record_utils::without_digest_line(&bytes), |line| {
-        object_utils::is_object_hash(line).then(|| line.to_string())
-    });
+    let (hashes, mut dropped) =
+        record_utils::salvage(record_utils::without_digest_line(&bytes), |line| {
+            object_utils::is_object_hash(line).then(|| line.to_string())
+        });
 
     // A byte flipped to another hex digit leaves a whole line naming a hash no redaction names,
     // which would hold that content as redacted. A redaction's cell is never removed, so every
@@ -188,10 +201,14 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     // reading as no cell at all, every whole line is kept.
     let hashes: Vec<String> = match redactions {
         Ok(read) if !read.redactions.is_empty() || !read.unreadable.is_empty() => {
-            let named: BTreeSet<&str> = read.redactions.iter().map(|attributed| attributed.redaction.hash.as_str())
+            let named: BTreeSet<&str> = read
+                .redactions
+                .iter()
+                .map(|attributed| attributed.redaction.hash.as_str())
                 .chain(read.unreadable.iter().map(|unreadable| unreadable.hash.as_str()))
                 .collect();
-            let (kept, phantom): (Vec<String>, Vec<String>) = hashes.into_iter().partition(|hash| named.contains(hash.as_str()));
+            let (kept, phantom): (Vec<String>, Vec<String>) =
+                hashes.into_iter().partition(|hash| named.contains(hash.as_str()));
             dropped += phantom.len();
             kept
         }
@@ -199,7 +216,10 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     };
     let set = AppliedSet::of(hashes);
     let set_aside = file_utils::copy_aside(&path, &bytes)?;
-    file_utils::replace_file_atomically(&path, &record_utils::to_bytes(APPLIED_RECORD, APPLIED_VERSION, set.hashes()))?;
+    file_utils::replace_file_atomically(
+        &path,
+        &record_utils::to_bytes(APPLIED_RECORD, APPLIED_VERSION, set.hashes()),
+    )?;
 
     Ok(Some(Rebuilt { set_aside, kept: set.hashes.len(), dropped }))
 }
@@ -217,16 +237,19 @@ pub(crate) fn absent_read_refusal(hash: &str) -> Result<Option<String>, String> 
         return Ok(None);
     }
 
-    Ok(Some(crate::error::CoreError::refusal_with_details(
-        crate::error::RefusalCode::ContentRedacted,
-        format!(
-            "Cannot read object {}: it is redacted in this warehouse, and its content has been \
+    Ok(Some(
+        crate::error::CoreError::refusal_with_details(
+            crate::error::RefusalCode::ContentRedacted,
+            format!(
+                "Cannot read object {}: it is redacted in this warehouse, and its content has been \
             removed for good.",
-            hash
-        ),
-        "Run \"forklift redact list\" to see the redaction.",
-        serde_json::json!({ "hash": hash }),
-    ).into()))
+                hash
+            ),
+            "Run \"forklift redact list\" to see the redaction.",
+            serde_json::json!({ "hash": hash }),
+        )
+        .into(),
+    ))
 }
 
 /// The `content_redacted` refusal of a fetch that left out `hash`, the content of a file, because
@@ -275,7 +298,10 @@ pub fn served_refusal(hash: &str) -> String {
 ///                      record back to learn which.
 fn add_locked(_lock: &RefLock, hashes: &[String]) -> Result<AppliedSet, String> {
     if let Some(hash) = hashes.iter().find(|hash| !object_utils::is_object_hash(hash)) {
-        return Err(format!("\"{}\" is not an object hash, so it cannot be recorded as applied.", hash));
+        return Err(format!(
+            "\"{}\" is not an object hash, so it cannot be recorded as applied.",
+            hash
+        ));
     }
 
     let mut set = read_applied()?;
@@ -309,7 +335,10 @@ pub struct RemoteReport {
 impl RemoteReport {
     /// The report of the remote at `url`, whose handshake is `info`.
     pub fn of(url: &str, info: &crate::model::remote::WarehouseInfo) -> RemoteReport {
-        RemoteReport { url: url.to_string(), applied: AppliedSet::of(info.applied_redactions().into_iter().map(str::to_string)) }
+        RemoteReport {
+            url: url.to_string(),
+            applied: AppliedSet::of(info.applied_redactions().into_iter().map(str::to_string)),
+        }
     }
 
     /// Whether this report lists the redaction of `hash` as applied, whichever remote it is from.
@@ -383,9 +412,13 @@ fn scan(redaction: &Redaction) -> Result<Option<RedactionState>, String> {
 
     let (heads, tombstones, meta_pallets) = match (heads, tombstones, meta_pallets) {
         (Ok(heads), Ok(tombstones), Ok(meta_pallets)) => (heads, tombstones, meta_pallets),
-        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) if !found => return Err(error),
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) if !found => {
+            return Err(error);
+        }
         (heads, tombstones, meta_pallets) => (
-            heads.unwrap_or_default(), tombstones.unwrap_or_default(), meta_pallets.unwrap_or_default(),
+            heads.unwrap_or_default(),
+            tombstones.unwrap_or_default(),
+            meta_pallets.unwrap_or_default(),
         ),
     };
 
@@ -415,14 +448,16 @@ impl<'a> Judge<'a> {
     /// holds no copy of it here.
     fn clean(self, hash: &str) -> RedactionState {
         match (self.remote, self.partial) {
-            (Some(remote), _) => match self.report.is_some_and(|report| report.applies(remote, hash)) {
-                true => RedactionState::Applied,
-                false => RedactionState::AwaitingRemote,
-            },
+            (Some(remote), _) => {
+                match self.report.is_some_and(|report| report.applies(remote, hash)) {
+                    true => RedactionState::Applied,
+                    false => RedactionState::AwaitingRemote,
+                }
+            }
             (None, true) => RedactionState::Undecided(
                 "This warehouse holds only part of its pallets' content and has no remote, so a \
                 head may name the content in a part it never fetched."
-                    .to_string()
+                    .to_string(),
             ),
             (None, false) => RedactionState::Applied,
         }
@@ -436,25 +471,33 @@ fn read_judged() -> Result<(Option<String>, bool), String> {
 
 /// Where each of `redactions` stands, by the applied record and, for each not yet applied, a scan
 /// of this warehouse. Applies none.
-fn judge(redactions: &[&Redaction], applied: &AppliedSet, judge: Judge<'_>) -> Vec<RedactionStatus> {
-    redactions.iter().map(|redaction| {
-        let state = match applied.contains(&redaction.hash) {
-            true => RedactionState::Applied,
-            false => match scan(redaction) {
-                Ok(Some(held)) => held,
-                Ok(None) => judge.clean(&redaction.hash),
-                Err(why) => RedactionState::Undecided(why),
-            },
-        };
+fn judge(
+    redactions: &[&Redaction],
+    applied: &AppliedSet,
+    judge: Judge<'_>,
+) -> Vec<RedactionStatus> {
+    redactions
+        .iter()
+        .map(|redaction| {
+            let state = match applied.contains(&redaction.hash) {
+                true => RedactionState::Applied,
+                false => match scan(redaction) {
+                    Ok(Some(held)) => held,
+                    Ok(None) => judge.clean(&redaction.hash),
+                    Err(why) => RedactionState::Undecided(why),
+                },
+            };
 
-        RedactionStatus { hash: redaction.hash.clone(), state }
-    }).collect()
+            RedactionStatus { hash: redaction.hash.clone(), state }
+        })
+        .collect()
 }
 
 /// The readable redactions of `read`, or with `only`, the one of that hash (none if `read` lacks
 /// it).
 fn chosen<'a>(read: &'a RedactionsRead, only: Option<&str>) -> Vec<&'a Redaction> {
-    read.redactions.iter()
+    read.redactions
+        .iter()
         .map(|attributed| &attributed.redaction)
         .filter(|redaction| only.is_none_or(|hash| redaction.hash == hash))
         .collect()
@@ -473,9 +516,16 @@ fn chosen<'a>(read: &'a RedactionsRead, only: Option<&str>) -> Vec<&'a Redaction
 pub fn statuses(read: &RedactionsRead) -> Result<Vec<RedactionStatus>, String> {
     let applied = read_applied()?;
     let (remote, partial) = read_judged()?;
-    let mut statuses = judge(&chosen(read, None), &applied, Judge { remote: remote.as_deref(), partial, report: None });
+    let mut statuses = judge(
+        &chosen(read, None),
+        &applied,
+        Judge { remote: remote.as_deref(), partial, report: None },
+    );
 
-    for status in statuses.iter_mut().filter(|status| status.state.is_applied() && !applied.contains(&status.hash)) {
+    for status in statuses
+        .iter_mut()
+        .filter(|status| status.state.is_applied() && !applied.contains(&status.hash))
+    {
         status.state = RedactionState::Ready;
     }
 
@@ -504,9 +554,11 @@ pub fn statuses(read: &RedactionsRead) -> Result<Vec<RedactionStatus>, String> {
 /// * `Err(String)`              - The applied record, the configuration or the warehouse's mode
 ///                                cannot be read, or the bundle could not be withdrawn or the
 ///                                record written.
-pub fn apply(read: &RedactionsRead,
-             only: Option<&str>,
-             report: Option<&RemoteReport>) -> Result<Vec<RedactionStatus>, String> {
+pub fn apply(
+    read: &RedactionsRead,
+    only: Option<&str>,
+    report: Option<&RemoteReport>,
+) -> Result<Vec<RedactionStatus>, String> {
     reapply(&chosen(read, only), report)
 }
 
@@ -517,10 +569,14 @@ pub fn apply(read: &RedactionsRead,
 /// # Returns
 /// * `Ok(Vec<&Redaction>)` - Those redactions, in the order `read` lists them, possibly none.
 /// * `Err(String)`         - The applied record cannot be read.
-pub fn unapplied_among<'a>(read: &'a RedactionsRead, lost: &BTreeSet<String>) -> Result<Vec<&'a Redaction>, String> {
+pub fn unapplied_among<'a>(
+    read: &'a RedactionsRead,
+    lost: &BTreeSet<String>,
+) -> Result<Vec<&'a Redaction>, String> {
     let applied = read_applied()?;
 
-    Ok(chosen(read, None).into_iter()
+    Ok(chosen(read, None)
+        .into_iter()
         .filter(|redaction| lost.contains(&redaction.hash) && !applied.contains(&redaction.hash))
         .collect())
 }
@@ -536,13 +592,18 @@ pub fn unapplied_among<'a>(read: &'a RedactionsRead, lost: &BTreeSet<String>) ->
 /// * `Err(String)`              - The applied record, the configuration or the warehouse's mode
 ///                                cannot be read, or the bundle could not be withdrawn or the
 ///                                record written.
-pub fn reapply(chosen: &[&Redaction], report: Option<&RemoteReport>) -> Result<Vec<RedactionStatus>, String> {
+pub fn reapply(
+    chosen: &[&Redaction],
+    report: Option<&RemoteReport>,
+) -> Result<Vec<RedactionStatus>, String> {
     let applied = read_applied()?;
     let (remote, partial) = read_judged()?;
-    let mut statuses = judge(chosen, &applied, Judge { remote: remote.as_deref(), partial, report });
+    let mut statuses =
+        judge(chosen, &applied, Judge { remote: remote.as_deref(), partial, report });
 
     let newly = |statuses: &[RedactionStatus]| -> Vec<String> {
-        statuses.iter()
+        statuses
+            .iter()
             .filter(|status| status.state.is_applied() && !applied.contains(&status.hash))
             .map(|status| status.hash.clone())
             .collect()
@@ -557,7 +618,10 @@ pub fn reapply(chosen: &[&Redaction], report: Option<&RemoteReport>) -> Result<V
     let now = Judge { remote: remote.as_deref(), partial, report };
 
     // A remote configured or replaced since the scan decides by its own report instead.
-    for status in statuses.iter_mut().filter(|status| status.state.is_applied() && !applied.contains(&status.hash)) {
+    for status in statuses
+        .iter_mut()
+        .filter(|status| status.state.is_applied() && !applied.contains(&status.hash))
+    {
         status.state = now.clean(&status.hash);
     }
 
@@ -588,7 +652,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-applied-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-applied-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
@@ -621,8 +689,13 @@ mod tests {
         assert_eq!(read_applied().unwrap(), set);
 
         let bytes = std::fs::read(applied_path()).unwrap();
-        assert_eq!(bytes, record_utils::with_digest(
-            format!("/forklift-redactions-applied 2\n{}\n{}\n", hash('a'), hash('b')).into_bytes()));
+        assert_eq!(
+            bytes,
+            record_utils::with_digest(
+                format!("/forklift-redactions-applied 2\n{}\n{}\n", hash('a'), hash('b'))
+                    .into_bytes()
+            )
+        );
     }
 
     #[test]
@@ -630,9 +703,16 @@ mod tests {
         let _scratch = Scratch::new("applied-unknown");
 
         for (bytes, expected) in [
-            (record_utils::with_digest(b"/forklift-redactions-applied 3\n".to_vec()), "does not know"),
-            (record_utils::with_digest(format!("/forklift-redactions-applied 2\n{}\n", "x".repeat(64)).into_bytes()),
-             "not an object hash"),
+            (
+                record_utils::with_digest(b"/forklift-redactions-applied 3\n".to_vec()),
+                "does not know",
+            ),
+            (
+                record_utils::with_digest(
+                    format!("/forklift-redactions-applied 2\n{}\n", "x".repeat(64)).into_bytes(),
+                ),
+                "not an object hash",
+            ),
             (b"aaaa\n".to_vec(), "no format header"),
         ] {
             std::fs::write(applied_path(), &bytes).unwrap();
@@ -652,7 +732,10 @@ mod tests {
         let judge = |remote, partial| Judge { remote, partial, report: None };
 
         assert!(judge(None, false).clean(&hash('a')).is_applied());
-        assert_eq!(judge(Some("http://r"), false).clean(&hash('a')), RedactionState::AwaitingRemote);
+        assert_eq!(
+            judge(Some("http://r"), false).clean(&hash('a')),
+            RedactionState::AwaitingRemote
+        );
         assert_eq!(judge(Some("http://r"), true).clean(&hash('a')), RedactionState::AwaitingRemote);
         assert!(matches!(judge(None, true).clean(&hash('a')), RedactionState::Undecided(_)));
     }
@@ -664,13 +747,26 @@ mod tests {
     /// a hash it does not list applies.
     #[test]
     fn a_remote_s_report_applies_only_what_it_lists_and_only_from_that_remote() {
-        let report = RemoteReport { url: "http://r/".to_string(), applied: AppliedSet::of([hash('a')]) };
-        let judge = |remote, partial| Judge { remote: Some(remote), partial, report: Some(&report) };
+        let report =
+            RemoteReport { url: "http://r/".to_string(), applied: AppliedSet::of([hash('a')]) };
+        let judge =
+            |remote, partial| Judge { remote: Some(remote), partial, report: Some(&report) };
 
         for partial in [false, true] {
-            assert!(judge("http://r", partial).clean(&hash('a')).is_applied(), "the same remote, spelt with no slash");
-            assert_eq!(judge("http://r", partial).clean(&hash('b')), RedactionState::AwaitingRemote, "not listed");
-            assert_eq!(judge("http://other", partial).clean(&hash('a')), RedactionState::AwaitingRemote, "another remote");
+            assert!(
+                judge("http://r", partial).clean(&hash('a')).is_applied(),
+                "the same remote, spelt with no slash"
+            );
+            assert_eq!(
+                judge("http://r", partial).clean(&hash('b')),
+                RedactionState::AwaitingRemote,
+                "not listed"
+            );
+            assert_eq!(
+                judge("http://other", partial).clean(&hash('a')),
+                RedactionState::AwaitingRemote,
+                "another remote"
+            );
         }
 
         // With no remote configured the report is not this warehouse's to wait for.
@@ -689,13 +785,24 @@ mod tests {
         use crate::model::tree_item::TreeItem;
 
         let _scratch = Scratch::new("applied-kind");
-        let mut chunk = LooseObjectBuilder::build_chunk(&crate::model::chunk::Chunk { content: b"bytes".to_vec() });
+        let mut chunk = LooseObjectBuilder::build_chunk(&crate::model::chunk::Chunk {
+            content: b"bytes".to_vec(),
+        });
         chunk.store().unwrap();
-        let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree));
+        let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            DirEntryType::Tree,
+        ));
         tree.store().unwrap();
 
         for hash in [&chunk.hash, &tree.hash] {
-            let redaction = Redaction { hash: hash.clone(), reason: "r".to_string(), redacted_at: 0, chunks: None };
+            let redaction = Redaction {
+                hash: hash.clone(),
+                reason: "r".to_string(),
+                redacted_at: 0,
+                chunks: None,
+            };
             let error = scan(&redaction).unwrap_err();
             assert!(error.contains("not a file's content"), "{}", error);
         }

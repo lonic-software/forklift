@@ -146,9 +146,8 @@ mod tests {
         let bridge = AsyncBridge::current().expect("a multi-thread runtime");
 
         // We are on a worker thread here, not a blocking one.
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            bridge.block_on(async { 1 })
-        }));
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bridge.block_on(async { 1 })));
 
         assert!(outcome.is_err(), "tokio must refuse to block a worker thread");
     }

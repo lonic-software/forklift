@@ -12,8 +12,8 @@ use crate::census::Census;
 use crate::damage::{self, Binding, Exemption, Kind, Warehouse};
 use crate::routes::{Exemption as RouteExemption, Mount};
 use crate::routewrites::{Bound, Entry, RouteWrites};
-use crate::trace::Kind as Change;
 use crate::scenario::{Scenario, Tool};
+use crate::trace::Kind as Change;
 use crate::writeops::Exemption as WriteExemption;
 use crate::writeops::Exemption::{ReadOnly, Unrunnable};
 
@@ -107,12 +107,14 @@ pub const BINDINGS: &[Binding] = &[
     bound_in("serve.lock", "compacted", LOCK_FILE),
 ];
 
-const NO_MIRROR_ORACLE: &str = "no mirror oracle: the corpus configures no mirror url, so nothing reads a mirror back";
+const NO_MIRROR_ORACLE: &str =
+    "no mirror oracle: the corpus configures no mirror url, so nothing reads a mirror back";
 const INTERRUPTED: &str = "present only while a command runs or after one is interrupted, and removed when it finishes: no finished history holds one to damage, so the kill-point faults grade it";
 const SYNC_FAILED: &str = "written only when a directory sync after a rename fails, and cleared by heal: no finished history holds one to damage, so the power-loss and kill-point faults grade it";
 const KEPT_ONLY: &str = "written only by heal --remove-ref, the removed ref's bytes kept for the operator, and never read back: no outcome depends on it";
 const SET_ASIDE: &str = "written only by heal --config, a damaged configuration file's bytes kept for the operator, and read back only to refuse writing over a different copy: no outcome depends on its content";
-const PATH_BOUND: &str = "path-bound: a bay records its absolute path, so a run on a copy cannot reach it";
+const PATH_BOUND: &str =
+    "path-bound: a bay records its absolute path, so a run on a copy cannot reach it";
 
 pub const EXEMPTIONS: &[Exemption] = &[
     Exemption { name: "mirror-roots", reason: NO_MIRROR_ORACLE },
@@ -136,52 +138,112 @@ pub const EXEMPTIONS: &[Exemption] = &[
 ];
 
 const READS: &str = "reads the warehouse and writes nothing to it";
-const LISTS: &str = "a group's bare form or a listing: reads the warehouse and writes nothing to it";
-const GLOBAL: &str = "writes only the operator's own configuration and keys, outside every warehouse";
+const LISTS: &str =
+    "a group's bare form or a listing: reads the warehouse and writes nothing to it";
+const GLOBAL: &str =
+    "writes only the operator's own configuration and keys, outside every warehouse";
 const PRINTS: &str = "prints what the binary is and touches no warehouse";
-const REPLACES_BINARY: &str = "replaces the binary under test, or the shell's aliases for it, outside every warehouse";
-const NEEDS_OLDER_FORMAT: &str = "upgrades a warehouse of an older format, and the version under test writes only its own";
+const REPLACES_BINARY: &str =
+    "replaces the binary under test, or the shell's aliases for it, outside every warehouse";
+const NEEDS_OLDER_FORMAT: &str =
+    "upgrades a warehouse of an older format, and the version under test writes only its own";
 
 /// The commands the write-op check does not require a traced write of, by schema id (a server
 /// leaf as `forklift-server <words>`). A read-only one must still be run by some scenario, and
 /// every run of it is checked to change nothing under the tree it ran in.
 pub const WRITE_EXEMPTIONS: &[(&str, WriteExemption)] = &[
-    ("audit", ReadOnly(READS)), ("diff", ReadOnly(READS)), ("history", ReadOnly(READS)),
-    ("query", ReadOnly(READS)), ("show", ReadOnly(READS)), ("stocktake", ReadOnly(READS)),
-    ("bay", ReadOnly(LISTS)), ("config", ReadOnly(LISTS)), ("config-list", ReadOnly(LISTS)), ("config-get", ReadOnly(READS)),
-    ("conflicts", ReadOnly(LISTS)), ("haul", ReadOnly(LISTS)), ("haul-list", ReadOnly(LISTS)), ("haul-show", ReadOnly(READS)),
-    ("manifest", ReadOnly(LISTS)), ("manifest-show", ReadOnly(READS)), ("manifest-get", ReadOnly(READS)), ("manifest-keys", ReadOnly(READS)),
-    ("manifest-log", ReadOnly(READS)), ("office", ReadOnly(LISTS)), ("office-list", ReadOnly(LISTS)),
-    ("pallet", ReadOnly(LISTS)), ("pallet-list", ReadOnly(LISTS)), ("park-list", ReadOnly(LISTS)),
-    ("scope", ReadOnly(LISTS)), ("scope-status", ReadOnly(READS)), ("remote", ReadOnly(READS)),
-    ("store", ReadOnly(LISTS)), ("store-status", ReadOnly(READS)), ("store-peek", ReadOnly(READS)),
-    ("tag", ReadOnly(LISTS)), ("tag-show", ReadOnly(READS)), ("tag-list", ReadOnly(LISTS)),
-    ("redact", ReadOnly(LISTS)), ("redact-list", ReadOnly(LISTS)),
-    ("self-alias", ReadOnly(LISTS)), ("self-alias-status", ReadOnly(READS)),
-    ("profile", ReadOnly(GLOBAL)), ("profile-list", ReadOnly(GLOBAL)), ("profile-create", ReadOnly(GLOBAL)),
+    ("audit", ReadOnly(READS)),
+    ("diff", ReadOnly(READS)),
+    ("history", ReadOnly(READS)),
+    ("query", ReadOnly(READS)),
+    ("show", ReadOnly(READS)),
+    ("stocktake", ReadOnly(READS)),
+    ("bay", ReadOnly(LISTS)),
+    ("config", ReadOnly(LISTS)),
+    ("config-list", ReadOnly(LISTS)),
+    ("config-get", ReadOnly(READS)),
+    ("conflicts", ReadOnly(LISTS)),
+    ("haul", ReadOnly(LISTS)),
+    ("haul-list", ReadOnly(LISTS)),
+    ("haul-show", ReadOnly(READS)),
+    ("manifest", ReadOnly(LISTS)),
+    ("manifest-show", ReadOnly(READS)),
+    ("manifest-get", ReadOnly(READS)),
+    ("manifest-keys", ReadOnly(READS)),
+    ("manifest-log", ReadOnly(READS)),
+    ("office", ReadOnly(LISTS)),
+    ("office-list", ReadOnly(LISTS)),
+    ("pallet", ReadOnly(LISTS)),
+    ("pallet-list", ReadOnly(LISTS)),
+    ("park-list", ReadOnly(LISTS)),
+    ("scope", ReadOnly(LISTS)),
+    ("scope-status", ReadOnly(READS)),
+    ("remote", ReadOnly(READS)),
+    ("store", ReadOnly(LISTS)),
+    ("store-status", ReadOnly(READS)),
+    ("store-peek", ReadOnly(READS)),
+    ("tag", ReadOnly(LISTS)),
+    ("tag-show", ReadOnly(READS)),
+    ("tag-list", ReadOnly(LISTS)),
+    ("redact", ReadOnly(LISTS)),
+    ("redact-list", ReadOnly(LISTS)),
+    ("self-alias", ReadOnly(LISTS)),
+    ("self-alias-status", ReadOnly(READS)),
+    ("profile", ReadOnly(GLOBAL)),
+    ("profile-list", ReadOnly(GLOBAL)),
+    ("profile-create", ReadOnly(GLOBAL)),
     ("profile-keygen", ReadOnly(GLOBAL)),
-    ("forklift-server tombstone list", ReadOnly(READS)), ("forklift-server withhold list", ReadOnly(READS)),
-    ("version", Unrunnable(PRINTS)), ("self-update", Unrunnable(REPLACES_BINARY)),
-    ("self-alias-install", Unrunnable(REPLACES_BINARY)), ("self-alias-uninstall", Unrunnable(REPLACES_BINARY)),
-    ("upgrade", Unrunnable(NEEDS_OLDER_FORMAT)), ("forklift-server upgrade", Unrunnable(NEEDS_OLDER_FORMAT)),
+    ("forklift-server tombstone list", ReadOnly(READS)),
+    ("forklift-server withhold list", ReadOnly(READS)),
+    ("version", Unrunnable(PRINTS)),
+    ("self-update", Unrunnable(REPLACES_BINARY)),
+    ("self-alias-install", Unrunnable(REPLACES_BINARY)),
+    ("self-alias-uninstall", Unrunnable(REPLACES_BINARY)),
+    ("upgrade", Unrunnable(NEEDS_OLDER_FORMAT)),
+    ("forklift-server upgrade", Unrunnable(NEEDS_OLDER_FORMAT)),
 ];
 
 /// The server routes the route check does not require a successful answer of, by the route
 /// table's method, path and mount: an exemption at the wrong mount covers nothing and is reported
 /// stale.
 pub const ROUTE_EXEMPTIONS: &[RouteExemption] = &[
-    RouteExemption { method: "GET", path: "/healthz", mount: Mount::Root, reason: "no client command sends it: supervisors and load balancers probe it" },
-    RouteExemption { method: "PUT", path: "/warehouses/{warehouse}", mount: Mount::Root, reason: "no client command sends it: an operator creates a warehouse over HTTP, and no scenario serves more than one" },
+    RouteExemption {
+        method: "GET",
+        path: "/healthz",
+        mount: Mount::Root,
+        reason: "no client command sends it: supervisors and load balancers probe it",
+    },
+    RouteExemption {
+        method: "PUT",
+        path: "/warehouses/{warehouse}",
+        mount: Mount::Root,
+        reason: "no client command sends it: an operator creates a warehouse over HTTP, and no scenario serves more than one",
+    },
     // FORK-474: the scenario steps that reach these.
-    RouteExemption { method: "POST", path: "/objects/missing", mount: Mount::Protocol, reason: "sent by an origin move over withheld recipes and by heal's refetch into a hosted clone, and no scenario reaches either yet" },
-    RouteExemption { method: "PUT", path: "/withheld/{hash}/recipe", mount: Mount::Protocol, reason: "sent when a lift's new history reaches content the host withholds, and no scenario builds that yet" },
+    RouteExemption {
+        method: "POST",
+        path: "/objects/missing",
+        mount: Mount::Protocol,
+        reason: "sent by an origin move over withheld recipes and by heal's refetch into a hosted clone, and no scenario reaches either yet",
+    },
+    RouteExemption {
+        method: "PUT",
+        path: "/withheld/{hash}/recipe",
+        mount: Mount::Protocol,
+        reason: "sent when a lift's new history reaches content the host withholds, and no scenario builds that yet",
+    },
 ];
 
 const fn entry(kind: Change, path: &'static str) -> Entry {
     Entry { kind, path }
 }
 
-const fn route(method: &'static str, path: &'static str, mount: Mount, bound: Bound) -> RouteWrites {
+const fn route(
+    method: &'static str,
+    path: &'static str,
+    mount: Mount,
+    bound: Bound,
+) -> RouteWrites {
     RouteWrites { method, path, mount, bound }
 }
 
@@ -192,8 +254,10 @@ const fn route(method: &'static str, path: &'static str, mount: Mount, bound: Bo
 // store_object_bytes: the object zstd-compressed at objects/<first two>/<rest>, its fan-out folder
 // made first.
 const PUT_OBJECT: &[Entry] = &[
-    entry(Change::Mkdir, ".forklift/objects/{hash[..2]}"), entry(Change::Write, ".forklift/objects/{hash[..2]}/{hash[2..]}.tmp~*"),
-    entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}.tmp~*"), entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}"),
+    entry(Change::Mkdir, ".forklift/objects/{hash[..2]}"),
+    entry(Change::Write, ".forklift/objects/{hash[..2]}/{hash[2..]}.tmp~*"),
+    entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}.tmp~*"),
+    entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}"),
 ];
 // withholding::record_digest: the withheld record rewritten whole. No scenario reaches it yet
 // (FORK-474), so this set is from the source alone. The redaction deleter records a digest in the
@@ -201,15 +265,22 @@ const PUT_OBJECT: &[Entry] = &[
 // credited only once it is seen making a write of its own: the step FORK-474 adds fails this
 // check until then, by design, rather than letting a background write prove it.
 const PUT_WITHHELD_RECIPE: &[Entry] = &[
-    entry(Change::Write, ".forklift/withheld.tmp~*"), entry(Change::Rename, ".forklift/withheld.tmp~*"), entry(Change::Rename, ".forklift/withheld"),
+    entry(Change::Write, ".forklift/withheld.tmp~*"),
+    entry(Change::Rename, ".forklift/withheld.tmp~*"),
+    entry(Change::Rename, ".forklift/withheld"),
 ];
 // store_raw_parcel_signature: a sidecar beside its parcel, objects/<first two>/<rest>.sig.
 const PUT_SIGNATURE: &[Entry] = &[
     entry(Change::Write, ".forklift/objects/{hash[..2]}/{hash[2..]}.sig.tmp~*"),
-    entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}.sig.tmp~*"), entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}.sig"),
+    entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}.sig.tmp~*"),
+    entry(Change::Rename, ".forklift/objects/{hash[..2]}/{hash[2..]}.sig"),
 ];
 // The office's trust file.
-const PUT_TRUST: &[Entry] = &[entry(Change::Write, ".forklift/trust.tmp~*"), entry(Change::Rename, ".forklift/trust.tmp~*"), entry(Change::Rename, ".forklift/trust")];
+const PUT_TRUST: &[Entry] = &[
+    entry(Change::Write, ".forklift/trust.tmp~*"),
+    entry(Change::Rename, ".forklift/trust.tmp~*"),
+    entry(Change::Rename, ".forklift/trust"),
+];
 // A ref update: the head at pallets/<name>, or meta/<name> for an `@name`, its parent folders made
 // for a nested name, and the commit-graph shards of the parcels it brings, graph/<first two>.
 // `{name[1..]}` drops the `@`; for a user pallet it names a meta head with its first letter cut,
@@ -220,35 +291,56 @@ const PUT_TRUST: &[Entry] = &[entry(Change::Write, ".forklift/trust.tmp~*"), ent
 // The parent folders, the removals and the tombstone are from the source alone: no scenario
 // nests a name, leaves a folder at a copy path, or lifts a deleted pallet again.
 const UPDATE_PALLET: &[Entry] = &[
-    entry(Change::Mkdir, ".forklift/pallets/{name:parents}"), entry(Change::Mkdir, ".forklift/meta/{name:parents[1..]}"),
-    entry(Change::Write, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones"),
-    entry(Change::Write, ".forklift/pallets/{name}.tmp~*"), entry(Change::Rename, ".forklift/pallets/{name}.tmp~*"), entry(Change::Rename, ".forklift/pallets/{name}"),
-    entry(Change::Remove, ".forklift/pallets-copy/{name}/**"), entry(Change::Remove, ".forklift/pallets-copy/{name}"),
-    entry(Change::Remove, ".forklift/meta-copy/{name[1..]}/**"), entry(Change::Remove, ".forklift/meta-copy/{name[1..]}"),
-    entry(Change::Mkdir, ".forklift/pallets-copy"), entry(Change::Mkdir, ".forklift/pallets-copy/{name:parents}"),
-    entry(Change::Write, ".forklift/pallets-copy/{name}.tmp~*"), entry(Change::Rename, ".forklift/pallets-copy/{name}.tmp~*"),
+    entry(Change::Mkdir, ".forklift/pallets/{name:parents}"),
+    entry(Change::Mkdir, ".forklift/meta/{name:parents[1..]}"),
+    entry(Change::Write, ".forklift/tombstones.tmp~*"),
+    entry(Change::Rename, ".forklift/tombstones.tmp~*"),
+    entry(Change::Rename, ".forklift/tombstones"),
+    entry(Change::Write, ".forklift/pallets/{name}.tmp~*"),
+    entry(Change::Rename, ".forklift/pallets/{name}.tmp~*"),
+    entry(Change::Rename, ".forklift/pallets/{name}"),
+    entry(Change::Remove, ".forklift/pallets-copy/{name}/**"),
+    entry(Change::Remove, ".forklift/pallets-copy/{name}"),
+    entry(Change::Remove, ".forklift/meta-copy/{name[1..]}/**"),
+    entry(Change::Remove, ".forklift/meta-copy/{name[1..]}"),
+    entry(Change::Mkdir, ".forklift/pallets-copy"),
+    entry(Change::Mkdir, ".forklift/pallets-copy/{name:parents}"),
+    entry(Change::Write, ".forklift/pallets-copy/{name}.tmp~*"),
+    entry(Change::Rename, ".forklift/pallets-copy/{name}.tmp~*"),
     entry(Change::Rename, ".forklift/pallets-copy/{name}"),
     entry(Change::Mkdir, ".forklift/meta"),
-    entry(Change::Write, ".forklift/meta/{name[1..]}.tmp~*"), entry(Change::Rename, ".forklift/meta/{name[1..]}.tmp~*"), entry(Change::Rename, ".forklift/meta/{name[1..]}"),
+    entry(Change::Write, ".forklift/meta/{name[1..]}.tmp~*"),
+    entry(Change::Rename, ".forklift/meta/{name[1..]}.tmp~*"),
+    entry(Change::Rename, ".forklift/meta/{name[1..]}"),
     entry(Change::Mkdir, ".forklift/graph"),
-    entry(Change::Write, ".forklift/graph/*.tmp~*"), entry(Change::Rename, ".forklift/graph/*.tmp~*"), entry(Change::Rename, ".forklift/graph/*"),
+    entry(Change::Write, ".forklift/graph/*.tmp~*"),
+    entry(Change::Rename, ".forklift/graph/*.tmp~*"),
+    entry(Change::Rename, ".forklift/graph/*"),
 ];
 // A ref deletion: its copy at pallets-copy/<name> removed first, after a folder at its path holding
 // only folders is removed (`clear_copy_path`), then the head; each parent folder either leaves empty
 // is removed (`unlink_ref`). The parent folders and the folder removal are from the source alone.
 // Its last head is kept in the tombstones file. A meta pallet is refused.
 const DELETE_PALLET: &[Entry] = &[
-    entry(Change::Remove, ".forklift/pallets-copy/{name}/**"), entry(Change::Remove, ".forklift/pallets-copy/{name}"),
+    entry(Change::Remove, ".forklift/pallets-copy/{name}/**"),
+    entry(Change::Remove, ".forklift/pallets-copy/{name}"),
     entry(Change::Remove, ".forklift/pallets-copy/{name:parents}"),
-    entry(Change::Remove, ".forklift/pallets/{name}"), entry(Change::Remove, ".forklift/pallets/{name:parents}"),
-    entry(Change::Write, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones"),
+    entry(Change::Remove, ".forklift/pallets/{name}"),
+    entry(Change::Remove, ".forklift/pallets/{name:parents}"),
+    entry(Change::Write, ".forklift/tombstones.tmp~*"),
+    entry(Change::Rename, ".forklift/tombstones.tmp~*"),
+    entry(Change::Rename, ".forklift/tombstones"),
 ];
 // create_warehouse: a `.creating-<id>-<pid>-<n>` staging folder prepared in full, an empty folder
 // at the id removed, the staging folder renamed onto it.
 const PUT_WAREHOUSE: &[Entry] = &[
-    entry(Change::Mkdir, ".creating-{warehouse}-*"), entry(Change::Mkdir, ".creating-{warehouse}-*/**"),
-    entry(Change::Write, ".creating-{warehouse}-*/**"), entry(Change::Rename, ".creating-{warehouse}-*/**"),
-    entry(Change::Remove, "{warehouse}"), entry(Change::Rename, ".creating-{warehouse}-*"), entry(Change::Rename, "{warehouse}"),
+    entry(Change::Mkdir, ".creating-{warehouse}-*"),
+    entry(Change::Mkdir, ".creating-{warehouse}-*/**"),
+    entry(Change::Write, ".creating-{warehouse}-*/**"),
+    entry(Change::Rename, ".creating-{warehouse}-*/**"),
+    entry(Change::Remove, "{warehouse}"),
+    entry(Change::Rename, ".creating-{warehouse}-*"),
+    entry(Change::Rename, "{warehouse}"),
 ];
 
 /// Every server route the route table lists, bound to what it may write in the warehouse it
@@ -280,10 +372,16 @@ pub const ROUTE_WRITES: &[RouteWrites] = &[
 /// the chunks-owed journal written or removed, and a withheld recipe's digest recorded.
 pub const BACKGROUND_WRITES: &[Entry] = &[
     entry(Change::Remove, ".forklift/objects/*/*"),
-    entry(Change::Write, ".forklift/objects/pack/*"), entry(Change::Rename, ".forklift/objects/pack/*"), entry(Change::Remove, ".forklift/objects/pack/*"),
-    entry(Change::Write, ".forklift/redactions-chunks-owed.tmp~*"), entry(Change::Rename, ".forklift/redactions-chunks-owed.tmp~*"),
-    entry(Change::Rename, ".forklift/redactions-chunks-owed"), entry(Change::Remove, ".forklift/redactions-chunks-owed"),
-    entry(Change::Write, ".forklift/withheld.tmp~*"), entry(Change::Rename, ".forklift/withheld.tmp~*"), entry(Change::Rename, ".forklift/withheld"),
+    entry(Change::Write, ".forklift/objects/pack/*"),
+    entry(Change::Rename, ".forklift/objects/pack/*"),
+    entry(Change::Remove, ".forklift/objects/pack/*"),
+    entry(Change::Write, ".forklift/redactions-chunks-owed.tmp~*"),
+    entry(Change::Rename, ".forklift/redactions-chunks-owed.tmp~*"),
+    entry(Change::Rename, ".forklift/redactions-chunks-owed"),
+    entry(Change::Remove, ".forklift/redactions-chunks-owed"),
+    entry(Change::Write, ".forklift/withheld.tmp~*"),
+    entry(Change::Rename, ".forklift/withheld.tmp~*"),
+    entry(Change::Rename, ".forklift/withheld"),
 ];
 
 /// What the server writes admitting a request: nothing, as admission asks a hook over the network
@@ -297,16 +395,38 @@ pub const ADMISSION_WRITES: &[Entry] = &[];
 /// the binding damages. A scenario that was not built proves nothing either way; its build failure
 /// is the census walk's to report. A binding whose kinds all plant their path is not checked against
 /// what the scenario created: the path exists only while a command holds it, and the fault makes it.
-pub fn check(census: &Census, bindings: &[Binding], exemptions: &[Exemption], scenarios: &[Scenario], created: &BTreeMap<(String, Warehouse), Vec<String>>) -> Vec<String> {
-    let mut missing: Vec<String> = damage::uncovered(census, bindings, exemptions).into_iter().map(|name| name.path).collect();
-    missing.extend(damage::stale(census, bindings, exemptions).into_iter().map(|name| format!("stale binding: {}", name)));
+pub fn check(
+    census: &Census,
+    bindings: &[Binding],
+    exemptions: &[Exemption],
+    scenarios: &[Scenario],
+    created: &BTreeMap<(String, Warehouse), Vec<String>>,
+) -> Vec<String> {
+    let mut missing: Vec<String> =
+        damage::uncovered(census, bindings, exemptions).into_iter().map(|name| name.path).collect();
+    missing.extend(
+        damage::stale(census, bindings, exemptions)
+            .into_iter()
+            .map(|name| format!("stale binding: {}", name)),
+    );
     for binding in bindings {
         if !scenarios.iter().any(|scenario| scenario.id == binding.scenario) {
-            missing.push(format!("{}: its scenario {} does not exist", binding.name, binding.scenario));
+            missing.push(format!(
+                "{}: its scenario {} does not exist",
+                binding.name, binding.scenario
+            ));
         } else if binding.kinds.iter().all(|kind| kind.plants()) {
             continue;
-        } else if created.get(&(binding.scenario.to_string(), binding.warehouse)).is_some_and(|names| !names.iter().any(|name| name == binding.name)) {
-            missing.push(format!("{}: its scenario {} does not create it{}", binding.name, binding.scenario, on_its(binding.warehouse)));
+        } else if created
+            .get(&(binding.scenario.to_string(), binding.warehouse))
+            .is_some_and(|names| !names.iter().any(|name| name == binding.name))
+        {
+            missing.push(format!(
+                "{}: its scenario {} does not create it{}",
+                binding.name,
+                binding.scenario,
+                on_its(binding.warehouse)
+            ));
         }
     }
     missing
@@ -347,10 +467,8 @@ pub const GIT_BINDINGS: &[Binding] = &[
 
 /// Git tuned's bindings beyond [`GIT_BINDINGS`]: the folders of the fsmonitor daemon, which only a
 /// tuned work tree runs, where this git has one.
-pub const GIT_TUNED_BINDINGS: &[Binding] = &[
-    bound("fsmonitor--daemon/", FOLDER),
-    bound("fsmonitor--daemon/cookies/", FOLDER),
-];
+pub const GIT_TUNED_BINDINGS: &[Binding] =
+    &[bound("fsmonitor--daemon/", FOLDER), bound("fsmonitor--daemon/cookies/", FOLDER)];
 
 /// A git subject's damage bindings and exemptions: git at its defaults exempts what only the
 /// fsmonitor daemon writes, and so does git tuned where `daemon` says this git has none.
@@ -360,11 +478,15 @@ pub fn git_subject(tool: Tool, daemon: bool) -> (Vec<Binding>, Vec<Exemption>) {
     let unwatched = match tool {
         Tool::GitTuned if daemon => None,
         Tool::GitTuned => Some("not written: this git has no fsmonitor daemon"),
-        _ => Some("not written: only the fsmonitor daemon writes it, and git at its defaults runs none"),
+        _ => Some(
+            "not written: only the fsmonitor daemon writes it, and git at its defaults runs none",
+        ),
     };
     match unwatched {
         None => bindings.extend_from_slice(GIT_TUNED_BINDINGS),
-        Some(reason) => exemptions.extend(GIT_TUNED_BINDINGS.iter().map(|binding| Exemption { name: binding.name, reason })),
+        Some(reason) => exemptions.extend(
+            GIT_TUNED_BINDINGS.iter().map(|binding| Exemption { name: binding.name, reason }),
+        ),
     }
     (bindings, exemptions)
 }
@@ -394,41 +516,75 @@ pub const GIT_EXEMPTIONS: &[Exemption] = &[
 /// row. `walks` holds each walk of each scenario git built, by id and warehouse (a scenario that
 /// hosts nothing has no host walk); `runnable` every scenario git can run, so one that failed to
 /// build is the walk check's to report, never this one's.
-pub fn check_git(bindings: &[Binding], exemptions: &[Exemption], runnable: &[String], walks: &BTreeMap<(String, Warehouse), Vec<String>>) -> Vec<String> {
+pub fn check_git(
+    bindings: &[Binding],
+    exemptions: &[Exemption],
+    runnable: &[String],
+    walks: &BTreeMap<(String, Warehouse), Vec<String>>,
+) -> Vec<String> {
     use crate::git_layout::{self, ROWS};
     let mut missing = Vec::new();
     let plants = |binding: &Binding| binding.kinds.iter().all(|kind| kind.plants());
     for row in ROWS.iter().filter(|row| row.class.needs_damage()) {
-        let bound = bindings.iter().any(|binding| binding.name == row.pattern
-            || (plants(binding) && git_layout::row_of(binding.name).is_some_and(|planted| planted.pattern == row.pattern)));
+        let bound = bindings.iter().any(|binding| {
+            binding.name == row.pattern
+                || (plants(binding)
+                    && git_layout::row_of(binding.name)
+                        .is_some_and(|planted| planted.pattern == row.pattern))
+        });
         if !bound && !exemptions.iter().any(|exemption| exemption.name == row.pattern) {
             missing.push(row.pattern.to_string());
         }
     }
     for exemption in exemptions {
         match git_layout::named(exemption.name) {
-            None => missing.push(format!("stale exemption: {} is no git layout row", exemption.name)),
-            Some(_) => missing.extend(walks.iter().filter(|(_, walked)| !git_layout::reached(exemption.name, walked).is_empty())
-                .map(|((scenario, warehouse), _)| format!("stale exemption: {}: {} creates it{}", exemption.name, scenario, on_its(*warehouse)))),
+            None => {
+                missing.push(format!("stale exemption: {} is no git layout row", exemption.name))
+            }
+            Some(_) => missing.extend(
+                walks
+                    .iter()
+                    .filter(|(_, walked)| !git_layout::reached(exemption.name, walked).is_empty())
+                    .map(|((scenario, warehouse), _)| {
+                        format!(
+                            "stale exemption: {}: {} creates it{}",
+                            exemption.name,
+                            scenario,
+                            on_its(*warehouse)
+                        )
+                    }),
+            ),
         }
     }
     for binding in bindings {
         if plants(binding) {
-            if !git_layout::row_of(binding.name).is_some_and(|row| row.class == crate::census::Class::Lock) {
+            if !git_layout::row_of(binding.name)
+                .is_some_and(|row| row.class == crate::census::Class::Lock)
+            {
                 missing.push(format!("{}: plants a path no lock row matches", binding.name));
             }
         } else if git_layout::named(binding.name).is_none() {
             missing.push(format!("{}: is no git layout row", binding.name));
         }
         if !runnable.iter().any(|scenario| scenario == binding.scenario) {
-            missing.push(format!("{}: its scenario {} is not one git runs", binding.name, binding.scenario));
+            missing.push(format!(
+                "{}: its scenario {} is not one git runs",
+                binding.name, binding.scenario
+            ));
         } else if !plants(binding) {
             let built = walks.contains_key(&(binding.scenario.to_string(), Warehouse::Client));
             let walked = walks.get(&(binding.scenario.to_string(), binding.warehouse));
             // Built, with no walk of the binding's warehouse: a host binding on a scenario that
             // hosts nothing.
-            if (built && walked.is_none()) || walked.is_some_and(|walked| git_layout::reached(binding.name, walked).is_empty()) {
-                missing.push(format!("{}: its scenario {} does not create it{}", binding.name, binding.scenario, on_its(binding.warehouse)));
+            if (built && walked.is_none())
+                || walked.is_some_and(|walked| git_layout::reached(binding.name, walked).is_empty())
+            {
+                missing.push(format!(
+                    "{}: its scenario {} does not create it{}",
+                    binding.name,
+                    binding.scenario,
+                    on_its(binding.warehouse)
+                ));
             }
         }
     }
@@ -491,19 +647,31 @@ pub const HISTORY_EXEMPTIONS: &[Exemption] = &[];
 /// path; each exemption the subject does not hold, which then excuses nothing; each name the
 /// census no longer lists; and each binding the role map gives no role. Names the subject does
 /// not hold need no entry: the fixture bindings answer for them.
-pub fn check_history(census: &Census, bindings: &[Binding], exemptions: &[Exemption], walked: &[String]) -> Vec<String> {
+pub fn check_history(
+    census: &Census,
+    bindings: &[Binding],
+    exemptions: &[Exemption],
+    walked: &[String],
+) -> Vec<String> {
     let held = |name: &str| walked.iter().any(|path| crate::census::matches(name, path));
-    let mut missing: Vec<String> = damage::uncovered(census, bindings, exemptions).into_iter()
+    let mut missing: Vec<String> = damage::uncovered(census, bindings, exemptions)
+        .into_iter()
         .filter(|name| held(&name.path))
-        .map(|name| format!("{}: the history subject holds it", name.path)).collect();
-    missing.extend(damage::stale(census, bindings, exemptions).into_iter().map(|name| format!("stale binding: {}", name)));
+        .map(|name| format!("{}: the history subject holds it", name.path))
+        .collect();
+    missing.extend(
+        damage::stale(census, bindings, exemptions)
+            .into_iter()
+            .map(|name| format!("stale binding: {}", name)),
+    );
     for binding in bindings {
         if !binding.kinds.iter().all(|kind| kind.plants()) && !held(binding.name) {
             missing.push(format!("{}: the history subject does not hold it", binding.name));
         }
     }
-    missing.extend(exemptions.iter().filter(|exemption| !held(exemption.name))
-        .map(|exemption| format!("stale exemption: {}: the history subject does not hold it", exemption.name)));
+    missing.extend(exemptions.iter().filter(|exemption| !held(exemption.name)).map(|exemption| {
+        format!("stale exemption: {}: the history subject does not hold it", exemption.name)
+    }));
     missing
 }
 
@@ -533,17 +701,27 @@ pub const HISTORY_GIT_BINDINGS: &[Binding] = &[
     over_history("HEAD.lock", DEAD_HOLDER),
 ];
 
-const HISTORY_NOT_WRITTEN: &str = "not written: a mirror given a work tree holds none, and the probe record writes none";
+const HISTORY_NOT_WRITTEN: &str =
+    "not written: a mirror given a work tree holds none, and the probe record writes none";
 const HISTORY_PACKED: &str = "not written: a mirror holds every object in a pack, and nothing loose is written before the damage";
 
 /// Git layout rows that need damage and are not damaged over a history, with the reason.
 pub const HISTORY_GIT_EXEMPTIONS: &[Exemption] = &[
     Exemption { name: "ORIG_HEAD", reason: HISTORY_NOT_WRITTEN },
     Exemption { name: "FETCH_HEAD", reason: HISTORY_NOT_WRITTEN },
-    Exemption { name: "fsmonitor--daemon/", reason: "not written: no fsmonitor daemon runs over a history" },
-    Exemption { name: "fsmonitor--daemon/cookies/", reason: "not written: no fsmonitor daemon runs over a history" },
+    Exemption {
+        name: "fsmonitor--daemon/",
+        reason: "not written: no fsmonitor daemon runs over a history",
+    },
+    Exemption {
+        name: "fsmonitor--daemon/cookies/",
+        reason: "not written: no fsmonitor daemon runs over a history",
+    },
     Exemption { name: "refs/stash", reason: HISTORY_NOT_WRITTEN },
-    Exemption { name: "refs/tags/**", reason: "not written: a mirror packs every tag into packed-refs and leaves no loose tag file" },
+    Exemption {
+        name: "refs/tags/**",
+        reason: "not written: a mirror packs every tag into packed-refs and leaves no loose tag file",
+    },
     Exemption { name: "refs/remotes/**/", reason: HISTORY_NOT_WRITTEN },
     Exemption { name: "refs/remotes/**", reason: HISTORY_NOT_WRITTEN },
     Exemption { name: "info/refs", reason: HISTORY_NOT_WRITTEN },
@@ -573,7 +751,8 @@ pub fn check_history_subject(tool: Tool, census: &Census, walked: &[String]) -> 
         Tool::Forklift => check_history(census, bindings, exemptions, walked),
         Tool::Git | Tool::GitTuned => {
             let scenario = crate::faulted::HISTORY_SCENARIO.to_string();
-            let walks = [((scenario.clone(), Warehouse::Client), walked.to_vec())].into_iter().collect();
+            let walks =
+                [((scenario.clone(), Warehouse::Client), walked.to_vec())].into_iter().collect();
             check_git(bindings, exemptions, &[scenario], &walks)
         }
     };
@@ -584,8 +763,11 @@ pub fn check_history_subject(tool: Tool, census: &Census, walked: &[String]) -> 
 /// Each of `bindings` the role map gives no role under `tool`, named: such a binding forms no
 /// (role, kind) group, so [`history_rows`] would never run it.
 fn roleless(tool: Tool, bindings: &[Binding]) -> Vec<String> {
-    bindings.iter().filter(|binding| crate::git_layout::role_of(tool, binding.name).is_none())
-        .map(|binding| format!("{}: the role map gives it no role", binding.name)).collect()
+    bindings
+        .iter()
+        .filter(|binding| crate::git_layout::role_of(tool, binding.name).is_none())
+        .map(|binding| format!("{}: the role map gives it no role", binding.name))
+        .collect()
 }
 
 /// The damage rows a history runs for `tool`: for each (role, kind) its bindings reach, one
@@ -600,15 +782,23 @@ pub fn history_rows(tool: Tool, seed: u64) -> Vec<(Binding, Kind, crate::git_lay
         }
     }
     let mut state = seed;
-    groups.into_iter().map(|((role, kind), bindings)| {
-        let picked = bindings[(crate::history::splitmix(&mut state) % bindings.len() as u64) as usize].clone();
-        (picked, kind, role)
-    }).collect()
+    groups
+        .into_iter()
+        .map(|((role, kind), bindings)| {
+            let picked = bindings
+                [(crate::history::splitmix(&mut state) % bindings.len() as u64) as usize]
+                .clone();
+            (picked, kind, role)
+        })
+        .collect()
 }
 
 /// How a message names the warehouse a path is in: nothing for the client's.
 fn on_its(warehouse: Warehouse) -> &'static str {
-    match warehouse { Warehouse::Client => "", Warehouse::Host => " on its host" }
+    match warehouse {
+        Warehouse::Client => "",
+        Warehouse::Host => " on its host",
+    }
 }
 
 #[cfg(test)]
@@ -625,42 +815,107 @@ mod tests {
     #[test]
     fn git_bindings_are_checked_against_the_layout_and_the_walks() {
         let (git, git_exemptions) = git_subject(Tool::Git, true);
-        let runnable: Vec<String> = ["history", "branched", "parked", "lifted"].map(String::from).to_vec();
-        let all: Vec<String> = ["HEAD", "ORIG_HEAD", "config", "index", "logs/", "logs/refs/heads/main", "refs/", "refs/heads/",
-            "refs/heads/main", "refs/tags/", "refs/stash", "refs/remotes/", "refs/remotes/origin/", "refs/remotes/origin/main",
-            "objects/", "objects/info/", "objects/pack/", "objects/ab/", "objects/ab/cdef"]
-            .map(String::from).to_vec();
-        let bare: Vec<String> = ["HEAD", "config", "refs/", "refs/heads/", "refs/heads/main", "objects/", "objects/ab/", "objects/ab/cdef"]
-            .map(String::from).to_vec();
-        let mut walks: BTreeMap<(String, Warehouse), Vec<String>> = runnable.iter().map(|scenario| ((scenario.clone(), Warehouse::Client), all.clone())).collect();
+        let runnable: Vec<String> =
+            ["history", "branched", "parked", "lifted"].map(String::from).to_vec();
+        let all: Vec<String> = [
+            "HEAD",
+            "ORIG_HEAD",
+            "config",
+            "index",
+            "logs/",
+            "logs/refs/heads/main",
+            "refs/",
+            "refs/heads/",
+            "refs/heads/main",
+            "refs/tags/",
+            "refs/stash",
+            "refs/remotes/",
+            "refs/remotes/origin/",
+            "refs/remotes/origin/main",
+            "objects/",
+            "objects/info/",
+            "objects/pack/",
+            "objects/ab/",
+            "objects/ab/cdef",
+        ]
+        .map(String::from)
+        .to_vec();
+        let bare: Vec<String> = [
+            "HEAD",
+            "config",
+            "refs/",
+            "refs/heads/",
+            "refs/heads/main",
+            "objects/",
+            "objects/ab/",
+            "objects/ab/cdef",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut walks: BTreeMap<(String, Warehouse), Vec<String>> = runnable
+            .iter()
+            .map(|scenario| ((scenario.clone(), Warehouse::Client), all.clone()))
+            .collect();
         walks.insert(("lifted".to_string(), Warehouse::Host), bare.clone());
         assert_eq!(check_git(&git, &git_exemptions, &runnable, &walks), Vec::<String>::new());
 
         // A host binding is checked against the host's walk, and a scenario that hosts nothing
         // creates nothing on a host.
         let mut no_host_object = walks.clone();
-        no_host_object.get_mut(&("lifted".to_string(), Warehouse::Host)).unwrap().retain(|path| path != "objects/ab/cdef");
-        assert_eq!(check_git(&git, &git_exemptions, &runnable, &no_host_object),
-            vec!["objects/<xx>/<hash>: its scenario lifted does not create it on its host".to_string()]);
+        no_host_object
+            .get_mut(&("lifted".to_string(), Warehouse::Host))
+            .unwrap()
+            .retain(|path| path != "objects/ab/cdef");
+        assert_eq!(
+            check_git(&git, &git_exemptions, &runnable, &no_host_object),
+            vec![
+                "objects/<xx>/<hash>: its scenario lifted does not create it on its host"
+                    .to_string()
+            ]
+        );
         let mut unhosted = walks.clone();
         unhosted.remove(&("lifted".to_string(), Warehouse::Host));
         assert_eq!(check_git(&git, &git_exemptions, &runnable, &unhosted).len(), 5);
         let mut host_packed = walks.clone();
-        host_packed.get_mut(&("lifted".to_string(), Warehouse::Host)).unwrap().push("packed-refs".to_string());
-        assert_eq!(check_git(&git, &git_exemptions, &runnable, &host_packed),
-            vec!["stale exemption: packed-refs: lifted creates it on its host".to_string()]);
+        host_packed
+            .get_mut(&("lifted".to_string(), Warehouse::Host))
+            .unwrap()
+            .push("packed-refs".to_string());
+        assert_eq!(
+            check_git(&git, &git_exemptions, &runnable, &host_packed),
+            vec!["stale exemption: packed-refs: lifted creates it on its host".to_string()]
+        );
 
-        let without_index: Vec<Binding> = git.iter().filter(|binding| binding.name != "index").cloned().collect();
-        assert_eq!(check_git(&without_index, &git_exemptions, &runnable, &walks), vec!["index".to_string()]);
+        let without_index: Vec<Binding> =
+            git.iter().filter(|binding| binding.name != "index").cloned().collect();
+        assert_eq!(
+            check_git(&without_index, &git_exemptions, &runnable, &walks),
+            vec!["index".to_string()]
+        );
 
         let mut packed = walks.clone();
-        packed.get_mut(&("history".to_string(), Warehouse::Client)).unwrap().push("packed-refs".to_string());
-        assert_eq!(check_git(&git, &git_exemptions, &runnable, &packed), vec!["stale exemption: packed-refs: history creates it".to_string()]);
+        packed
+            .get_mut(&("history".to_string(), Warehouse::Client))
+            .unwrap()
+            .push("packed-refs".to_string());
+        assert_eq!(
+            check_git(&git, &git_exemptions, &runnable, &packed),
+            vec!["stale exemption: packed-refs: history creates it".to_string()]
+        );
 
         let mut no_config = walks.clone();
-        no_config.get_mut(&("history".to_string(), Warehouse::Client)).unwrap().retain(|path| path != "config");
+        no_config
+            .get_mut(&("history".to_string(), Warehouse::Client))
+            .unwrap()
+            .retain(|path| path != "config");
         let missing = check_git(&git, &git_exemptions, &runnable, &no_config);
-        assert!(missing.iter().any(|line| line.starts_with("config: its scenario history does not create it")), "{:?}", missing);
+        assert!(
+            missing
+                .iter()
+                .any(|line| line.starts_with("config: its scenario history does not create it")),
+            "{:?}",
+            missing
+        );
     }
 
     /// Git tuned binds the fsmonitor daemon's folders where this git has a daemon, and exempts them
@@ -671,17 +926,56 @@ mod tests {
     /// for git at its defaults → its walk, which never holds them, fails both bindings.
     #[test]
     fn git_tuned_binds_the_daemon_folders_only_where_it_runs_one() {
-        let runnable: Vec<String> = ["history", "branched", "parked", "lifted"].map(String::from).to_vec();
-        let plain: Vec<String> = ["HEAD", "ORIG_HEAD", "config", "index", "logs/", "logs/refs/heads/main", "refs/", "refs/heads/",
-            "refs/heads/main", "refs/tags/", "refs/stash", "refs/remotes/", "refs/remotes/origin/", "refs/remotes/origin/main",
-            "objects/", "objects/info/", "objects/pack/", "objects/ab/", "objects/ab/cdef"]
-            .map(String::from).to_vec();
-        let watched: Vec<String> = plain.iter().cloned()
-            .chain(["fsmonitor--daemon.ipc", "fsmonitor--daemon/", "fsmonitor--daemon/cookies/"].map(String::from)).collect();
-        let bare: Vec<String> = ["HEAD", "config", "refs/", "refs/heads/", "refs/heads/main", "objects/", "objects/ab/", "objects/ab/cdef"]
-            .map(String::from).to_vec();
+        let runnable: Vec<String> =
+            ["history", "branched", "parked", "lifted"].map(String::from).to_vec();
+        let plain: Vec<String> = [
+            "HEAD",
+            "ORIG_HEAD",
+            "config",
+            "index",
+            "logs/",
+            "logs/refs/heads/main",
+            "refs/",
+            "refs/heads/",
+            "refs/heads/main",
+            "refs/tags/",
+            "refs/stash",
+            "refs/remotes/",
+            "refs/remotes/origin/",
+            "refs/remotes/origin/main",
+            "objects/",
+            "objects/info/",
+            "objects/pack/",
+            "objects/ab/",
+            "objects/ab/cdef",
+        ]
+        .map(String::from)
+        .to_vec();
+        let watched: Vec<String> = plain
+            .iter()
+            .cloned()
+            .chain(
+                ["fsmonitor--daemon.ipc", "fsmonitor--daemon/", "fsmonitor--daemon/cookies/"]
+                    .map(String::from),
+            )
+            .collect();
+        let bare: Vec<String> = [
+            "HEAD",
+            "config",
+            "refs/",
+            "refs/heads/",
+            "refs/heads/main",
+            "objects/",
+            "objects/ab/",
+            "objects/ab/cdef",
+        ]
+        .map(String::from)
+        .to_vec();
         let walks = |client: &Vec<String>| -> BTreeMap<(String, Warehouse), Vec<String>> {
-            let mut walks: BTreeMap<_, _> = runnable.iter().map(|scenario| ((scenario.clone(), Warehouse::Client), client.clone())).collect();
+            let mut walks: BTreeMap<_, _> = runnable
+                .iter()
+                .map(|scenario| ((scenario.clone(), Warehouse::Client), client.clone()))
+                .collect();
             walks.insert(("lifted".to_string(), Warehouse::Host), bare.clone());
             walks
         };
@@ -695,13 +989,25 @@ mod tests {
         assert_eq!(check(Tool::Git, false, &plain), Vec::<String>::new());
         // A daemon folder in a walk the subject exempts it for is a stale exemption, in each of
         // the four scenarios.
-        assert_eq!(check(Tool::Git, true, &watched).len(), 8, "{:?}", check(Tool::Git, true, &watched));
-        assert!(check(Tool::GitTuned, false, &watched).iter().all(|line| line.starts_with("stale exemption: fsmonitor--daemon/")));
+        assert_eq!(
+            check(Tool::Git, true, &watched).len(),
+            8,
+            "{:?}",
+            check(Tool::Git, true, &watched)
+        );
+        assert!(
+            check(Tool::GitTuned, false, &watched)
+                .iter()
+                .all(|line| line.starts_with("stale exemption: fsmonitor--daemon/"))
+        );
         // Bound, a folder the walk lacks is named.
-        assert_eq!(check(Tool::GitTuned, true, &plain), vec![
-            "fsmonitor--daemon/: its scenario history does not create it".to_string(),
-            "fsmonitor--daemon/cookies/: its scenario history does not create it".to_string(),
-        ]);
+        assert_eq!(
+            check(Tool::GitTuned, true, &plain),
+            vec![
+                "fsmonitor--daemon/: its scenario history does not create it".to_string(),
+                "fsmonitor--daemon/cookies/: its scenario history does not create it".to_string(),
+            ]
+        );
     }
 
     const SAMPLE: &str = "<!-- census:start -->\n| Path | Class | Names |\n|---|---|---|\n\
@@ -717,29 +1023,68 @@ mod tests {
     #[test]
     fn a_binding_counts_only_when_its_scenario_creates_the_name() {
         let census = Census::parse(SAMPLE, PathBuf::from("sample")).unwrap().unwrap();
-        let scenarios = vec![Scenario { id: "history".into(), history: vec![], then: vec![], damage: None, files: crate::scenario::Files::Seeded }];
+        let scenarios = vec![Scenario {
+            id: "history".into(),
+            history: vec![],
+            then: vec![],
+            damage: None,
+            files: crate::scenario::Files::Seeded,
+        }];
         let bindings = [bound("warehouse", FILE), bound("objects/<xx>/<hash>", FILE)];
         let exemptions = [Exemption { name: "mirror-roots", reason: NO_MIRROR_ORACLE }];
 
-        let client = |names: &[&str]| (("history".to_string(), Warehouse::Client), names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
-        let host = |names: &[&str]| (("history".to_string(), Warehouse::Host), names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+        let client = |names: &[&str]| {
+            (
+                ("history".to_string(), Warehouse::Client),
+                names.iter().map(|name| name.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        let host = |names: &[&str]| {
+            (
+                ("history".to_string(), Warehouse::Host),
+                names.iter().map(|name| name.to_string()).collect::<Vec<_>>(),
+            )
+        };
         let all = BTreeMap::from([client(&["warehouse", "objects/<xx>/<hash>"]), host(&[])]);
         assert_eq!(check(&census, &bindings, &exemptions, &scenarios, &all), Vec::<String>::new());
 
         let some = BTreeMap::from([client(&["warehouse"]), host(&[])]);
-        assert_eq!(check(&census, &bindings, &exemptions, &scenarios, &some), vec!["objects/<xx>/<hash>: its scenario history does not create it"]);
+        assert_eq!(
+            check(&census, &bindings, &exemptions, &scenarios, &some),
+            vec!["objects/<xx>/<hash>: its scenario history does not create it"]
+        );
 
-        let elsewhere = [Binding { name: "warehouse", scenario: "nowhere", warehouse: Warehouse::Client, kinds: FILE }, bound("objects/<xx>/<hash>", FILE)];
-        assert_eq!(check(&census, &elsewhere, &exemptions, &scenarios, &BTreeMap::new()), vec!["warehouse: its scenario nowhere does not exist"]);
+        let elsewhere = [
+            Binding {
+                name: "warehouse",
+                scenario: "nowhere",
+                warehouse: Warehouse::Client,
+                kinds: FILE,
+            },
+            bound("objects/<xx>/<hash>", FILE),
+        ];
+        assert_eq!(
+            check(&census, &elsewhere, &exemptions, &scenarios, &BTreeMap::new()),
+            vec!["warehouse: its scenario nowhere does not exist"]
+        );
 
         assert_eq!(check(&census, &bindings, &[], &scenarios, &all), vec!["mirror-roots"]);
 
         // A name the client creates does not count for a binding damaging the host, nor the reverse.
         let on_host = [hosted("warehouse", "history", FILE), bound("objects/<xx>/<hash>", FILE)];
-        assert_eq!(check(&census, &on_host, &exemptions, &scenarios, &all), vec!["warehouse: its scenario history does not create it on its host"]);
+        assert_eq!(
+            check(&census, &on_host, &exemptions, &scenarios, &all),
+            vec!["warehouse: its scenario history does not create it on its host"]
+        );
         let hosted_only = BTreeMap::from([client(&["objects/<xx>/<hash>"]), host(&["warehouse"])]);
-        assert_eq!(check(&census, &on_host, &exemptions, &scenarios, &hosted_only), Vec::<String>::new());
-        assert_eq!(check(&census, &bindings, &exemptions, &scenarios, &hosted_only), vec!["warehouse: its scenario history does not create it"]);
+        assert_eq!(
+            check(&census, &on_host, &exemptions, &scenarios, &hosted_only),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check(&census, &bindings, &exemptions, &scenarios, &hosted_only),
+            vec!["warehouse: its scenario history does not create it"]
+        );
     }
 
     /// A planted binding names a path its scenario never leaves behind, so the creation check skips
@@ -750,11 +1095,26 @@ mod tests {
     fn a_planted_binding_is_not_checked_against_what_was_built() {
         let doc = "<!-- census:start -->\n| Path | Class | Names |\n|---|---|---|\n| `{bay}lock` | lock | `a::L` |\n<!-- census:end -->\n";
         let census = Census::parse(doc, PathBuf::from("sample")).unwrap().unwrap();
-        let scenarios = vec![Scenario { id: "history".into(), history: vec![], then: vec![], damage: None, files: crate::scenario::Files::Seeded }];
-        let built = BTreeMap::from([(("history".to_string(), Warehouse::Client), vec!["warehouse".to_string()])]);
-        assert_eq!(check(&census, &[bound("{bay}lock", DEAD_HOLDER)], &[], &scenarios, &built), Vec::<String>::new());
+        let scenarios = vec![Scenario {
+            id: "history".into(),
+            history: vec![],
+            then: vec![],
+            damage: None,
+            files: crate::scenario::Files::Seeded,
+        }];
+        let built = BTreeMap::from([(
+            ("history".to_string(), Warehouse::Client),
+            vec!["warehouse".to_string()],
+        )]);
+        assert_eq!(
+            check(&census, &[bound("{bay}lock", DEAD_HOLDER)], &[], &scenarios, &built),
+            Vec::<String>::new()
+        );
         const MIXED: &[Kind] = &[Kind::DeadPidLock, Kind::Delete];
-        assert_eq!(check(&census, &[bound("{bay}lock", MIXED)], &[], &scenarios, &built), vec!["{bay}lock: its scenario history does not create it"]);
+        assert_eq!(
+            check(&census, &[bound("{bay}lock", MIXED)], &[], &scenarios, &built),
+            vec!["{bay}lock: its scenario history does not create it"]
+        );
     }
 
     /// Every planting binding names a literal path once `{bay}` is the main bay's: a planted path is
@@ -763,12 +1123,20 @@ mod tests {
     /// Revert: plant `objects/<xx>/<hash>` → it names no file.
     #[test]
     fn planting_bindings_name_literal_paths() {
-        let lists = [BINDINGS, GIT_BINDINGS, GIT_TUNED_BINDINGS, HISTORY_BINDINGS, HISTORY_GIT_BINDINGS];
-        let planting: Vec<&Binding> = lists.iter().flat_map(|list| list.iter())
-            .filter(|binding| binding.kinds.iter().any(|kind| kind.plants())).collect();
+        let lists =
+            [BINDINGS, GIT_BINDINGS, GIT_TUNED_BINDINGS, HISTORY_BINDINGS, HISTORY_GIT_BINDINGS];
+        let planting: Vec<&Binding> = lists
+            .iter()
+            .flat_map(|list| list.iter())
+            .filter(|binding| binding.kinds.iter().any(|kind| kind.plants()))
+            .collect();
         assert!(!planting.is_empty(), "no list plants anything, so nothing was checked");
         for binding in planting {
-            assert!(!damage::planted(binding.name).contains(['<', '{']), "{} plants a pattern", binding.name);
+            assert!(
+                !damage::planted(binding.name).contains(['<', '{']),
+                "{} plants a pattern",
+                binding.name
+            );
         }
     }
 
@@ -779,11 +1147,18 @@ mod tests {
     #[test]
     fn only_git_lock_files_are_planted_as_a_dead_holder() {
         let dead_holders = |lists: &[&[Binding]]| -> Vec<&'static str> {
-            lists.iter().flat_map(|list| list.iter())
-                .filter(|binding| binding.kinds.contains(&Kind::DeadPidLock)).map(|binding| binding.name).collect()
+            lists
+                .iter()
+                .flat_map(|list| list.iter())
+                .filter(|binding| binding.kinds.contains(&Kind::DeadPidLock))
+                .map(|binding| binding.name)
+                .collect()
         };
         assert_eq!(dead_holders(&[BINDINGS, HISTORY_BINDINGS]), Vec::<&str>::new());
-        assert!(dead_holders(&[GIT_BINDINGS, HISTORY_GIT_BINDINGS]).contains(&"index.lock"), "git's lock files are planted");
+        assert!(
+            dead_holders(&[GIT_BINDINGS, HISTORY_GIT_BINDINGS]).contains(&"index.lock"),
+            "git's lock files are planted"
+        );
     }
 
     /// A history binding the role map gives no role is named, under either subject.
@@ -793,7 +1168,12 @@ mod tests {
     fn a_history_binding_with_no_role_is_named() {
         let unknown = [over_history("no-such-path", FILE)];
         for tool in [Tool::Forklift, Tool::Git] {
-            assert_eq!(roleless(tool, &unknown), vec!["no-such-path: the role map gives it no role".to_string()], "{:?}", tool);
+            assert_eq!(
+                roleless(tool, &unknown),
+                vec!["no-such-path: the role map gives it no role".to_string()],
+                "{:?}",
+                tool
+            );
             assert_eq!(roleless(tool, history_subject(tool).0), Vec::<String>::new(), "{:?}", tool);
         }
     }
@@ -805,16 +1185,40 @@ mod tests {
     #[test]
     fn a_history_runs_one_row_per_role_and_kind() {
         for tool in [Tool::Forklift, Tool::Git] {
-            let groups: std::collections::BTreeSet<(crate::git_layout::Role, Kind)> = history_subject(tool).0.iter()
-                .flat_map(|binding| binding.kinds.iter().map(move |kind| (crate::git_layout::role_of(tool, binding.name).unwrap(), *kind))).collect();
-            let picks: Vec<Vec<(Binding, Kind, crate::git_layout::Role)>> = (0..20).map(|seed| history_rows(tool, seed)).collect();
+            let groups: std::collections::BTreeSet<(crate::git_layout::Role, Kind)> =
+                history_subject(tool)
+                    .0
+                    .iter()
+                    .flat_map(|binding| {
+                        binding.kinds.iter().map(move |kind| {
+                            (crate::git_layout::role_of(tool, binding.name).unwrap(), *kind)
+                        })
+                    })
+                    .collect();
+            let picks: Vec<Vec<(Binding, Kind, crate::git_layout::Role)>> =
+                (0..20).map(|seed| history_rows(tool, seed)).collect();
             for rows in &picks {
-                assert_eq!(rows.iter().map(|(_, kind, role)| (*role, *kind)).collect::<Vec<_>>(), groups.iter().copied().collect::<Vec<_>>(), "{:?}", tool);
+                assert_eq!(
+                    rows.iter().map(|(_, kind, role)| (*role, *kind)).collect::<Vec<_>>(),
+                    groups.iter().copied().collect::<Vec<_>>(),
+                    "{:?}",
+                    tool
+                );
                 for (binding, kind, role) in rows {
-                    assert!(binding.kinds.contains(kind) && crate::git_layout::role_of(tool, binding.name) == Some(*role), "{:?}: {:?}", tool, binding);
+                    assert!(
+                        binding.kinds.contains(kind)
+                            && crate::git_layout::role_of(tool, binding.name) == Some(*role),
+                        "{:?}: {:?}",
+                        tool,
+                        binding
+                    );
                 }
             }
-            assert!(picks.iter().any(|rows| rows != &picks[0]), "{:?}: the seed picks nothing", tool);
+            assert!(
+                picks.iter().any(|rows| rows != &picks[0]),
+                "{:?}: the seed picks nothing",
+                tool
+            );
         }
     }
 
@@ -826,7 +1230,10 @@ mod tests {
     fn this_trees_census_is_covered() {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let census = Census::load(&source).unwrap().unwrap();
-        let uncovered: Vec<String> = damage::uncovered(&census, BINDINGS, EXEMPTIONS).into_iter().map(|name| name.path).collect();
+        let uncovered: Vec<String> = damage::uncovered(&census, BINDINGS, EXEMPTIONS)
+            .into_iter()
+            .map(|name| name.path)
+            .collect();
         assert_eq!(uncovered, Vec::<String>::new());
         assert_eq!(damage::stale(&census, BINDINGS, EXEMPTIONS), Vec::<&str>::new());
     }
@@ -840,7 +1247,12 @@ mod tests {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let table = crate::routes::RouteTable::load(&source).unwrap().unwrap();
         for exemption in ROUTE_EXEMPTIONS {
-            assert!(table.routes.iter().any(|route| exemption.names(route)), "{} {} is not a listed route", exemption.method, exemption.path);
+            assert!(
+                table.routes.iter().any(|route| exemption.names(route)),
+                "{} {} is not a listed route",
+                exemption.method,
+                exemption.path
+            );
         }
     }
 }

@@ -129,7 +129,11 @@ impl Drop for ServerProcess {
 #[allow(dead_code)] // Used by only some of the test files that include this module.
 pub fn hold_store_access(root: &std::path::Path, exclusive: bool) -> std::fs::File {
     let path = root.join(".forklift").join("store-access.lock");
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("open {}: {}", path.display(), e));
 
@@ -223,7 +227,8 @@ pub fn prose_lines(page: &str) -> Vec<&str> {
 #[allow(dead_code)] // Used by only some of the test files that include this module.
 pub fn backdate(path: &std::path::Path, seconds: u64) {
     let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(seconds)).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(seconds))
+        .unwrap();
 }
 
 /// [`backdate`] every regular file under `root` outside its `.forklift` and `.git` folders; links

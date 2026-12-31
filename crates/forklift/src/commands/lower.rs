@@ -1,23 +1,26 @@
-use std::collections::BTreeMap;
-use serde::Serialize;
-use forklift_core::error::{CoreError, RefusalCode};
-use forklift_core::model::operator::Operator;
-use forklift_core::util::meta_tree::{self, CellRead, Entry, KeepSide, MetaConflict, MetaSigner, MetaWriter, PalletRules, ReplayError, Stamp};
-use forklift_core::util::office_utils::TrustReadMode;
-use forklift_core::util::progress_utils::Progress;
-use forklift_core::util::remote_utils::{BatchLaneClosure, LiftResult, RemoteClient};
-use forklift_core::util::{
-    alias_utils, audit_utils, bay_utils, config_utils, file_utils, haul_utils, held_heads, kv_utils, merge_utils, object_utils,
-    operation_utils, pallet_utils, redaction_utils, remote_utils, repair_utils, scope_utils, shift_utils, tag_utils, take_utils,
-    trust_utils,
-};
-use forklift_core::util::take_utils::{FetchAt, TakeTrust};
-use forklift_core::util::operation_utils::{Operation, OperationKind};
 use crate::commands::consolidate::{self, MergeStatus};
 use crate::commands::landed::{self, Exit, Landed, Shown};
 use crate::commands::{merge_abort, office, redact, shift};
 use crate::events;
 use crate::output::{self, CommandOutput};
+use forklift_core::error::{CoreError, RefusalCode};
+use forklift_core::model::operator::Operator;
+use forklift_core::util::meta_tree::{
+    self, CellRead, Entry, KeepSide, MetaConflict, MetaSigner, MetaWriter, PalletRules,
+    ReplayError, Stamp,
+};
+use forklift_core::util::office_utils::TrustReadMode;
+use forklift_core::util::operation_utils::{Operation, OperationKind};
+use forklift_core::util::progress_utils::Progress;
+use forklift_core::util::remote_utils::{BatchLaneClosure, LiftResult, RemoteClient};
+use forklift_core::util::take_utils::{FetchAt, TakeTrust};
+use forklift_core::util::{
+    alias_utils, audit_utils, bay_utils, config_utils, file_utils, haul_utils, held_heads,
+    kv_utils, merge_utils, object_utils, operation_utils, pallet_utils, redaction_utils,
+    remote_utils, repair_utils, scope_utils, shift_utils, tag_utils, take_utils, trust_utils,
+};
+use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// Handle the lower command (git's "pull"): fetch the remote's new parcels for the
 /// current pallet and fast-forward to them — working directory and inventory included.
@@ -61,12 +64,14 @@ use crate::output::{self, CommandOutput};
 ///                   such pallet, the warehouse is dirty, the
 ///                   histories diverged, a meta pallet conflicted or failed to sync, or a transfer
 ///                   failed.
-pub async fn handle_command(pallet: Option<String>,
-                            expect: Option<String>,
-                            keep: Vec<String>,
-                            confirm: bool,
-                            repair: bool,
-                            store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>) -> Result<(), String> {
+pub async fn handle_command(
+    pallet: Option<String>,
+    expect: Option<String>,
+    keep: Vec<String>,
+    confirm: bool,
+    repair: bool,
+    store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>,
+) -> Result<(), String> {
     let mut landed = Landed::lower();
     let lowered = lower(pallet, expect, keep, confirm, repair, store_access, &mut landed).await;
 
@@ -74,13 +79,15 @@ pub async fn handle_command(pallet: Option<String>,
 }
 
 /// [`handle_command`]'s body, recording the replays it lifted in `landed`, which tells its exit.
-async fn lower(pallet: Option<String>,
-               expect: Option<String>,
-               keep: Vec<String>,
-               confirm: bool,
-               repair: bool,
-               store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>,
-               landed: &mut Landed) -> Result<(), Exit> {
+async fn lower(
+    pallet: Option<String>,
+    expect: Option<String>,
+    keep: Vec<String>,
+    confirm: bool,
+    repair: bool,
+    store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>,
+    landed: &mut Landed,
+) -> Result<(), Exit> {
     let keeps = parse_keeps(&keep)?;
 
     // Rule 5: a "theirs" resolution destroys local changes nobody else made. One is accepted only
@@ -123,7 +130,12 @@ async fn lower(pallet: Option<String>,
     // refuses as such rather than as another remote's pallet list.
     if let Some(name) = &named {
         if !info.pallets.contains_key(name) {
-            remote_utils::check_remote_trust(&client, &info, expect.as_deref(), TrustReadMode::Adopt)?;
+            remote_utils::check_remote_trust(
+                &client,
+                &info,
+                expect.as_deref(),
+                TrustReadMode::Adopt,
+            )?;
 
             return Err(remote_lacks_pallet(&info, name, &missing_named_step(name, repair)?).into());
         }
@@ -131,7 +143,9 @@ async fn lower(pallet: Option<String>,
 
     // Checks the pin (and a stripped anchor) against the handshake before anything is fetched,
     // and verifies the remote's office against the anchor it will stand under.
-    let mut trust = remote_utils::prepare_remote_trust(&client, &info, expect.as_deref(), TrustReadMode::Adopt).await?;
+    let mut trust =
+        remote_utils::prepare_remote_trust(&client, &info, expect.as_deref(), TrustReadMode::Adopt)
+            .await?;
 
     // First contact: the pallet this lower takes is verified against the anchor the remote serves
     // before that anchor is installed, so a refusal leaves this warehouse holding none. Where it is
@@ -150,8 +164,16 @@ async fn lower(pallet: Option<String>,
             client.skip_files(reported_applied(&info));
             let taken = async {
                 remote_utils::fetch_history_scoped(&client, remote_head, target, &progress).await?;
-                take_utils::verify_take(Some(&client), &first_contact, remote_head, target, FetchAt::Warehouse).await
-            }.await;
+                take_utils::verify_take(
+                    Some(&client),
+                    &first_contact,
+                    remote_head,
+                    target,
+                    FetchAt::Warehouse,
+                )
+                .await
+            }
+            .await;
             client.skip_files(std::collections::HashSet::new());
             taken?;
             verified.push(remote_head.as_str());
@@ -166,7 +188,8 @@ async fn lower(pallet: Option<String>,
     // later refusal (a dirty warehouse, a missing pallet) would otherwise leave it unsaid.
     if let Some(genesis) = &trust.adopted_genesis {
         output::warn_trust_adopted(&trust_utils::first_contact(client.url(), genesis));
-        let (meta, user): (Vec<String>, Vec<String>) = unvouched.into_iter()
+        let (meta, user): (Vec<String>, Vec<String>) = unvouched
+            .into_iter()
             .partition(|pallet| pallet.starts_with(pallet_utils::META_QUALIFIER));
         output::warn_pallets_unvouched(&user);
         output::warn_meta_unvouched(&meta);
@@ -209,7 +232,9 @@ async fn lower(pallet: Option<String>,
         (Err(why), _, _) => Err(why.into()),
         (Ok(()), named, true) => repair_pallet(&client, &info, named, &mut report, &progress).await,
         (Ok(()), true, false) => lower_named_pallet(&client, &info, &mut report, &progress).await,
-        (Ok(()), false, false) => lower_working_pallet(&client, &info, &mut report, &progress).await,
+        (Ok(()), false, false) => {
+            lower_working_pallet(&client, &info, &mut report, &progress).await
+        }
     };
 
     report.batch_lane = client.batch_lane_closure();
@@ -232,7 +257,10 @@ async fn lower(pallet: Option<String>,
 
     if !report.meta_failed.is_empty() || !report.meta_conflicts.is_empty() {
         let error = match report.meta_failed.is_empty() {
-            false => with_meta_conflicts(meta_failure_error(&report.meta_failed, landed.drop_all()), &report.meta_conflicts),
+            false => with_meta_conflicts(
+                meta_failure_error(&report.meta_failed, landed.drop_all()),
+                &report.meta_conflicts,
+            ),
             true => meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head),
         };
 
@@ -246,10 +274,12 @@ async fn lower(pallet: Option<String>,
 
 /// Lower the current pallet: fast-forward it to the remote head, recording the outcome in the
 /// report.
-async fn lower_working_pallet(client: &RemoteClient,
-                              info: &forklift_core::model::remote::WarehouseInfo,
-                              report: &mut LowerReport,
-                              progress: &Progress) -> Result<(), String> {
+async fn lower_working_pallet(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    report: &mut LowerReport,
+    progress: &Progress,
+) -> Result<(), String> {
     let pallet = report.pallet.clone();
     // Lifting creates the pallet on the remote only when there is something stacked to lift.
     let remote_head = match info.pallets.get(&pallet) {
@@ -308,17 +338,41 @@ async fn lower_working_pallet(client: &RemoteClient,
         if !merge_utils::is_ancestor(local, remote_head)? {
             // The merge checks the remote head's tree out alongside this one, so a head no client
             // can check out is refused as that first, naming its repair.
-            report.fetched_objects += remote_utils::fetch_head_content(client, remote_head, progress).await?.fetched_objects;
-            refuse_unmaterializable(client, &pallet, local_tree.as_deref(), &object_utils::load_parcel(remote_head)?.tree_hash)?;
+            report.fetched_objects +=
+                remote_utils::fetch_head_content(client, remote_head, progress)
+                    .await?
+                    .fetched_objects;
+            refuse_unmaterializable(
+                client,
+                &pallet,
+                local_tree.as_deref(),
+                &object_utils::load_parcel(remote_head)?.tree_hash,
+            )?;
 
-            return merge_diverged(client, &pallet, local, remote_head, "forklift lower", report, |_| Ok(remote_head.clone())).await;
+            return merge_diverged(
+                client,
+                &pallet,
+                local,
+                remote_head,
+                "forklift lower",
+                report,
+                |_| Ok(remote_head.clone()),
+            )
+            .await;
         }
     }
 
     // Before the marker: a refused take leaves nothing standing. The write — the first one, and
     // heal's roll-forward of an interrupted one — carries the verdict's preconditions, so an office
     // or anchor change since rolls the take back rather than landing it.
-    let preconditions = take_utils::verify_take(Some(client), &TakeTrust::local()?, remote_head, &pallet, FetchAt::Warehouse).await?;
+    let preconditions = take_utils::verify_take(
+        Some(client),
+        &TakeTrust::local()?,
+        remote_head,
+        &pallet,
+        FetchAt::Warehouse,
+    )
+    .await?;
 
     // The content this lower checks out, verified first like the history it belongs to.
     let content = remote_utils::fetch_head_content(client, remote_head, progress).await?;
@@ -337,15 +391,25 @@ async fn lower_working_pallet(client: &RemoteClient,
     let carried = shift_utils::collect_carried(local_tree.as_deref()).await?;
     let (ops, removed_dirs) = shift_utils::diff_trees(local_tree.as_deref(), &remote_tree)?;
     refuse_carried_overlaps(&carried, &ops, &removed_dirs)?;
-    alias_utils::refuse_collisions("Lowering", &shift_utils::collect_collisions(&ops, &removed_dirs)?)?;
+    alias_utils::refuse_collisions(
+        "Lowering",
+        &shift_utils::collect_collisions(&ops, &removed_dirs)?,
+    )?;
     shift_utils::ensure_writes_present(&ops)?;
     // The head is the remote's as it served it, so a redaction the remote holds pending does not
     // refuse it, in a root never served.
     let served = redaction_utils::Served::adopting(remote_head, info);
-    redaction_utils::refuse_redacted_writes(&ops, Some(served), &format!("lower pallet \"{}\"", pallet), |path| format!(
-        "change or delete \"{}\" on the remote so it no longer holds that content, then lower again",
-        path
-    ))?;
+    redaction_utils::refuse_redacted_writes(
+        &ops,
+        Some(served),
+        &format!("lower pallet \"{}\"", pallet),
+        |path| {
+            format!(
+                "change or delete \"{}\" on the remote so it no longer holds that content, then lower again",
+                path
+            )
+        },
+    )?;
 
     // Finished by `write_head_or_roll_back` once the bay is settled at one head or the other.
     let mut operation = Operation::new(
@@ -361,13 +425,33 @@ async fn lower_working_pallet(client: &RemoteClient,
     operation.carried = carried.clone();
     operation_utils::raise(&operation)?;
 
-    shift_utils::materialize_tree(local_tree.as_deref(), &remote_tree, "Lowering", anchor, progress, &carried)?;
+    shift_utils::materialize_tree(
+        local_tree.as_deref(),
+        &remote_tree,
+        "Lowering",
+        anchor,
+        progress,
+        &carried,
+    )?;
 
     // A compare-and-set against the head this lower started from; the working tree goes back to
     // where it was if the pallet did not move (another bay moved it first, or the write failed).
-    let written = shift_utils::write_head_or_roll_back(&pallet, local_head.as_deref(), remote_head, Some(served), &preconditions, &remote_tree, local_tree.as_deref(), anchor, &carried);
+    let written = shift_utils::write_head_or_roll_back(
+        &pallet,
+        local_head.as_deref(),
+        remote_head,
+        Some(served),
+        &preconditions,
+        &remote_tree,
+        local_tree.as_deref(),
+        anchor,
+        &carried,
+    );
     // A write that reported an error can still have landed; the ref read back decides.
-    if written.is_ok() || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref() == Some(remote_head.as_str()) {
+    if written.is_ok()
+        || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref()
+            == Some(remote_head.as_str())
+    {
         record_served_head(&pallet, remote_head);
     }
     written?;
@@ -380,8 +464,18 @@ async fn lower_working_pallet(client: &RemoteClient,
 /// Refuse the remote head of `pallet`, whose tree is `remote_tree`, with `head_not_materializable`
 /// when checking it out over `local_tree` in this bay's scope would write a name that opens the
 /// metadata folder.
-fn refuse_unmaterializable(client: &RemoteClient, pallet: &str, local_tree: Option<&str>, remote_tree: &str) -> Result<(), String> {
-    let Some(path) = shift_utils::first_unmaterializable_path(local_tree, remote_tree, &scope_utils::current_scope()?)? else {
+fn refuse_unmaterializable(
+    client: &RemoteClient,
+    pallet: &str,
+    local_tree: Option<&str>,
+    remote_tree: &str,
+) -> Result<(), String> {
+    let Some(path) = shift_utils::first_unmaterializable_path(
+        local_tree,
+        remote_tree,
+        &scope_utils::current_scope()?,
+    )?
+    else {
         return Ok(());
     };
 
@@ -422,11 +516,13 @@ fn missing_named_step(pallet: &str, repair: bool) -> Result<String, String> {
 ///   H ([`merge_diverged`]), from a bay standing at V; a named pallet is refused as diverged, naming
 ///   the shift onto it and this lower, since a named lower leaves the bay alone.
 /// - V ahead of H: the lower runs as usual, finding it ahead.
-async fn repair_pallet(client: &RemoteClient,
-                       info: &forklift_core::model::remote::WarehouseInfo,
-                       named: bool,
-                       report: &mut LowerReport,
-                       progress: &Progress) -> Result<(), String> {
+async fn repair_pallet(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    named: bool,
+    report: &mut LowerReport,
+    progress: &Progress,
+) -> Result<(), String> {
     let pallet = report.pallet.clone();
 
     let Some(remote_head) = info.pallets.get(&pallet).cloned() else {
@@ -444,11 +540,13 @@ async fn repair_pallet(client: &RemoteClient,
         None => true,
         Some(head) => head == &remote_head || merge_utils::is_ancestor(head, &remote_head)?,
     };
-    let ahead_of_remote = !behind_remote && merge_utils::is_ancestor(&remote_head, ref_head.as_deref().unwrap_or_default())?;
+    let ahead_of_remote = !behind_remote
+        && merge_utils::is_ancestor(&remote_head, ref_head.as_deref().unwrap_or_default())?;
 
     // An ahead ref lowers as usual without the head's content; anything else reads its whole tree.
     let repairable = !ahead_of_remote && {
-        report.fetched_objects += remote_utils::fetch_head_content(client, &remote_head, progress).await?.fetched_objects;
+        report.fetched_objects +=
+            remote_utils::fetch_head_content(client, &remote_head, progress).await?.fetched_objects;
         repair_utils::first_repairable_path(&remote_head)?.is_some()
     };
 
@@ -496,15 +594,33 @@ async fn repair_pallet(client: &RemoteClient,
         shift::refuse_mid_merge("lowering")?;
 
         let ours = ref_head.clone().ok_or("A diverged pallet has a head.")?;
-        return merge_diverged(client, &pallet, &ours, &remote_head, "forklift lower --repair", report, |report| {
-            let repair = repair_utils::repair_head(&remote_head)?.ok_or("The remote's head has nothing to repair.")?;
-            report.repair = Some(RepairReport { parcel: repair.parcel.clone(), removed: repair.removed });
+        return merge_diverged(
+            client,
+            &pallet,
+            &ours,
+            &remote_head,
+            "forklift lower --repair",
+            report,
+            |report| {
+                let repair = repair_utils::repair_head(&remote_head)?
+                    .ok_or("The remote's head has nothing to repair.")?;
+                report.repair =
+                    Some(RepairReport { parcel: repair.parcel.clone(), removed: repair.removed });
 
-            Ok(repair.parcel)
-        }).await;
+                Ok(repair.parcel)
+            },
+        )
+        .await;
     }
 
-    let preconditions = take_utils::verify_take(Some(client), &TakeTrust::local()?, &remote_head, &pallet, FetchAt::Warehouse).await?;
+    let preconditions = take_utils::verify_take(
+        Some(client),
+        &TakeTrust::local()?,
+        &remote_head,
+        &pallet,
+        FetchAt::Warehouse,
+    )
+    .await?;
 
     if named && behind_remote && ref_head.is_none() {
         refuse_a_bay_on_unborn(&pallet)?;
@@ -512,11 +628,21 @@ async fn repair_pallet(client: &RemoteClient,
 
     // The head write carries the take's preconditions, which are the signing's too: an unsigned
     // repair was judged with no anchor held, a signed one under the office it was signed against.
-    let repair = repair_utils::repair_head(&remote_head)?.ok_or("The remote's head has nothing to repair.")?;
-    report.repair = Some(RepairReport { parcel: repair.parcel.clone(), removed: repair.removed.clone() });
+    let repair = repair_utils::repair_head(&remote_head)?
+        .ok_or("The remote's head has nothing to repair.")?;
+    report.repair =
+        Some(RepairReport { parcel: repair.parcel.clone(), removed: repair.removed.clone() });
 
     if named {
-        return write_named_head(&pallet, ref_head.as_deref(), &repair.parcel, redaction_utils::Served::adopting(&remote_head, info), &preconditions, report, LowerOutcome::Repaired);
+        return write_named_head(
+            &pallet,
+            ref_head.as_deref(),
+            &repair.parcel,
+            redaction_utils::Served::adopting(&remote_head, info),
+            &preconditions,
+            report,
+            LowerOutcome::Repaired,
+        );
     }
 
     let local_tree = match &position.base {
@@ -531,12 +657,22 @@ async fn repair_pallet(client: &RemoteClient,
     refuse_unmaterializable(client, &pallet, local_tree.as_deref(), &repair.tree)?;
     let (ops, removed_dirs) = shift_utils::diff_trees(local_tree.as_deref(), &repair.tree)?;
     refuse_carried_overlaps(&carried, &ops, &removed_dirs)?;
-    alias_utils::refuse_collisions("Lowering", &shift_utils::collect_collisions(&ops, &removed_dirs)?)?;
+    alias_utils::refuse_collisions(
+        "Lowering",
+        &shift_utils::collect_collisions(&ops, &removed_dirs)?,
+    )?;
     shift_utils::ensure_writes_present(&ops)?;
-    redaction_utils::refuse_redacted_writes(&ops, None, &format!("lower pallet \"{}\"", pallet), |path| format!(
-        "change or delete \"{}\" on the remote so it no longer holds that content, then lower again",
-        path
-    ))?;
+    redaction_utils::refuse_redacted_writes(
+        &ops,
+        None,
+        &format!("lower pallet \"{}\"", pallet),
+        |path| {
+            format!(
+                "change or delete \"{}\" on the remote so it no longer holds that content, then lower again",
+                path
+            )
+        },
+    )?;
 
     // The bay moves from its base, but the ref from V: the marker and the compare-and-set take V.
     let mut operation = Operation::new(
@@ -552,11 +688,31 @@ async fn repair_pallet(client: &RemoteClient,
     operation.carried = carried.clone();
     operation_utils::raise(&operation)?;
 
-    shift_utils::materialize_tree(local_tree.as_deref(), &repair.tree, "Lowering", anchor, progress, &carried)?;
+    shift_utils::materialize_tree(
+        local_tree.as_deref(),
+        &repair.tree,
+        "Lowering",
+        anchor,
+        progress,
+        &carried,
+    )?;
 
-    let written = shift_utils::write_head_or_roll_back(&pallet, ref_head.as_deref(), &repair.parcel, None, &preconditions, &repair.tree, local_tree.as_deref(), anchor, &carried);
+    let written = shift_utils::write_head_or_roll_back(
+        &pallet,
+        ref_head.as_deref(),
+        &repair.parcel,
+        None,
+        &preconditions,
+        &repair.tree,
+        local_tree.as_deref(),
+        anchor,
+        &carried,
+    );
     // The held-heads record keeps H, the head the remote served, which the repair descends from.
-    if written.is_ok() || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref() == Some(repair.parcel.as_str()) {
+    if written.is_ok()
+        || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref()
+            == Some(repair.parcel.as_str())
+    {
         record_served_head(&pallet, &remote_head);
     }
     written?;
@@ -572,26 +728,44 @@ async fn repair_pallet(client: &RemoteClient,
 /// step runs again once they are parked. A clean merge is stacked and reported `merged`, and the
 /// pallet then descends from `served`, so a lift fast-forwards it. A conflicting merge is left in
 /// progress and refused as `merge_conflicts`.
-async fn merge_diverged(client: &RemoteClient,
-                        pallet: &str,
-                        ours: &str,
-                        served: &str,
-                        command: &str,
-                        report: &mut LowerReport,
-                        theirs: impl FnOnce(&mut LowerReport) -> Result<String, String>) -> Result<(), String> {
+async fn merge_diverged(
+    client: &RemoteClient,
+    pallet: &str,
+    ours: &str,
+    served: &str,
+    command: &str,
+    report: &mut LowerReport,
+    theirs: impl FnOnce(&mut LowerReport) -> Result<String, String>,
+) -> Result<(), String> {
     let our_tree = object_utils::load_parcel(ours)?.tree_hash;
 
     // Anchored before the cleanliness check, so a file edited after it is never trusted.
     let anchor = file_utils::take_stat_anchor()?;
-    consolidate::ensure_warehouse_is_clean(Some(&our_tree), "merging the remote's head in", command).await?;
+    consolidate::ensure_warehouse_is_clean(
+        Some(&our_tree),
+        "merging the remote's head in",
+        command,
+    )
+    .await?;
 
     // The remote's head becomes a parent of the merge parcel, so it is verified before anything is
     // merged. The merge's own write is conditioned by `stack`, which judges it again.
-    take_utils::verify_take(Some(client), &TakeTrust::local()?, served, pallet, FetchAt::Warehouse).await?;
+    take_utils::verify_take(Some(client), &TakeTrust::local()?, served, pallet, FetchAt::Warehouse)
+        .await?;
 
     let theirs = theirs(report)?;
 
-    match consolidate::merge_head_into_current(pallet, ours, &theirs, REMOTE_LABEL, Some(pallet), true, anchor).await? {
+    match consolidate::merge_head_into_current(
+        pallet,
+        ours,
+        &theirs,
+        REMOTE_LABEL,
+        Some(pallet),
+        true,
+        anchor,
+    )
+    .await?
+    {
         MergeStatus::Merged(parcel) => {
             record_served_head(pallet, served);
             report.merged = Some(parcel);
@@ -649,9 +823,11 @@ fn record_served_head(pallet: &str, remote_head: &str) {
 
 /// The remote's head of user pallet `pallet`, or the refusal that it has none. The refusal lists
 /// only the remote's user pallets: a meta pallet is synced by every lower and never named.
-fn remote_pallet_head<'a>(info: &'a forklift_core::model::remote::WarehouseInfo,
-                          pallet: &str,
-                          next_step: &str) -> Result<&'a String, String> {
+fn remote_pallet_head<'a>(
+    info: &'a forklift_core::model::remote::WarehouseInfo,
+    pallet: &str,
+    next_step: &str,
+) -> Result<&'a String, String> {
     info.pallets.get(pallet).ok_or_else(|| remote_lacks_pallet(info, pallet, next_step).into())
 }
 
@@ -660,7 +836,11 @@ fn remote_pallet_head<'a>(info: &'a forklift_core::model::remote::WarehouseInfo,
 /// pallet with something stacked, `pallet list --remote` lists what another name could be. A pallet
 /// deleted on the remote is refused naming the deletion and its restore instead.
 #[track_caller]
-fn remote_lacks_pallet(info: &forklift_core::model::remote::WarehouseInfo, pallet: &str, next_step: &str) -> CoreError {
+fn remote_lacks_pallet(
+    info: &forklift_core::model::remote::WarehouseInfo,
+    pallet: &str,
+    next_step: &str,
+) -> CoreError {
     // A deleted pallet's history is still there, under its tombstone: restoring it is the way on.
     if let Some(head) = info.tombstone(pallet) {
         return CoreError::refusal(
@@ -674,13 +854,19 @@ fn remote_lacks_pallet(info: &forklift_core::model::remote::WarehouseInfo, palle
         );
     }
 
-    let user: Vec<&str> = info.pallets.keys()
+    let user: Vec<&str> = info
+        .pallets
+        .keys()
         .map(String::as_str)
         .filter(|name| !name.starts_with(pallet_utils::META_QUALIFIER))
         .collect();
 
     // The listing is pointed at unless it is the step itself.
-    let listing = if next_step.contains("pallet list --remote") { "" } else { " \"forklift pallet list --remote\" lists them." };
+    let listing = if next_step.contains("pallet list --remote") {
+        ""
+    } else {
+        " \"forklift pallet list --remote\" lists them."
+    };
 
     CoreError::refusal(
         RefusalCode::PalletNotFound,
@@ -704,10 +890,12 @@ fn remote_lacks_pallet(info: &forklift_core::model::remote::WarehouseInfo, palle
 /// them from every later fetch. The write is a compare-and-set against the head read before the
 /// fetch, through [`pallet_utils::adopt_pallet_head`] alone: the bay-moving write lower's
 /// current-pallet path uses would re-point this bay at the pallet.
-async fn lower_named_pallet(client: &RemoteClient,
-                            info: &forklift_core::model::remote::WarehouseInfo,
-                            report: &mut LowerReport,
-                            progress: &Progress) -> Result<(), String> {
+async fn lower_named_pallet(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    report: &mut LowerReport,
+    progress: &Progress,
+) -> Result<(), String> {
     let pallet = report.pallet.clone();
     let remote_head = remote_pallet_head(info, &pallet, "forklift pallet list --remote")?;
 
@@ -743,7 +931,8 @@ async fn lower_named_pallet(client: &RemoteClient,
                     p = pallet
                 ),
                 format!("forklift shift {}; then forklift lower", pallet),
-            ).into());
+            )
+            .into());
         }
     }
 
@@ -753,7 +942,14 @@ async fn lower_named_pallet(client: &RemoteClient,
     };
 
     // The write carries the verdict's preconditions, so an office or anchor change since fails it.
-    let preconditions = take_utils::verify_take(Some(client), &TakeTrust::local()?, remote_head, &pallet, FetchAt::Warehouse).await?;
+    let preconditions = take_utils::verify_take(
+        Some(client),
+        &TakeTrust::local()?,
+        remote_head,
+        &pallet,
+        FetchAt::Warehouse,
+    )
+    .await?;
 
     // A bay standing on the pallet while it is unborn has no base to catch up from: created
     // under it, the pallet would refuse that bay's stack as behind, and its catch-up would read
@@ -763,7 +959,15 @@ async fn lower_named_pallet(client: &RemoteClient,
         refuse_a_bay_on_unborn(&pallet)?;
     }
 
-    write_named_head(&pallet, local_head.as_deref(), remote_head, redaction_utils::Served::adopting(remote_head, info), &preconditions, report, moved)
+    write_named_head(
+        &pallet,
+        local_head.as_deref(),
+        remote_head,
+        redaction_utils::Served::adopting(remote_head, info),
+        &preconditions,
+        report,
+        moved,
+    )
 }
 
 /// Move the ref of `pallet`, which no bay here is lowering, from `expected` to `new` (the head
@@ -772,14 +976,17 @@ async fn lower_named_pallet(client: &RemoteClient,
 /// head as it is is exempt from the redactions it holds pending, in a root never served; a repair
 /// is checked in full. A write that reported an error can still have landed, so the ref read back
 /// decides.
-fn write_named_head(pallet: &str,
-                    expected: Option<&str>,
-                    new: &str,
-                    served: redaction_utils::Served,
-                    preconditions: &pallet_utils::RefPreconditions,
-                    report: &mut LowerReport,
-                    moved: LowerOutcome) -> Result<(), String> {
-    let error = match pallet_utils::adopt_pallet_head(pallet, expected, new, served, preconditions) {
+fn write_named_head(
+    pallet: &str,
+    expected: Option<&str>,
+    new: &str,
+    served: redaction_utils::Served,
+    preconditions: &pallet_utils::RefPreconditions,
+    report: &mut LowerReport,
+    moved: LowerOutcome,
+) -> Result<(), String> {
+    let error = match pallet_utils::adopt_pallet_head(pallet, expected, new, served, preconditions)
+    {
         Ok(()) => {
             record_served_head(pallet, served.head);
             report.outcome = Some(moved);
@@ -796,25 +1003,37 @@ fn write_named_head(pallet: &str,
             Ok(())
         }
         // Not the behind refusal: its remedy, a shift, would carry this bay onto the pallet.
-        pallet_utils::RefUpdateError::Moved(found) => Err(format!(
-            "{} Run \"forklift lower {}\" again.", found, pallet
-        )),
+        pallet_utils::RefUpdateError::Moved(found) => {
+            Err(format!("{} Run \"forklift lower {}\" again.", found, pallet))
+        }
         // A failure can carry a framed refusal (a move of the origin pending, say), so it is
         // composed around, never inside, a new message.
-        pallet_utils::RefUpdateError::Failed(error) => match pallet_utils::get_pallet_head(pallet) {
-            Ok(head) if head.as_deref() == Some(new) => {
-                record_served_head(pallet, served.head);
-                Err(forklift_core::error::prefix_message(
-                    &format!("Pallet \"{}\" now holds parcel {}, but its write reported an error", pallet, new), error,
-                ))
-            }
-            Ok(_) => Err(forklift_core::error::prefix_message(&format!("Pallet \"{}\" was not moved", pallet), error)),
-            Err(read) => Err(forklift_core::error::prefix_message(&format!(
-                "Writing pallet \"{}\" failed, and reading it back failed too ({}), so it may or may not \
+        pallet_utils::RefUpdateError::Failed(error) => {
+            match pallet_utils::get_pallet_head(pallet) {
+                Ok(head) if head.as_deref() == Some(new) => {
+                    record_served_head(pallet, served.head);
+                    Err(forklift_core::error::prefix_message(
+                        &format!(
+                            "Pallet \"{}\" now holds parcel {}, but its write reported an error",
+                            pallet, new
+                        ),
+                        error,
+                    ))
+                }
+                Ok(_) => Err(forklift_core::error::prefix_message(
+                    &format!("Pallet \"{}\" was not moved", pallet),
+                    error,
+                )),
+                Err(read) => Err(forklift_core::error::prefix_message(
+                    &format!(
+                        "Writing pallet \"{}\" failed, and reading it back failed too ({}), so it may or may not \
                 hold parcel {}. The write's error",
-                pallet, read, new
-            ), error)),
-        },
+                        pallet, read, new
+                    ),
+                    error,
+                )),
+            }
+        }
         refused => Err(refused.into()),
     }
 }
@@ -822,11 +1041,12 @@ fn write_named_head(pallet: &str,
 /// Refuse when a bay stands on `pallet`, which has no ref here. A bay whose position cannot be
 /// read might stand on it, so it refuses too, naming that bay.
 fn refuse_a_bay_on_unborn(pallet: &str) -> Result<(), String> {
-    let bays = std::iter::once((None, forklift_core::globals::forklift_root()))
-        .chain(bay_utils::list_bays()?.into_iter().map(|name| {
+    let bays = std::iter::once((None, forklift_core::globals::forklift_root())).chain(
+        bay_utils::list_bays()?.into_iter().map(|name| {
             let dir = bay_utils::bay_state_dir(&name);
             (Some(name), dir)
-        }));
+        }),
+    );
 
     for (name, dir) in bays {
         let which = match &name {
@@ -834,9 +1054,16 @@ fn refuse_a_bay_on_unborn(pallet: &str) -> Result<(), String> {
             None => "The warehouse's own working tree".to_string(),
         };
 
-        let position = pallet_utils::read_position_in(&dir).map_err(|error| forklift_core::error::prefix_message(
-            &format!("Cannot tell whether {} stands on pallet \"{}\"", which.to_lowercase(), pallet), error
-        ))?;
+        let position = pallet_utils::read_position_in(&dir).map_err(|error| {
+            forklift_core::error::prefix_message(
+                &format!(
+                    "Cannot tell whether {} stands on pallet \"{}\"",
+                    which.to_lowercase(),
+                    pallet
+                ),
+                error,
+            )
+        })?;
 
         if position.pallet == pallet {
             return Err(format!(
@@ -1048,7 +1275,10 @@ impl LowerReport {
     /// The meta pallets that conflicted or failed: nothing was lifted for them.
     fn render_unlanded(&self) {
         for pallet in &self.meta_conflicts {
-            println!("{} changed differently on both sides; nothing was lifted for it:", pallet.pallet);
+            println!(
+                "{} changed differently on both sides; nothing was lifted for it:",
+                pallet.pallet
+            );
 
             for conflict in &pallet.conflicts {
                 println!("  {}", forklift_core::error::sanitize(&conflict.path));
@@ -1060,7 +1290,8 @@ impl LowerReport {
         for failure in &self.meta_failed {
             println!(
                 "Could not sync {}: {}",
-                failure.pallet, forklift_core::error::sanitize(&failure.error)
+                failure.pallet,
+                forklift_core::error::sanitize(&failure.error)
             );
         }
     }
@@ -1069,10 +1300,14 @@ impl LowerReport {
 fn describe_side(side: &MetaConflictSide) -> String {
     match (&side.value, &side.signer, &side.operator) {
         (Some(value), Some(signer), _) => format!(
-            "\"{}\" (key {})", forklift_core::error::sanitize(value), kv_utils::short(signer)
+            "\"{}\" (key {})",
+            forklift_core::error::sanitize(value),
+            kv_utils::short(signer)
         ),
         (Some(value), None, Some(operator)) => format!(
-            "\"{}\" (unsigned, by {})", forklift_core::error::sanitize(value), forklift_core::error::sanitize(operator)
+            "\"{}\" (unsigned, by {})",
+            forklift_core::error::sanitize(value),
+            forklift_core::error::sanitize(operator)
         ),
         (Some(value), None, None) => format!("\"{}\"", forklift_core::error::sanitize(value)),
         (None, _, _) => "(removed)".to_string(),
@@ -1112,26 +1347,43 @@ impl LowerReport {
                 println!(
                     "Created pallet \"{}\" at the remote's head {} ({} object(s) and {} signature(s) \
                     fetched); \"forklift shift {}\" moves this bay onto it.",
-                    self.pallet, self.head, self.fetched_objects, self.fetched_signatures, self.pallet
+                    self.pallet,
+                    self.head,
+                    self.fetched_objects,
+                    self.fetched_signatures,
+                    self.pallet
                 );
             }
             Some(LowerOutcome::Repaired) => {
-                let repair = self.repair.as_ref().map(|repair| (repair.parcel.as_str(), repair.removed.join("\", \""))).unwrap_or_default();
+                let repair = self
+                    .repair
+                    .as_ref()
+                    .map(|repair| (repair.parcel.as_str(), repair.removed.join("\", \"")))
+                    .unwrap_or_default();
                 println!(
                     "Repaired the remote's head {} of pallet \"{}\": parcel {} removes \"{}\", which no \
                     client can check out. \"forklift lift\" publishes it.",
-                    self.head, self.pallet, repair.0, forklift_core::error::sanitize(&repair.1)
+                    self.head,
+                    self.pallet,
+                    repair.0,
+                    forklift_core::error::sanitize(&repair.1)
                 );
             }
             Some(LowerOutcome::Merged) => {
                 let theirs = match &self.repair {
-                    Some(repair) => format!("a repair ({}) of the remote's head {}", repair.parcel, self.head),
+                    Some(repair) => {
+                        format!("a repair ({}) of the remote's head {}", repair.parcel, self.head)
+                    }
                     None => format!("the remote's head {}", self.head),
                 };
                 println!(
                     "Merged {} into pallet \"{}\", which had diverged from it: parcel {} ({} object(s) and {} \
                     signature(s) fetched). \"forklift lift\" publishes it.",
-                    theirs, self.pallet, self.merged.as_deref().unwrap_or_default(), self.fetched_objects, self.fetched_signatures
+                    theirs,
+                    self.pallet,
+                    self.merged.as_deref().unwrap_or_default(),
+                    self.fetched_objects,
+                    self.fetched_signatures
                 );
             }
         }
@@ -1154,19 +1406,25 @@ impl LowerReport {
 ///
 /// # Returns
 /// The redactions this applied; none when the apply failed.
-pub(crate) fn apply_reported(url: &str, info: &forklift_core::model::remote::WarehouseInfo) -> Vec<String> {
+pub(crate) fn apply_reported(
+    url: &str,
+    info: &forklift_core::model::remote::WarehouseInfo,
+) -> Vec<String> {
     let report = forklift_core::util::applied_redactions::RemoteReport::of(url, info);
 
     redact::apply_on_report(&report).unwrap_or_else(|why| {
         output::warn_redactions_unsettled(&format!(
-            "The redactions the remote reports applied were not applied here: {}", why.trim_end()
+            "The redactions the remote reports applied were not applied here: {}",
+            why.trim_end()
         ));
         Vec::new()
     })
 }
 
 /// The content the remote whose handshake is `info` reports redacted and applied.
-pub(crate) fn reported_applied(info: &forklift_core::model::remote::WarehouseInfo) -> std::collections::HashSet<String> {
+pub(crate) fn reported_applied(
+    info: &forklift_core::model::remote::WarehouseInfo,
+) -> std::collections::HashSet<String> {
     info.applied_redactions().into_iter().map(str::to_string).collect()
 }
 
@@ -1178,7 +1436,9 @@ pub(crate) fn reported_applied(info: &forklift_core::model::remote::WarehouseInf
 ///
 /// [`RemoteClient::skip_files`]: forklift_core::util::remote_utils::RemoteClient::skip_files
 /// [`RemoteClient::leaves_out_withheld`]: forklift_core::util::remote_utils::RemoteClient::leaves_out_withheld
-pub(crate) fn refuse_unapplied_skips(client: &forklift_core::util::remote_utils::RemoteClient) -> Result<(), String> {
+pub(crate) fn refuse_unapplied_skips(
+    client: &forklift_core::util::remote_utils::RemoteClient,
+) -> Result<(), String> {
     let skipped = client.skipped_files();
 
     if skipped.is_empty() {
@@ -1186,7 +1446,8 @@ pub(crate) fn refuse_unapplied_skips(client: &forklift_core::util::remote_utils:
     }
 
     let applied = forklift_core::util::applied_redactions::read_applied()?;
-    let mut unapplied: Vec<String> = skipped.into_iter()
+    let mut unapplied: Vec<String> = skipped
+        .into_iter()
         .filter(|hash| !applied.contains(hash) && !client.leaves_out_withheld(hash))
         .collect();
 
@@ -1208,10 +1469,12 @@ pub(crate) fn refuse_unapplied_skips(client: &forklift_core::util::remote_utils:
 ///
 /// # Returns
 /// What was applied, deleted and kept; `None` when nothing was applied, here or early.
-pub(crate) fn settle_redactions(url: &str,
-                                info: &forklift_core::model::remote::WarehouseInfo,
-                                early: Vec<String>,
-                                store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>) -> Option<redact::Settled> {
+pub(crate) fn settle_redactions(
+    url: &str,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    early: Vec<String>,
+    store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>,
+) -> Option<redact::Settled> {
     let later = apply_reported(url, info);
     let applied: Vec<String> = early.into_iter().chain(later).collect();
 
@@ -1241,7 +1504,11 @@ pub(crate) fn warn_applied_unsettled(early: &[String]) {
 /// Refuse a lower whose diff (`ops` and `removed_dirs`) reaches a path with a local change: it
 /// cannot write or remove that path, or the directory around it, and keep the change. Changes
 /// the diff leaves alone are carried across it. Untracked files are judged by the collision check.
-fn refuse_carried_overlaps(carried: &[shift_utils::CarriedEntry], ops: &[shift_utils::FileOp], removed_dirs: &[String]) -> Result<(), String> {
+fn refuse_carried_overlaps(
+    carried: &[shift_utils::CarriedEntry],
+    ops: &[shift_utils::FileOp],
+    removed_dirs: &[String],
+) -> Result<(), String> {
     let overlaps = shift_utils::carried_overlaps(carried, ops, removed_dirs);
 
     if overlaps.is_empty() {
@@ -1249,7 +1516,12 @@ fn refuse_carried_overlaps(carried: &[shift_utils::CarriedEntry], ops: &[shift_u
     }
 
     const SHOWN: usize = 10;
-    let mut named = overlaps.iter().take(SHOWN).map(|path| format!("\"{}\"", path.escape_debug())).collect::<Vec<_>>().join(", ");
+    let mut named = overlaps
+        .iter()
+        .take(SHOWN)
+        .map(|path| format!("\"{}\"", path.escape_debug()))
+        .collect::<Vec<_>>()
+        .join(", ");
     if overlaps.len() > SHOWN {
         named.push_str(&format!(" and {} more", overlaps.len() - SHOWN));
     }
@@ -1272,11 +1544,13 @@ fn parse_keeps(specs: &[String]) -> Result<Keeps, String> {
     let mut keeps = Keeps::new();
 
     for spec in specs {
-        let malformed = || format!(
-            "\"--keep {}\" is not of the form @<pallet>:<path>=ours|theirs, as in \
+        let malformed = || {
+            format!(
+                "\"--keep {}\" is not of the form @<pallet>:<path>=ours|theirs, as in \
             @kv:<subject>/<key>=theirs.",
-            spec
-        );
+                spec
+            )
+        };
 
         let (target, side) = spec.rsplit_once('=').ok_or_else(malformed)?;
         let (pallet, spelled) = target.split_once(':').ok_or_else(malformed)?;
@@ -1290,13 +1564,18 @@ fn parse_keeps(specs: &[String]) -> Result<Keeps, String> {
         // A bare name is never read as the meta pallet. The `@` spelling is suggested only when
         // it would be accepted; any other bare name is the malformed case.
         let Some(pallet) = pallet.strip_prefix(pallet_utils::META_QUALIFIER) else {
-            if meta_tree::meta_rules(pallet).is_none_or(|rules| rules.resolution_path(spelled).is_err()) {
+            if meta_tree::meta_rules(pallet)
+                .is_none_or(|rules| rules.resolution_path(spelled).is_err())
+            {
                 return Err(malformed());
             }
             return Err(format!(
                 "\"--keep {}\" names the pallet without its \"{}\": a resolution names a meta \
                 pallet, as in --keep {}{}.",
-                spec, pallet_utils::META_QUALIFIER, pallet_utils::META_QUALIFIER, spec
+                spec,
+                pallet_utils::META_QUALIFIER,
+                pallet_utils::META_QUALIFIER,
+                spec
             ));
         };
 
@@ -1305,10 +1584,15 @@ fn parse_keeps(specs: &[String]) -> Result<Keeps, String> {
             spec, pallet
         ))?;
 
-        let path = rules.resolution_path(spelled).map_err(|why| format!("\"--keep {}\": {}", spec, why))?;
+        let path = rules
+            .resolution_path(spelled)
+            .map_err(|why| format!("\"--keep {}\": {}", spec, why))?;
 
         if keeps.entry(pallet.to_string()).or_default().insert(path, side).is_some() {
-            return Err(format!("\"--keep {}\" names a path another --keep already resolves.", spec));
+            return Err(format!(
+                "\"--keep {}\" names a path another --keep already resolves.",
+                spec
+            ));
         }
     }
 
@@ -1410,9 +1694,11 @@ pub(crate) struct HeldDrop {
 impl HeldDrop {
     /// Held `@haul` merge records: `fact` says what holds them and how they go, and the drop keeps
     /// the remote's side of each record and repeats the run's resolutions `keep`.
-    pub(crate) fn haul(fact: String,
-                       held: &[haul_utils::HeldMerge],
-                       keep: &BTreeMap<String, KeepSide>) -> Result<Box<HeldDrop>, String> {
+    pub(crate) fn haul(
+        fact: String,
+        held: &[haul_utils::HeldMerge],
+        keep: &BTreeMap<String, KeepSide>,
+    ) -> Result<Box<HeldDrop>, String> {
         Ok(Box::new(HeldDrop {
             why: None,
             fact,
@@ -1430,9 +1716,11 @@ impl HeldDrop {
 
     /// Held `@tags` tags: `fact` says what holds them and how they go, and the drop keeps the
     /// remote's side of each tag and repeats the run's resolutions `keep`.
-    pub(crate) fn tags(fact: String,
-                       held: &[tag_utils::PublishedTag],
-                       keep: &BTreeMap<String, KeepSide>) -> Result<Box<HeldDrop>, String> {
+    pub(crate) fn tags(
+        fact: String,
+        held: &[tag_utils::PublishedTag],
+        keep: &BTreeMap<String, KeepSide>,
+    ) -> Result<Box<HeldDrop>, String> {
         Ok(Box::new(HeldDrop {
             why: None,
             fact,
@@ -1482,15 +1770,19 @@ impl HeldDrop {
 /// Each one — `@kv`, `@manifest`, `@tags`, `@haul` — replays its local net change onto the
 /// remote head as one parcel and lifts it. A pallet with no rules that diverged fails with its
 /// name.
-async fn sync_meta(client: &RemoteClient,
-                   info: &forklift_core::model::remote::WarehouseInfo,
-                   keeps: &Keeps,
-                   landed: &mut Landed) -> MetaSync {
+async fn sync_meta(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    keeps: &Keeps,
+    landed: &mut Landed,
+) -> MetaSync {
     let adopt = remote_utils::adopt_meta_pallets(client, info).await;
 
     let mut sync = MetaSync {
         adopted: adopt.adopted,
-        failed: adopt.failed.into_iter()
+        failed: adopt
+            .failed
+            .into_iter()
             .map(|(pallet, error)| MetaPalletFailure::new(pallet, error))
             .collect(),
         ..MetaSync::default()
@@ -1503,14 +1795,21 @@ async fn sync_meta(client: &RemoteClient,
     // A pallet the remote does not hold yet has no remote side, yet a resolution may name it:
     // "theirs" there drops local changes from the root parcel the replay stacks in place of the
     // local chain.
-    let named_ahead = adopt.ahead.iter()
+    let named_ahead = adopt
+        .ahead
+        .iter()
         .filter(|(name, _)| keeps.contains_key(name))
         .map(|(name, remote_head)| (name.clone(), Some(remote_head.as_str())));
-    let named_unborn = keeps.keys()
-        .filter(|name| !info.pallets.contains_key(&pallet_utils::PalletRef::meta(name.as_str()).to_wire()))
+    let named_unborn = keeps
+        .keys()
+        .filter(|name| {
+            !info.pallets.contains_key(&pallet_utils::PalletRef::meta(name.as_str()).to_wire())
+        })
         .filter(|name| matches!(pallet_utils::get_meta_pallet_head(name), Ok(Some(_))))
         .map(|name| (name.clone(), None));
-    let replays: Vec<(String, Option<&str>)> = adopt.diverged.iter()
+    let replays: Vec<(String, Option<&str>)> = adopt
+        .diverged
+        .iter()
         .map(|(name, remote_head)| (name.clone(), Some(remote_head.as_str())))
         .chain(named_ahead)
         .chain(named_unborn)
@@ -1527,7 +1826,10 @@ async fn sync_meta(client: &RemoteClient,
         let keep = keeps.get(name).unwrap_or(&no_keeps);
 
         let Some(rules) = meta_tree::meta_rules(name) else {
-            let error = format!("The @{} pallet diverged from the remote and has no rules to replay it.", name);
+            let error = format!(
+                "The @{} pallet diverged from the remote and has no rules to replay it.",
+                name
+            );
             sync.failed.push(MetaPalletFailure::new(wire, error));
             continue;
         };
@@ -1540,7 +1842,9 @@ async fn sync_meta(client: &RemoteClient,
                 conflicted.push((name, rules));
                 sync.conflicts.push(conflicts);
             }
-            Err(ReplayRefusal::Refused(error)) => sync.failed.push(MetaPalletFailure::new(wire, error)),
+            Err(ReplayRefusal::Refused(error)) => {
+                sync.failed.push(MetaPalletFailure::new(wire, error))
+            }
             Err(ReplayRefusal::Held(drop)) => {
                 held.push((sync.failed.len(), drop));
                 sync.failed.push(MetaPalletFailure::new(wire, String::new()));
@@ -1583,10 +1887,12 @@ async fn sync_meta(client: &RemoteClient,
 /// Each held pallet's own drop repeats only its own resolutions. When another pallet is held too,
 /// or one that conflicted has resolutions given, that drop would bring back what the other holds or
 /// resolves: each refusal then leaves its drop out, and the one command is printed after them.
-pub(crate) fn settle_held(failed: &mut [MetaPalletFailure],
-                          held: Vec<(usize, Box<HeldDrop>)>,
-                          keeps: &Keeps,
-                          conflicted: &[(&str, &'static dyn PalletRules)]) -> Option<String> {
+pub(crate) fn settle_held(
+    failed: &mut [MetaPalletFailure],
+    held: Vec<(usize, Box<HeldDrop>)>,
+    keeps: &Keeps,
+    conflicted: &[(&str, &'static dyn PalletRules)],
+) -> Option<String> {
     let drops: Vec<&HeldDrop> = held.iter().map(|(_, drop)| &**drop).collect();
     let drop_all = drop_all(&drops, keeps, conflicted);
 
@@ -1612,8 +1918,13 @@ pub(crate) fn settle_held(failed: &mut [MetaPalletFailure],
 /// replayed at all, its refusal printed beside the command. As "Or drop <what> of <pallet> and …
 /// at once with \"…\" (note)." `None` when a pallet's own drop is that command already: one held
 /// pallet and no other resolution to repeat.
-fn drop_all(held: &[&HeldDrop], keeps: &Keeps, conflicted: &[(&str, &'static dyn PalletRules)]) -> Option<String> {
-    let pending: Vec<(&str, &'static dyn PalletRules, &BTreeMap<String, KeepSide>)> = conflicted.iter()
+fn drop_all(
+    held: &[&HeldDrop],
+    keeps: &Keeps,
+    conflicted: &[(&str, &'static dyn PalletRules)],
+) -> Option<String> {
+    let pending: Vec<(&str, &'static dyn PalletRules, &BTreeMap<String, KeepSide>)> = conflicted
+        .iter()
         .filter_map(|(name, rules)| keeps.get(*name).map(|keep| (*name, *rules, keep)))
         .collect();
 
@@ -1639,13 +1950,18 @@ fn drop_all(held: &[&HeldDrop], keeps: &Keeps, conflicted: &[(&str, &'static dyn
         flags.extend(meta_tree::drop_keeps(name, rules, keep, &[]).flags);
     }
 
-    let what: Vec<String> = held.iter()
-        .map(|drop| format!("{} of {}", drop.what, pallet_utils::PalletRef::meta(&drop.name).to_wire()))
+    let what: Vec<String> = held
+        .iter()
+        .map(|drop| {
+            format!("{} of {}", drop.what, pallet_utils::PalletRef::meta(&drop.name).to_wire())
+        })
         .collect();
 
     Some(format!(
         "Or drop {} at once with \"forklift lower {} --confirm\"{}.",
-        landed::join_parts(&what), flags.join(" "), meta_tree::drop_note(&also, &widened)
+        landed::join_parts(&what),
+        flags.join(" "),
+        meta_tree::drop_note(&also, &widened)
     ))
 }
 
@@ -1659,15 +1975,17 @@ fn drop_all(held: &[&HeldDrop], keeps: &Keeps, conflicted: &[(&str, &'static dyn
 /// re-signed go into `record` as soon as the remote accepts the replay, before the local head
 /// moves.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn replay(client: &RemoteClient,
-                           info: &forklift_core::model::remote::WarehouseInfo,
-                           name: &str,
-                           rules: &'static dyn PalletRules,
-                           remote_head: Option<&str>,
-                           landed: Option<(&str, &str)>,
-                           command: &str,
-                           keep: &BTreeMap<String, KeepSide>,
-                           record: &mut Landed) -> Result<Reconciled, ReplayRefusal> {
+pub(crate) async fn replay(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    name: &str,
+    rules: &'static dyn PalletRules,
+    remote_head: Option<&str>,
+    landed: Option<(&str, &str)>,
+    command: &str,
+    keep: &BTreeMap<String, KeepSide>,
+    record: &mut Landed,
+) -> Result<Reconciled, ReplayRefusal> {
     let wire = pallet_utils::PalletRef::meta(name).to_wire();
     let local = pallet_utils::get_meta_pallet_head(name)?
         .ok_or(format!("{} has no local head to replay.", wire))?;
@@ -1681,7 +1999,13 @@ pub(crate) async fn replay(client: &RemoteClient,
     // the office also recognises a local cell the remote already holds re-signed.
     let office = audit_utils::local_meta_office()?;
     let planned = meta_tree::plan_replay(
-        name, rules, base.as_deref(), &local, remote_head, office.as_ref().map(|office| &office.state), keep,
+        name,
+        rules,
+        base.as_deref(),
+        &local,
+        remote_head,
+        office.as_ref().map(|office| &office.state),
+        keep,
     );
 
     let plan = match planned {
@@ -1696,7 +2020,13 @@ pub(crate) async fn replay(client: &RemoteClient,
     // so an operator the office no longer lets sign can still drop what the remote refuses. With
     // no remote head there is nothing to move to: the replay stacks an empty root instead.
     if let (true, Some(remote_head)) = (plan.is_empty(), remote_head) {
-        pallet_utils::update_meta_pallet_head_served(name, Some(&local), remote_head, remote_head, &pallet_utils::RefPreconditions::NONE)?;
+        pallet_utils::update_meta_pallet_head_served(
+            name,
+            Some(&local),
+            remote_head,
+            remote_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )?;
         return Ok(Reconciled::Adopted);
     }
 
@@ -1709,10 +2039,16 @@ pub(crate) async fn replay(client: &RemoteClient,
             Some((pallet, head)) if pallet == target => Some(head.to_string()),
             _ => info.pallets.get(target).cloned(),
         };
-        let held = haul_utils::held_merges(plan.changes(), local_cells.as_deref(), plan.theirs_cells(), &remote_target_head)?;
+        let held = haul_utils::held_merges(
+            plan.changes(),
+            local_cells.as_deref(),
+            plan.theirs_cells(),
+            &remote_target_head,
+        )?;
 
         if !held.is_empty() {
-            let mut targets: Vec<String> = held.iter().map(|merge| format!("\"forklift lower {}\"", merge.target)).collect();
+            let mut targets: Vec<String> =
+                held.iter().map(|merge| format!("\"forklift lower {}\"", merge.target)).collect();
             targets.sort();
             targets.dedup();
 
@@ -1720,7 +2056,9 @@ pub(crate) async fn replay(client: &RemoteClient,
                 "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
                 there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
                 again",
-                haul_utils::describe_held(&held), targets.join(" and "), command
+                haul_utils::describe_held(&held),
+                targets.join(" and "),
+                command
             );
 
             return Err(ReplayRefusal::Held(HeldDrop::haul(fact, &held, keep)?));
@@ -1736,7 +2074,8 @@ pub(crate) async fn replay(client: &RemoteClient,
             let fact = format!(
                 "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
                 history holds it here, if one does, sends it), run \"forklift {}\" again",
-                tag_utils::describe_held(&held), command
+                tag_utils::describe_held(&held),
+                command
             );
 
             return Err(ReplayRefusal::Held(HeldDrop::tags(fact, &held, keep)?));
@@ -1747,8 +2086,9 @@ pub(crate) async fn replay(client: &RemoteClient,
     let writer = match office {
         None => MetaWriter::Unsigned,
         Some(office) => {
-            let (_, signing_key_id) = office::signing_key_in(&office, &actor)
-                .map_err(|why| no_key_refusal(why, name, rules, &plan, keep, remote_head.is_some()))?;
+            let (_, signing_key_id) = office::signing_key_in(&office, &actor).map_err(|why| {
+                no_key_refusal(why, name, rules, &plan, keep, remote_head.is_some())
+            })?;
 
             MetaWriter::Signed { office, signer: MetaSigner::local(&signing_key_id) }
         }
@@ -1763,8 +2103,15 @@ pub(crate) async fn replay(client: &RemoteClient,
     let parcel = match replayed {
         Ok(Some(parcel)) => parcel,
         Ok(None) => {
-            let remote_head = remote_head.ok_or(format!("The replay of {} onto no remote head stacked nothing.", wire))?;
-            pallet_utils::update_meta_pallet_head_served(name, Some(&local), remote_head, remote_head, &pallet_utils::RefPreconditions::NONE)?;
+            let remote_head = remote_head
+                .ok_or(format!("The replay of {} onto no remote head stacked nothing.", wire))?;
+            pallet_utils::update_meta_pallet_head_served(
+                name,
+                Some(&local),
+                remote_head,
+                remote_head,
+                &pallet_utils::RefPreconditions::NONE,
+            )?;
             return Ok(Reconciled::Adopted);
         }
         Err(ReplayError::Conflicts(conflicts)) => {
@@ -1791,9 +2138,12 @@ pub(crate) async fn replay(client: &RemoteClient,
     for change in changes {
         let Some(after) = &change.after else { continue };
 
-        if let Some(CellRead::Readable(local_cell)) = meta_tree::read_cell_in(local_cells.as_deref(), &change.path, rules)? {
+        if let Some(CellRead::Readable(local_cell)) =
+            meta_tree::read_cell_in(local_cells.as_deref(), &change.path, rules)?
+        {
             if local_cell.stamp != own
-                && matches!(meta_tree::read_cell_blob(after, rules)?, CellRead::Readable(ref cell) if cell.stamp == own) {
+                && matches!(meta_tree::read_cell_blob(after, rules)?, CellRead::Readable(ref cell) if cell.stamp == own)
+            {
                 resigned.push(format!("{} {}", wire, rules.display_path(&change.path)));
             }
         }
@@ -1802,7 +2152,10 @@ pub(crate) async fn replay(client: &RemoteClient,
     // The remote now holds the replay and its re-signed cells, so they are the caller's to name even
     // when a refusal below fails this pallet: a caller that tries again would otherwise lose them
     // with the refusal.
-    if let LiftResult::Lifted(_) = remote_utils::lift_pallet(client, &wire, &parcel, remote_head, None, info, &Progress::NONE).await? {
+    if let LiftResult::Lifted(_) =
+        remote_utils::lift_pallet(client, &wire, &parcel, remote_head, None, info, &Progress::NONE)
+            .await?
+    {
         record.replayed(wire.clone(), resigned);
     }
 
@@ -1814,8 +2167,19 @@ pub(crate) async fn replay(client: &RemoteClient,
     // The replay is judged against the remote head it was stacked onto, not the remote's history
     // the local head lacks.
     let written = match remote_head {
-        Some(remote_head) => pallet_utils::update_meta_pallet_head_served(name, Some(&local), &parcel, remote_head, &writer.preconditions()),
-        None => pallet_utils::update_meta_pallet_head(name, Some(&local), &parcel, &writer.preconditions()),
+        Some(remote_head) => pallet_utils::update_meta_pallet_head_served(
+            name,
+            Some(&local),
+            &parcel,
+            remote_head,
+            &writer.preconditions(),
+        ),
+        None => pallet_utils::update_meta_pallet_head(
+            name,
+            Some(&local),
+            &parcel,
+            &writer.preconditions(),
+        ),
     };
 
     match written {
@@ -1827,7 +2191,11 @@ pub(crate) async fn replay(client: &RemoteClient,
                 // A write can land and still fail, so the local head is read back before saying
                 // where it is.
                 Failed(why) => {
-                    let context = replay_failure_context(&wire, &parcel, pallet_utils::get_meta_pallet_head(name));
+                    let context = replay_failure_context(
+                        &wire,
+                        &parcel,
+                        pallet_utils::get_meta_pallet_head(name),
+                    );
                     return Err(forklift_core::error::prefix_message(&context, why.clone()).into());
                 }
                 // Refused however often it runs; framed, so it keeps its code.
@@ -1848,8 +2216,10 @@ pub(crate) async fn replay(client: &RemoteClient,
                     return Err(format!(
                         "{} was lifted to the remote, but this warehouse refused to move its local \
                         head there. {}",
-                        wire, refused.reported_with(REMOTE_ONLY)
-                    ).into());
+                        wire,
+                        refused.reported_with(REMOTE_ONLY)
+                    )
+                    .into());
                 }
             };
 
@@ -1857,7 +2227,8 @@ pub(crate) async fn replay(client: &RemoteClient,
                 "{} was lifted to the remote, but its local head was not moved: {}. Run \"forklift \
                 lower\" again to catch up.",
                 wire, why
-            ).into());
+            )
+            .into());
         }
     }
 
@@ -1867,12 +2238,14 @@ pub(crate) async fn replay(client: &RemoteClient,
 /// A replay that needs a signing key the operator does not have: the way to get one, and — when
 /// the remote has a head to keep — the drop of every local change instead, which repeats the run's
 /// resolutions `keep`.
-fn no_key_refusal(why: String,
-                  name: &str,
-                  rules: &'static dyn PalletRules,
-                  plan: &meta_tree::ReplayPlan,
-                  keep: &BTreeMap<String, KeepSide>,
-                  remote_has_head: bool) -> ReplayRefusal {
+fn no_key_refusal(
+    why: String,
+    name: &str,
+    rules: &'static dyn PalletRules,
+    plan: &meta_tree::ReplayPlan,
+    keep: &BTreeMap<String, KeepSide>,
+    remote_has_head: bool,
+) -> ReplayRefusal {
     let wire = pallet_utils::PalletRef::meta(name).to_wire();
     let fact = format!(
         "Replaying the local {} needs a signing key: create one with \"forklift profile keygen\", \
@@ -1881,7 +2254,10 @@ fn no_key_refusal(why: String,
     );
 
     if !remote_has_head {
-        return ReplayRefusal::Refused(forklift_core::error::append_to_message(why, &format!("{}.", fact)));
+        return ReplayRefusal::Refused(forklift_core::error::append_to_message(
+            why,
+            &format!("{}.", fact),
+        ));
     }
 
     // "The local changes" are every one, so a drop that moved up to a resolved path takes no more
@@ -1921,35 +2297,50 @@ pub(crate) fn meta_writer(actor: &Operator) -> Result<MetaWriter<'static>, Strin
 /// [`meta_writer`] for a command only writers and admins may run: under trust, an operator the
 /// office does not hold, or holds as a reader, is refused (`may` names what they may not do).
 /// Without trust there are no roles, so any operator writes.
-pub(crate) fn writing_meta_writer(actor: &Operator, may: &str) -> Result<MetaWriter<'static>, String> {
+pub(crate) fn writing_meta_writer(
+    actor: &Operator,
+    may: &str,
+) -> Result<MetaWriter<'static>, String> {
     let writer = meta_writer(actor)?;
 
     if let Some(office) = writer.office() {
         let user = office.find_user(&actor.identifier).ok_or(format!(
-            "\"{}\" is not enrolled; ask an enrolled operator to admit you.", actor.identifier
+            "\"{}\" is not enrolled; ask an enrolled operator to admit you.",
+            actor.identifier
         ))?;
 
         if user.role == forklift_core::util::office_utils::Role::Reader {
-            return Err(format!("\"{}\" is a reader; only writers and admins may {}.", user.identifier, may));
+            return Err(format!(
+                "\"{}\" is a reader; only writers and admins may {}.",
+                user.identifier, may
+            ));
         }
     }
 
     Ok(writer)
 }
 
-fn describe_conflicts(wire: &str,
-                      rules: &dyn PalletRules,
-                      conflicts: &[MetaConflict]) -> Result<MetaPalletConflicts, String> {
+fn describe_conflicts(
+    wire: &str,
+    rules: &dyn PalletRules,
+    conflicts: &[MetaConflict],
+) -> Result<MetaPalletConflicts, String> {
     let stamped = |value: String, stamp: Stamp| match stamp {
-        Stamp::Signer(key_id) => MetaConflictSide { value: Some(value), signer: Some(key_id), operator: None },
-        Stamp::Operator(identifier) => MetaConflictSide { value: Some(value), signer: None, operator: Some(identifier) },
+        Stamp::Signer(key_id) => {
+            MetaConflictSide { value: Some(value), signer: Some(key_id), operator: None }
+        }
+        Stamp::Operator(identifier) => {
+            MetaConflictSide { value: Some(value), signer: None, operator: Some(identifier) }
+        }
     };
     let bare = |value: Option<String>| MetaConflictSide { value, signer: None, operator: None };
 
     let side = |entry: &Entry| -> Result<MetaConflictSide, String> {
         Ok(match entry {
             Entry::Blob(blob) => match meta_tree::read_cell_blob(blob, rules)? {
-                CellRead::Readable(envelope) => stamped(rules.display_value(&envelope), envelope.stamp),
+                CellRead::Readable(envelope) => {
+                    stamped(rules.display_value(&envelope), envelope.stamp)
+                }
                 CellRead::Unknown { stamp, schema } => {
                     stamped(format!("(a {} value this forklift cannot read)", schema), stamp)
                 }
@@ -1960,12 +2351,15 @@ fn describe_conflicts(wire: &str,
         })
     };
 
-    let conflicts = conflicts.iter()
-        .map(|conflict| Ok(MetaConflictEntry {
-            path: rules.display_path(&conflict.path),
-            ours: side(&conflict.ours)?,
-            theirs: side(&conflict.theirs)?,
-        }))
+    let conflicts = conflicts
+        .iter()
+        .map(|conflict| {
+            Ok(MetaConflictEntry {
+                path: rules.display_path(&conflict.path),
+                ours: side(&conflict.ours)?,
+                theirs: side(&conflict.theirs)?,
+            })
+        })
         .collect::<Result<Vec<_>, String>>()?;
 
     Ok(MetaPalletConflicts { pallet: wire.to_string(), conflicts })
@@ -1973,13 +2367,24 @@ fn describe_conflicts(wire: &str,
 
 /// Where a replay lifted to the remote left the local head, after the local write failed:
 /// `read_back` is the local head read after the failure, since a write can land and still fail.
-fn replay_failure_context(wire: &str, parcel: &str, read_back: Result<Option<String>, String>) -> String {
+fn replay_failure_context(
+    wire: &str,
+    parcel: &str,
+    read_back: Result<Option<String>, String>,
+) -> String {
     match read_back {
         Ok(Some(head)) if head == parcel => format!(
-            "{} was lifted to the remote, and its local head moved there, but the move may not be durable", wire
+            "{} was lifted to the remote, and its local head moved there, but the move may not be durable",
+            wire
         ),
-        Ok(_) => format!("{} was lifted to the remote, but this warehouse could not move its local head there", wire),
-        Err(_) => format!("{} was lifted to the remote, but whether its local head moved there is not known", wire),
+        Ok(_) => format!(
+            "{} was lifted to the remote, but this warehouse could not move its local head there",
+            wire
+        ),
+        Err(_) => format!(
+            "{} was lifted to the remote, but whether its local head moved there is not known",
+            wire
+        ),
     }
 }
 
@@ -1988,7 +2393,8 @@ fn replay_failure_context(wire: &str, parcel: &str, read_back: Result<Option<Str
 fn meta_conflict_refusal(conflicts: &[MetaPalletConflicts], pallet: &str, head: &str) -> String {
     let count: usize = conflicts.iter().map(|pallet| pallet.conflicts.len()).sum();
     let pallets: Vec<&str> = conflicts.iter().map(|pallet| pallet.pallet.as_str()).collect();
-    let example = conflicts.first()
+    let example = conflicts
+        .first()
         .and_then(|pallet| pallet.conflicts.first().map(|conflict| (pallet, conflict)))
         .map(|(pallet, conflict)| format!("{}:{}", pallet.pallet, conflict.path))
         .unwrap_or_default();
@@ -2039,7 +2445,8 @@ fn theirs_unconfirmed(specs: &[String]) -> Result<(), CoreError> {
 /// The error for meta pallets that failed to sync, naming each, then the one command that drops
 /// what holds them all (`drop_all`), when their own messages leave it out.
 pub(crate) fn meta_failure_error(failed: &[MetaPalletFailure], drop_all: Option<&str>) -> String {
-    let parts: Vec<String> = failed.iter()
+    let parts: Vec<String> = failed
+        .iter()
         .map(|failure| format!("{}: {}", failure.pallet, failure.error))
         .chain(drop_all.map(str::to_string))
         .collect();
@@ -2054,10 +2461,13 @@ pub(crate) fn with_resigned(error: String, resigned: &[String]) -> String {
         return error;
     }
 
-    forklift_core::error::append_to_message(error, &format!(
-        "Also: the remote now holds {} re-signed under your current key.",
-        resigned.join(", ")
-    ))
+    forklift_core::error::append_to_message(
+        error,
+        &format!(
+            "Also: the remote now holds {} re-signed under your current key.",
+            resigned.join(", ")
+        ),
+    )
 }
 
 /// `error`, naming the meta pallets whose replay was lifted to the remote (`replayed`) for a reader
@@ -2067,20 +2477,30 @@ pub(crate) fn with_replayed(error: String, replayed: &[String]) -> String {
         return error;
     }
 
-    forklift_core::error::append_to_message(error, &format!(
-        "Also: the local {} changes were replayed onto the remote's and lifted.",
-        landed::join_parts(replayed)
-    ))
+    forklift_core::error::append_to_message(
+        error,
+        &format!(
+            "Also: the local {} changes were replayed onto the remote's and lifted.",
+            landed::join_parts(replayed)
+        ),
+    )
 }
 
 /// A working pallet's error, with any meta pallet failures appended, and the one drop for all of
 /// them (`drop_all`).
-pub(crate) fn with_meta_failures(error: String, failed: &[MetaPalletFailure], drop_all: Option<&str>) -> String {
+pub(crate) fn with_meta_failures(
+    error: String,
+    failed: &[MetaPalletFailure],
+    drop_all: Option<&str>,
+) -> String {
     if failed.is_empty() {
         return error;
     }
 
-    forklift_core::error::append_to_message(error, &format!("Also: {}", meta_failure_error(failed, drop_all)))
+    forklift_core::error::append_to_message(
+        error,
+        &format!("Also: {}", meta_failure_error(failed, drop_all)),
+    )
 }
 
 /// A working pallet's error, with any meta pallet conflicts named, so they are not first heard
@@ -2092,30 +2512,40 @@ pub(crate) fn with_meta_conflicts(error: String, conflicts: &[MetaPalletConflict
 
     let pallets: Vec<&str> = conflicts.iter().map(|pallet| pallet.pallet.as_str()).collect();
 
-    forklift_core::error::append_to_message(error, &format!(
-        "Also: {} conflicted with the remote; nothing was lifted for {}, and lowering again lists \
+    forklift_core::error::append_to_message(
+        error,
+        &format!(
+            "Also: {} conflicted with the remote; nothing was lifted for {}, and lowering again lists \
         the conflicting paths.",
-        pallets.join(", "),
-        if pallets.len() == 1 { "it" } else { "them" }
-    ))
+            pallets.join(", "),
+            if pallets.len() == 1 { "it" } else { "them" }
+        ),
+    )
 }
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<LowerReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<LowerReport>()]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_all, listed_paths, parse_keeps, replay_failure_context, HeldDrop, LISTED_PATHS};
+    use super::{
+        HeldDrop, LISTED_PATHS, drop_all, listed_paths, parse_keeps, replay_failure_context,
+    };
     use forklift_core::util::meta_tree;
 
     /// A held pallet's drop, as `replay` builds it, of the cells spelled `dropped`, with the run's
     /// resolutions `keep` given as `--keep` values of this pallet.
-    fn held(name: &str, keep: &[&str], dropped: &[&str], what: &'static str, also: &[&str], widens: bool) -> HeldDrop {
+    fn held(
+        name: &str,
+        keep: &[&str],
+        dropped: &[&str],
+        what: &'static str,
+        also: &[&str],
+        widens: bool,
+    ) -> HeldDrop {
         let rules = meta_tree::meta_rules(name).unwrap();
         let specs: Vec<String> = keep.iter().map(|spec| format!("@{}:{}", name, spec)).collect();
 
@@ -2126,7 +2556,10 @@ mod tests {
             name: name.to_string(),
             rules,
             keep: parse_keeps(&specs).unwrap().remove(name).unwrap_or_default(),
-            dropped: dropped.iter().map(|spelled| rules.resolution_path(spelled).unwrap()).collect(),
+            dropped: dropped
+                .iter()
+                .map(|spelled| rules.resolution_path(spelled).unwrap())
+                .collect(),
             what,
             also: also.iter().map(|note| note.to_string()).collect(),
             widens,
@@ -2142,39 +2575,63 @@ mod tests {
         let (a, h) = ("a".repeat(64), "b".repeat(64));
         let kv = format!("{}/ci", a);
         let keeps = parse_keeps(&[
-            "@tags:c=theirs".to_string(), format!("@kv:{}=ours", kv), format!("@haul:{}=ours", h),
-        ]).unwrap();
+            "@tags:c=theirs".to_string(),
+            format!("@kv:{}=ours", kv),
+            format!("@haul:{}=ours", h),
+        ])
+        .unwrap();
         let tags = held("tags", &["c=theirs"], &["v2"], "the tag", &[], true);
-        let haul = held("haul", &[&format!("{}=ours", h)], &[&format!("{}/state", h)], "the record",
-                        &["drops the haul, not on the remote yet"], true);
+        let haul = held(
+            "haul",
+            &[&format!("{}=ours", h)],
+            &[&format!("{}/state", h)],
+            "the record",
+            &["drops the haul, not on the remote yet"],
+            true,
+        );
         // Its "what" says every local change goes: no note of the resolved path it moved up to.
-        let keyless = held("kv", &[&format!("{}=ours", a)], &[&kv], "the local changes", &[], false);
+        let keyless =
+            held("kv", &[&format!("{}=ours", a)], &[&kv], "the local changes", &[], false);
         let rules = |name: &'static str| (name, meta_tree::meta_rules(name).unwrap());
 
         // Revert: compose for one held pallet with nothing else to repeat → its own drop is printed twice.
-        assert_eq!(drop_all(&[&tags], &keeps, &[]), None, "one held pallet's own drop is the command");
+        assert_eq!(
+            drop_all(&[&tags], &keeps, &[]),
+            None,
+            "one held pallet's own drop is the command"
+        );
         assert_eq!(drop_all(&[], &keeps, &[]), None, "nothing held, nothing to drop");
 
         // Revert: leave out a conflicted pallet's resolution → run as printed, it brings that
         // conflict back.
         assert_eq!(
             drop_all(&[&tags], &keeps, &[rules("haul")]).unwrap(),
-            format!("Or drop the tag of @tags at once with \"forklift lower --keep @tags:v2=theirs --keep @tags:c=theirs \
-                     --keep @haul:{}=ours --confirm\".", h),
+            format!(
+                "Or drop the tag of @tags at once with \"forklift lower --keep @tags:v2=theirs --keep @tags:c=theirs \
+                     --keep @haul:{}=ours --confirm\".",
+                h
+            ),
             "a conflicted pallet's resolution is repeated",
         );
 
         // Revert: name a widened path for a drop of every local change, or write a note per pallet.
         assert_eq!(
             drop_all(&[&haul, &tags, &keyless], &keeps, &[]).unwrap(),
-            format!("Or drop the record of @haul, the tag of @tags and the local changes of @kv at once with \"forklift lower \
+            format!(
+                "Or drop the record of @haul, the tag of @tags and the local changes of @kv at once with \"forklift lower \
                      --keep @haul:{h}=theirs --keep @tags:v2=theirs --keep @tags:c=theirs --keep @kv:{a}=theirs --confirm\" \
-                     (which drops the haul, not on the remote yet, and also drops every local change at @haul:{h}).", h = h, a = a),
+                     (which drops the haul, not on the remote yet, and also drops every local change at @haul:{h}).",
+                h = h,
+                a = a
+            ),
             "every held pallet's drop, each with its own resolutions, under one note",
         );
         // Revert: repeat the resolutions of a pallet that did not conflict → one that went through,
         // or was refused for them, refuses them again and stops the command.
-        assert!(!drop_all(&[&tags, &haul], &keeps, &[]).unwrap().contains("@kv:"), "a pallet's that did not conflict is left out");
+        assert!(
+            !drop_all(&[&tags, &haul], &keeps, &[]).unwrap().contains("@kv:"),
+            "a pallet's that did not conflict is left out"
+        );
     }
 
     // Revert: swap the landed and unmoved wording, or compare the read-back with anything but the
@@ -2182,7 +2639,10 @@ mod tests {
     #[test]
     fn a_failed_replay_says_where_the_read_back_found_the_local_head() {
         let landed = replay_failure_context("@notes", "replayed", Ok(Some("replayed".to_string())));
-        assert_eq!(landed, "@notes was lifted to the remote, and its local head moved there, but the move may not be durable");
+        assert_eq!(
+            landed,
+            "@notes was lifted to the remote, and its local head moved there, but the move may not be durable"
+        );
 
         for unmoved in [Ok(Some("local".to_string())), Ok(None)] {
             assert_eq!(
@@ -2225,8 +2685,12 @@ mod tests {
     fn no_at_spelling_is_suggested_where_the_parser_would_refuse_it_too() {
         for spec in ["main:foo=ours", "kv:alice/ci=mine", "kv:alice/ci=ours", ":x=ours"] {
             let message = refusal(spec);
-            assert!(message.contains("is not of the form") && !message.contains("--keep @"),
-                    "{}: {}", spec, message);
+            assert!(
+                message.contains("is not of the form") && !message.contains("--keep @"),
+                "{}: {}",
+                spec,
+                message
+            );
         }
     }
 }
@@ -2236,20 +2700,32 @@ mod tests {
 /// each rebuild staging from the marker's carried entries.
 #[cfg(test)]
 mod carry_tests {
+    use crate::test_support::{self, Warehouse};
     use forklift_core::util::operation_utils::{self, Operation, OperationKind, RecoveryOutcome};
     use forklift_core::util::pallet_utils::{self, BayPosition, RefPreconditions};
     use forklift_core::util::{file_utils, progress_utils::Progress, shift_utils, stocktake_utils};
-    use crate::test_support::{self, Warehouse};
 
     /// The trees and heads of a bay on main at `start`, one parcel behind `remote`, which changes
     /// only `app.txt`.
-    struct Behind { start_tree: String, start: String, remote_tree: String, remote: String }
+    struct Behind {
+        start_tree: String,
+        start: String,
+        remote_tree: String,
+        remote: String,
+    }
 
     /// Check `start` out on main, then stage an edit and a removal and leave an edit unstaged,
     /// none of them to `app.txt`.
     fn a_bay_behind_with_local_changes() -> Behind {
         test_support::configure_operator();
-        let files = |app: &'static [u8]| [("app.txt", app), ("bob.txt", b"bob v1\n" as &[u8]), ("staged.txt", b"staged v1\n"), ("gone.txt", b"gone\n")];
+        let files = |app: &'static [u8]| {
+            [
+                ("app.txt", app),
+                ("bob.txt", b"bob v1\n" as &[u8]),
+                ("staged.txt", b"staged v1\n"),
+                ("gone.txt", b"gone\n"),
+            ]
+        };
         let start_tree = test_support::store_files(&files(b"app v1\n"));
         let start = test_support::store_parcel(&start_tree, &[]);
         let remote_tree = test_support::store_files(&files(b"app v2\n"));
@@ -2264,15 +2740,20 @@ mod carry_tests {
         test_support::block_on(crate::commands::load::handle_command(".")).unwrap();
         std::fs::write("bob.txt", "bob mine\n").unwrap();
         // Old enough that a stat taken now proves whatever hash it is recorded with.
-        std::fs::OpenOptions::new().write(true).open("bob.txt").unwrap()
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("bob.txt")
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
 
         Behind { start_tree, start, remote_tree, remote }
     }
 
     /// The bay's staged and unstaged changes against `tree`, as their JSON.
     fn changes(tree: &str) -> (serde_json::Value, serde_json::Value) {
-        let staged = test_support::block_on(stocktake_utils::collect_staged_changes(Some(tree))).unwrap();
+        let staged =
+            test_support::block_on(stocktake_utils::collect_staged_changes(Some(tree))).unwrap();
         let unstaged = test_support::block_on(stocktake_utils::collect_unstaged_changes()).unwrap();
         (serde_json::to_value(staged).unwrap(), serde_json::to_value(unstaged).unwrap())
     }
@@ -2281,24 +2762,46 @@ mod carry_tests {
     /// write; returns the anchor and the carried entries.
     fn lower_files(behind: &Behind) -> (file_utils::StatAnchor, Vec<shift_utils::CarriedEntry>) {
         let anchor = file_utils::take_stat_anchor().unwrap();
-        let carried = test_support::block_on(shift_utils::collect_carried(Some(&behind.start_tree))).unwrap();
+        let carried =
+            test_support::block_on(shift_utils::collect_carried(Some(&behind.start_tree))).unwrap();
         assert_eq!(carried.len(), 3, "{:?}", carried);
 
-        let mut operation = Operation::new(OperationKind::Lower, BayPosition::new("main", Some(behind.start.clone())),
-                                           Some(behind.start_tree.clone()), BayPosition::new("main", Some(behind.remote.clone())));
+        let mut operation = Operation::new(
+            OperationKind::Lower,
+            BayPosition::new("main", Some(behind.start.clone())),
+            Some(behind.start_tree.clone()),
+            BayPosition::new("main", Some(behind.remote.clone())),
+        );
         operation.target_tree = Some(behind.remote_tree.clone());
         operation.expected = Some(behind.start.clone());
         operation.carried = carried.clone();
         operation_utils::raise(&operation).unwrap();
 
-        shift_utils::materialize_tree(Some(&behind.start_tree), &behind.remote_tree, "Lowering", anchor, &Progress::NONE, &carried).unwrap();
+        shift_utils::materialize_tree(
+            Some(&behind.start_tree),
+            &behind.remote_tree,
+            "Lowering",
+            anchor,
+            &Progress::NONE,
+            &carried,
+        )
+        .unwrap();
         (anchor, carried)
     }
 
     /// Another bay moves main past the lower's start before its head write.
     fn move_main_elsewhere(behind: &Behind) {
-        let elsewhere = test_support::store_parcel(&test_support::store_tree("other.txt", b"other\n"), &[&behind.start]);
-        pallet_utils::update_pallet_head("main", Some(&behind.start), &elsewhere, &RefPreconditions::NONE).unwrap();
+        let elsewhere = test_support::store_parcel(
+            &test_support::store_tree("other.txt", b"other\n"),
+            &[&behind.start],
+        );
+        pallet_utils::update_pallet_head(
+            "main",
+            Some(&behind.start),
+            &elsewhere,
+            &RefPreconditions::NONE,
+        )
+        .unwrap();
     }
 
     // Revert: the rollback rebuilds without the carried entries → the staged changes are dropped.
@@ -2311,9 +2814,18 @@ mod carry_tests {
         let (anchor, carried) = lower_files(&behind);
         assert_eq!(changes(&behind.remote_tree), before, "the lower itself carries them");
         move_main_elsewhere(&behind);
-        shift_utils::write_head_or_roll_back("main", Some(&behind.start), &behind.remote, None, &RefPreconditions::NONE,
-                                             &behind.remote_tree, Some(&behind.start_tree), anchor, &carried)
-            .expect_err("a pallet another bay moved must roll the lower back");
+        shift_utils::write_head_or_roll_back(
+            "main",
+            Some(&behind.start),
+            &behind.remote,
+            None,
+            &RefPreconditions::NONE,
+            &behind.remote_tree,
+            Some(&behind.start_tree),
+            anchor,
+            &carried,
+        )
+        .expect_err("a pallet another bay moved must roll the lower back");
 
         assert!(test_support::file_holds(&warehouse.root, "app.txt", b"app v1\n"));
         assert_eq!(changes(&behind.start_tree), before);
@@ -2324,7 +2836,8 @@ mod carry_tests {
     // changes.
     #[test]
     fn heal_keeps_the_local_changes_of_an_interrupted_lower_rolled_either_way() {
-        for (name, moved) in [("lower-carry-heal-forward", false), ("lower-carry-heal-back", true)] {
+        for (name, moved) in [("lower-carry-heal-forward", false), ("lower-carry-heal-back", true)]
+        {
             let warehouse = Warehouse::with_working_tree(name);
             let behind = a_bay_behind_with_local_changes();
             let before = changes(&behind.start_tree);

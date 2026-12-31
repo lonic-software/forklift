@@ -49,21 +49,63 @@ const CRT_RED: Color32 = hex(0xff7a7a);
 const CRT_AMBER: Color32 = hex(0xf0b45a);
 
 pub const LIGHT: Palette = Palette {
-    bg: hex(0xdcdee2), panel: hex(0xf4f5f7), pad: hex(0xeceef1), pad_hi: hex(0xffffff), pad_lo: hex(0xc9cdd3),
-    well: hex(0xe3e6ea), ink: hex(0x1a1d23), muted: hex(0x5c6470), line: hex(0xd3d7dd), engrave: hex(0xb9bec6),
-    accent: hex(0xe0982a), accent_ink: hex(0x1a1d23), focus: hex(0xe0982a), lamp_off: hex(0xc3c8cf),
-    g_healed: hex(0x2fae6e), g_remedy: hex(0x2fae6e), g_noremedy: hex(0xd9503f), g_lost: hex(0xc8343a),
-    g_silent: hex(0xa3203a), g_silent_ink: hex(0xffffff), sampled: hex(0x8a93a0), notrun: hex(0xc3c8cf),
-    crt_bg: CRT_BG, crt_ink: CRT_INK, crt_dim: CRT_DIM, crt_red: CRT_RED, crt_amber: CRT_AMBER,
+    bg: hex(0xdcdee2),
+    panel: hex(0xf4f5f7),
+    pad: hex(0xeceef1),
+    pad_hi: hex(0xffffff),
+    pad_lo: hex(0xc9cdd3),
+    well: hex(0xe3e6ea),
+    ink: hex(0x1a1d23),
+    muted: hex(0x5c6470),
+    line: hex(0xd3d7dd),
+    engrave: hex(0xb9bec6),
+    accent: hex(0xe0982a),
+    accent_ink: hex(0x1a1d23),
+    focus: hex(0xe0982a),
+    lamp_off: hex(0xc3c8cf),
+    g_healed: hex(0x2fae6e),
+    g_remedy: hex(0x2fae6e),
+    g_noremedy: hex(0xd9503f),
+    g_lost: hex(0xc8343a),
+    g_silent: hex(0xa3203a),
+    g_silent_ink: hex(0xffffff),
+    sampled: hex(0x8a93a0),
+    notrun: hex(0xc3c8cf),
+    crt_bg: CRT_BG,
+    crt_ink: CRT_INK,
+    crt_dim: CRT_DIM,
+    crt_red: CRT_RED,
+    crt_amber: CRT_AMBER,
 };
 
 pub const DARK: Palette = Palette {
-    bg: hex(0x0e0f12), panel: hex(0x1c2026), pad: hex(0x252a31), pad_hi: hex(0x343a43), pad_lo: hex(0x0a0b0d),
-    well: hex(0x15181d), ink: hex(0xe9ebee), muted: hex(0x9aa3ae), line: hex(0x2c323a), engrave: hex(0x3a414b),
-    accent: hex(0xe5a93d), accent_ink: hex(0x14110a), focus: hex(0xe5a93d), lamp_off: hex(0x3a414b),
-    g_healed: hex(0x3fbf77), g_remedy: hex(0x3fbf77), g_noremedy: hex(0xe86a55), g_lost: hex(0xe05c5c),
-    g_silent: hex(0xff5d7a), g_silent_ink: hex(0x14080b), sampled: hex(0x7d8794), notrun: hex(0x3a414b),
-    crt_bg: CRT_BG, crt_ink: CRT_INK, crt_dim: CRT_DIM, crt_red: CRT_RED, crt_amber: CRT_AMBER,
+    bg: hex(0x0e0f12),
+    panel: hex(0x1c2026),
+    pad: hex(0x252a31),
+    pad_hi: hex(0x343a43),
+    pad_lo: hex(0x0a0b0d),
+    well: hex(0x15181d),
+    ink: hex(0xe9ebee),
+    muted: hex(0x9aa3ae),
+    line: hex(0x2c323a),
+    engrave: hex(0x3a414b),
+    accent: hex(0xe5a93d),
+    accent_ink: hex(0x14110a),
+    focus: hex(0xe5a93d),
+    lamp_off: hex(0x3a414b),
+    g_healed: hex(0x3fbf77),
+    g_remedy: hex(0x3fbf77),
+    g_noremedy: hex(0xe86a55),
+    g_lost: hex(0xe05c5c),
+    g_silent: hex(0xff5d7a),
+    g_silent_ink: hex(0x14080b),
+    sampled: hex(0x7d8794),
+    notrun: hex(0x3a414b),
+    crt_bg: CRT_BG,
+    crt_ink: CRT_INK,
+    crt_dim: CRT_DIM,
+    crt_red: CRT_RED,
+    crt_amber: CRT_AMBER,
 };
 
 /// No colour at all, for a frame or a lamp that draws only its stroke.
@@ -129,7 +171,14 @@ pub enum Face {
 }
 
 impl Face {
-    pub const ALL: [Face; 6] = [Face::Sans, Face::SansMedium, Face::SansSemiBold, Face::Mono, Face::MonoMedium, Face::MonoSemiBold];
+    pub const ALL: [Face; 6] = [
+        Face::Sans,
+        Face::SansMedium,
+        Face::SansSemiBold,
+        Face::Mono,
+        Face::MonoMedium,
+        Face::MonoSemiBold,
+    ];
 
     pub fn family(self) -> FontFamily {
         match self {
@@ -216,7 +265,12 @@ impl Type {
 
     /// This style in `color`, as a span of text.
     pub fn format(self, color: Color32) -> egui::TextFormat {
-        egui::TextFormat { font_id: self.font(), color, extra_letter_spacing: self.letter_spacing(), ..egui::TextFormat::default() }
+        egui::TextFormat {
+            font_id: self.font(),
+            color,
+            extra_letter_spacing: self.letter_spacing(),
+            ..egui::TextFormat::default()
+        }
     }
 
     /// The extra space between letters, in points: `.engraved`'s .12em, h1's -.01em, and none

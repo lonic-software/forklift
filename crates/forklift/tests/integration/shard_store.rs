@@ -18,8 +18,11 @@ struct Warehouse {
 impl Warehouse {
     /// A warehouse on `main` with `files` stacked as its first parcel.
     fn new(name: &str, files: &[(&str, &str)]) -> Warehouse {
-        let base = std::env::temp_dir()
-            .join(format!("forklift-shard-store-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-shard-store-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -76,7 +79,11 @@ impl Warehouse {
     fn assert_clean(&self) {
         let status = self.stocktake();
         assert!(status.contains("The inventory matches the pallet head"), "status: {}", status);
-        assert!(status.contains("The working directory matches the inventory"), "status: {}", status);
+        assert!(
+            status.contains("The working directory matches the inventory"),
+            "status: {}",
+            status
+        );
     }
 
     fn folds_case(&self) -> bool {
@@ -106,7 +113,10 @@ fn stdout(output: &Output) -> String {
 /// The volumes these tests must bite on fold case; a runner that does not would pass them vacuously.
 fn assert_folds_where_expected(warehouse: &Warehouse) {
     if cfg!(any(target_os = "macos", windows)) {
-        assert!(warehouse.folds_case(), "the temporary directory is expected to fold case on this OS");
+        assert!(
+            warehouse.folds_case(),
+            "the temporary directory is expected to fold case on this OS"
+        );
     }
 }
 
@@ -122,7 +132,11 @@ fn a_case_only_directory_rename_stages_as_a_move_and_parks_clean() {
     }
 
     warehouse.write("other", "edited\n");
-    forklift_core::util::file_utils::rename(warehouse.root.join("Docs"), warehouse.root.join("docs")).unwrap();
+    forklift_core::util::file_utils::rename(
+        warehouse.root.join("Docs"),
+        warehouse.root.join("docs"),
+    )
+    .unwrap();
     warehouse.run_ok(&["load", "."]);
 
     let status = warehouse.stocktake();
@@ -178,34 +192,58 @@ fn a_store_in_another_layout_is_refused_and_left_alone() {
         std::fs::create_dir_all(shard.parent().unwrap()).unwrap();
         std::fs::write(shard, b"an older layout's shard").unwrap();
     }
-    std::fs::write(inventory.join("metadata"), "/forklift-inventory-metadata 1\n./\nDocs\n").unwrap();
+    std::fs::write(inventory.join("metadata"), "/forklift-inventory-metadata 1\n./\nDocs\n")
+        .unwrap();
 
     // A git repository with one commit, so the import gets as far as staging its checkout.
     let git = warehouse.root.join("git-source");
-    let git_run = |args: &[&str]| std::process::Command::new("git")
-        .args(["-c", "user.name=spike", "-c", "user.email=spike@forklift"])
-        .args(args).current_dir(&git).status()
-        .is_ok_and(|status| status.success());
+    let git_run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(["-c", "user.name=spike", "-c", "user.email=spike@forklift"])
+            .args(args)
+            .current_dir(&git)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
     std::fs::create_dir_all(&git).unwrap();
     std::fs::write(git.join("g.txt"), "g\n").unwrap();
     // git import is the one command here that resets the store without reading its metadata, so
     // only the layout gate refuses it: the case is required, never skipped.
-    assert!(git_run(&["init", "-q"]) && git_run(&["add", "g.txt"]) && git_run(&["commit", "-qm", "g"]),
-            "the git source repository could not be created");
+    assert!(
+        git_run(&["init", "-q"]) && git_run(&["add", "g.txt"]) && git_run(&["commit", "-qm", "g"]),
+        "the git source repository could not be created"
+    );
 
-    let commands = [vec!["stocktake"], vec!["load", "."], vec!["shift", "main"], vec!["git", "import", "git-source"]];
+    let commands = [
+        vec!["stocktake"],
+        vec!["load", "."],
+        vec!["shift", "main"],
+        vec!["git", "import", "git-source"],
+    ];
 
     for command in &commands {
         let output = warehouse.run(command);
-        assert!(!output.status.success(), "`{}` read the other layout: {}", command.join(" "), stdout(&output));
+        assert!(
+            !output.status.success(),
+            "`{}` read the other layout: {}",
+            command.join(" "),
+            stdout(&output)
+        );
         assert!(
             stderr(&output).contains("is in a format this version of Forklift does not know"),
-            "`{}`: {}", command.join(" "), stderr(&output)
+            "`{}`: {}",
+            command.join(" "),
+            stderr(&output)
         );
     }
 
     for shard in &old_shards {
-        assert_eq!(std::fs::read(shard).unwrap(), b"an older layout's shard", "{}", shard.display());
+        assert_eq!(
+            std::fs::read(shard).unwrap(),
+            b"an older layout's shard",
+            "{}",
+            shard.display()
+        );
     }
 }
 
@@ -227,7 +265,11 @@ fn a_directory_recreated_after_a_shift_stages_only_what_it_holds() {
 
     let status = warehouse.stocktake();
     assert!(status.contains("added:     X/g"), "status: {}", status);
-    assert!(!status.contains("X/f"), "a shard of X from the other pallet survived the reset: {}", status);
+    assert!(
+        !status.contains("X/f"),
+        "a shard of X from the other pallet survived the reset: {}",
+        status
+    );
 }
 
 /// A process started in a directory spelled differently from how its parent lists it stages under
@@ -259,7 +301,8 @@ fn restore_never_reads_a_shard_of_an_unregistered_directory() {
     warehouse.run_ok(&["load", "docs/a.txt"]);
 
     let inventory = warehouse.root.join(".forklift/inventory");
-    let shard = inventory.join(forklift_core::util::file_utils::shard_folder_relative("docs")).join("data");
+    let shard =
+        inventory.join(forklift_core::util::file_utils::shard_folder_relative("docs")).join("data");
     let saved = std::fs::read(&shard).unwrap();
 
     warehouse.run_ok(&["unload", "."]);
@@ -271,10 +314,17 @@ fn restore_never_reads_a_shard_of_an_unregistered_directory() {
 
     let output = warehouse.run(&["restore", "--confirm", "docs/a.txt"]);
 
-    assert!(!warehouse.root.join("docs/a.txt").exists(),
-        "restore read the shard of an unregistered directory: {}", stdout(&output));
+    assert!(
+        !warehouse.root.join("docs/a.txt").exists(),
+        "restore read the shard of an unregistered directory: {}",
+        stdout(&output)
+    );
     assert!(!output.status.success(), "restore of an untracked file must fail");
-    assert!(stderr(&output).contains("\"docs/a.txt\" is not in the inventory."), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("\"docs/a.txt\" is not in the inventory."),
+        "{}",
+        stderr(&output)
+    );
 }
 
 /// A link in the store is refused rather than followed, even with a valid shard behind it, and the
@@ -294,8 +344,12 @@ fn a_linked_shard_folder_is_refused_and_the_named_way_out_works() {
 
     let output = warehouse.run(&["stocktake"]);
     assert!(!output.status.success(), "stocktake read through the link: {}", stdout(&output));
-    assert!(stderr(&output).contains("a link is never followed") && stderr(&output).contains("unload ."),
-            "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("a link is never followed")
+            && stderr(&output).contains("unload ."),
+        "{}",
+        stderr(&output)
+    );
 
     if cfg!(windows) {
         forklift_core::util::file_utils::remove_dir(&slot).unwrap();
@@ -305,5 +359,8 @@ fn a_linked_shard_folder_is_refused_and_the_named_way_out_works() {
     warehouse.run_ok(&["unload", "."]);
 
     warehouse.assert_clean();
-    assert!(std::fs::symlink_metadata(&slot).unwrap().is_dir(), "the shard is back in a real folder");
+    assert!(
+        std::fs::symlink_metadata(&slot).unwrap().is_dir(),
+        "the shard is back in a real folder"
+    );
 }

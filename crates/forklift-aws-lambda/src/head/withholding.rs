@@ -42,9 +42,11 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use forklift_core::model::remote::{ServedWithholding, ServedWithholdingState, WithheldIntakeTarget};
-use forklift_core::util::authority_utils::Principal;
 use forklift_core::enums::object_type::ObjectType;
+use forklift_core::model::remote::{
+    ServedWithholding, ServedWithholdingState, WithheldIntakeTarget,
+};
+use forklift_core::util::authority_utils::Principal;
 use forklift_core::util::meta_tree;
 use forklift_core::util::object_utils;
 use forklift_core::util::pallet_utils::PalletNamespace;
@@ -52,10 +54,10 @@ use forklift_core::util::redaction_utils::{HoldingWalk, WalkObjects, WalkProgres
 use forklift_core::util::withholding::{self, WithheldSet};
 
 use super::redaction::{
-    decode_work, epoch_seconds, late_sweep_due, response_cutoff, Budget, INVOCATION_CEILING, SWEEP_LEASE_MARGIN,
-    UNDECIDED_RETRY_AFTER_SECONDS, WORK_VERSION, WRITE_ATTEMPTS,
+    Budget, INVOCATION_CEILING, SWEEP_LEASE_MARGIN, UNDECIDED_RETRY_AFTER_SECONDS, WORK_VERSION,
+    WRITE_ATTEMPTS, decode_work, epoch_seconds, late_sweep_due, response_cutoff,
 };
-use super::{require_object_hash, Head};
+use super::{Head, require_object_hash};
 use crate::error::{HeadError, HeadResult};
 use crate::scratch::MirroredObjects;
 use crate::store::{IntakeCopy, ItemKey, ItemWrite, ObjectStore, RefStore};
@@ -82,38 +84,48 @@ impl Withholding {
     /// The `451` for the first of `hashes` this head withholds, if any.
     pub(super) fn refusal(&self, hashes: &[String]) -> Option<HeadError> {
         hashes.iter().find_map(|hash| {
-            self.items.iter()
-                .find(|listed| listed.hash == *hash && !listed.item.never_applies)
-                .map(|listed| HeadError::withheld(withholding::served_refusal(hash, &listed.item.statement)))
+            self.items.iter().find(|listed| listed.hash == *hash && !listed.item.never_applies).map(
+                |listed| {
+                    HeadError::withheld(withholding::served_refusal(hash, &listed.item.statement))
+                },
+            )
         })
     }
 
     /// Whether any item is a recipe not deleted yet, whose chunks the ledger may owe a round.
     pub(super) fn has_recipe(&self) -> bool {
-        self.items.iter().any(|listed| listed.item.recipe && !listed.item.recipe_deleted && !listed.item.never_applies)
+        self.items.iter().any(|listed| {
+            listed.item.recipe && !listed.item.recipe_deleted && !listed.item.never_applies
+        })
     }
 
     /// What the handshake reports: each item that applies, with its statement, its deletion owed
     /// until every copy of the content is deleted.
     pub(super) fn served(&self) -> Vec<ServedWithholding> {
-        self.items.iter().filter(|listed| !listed.item.never_applies).map(|listed| ServedWithholding {
-            hash: listed.hash.clone(),
-            statement: listed.item.statement.clone(),
-            state: match deleted(&listed.item) {
-                true => ServedWithholdingState::Deleted,
-                false => ServedWithholdingState::DeletionOwed,
-            },
-            chunks: listed.item.chunks.clone(),
-        }).collect()
+        self.items
+            .iter()
+            .filter(|listed| !listed.item.never_applies)
+            .map(|listed| ServedWithholding {
+                hash: listed.hash.clone(),
+                statement: listed.item.statement.clone(),
+                state: match deleted(&listed.item) {
+                    true => ServedWithholdingState::Deleted,
+                    false => ServedWithholdingState::DeletionOwed,
+                },
+                chunks: listed.item.chunks.clone(),
+            })
+            .collect()
     }
 }
 
 /// The content `items` withhold, each hash beside its statement and its recorded chunk-list
 /// digest: every item that applies, settled or not.
 pub(super) fn applying(items: &[Listed]) -> WithheldSet {
-    WithheldSet::of(items.iter()
-        .filter(|listed| !listed.item.never_applies)
-        .map(|listed| (listed.hash.clone(), listed.item.statement.clone(), listed.item.digest())))
+    WithheldSet::of(
+        items.iter().filter(|listed| !listed.item.never_applies).map(|listed| {
+            (listed.hash.clone(), listed.item.statement.clone(), listed.item.digest())
+        }),
+    )
 }
 
 /// The chunk-list digest of the recipe `hash` from `bytes`, the head's own copy of it, when they
@@ -307,7 +319,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             match self.settle(listed, budget)? {
                 Settled::Item(listed) => items.push(listed),
-                Settled::Unsettled(why) => return Err(HeadError::retry_after(why, UNDECIDED_RETRY_AFTER_SECONDS)),
+                Settled::Unsettled(why) => {
+                    return Err(HeadError::retry_after(why, UNDECIDED_RETRY_AFTER_SECONDS));
+                }
             }
         }
 
@@ -315,7 +329,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// Refuse a request naming any of `hashes` this head withholds, with a `451`.
-    pub(super) fn refuse_withheld(&self, withholding: &Withholding, hashes: &[String]) -> HeadResult<()> {
+    pub(super) fn refuse_withheld(
+        &self,
+        withholding: &Withholding,
+        hashes: &[String],
+    ) -> HeadResult<()> {
         match withholding.refusal(hashes) {
             Some(refusal) => Err(refusal),
             None => Ok(()),
@@ -327,7 +345,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// found that it applies, is `withheld_damaged` (`503`).
     pub(super) fn withheld_refusal(&self, hash: &str) -> HeadError {
         match self.withheld_item_again(hash) {
-            Ok(listed) => HeadError::withheld(withholding::served_refusal(hash, &listed.item.statement)),
+            Ok(listed) => {
+                HeadError::withheld(withholding::served_refusal(hash, &listed.item.statement))
+            }
             Err(error) => error,
         }
     }
@@ -340,7 +360,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// The withheld item of `hash`, which this request has already found: gone with its witness is
     /// damage too, since neither is ever removed.
     fn withheld_item_again(&self, hash: &str) -> HeadResult<Listed> {
-        self.withheld_item(hash)?.ok_or_else(|| HeadError::internal(Damage::Vanished { hash }.refusal()))
+        self.withheld_item(hash)?
+            .ok_or_else(|| HeadError::internal(Damage::Vanished { hash }.refusal()))
     }
 
     /// Settle `listed`: read what the store holds its hash as, and record it, a recipe journaled
@@ -373,11 +394,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // ([`Head::landed_copy`]).
             let bytes = match self.objects.get(&hash) {
                 Ok(bytes) => bytes,
-                Err(error) => return Ok(Settled::Unsettled(format!(
-                    "Whether this warehouse's host withholds {} as a file's content could not be \
+                Err(error) => {
+                    return Ok(Settled::Unsettled(format!(
+                        "Whether this warehouse's host withholds {} as a file's content could not be \
                     settled: {}",
-                    hash, error
-                ))),
+                        hash, error
+                    )));
+                }
             };
             let kind = match bytes.as_deref() {
                 Some(bytes) => match object_utils::peek_object_header(bytes) {
@@ -409,23 +432,44 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     settled: true,
                     recipe: true,
                     recipe_deleted: false,
-                    chunks: listed.item.chunks.clone().or_else(|| bytes.as_deref().and_then(|bytes| digest_of(&hash, bytes))),
+                    chunks: listed
+                        .item
+                        .chunks
+                        .clone()
+                        .or_else(|| bytes.as_deref().and_then(|bytes| digest_of(&hash, bytes))),
                     ..listed.item.clone()
                 },
-                Some(_) => WithheldItem { settled: true, never_applies: true, ..listed.item.clone() },
+                Some(_) => {
+                    WithheldItem { settled: true, never_applies: true, ..listed.item.clone() }
+                }
             };
 
             let state = withheld::encode(&next);
-            let mut writes = vec![ItemWrite { key: ItemKey::Withheld(&hash), state: &state, expected: Some(&listed.stored) }];
+            let mut writes = vec![ItemWrite {
+                key: ItemKey::Withheld(&hash),
+                state: &state,
+                expected: Some(&listed.stored),
+            }];
 
             // Journaled as of now, not as of the add: no request that started before this one
             // gated the recipe's chunks.
             let ledger = match next.recipe {
-                true => Some(super::chunks::journal(&self.refs, &hash, epoch_seconds(std::time::SystemTime::now())).map_err(HeadError::internal)?),
+                true => Some(
+                    super::chunks::journal(
+                        &self.refs,
+                        &hash,
+                        epoch_seconds(std::time::SystemTime::now()),
+                    )
+                    .map_err(HeadError::internal)?,
+                ),
                 false => None,
             };
             if let Some((expected, state)) = &ledger {
-                writes.push(ItemWrite { key: ItemKey::ChunkLedger, state, expected: expected.as_deref() });
+                writes.push(ItemWrite {
+                    key: ItemKey::ChunkLedger,
+                    state,
+                    expected: expected.as_deref(),
+                });
             }
 
             if self.write_items(&writes, budget)? {
@@ -451,7 +495,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         // A step that failed leaves its lease to run out ([`FAILED_STEP_BACKOFF`]), so an item whose
         // step keeps failing never keeps the others from theirs.
-        let Some(listed) = withholding.items.iter_mut().find(|listed| owed(&listed.item, now)) else {
+        let Some(listed) = withholding.items.iter_mut().find(|listed| owed(&listed.item, now))
+        else {
             return;
         };
 
@@ -489,20 +534,39 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(Some(Listed))` - The item as the step wrote it.
     /// * `Ok(None)`         - Another request holds the step, or the item moved.
     /// * `Err(HeadError)`   - A read, a write or a delete failed: the step stays owed.
-    fn withheld_deletion_step(&self, listed: &Listed, now: u64, budget: &mut Budget) -> HeadResult<Option<Listed>> {
+    fn withheld_deletion_step(
+        &self,
+        listed: &Listed,
+        now: u64,
+        budget: &mut Budget,
+    ) -> HeadResult<Option<Listed>> {
         let hash = &listed.hash;
-        let until = budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds) + SWEEP_LEASE_MARGIN;
+        let until =
+            budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds) + SWEEP_LEASE_MARGIN;
         let leased = WithheldItem { lease_until: Some(until), ..listed.item.clone() };
         let leased_state = withheld::encode(&leased);
 
-        if !self.write_items(&[ItemWrite { key: ItemKey::Withheld(hash), state: &leased_state, expected: Some(&listed.stored) }], budget)? {
+        if !self.write_items(
+            &[ItemWrite {
+                key: ItemKey::Withheld(hash),
+                state: &leased_state,
+                expected: Some(&listed.stored),
+            }],
+            budget,
+        )? {
             return Ok(None);
         }
 
         let late = now >= late_sweep_due(leased.withheld_at);
         let deleted = self.delete_withheld_copies(hash, &leased, late, budget);
         let next = match &deleted {
-            Ok(Copies::Done(kept)) => WithheldItem { swept: true, kept: *kept, deleted: late, lease_until: None, ..leased.clone() },
+            Ok(Copies::Done(kept)) => WithheldItem {
+                swept: true,
+                kept: *kept,
+                deleted: late,
+                lease_until: None,
+                ..leased.clone()
+            },
             Ok(Copies::Stopped) => WithheldItem { lease_until: None, ..leased.clone() },
             // The next step owed takes the recipe's path; until then nothing deletes the copy.
             Ok(Copies::Recipe(digest)) => WithheldItem {
@@ -513,25 +577,44 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 lease_until: None,
                 ..leased.clone()
             },
-            Ok(Copies::NeverApplies) => WithheldItem { never_applies: true, absent: false, lease_until: None, ..leased.clone() },
+            Ok(Copies::NeverApplies) => WithheldItem {
+                never_applies: true,
+                absent: false,
+                lease_until: None,
+                ..leased.clone()
+            },
             // From the failure, not the request's start: a walk may have run for minutes first.
-            Err(_) => WithheldItem { lease_until: Some(epoch_seconds(SystemTime::now()) + FAILED_STEP_BACKOFF), ..leased.clone() },
+            Err(_) => WithheldItem {
+                lease_until: Some(epoch_seconds(SystemTime::now()) + FAILED_STEP_BACKOFF),
+                ..leased.clone()
+            },
         };
 
         // Lost, the lease simply runs out, and the first request after it takes the step again.
         let state = withheld::encode(&next);
-        let mut writes = vec![ItemWrite { key: ItemKey::Withheld(hash), state: &state, expected: Some(&leased_state) }];
+        let mut writes = vec![ItemWrite {
+            key: ItemKey::Withheld(hash),
+            state: &state,
+            expected: Some(&leased_state),
+        }];
 
         // A recipe re-settled is journaled in the chunk ledger in the same transaction, as
         // settling journals one, so its chunks are gated from the write that records it.
         let ledger = match &deleted {
             // As of the write, not the step's start: a walk may have run for minutes first, and no
             // request before the write gated the recipe's chunks.
-            Ok(Copies::Recipe(_)) => Some(super::chunks::journal(&self.refs, hash, epoch_seconds(SystemTime::now())).map_err(HeadError::internal)?),
+            Ok(Copies::Recipe(_)) => Some(
+                super::chunks::journal(&self.refs, hash, epoch_seconds(SystemTime::now()))
+                    .map_err(HeadError::internal)?,
+            ),
             _ => None,
         };
         if let Some((expected, ledger_state)) = &ledger {
-            writes.push(ItemWrite { key: ItemKey::ChunkLedger, state: ledger_state, expected: expected.as_deref() });
+            writes.push(ItemWrite {
+                key: ItemKey::ChunkLedger,
+                state: ledger_state,
+                expected: expected.as_deref(),
+            });
         }
 
         let written = self.write_items(&writes, budget);
@@ -559,7 +642,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// # Returns
     /// * `Ok(Copies)`     - What the step came to.
     /// * `Err(HeadError)` - A read or a delete failed: the step stays owed.
-    fn delete_withheld_copies(&self, hash: &str, item: &WithheldItem, late: bool, budget: &mut Budget) -> HeadResult<Copies> {
+    fn delete_withheld_copies(
+        &self,
+        hash: &str,
+        item: &WithheldItem,
+        late: bool,
+        budget: &mut Budget,
+    ) -> HeadResult<Copies> {
         if !late {
             self.objects.delete_staged(hash).map_err(HeadError::internal)?;
             return Ok(Copies::Done(item.kept));
@@ -609,7 +698,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             },
         };
 
-        let cutoff = SystemTime::UNIX_EPOCH + Duration::from_secs(response_cutoff(item.withheld_at));
+        let cutoff =
+            SystemTime::UNIX_EPOCH + Duration::from_secs(response_cutoff(item.withheld_at));
         self.objects.delete_responses_before(cutoff).map_err(HeadError::internal)?;
         self.objects.work_delete_under(&work_prefix(hash)).map_err(HeadError::internal)?;
 
@@ -675,10 +765,17 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(DigestFill::Lost)`  - The write lost to another: read the ledger again.
     /// * `Err(HeadError)`        - The item or the copy could not be read, the item was lost, or
     ///                             neither it nor a redaction item is there: back off, delete nothing.
-    pub(super) fn fill_withheld_digest(&self, hash: &str, budget: &mut Budget) -> HeadResult<DigestFill> {
+    pub(super) fn fill_withheld_digest(
+        &self,
+        hash: &str,
+        budget: &mut Budget,
+    ) -> HeadResult<DigestFill> {
         let Some(Listed { stored, item, .. }) = self.withheld_item(hash)? else {
             self.require_redaction_of_recipe(hash)?;
-            return Ok(DigestFill::MayGo { withheld: false, digest: self.canonical_recipe(hash)?.flatten() });
+            return Ok(DigestFill::MayGo {
+                withheld: false,
+                digest: self.canonical_recipe(hash)?.flatten(),
+            });
         };
 
         if !digest_owed(&item) {
@@ -709,7 +806,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// leaves behind is in the history of the head it writes.
     fn walk_keepers(&self, hash: &str, budget: &mut Budget) -> HeadResult<Keepers> {
         let name = walk_name(hash);
-        let saved = self.objects.work_get(&name).map_err(HeadError::internal)?
+        let saved = self
+            .objects
+            .work_get(&name)
+            .map_err(HeadError::internal)?
             .and_then(|bytes| decode_work::<SavedKeepers>(&bytes));
 
         let (mut heads, mut walk) = match saved {
@@ -745,8 +845,20 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let (why, failed) = match stepped {
             Ok(Some(true)) => return Ok(Keepers::Named),
             Ok(Some(false)) => return Ok(Keepers::None),
-            Ok(None) => (format!("The walk for whether meta history names withheld content {} has not finished yet.", hash), false),
-            Err(why) => (format!("Whether meta history names withheld content {} cannot be told yet: {}", hash, why), true),
+            Ok(None) => (
+                format!(
+                    "The walk for whether meta history names withheld content {} has not finished yet.",
+                    hash
+                ),
+                false,
+            ),
+            Err(why) => (
+                format!(
+                    "Whether meta history names withheld content {} cannot be told yet: {}",
+                    hash, why
+                ),
+                true,
+            ),
         };
 
         // A walk the budget stopped between heads resumes at the next one. A stop is never read
@@ -759,7 +871,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             },
         };
         let bytes = serde_json::to_vec(&SavedKeepers { version: WORK_VERSION, heads, walk })
-            .map_err(|error| HeadError::internal(format!("encoding a withheld item's walk failed: {}", error)))?;
+            .map_err(|error| {
+                HeadError::internal(format!("encoding a withheld item's walk failed: {}", error))
+            })?;
         self.objects.work_put(&name, &bytes).map_err(HeadError::internal)?;
 
         Ok(Keepers::Stopped { why, failed })
@@ -769,7 +883,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// live or deleted, and the trust anchor's adopts pin, each once.
     fn history_heads(&self) -> HeadResult<Vec<String>> {
         let listing = self.refs.list_refs().map_err(HeadError::internal)?;
-        let mut heads: Vec<String> = listing.live.iter().chain(&listing.tombstones)
+        let mut heads: Vec<String> = listing
+            .live
+            .iter()
+            .chain(&listing.tombstones)
             .filter(|(pallet, _)| pallet.namespace == PalletNamespace::Meta)
             .map(|(_, head)| head.clone())
             .collect();
@@ -800,9 +917,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Err(HeadError)` - It does (`451`, with the host's statement), or the items or an object
     ///                      could not be read (`500`; a withheld item that does not read is
     ///                      `withheld_damaged`, answered `503`).
-    pub(super) fn refuse_meta_naming_withheld(&self, new_head: &str, old_head: Option<&str>, objects: &dyn WalkObjects) -> HeadResult<()> {
+    pub(super) fn refuse_meta_naming_withheld(
+        &self,
+        new_head: &str,
+        old_head: Option<&str>,
+        objects: &dyn WalkObjects,
+    ) -> HeadResult<()> {
         let listing = self.withheld_listing()?;
-        let guarded: HashMap<&str, &str> = listing.iter()
+        let guarded: HashMap<&str, &str> = listing
+            .iter()
             .filter(|listed| !listed.item.never_applies && !listed.item.kept)
             .filter(|listed| !meta_tree::format_marker_hashes().contains(&listed.hash))
             .map(|listed| (listed.hash.as_str(), listed.item.statement.as_str()))
@@ -822,7 +945,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     named.insert(file.to_string());
                 }
                 None::<()>
-            }).map_err(HeadError::internal)?;
+            })
+            .map_err(HeadError::internal)?;
         }
 
         let mut parcels: HashSet<String> = HashSet::new();
@@ -835,8 +959,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             let parcel = objects.load_parcel(&parcel).map_err(HeadError::internal)?;
             let found = walk_files(&parcel.tree_hash, objects, &mut trees, &mut |file| {
-                guarded.get(file).filter(|_| !named.contains(file)).map(|statement| (file.to_string(), statement.to_string()))
-            }).map_err(HeadError::internal)?;
+                guarded
+                    .get(file)
+                    .filter(|_| !named.contains(file))
+                    .map(|statement| (file.to_string(), statement.to_string()))
+            })
+            .map_err(HeadError::internal)?;
 
             if let Some((hash, statement)) = found {
                 return Err(HeadError::withheld(withholding::served_refusal(&hash, &statement)));
@@ -852,7 +980,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// recipe `hash` for the digest intake: a presigned `PUT` to the store's intake key, or no URL
     /// when the head needs none, because it withholds no such hash as a file's content or records
     /// its digest already.
-    pub fn withheld_intake_target(&self, caller: &Principal, hash: &str) -> HeadResult<WithheldIntakeTarget> {
+    pub fn withheld_intake_target(
+        &self,
+        caller: &Principal,
+        hash: &str,
+    ) -> HeadResult<WithheldIntakeTarget> {
         self.require_uploader(caller)?;
         require_object_hash(hash)?;
 
@@ -879,7 +1011,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         self.require_uploader(caller)?;
         require_object_hash(hash)?;
 
-        let copy = self.objects.take_intake(hash, object_utils::MAX_OBJECT_BYTES as u64).map_err(HeadError::internal)?;
+        let copy = self
+            .objects
+            .take_intake(hash, object_utils::MAX_OBJECT_BYTES as u64)
+            .map_err(HeadError::internal)?;
 
         if !self.intake_owed(hash)? {
             return Ok(());
@@ -887,17 +1022,26 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let bytes = match copy {
             IntakeCopy::Bytes(bytes) => bytes,
-            IntakeCopy::Absent => return Err(HeadError::unprocessable(format!(
-                "No copy of the withheld recipe {} was sent to its intake target.", hash
-            ))),
-            IntakeCopy::Oversized => return Err(HeadError::unprocessable(format!(
-                "The copy of the withheld recipe {} sent to its intake target is larger than an object may be.", hash
-            ))),
+            IntakeCopy::Absent => {
+                return Err(HeadError::unprocessable(format!(
+                    "No copy of the withheld recipe {} was sent to its intake target.",
+                    hash
+                )));
+            }
+            IntakeCopy::Oversized => {
+                return Err(HeadError::unprocessable(format!(
+                    "The copy of the withheld recipe {} sent to its intake target is larger than an object may be.",
+                    hash
+                )));
+            }
         };
 
-        let digest = withholding::recipe_digest(hash, &bytes).map_err(|error| HeadError::unprocessable(format!(
-            "The copy sent for the withheld recipe {} gives no chunk-list digest: {}", hash, error
-        )))?;
+        let digest = withholding::recipe_digest(hash, &bytes).map_err(|error| {
+            HeadError::unprocessable(format!(
+                "The copy sent for the withheld recipe {} gives no chunk-list digest: {}",
+                hash, error
+            ))
+        })?;
 
         let mut budget = self.scan_budget();
 
@@ -910,13 +1054,21 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             }
 
             let state = withheld::encode(&WithheldItem { chunks: Some(digest.clone()), ..item });
-            if self.write_items(&[ItemWrite { key: ItemKey::Withheld(hash), state: &state, expected: Some(&stored) }], &mut budget)? {
+            if self.write_items(
+                &[ItemWrite {
+                    key: ItemKey::Withheld(hash),
+                    state: &state,
+                    expected: Some(&stored),
+                }],
+                &mut budget,
+            )? {
                 return Ok(());
             }
         }
 
         Err(HeadError::service_unavailable(format!(
-            "The digest of the withheld recipe {} was not recorded: other requests kept changing its item.", hash
+            "The digest of the withheld recipe {} was not recorded: other requests kept changing its item.",
+            hash
         )))
     }
 
@@ -933,7 +1085,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(Option<(stored, state)>)` - `None` when there is no withheld item of `hash`, and this
     ///                                   request found none.
     /// * `Err(HeadError)`              - The item could not be read, or was lost or is damaged.
-    pub(super) fn withheld_recipe_deleted(&self, hash: &str, found: bool, digest: Option<&str>) -> HeadResult<Option<(String, String)>> {
+    pub(super) fn withheld_recipe_deleted(
+        &self,
+        hash: &str,
+        found: bool,
+        digest: Option<&str>,
+    ) -> HeadResult<Option<(String, String)>> {
         let listed = match found {
             true => Some(self.withheld_item_again(hash)?),
             false => self.withheld_item(hash)?,
@@ -954,7 +1111,7 @@ mod tests {
     use super::*;
     use crate::memory::{MemoryObjectStore, MemoryRefStore};
     use crate::store::TransientCause;
-    use forklift_core::error::{frames_code, RefusalCode};
+    use forklift_core::error::{RefusalCode, frames_code};
 
     /// An unsettled withheld item, and its witness.
     const ITEM: &str = r#"{"version":1,"statement":"s","withheld_at":1}"#;
@@ -978,11 +1135,16 @@ mod tests {
     }
 
     /// A head over a served warehouse that holds these two rows of `hash`.
-    fn head_with(hash: &str, item: Option<&str>, witness: Option<&str>) -> Head<MemoryObjectStore, MemoryRefStore> {
+    fn head_with(
+        hash: &str,
+        item: Option<&str>,
+        witness: Option<&str>,
+    ) -> Head<MemoryObjectStore, MemoryRefStore> {
         let refs = MemoryRefStore::from_items(&[
             ("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string()),
             ("pallet#main".to_string(), "head".to_string(), "a".repeat(64)),
-        ]).expect("a served store");
+        ])
+        .expect("a served store");
         let (item_row, witness_row) = rows(hash);
         for (row, state) in [(item_row, item), (witness_row, witness)] {
             if state.is_some() {
@@ -1010,13 +1172,19 @@ mod tests {
 
         for (lost, says) in [
             (vec![item.as_str()], "though the witness"),
-            (vec![item.as_str(), witness.as_str()], "is missing from it now, and so is its witness"),
+            (
+                vec![item.as_str(), witness.as_str()],
+                "is missing from it now, and so is its witness",
+            ),
         ] {
             let head = || head_with(&hash, Some(ITEM), Some(WITNESS));
 
             let settling = head();
             let listed = settling.withheld_listing().expect("a listing").remove(0);
-            assert_eq!(settling.withheld_refusal(&hash).status, crate::error::Status::UnavailableForLegalReasons);
+            assert_eq!(
+                settling.withheld_refusal(&hash).status,
+                crate::error::Status::UnavailableForLegalReasons
+            );
             settling.refs.lose_at_next_write(&lost);
             match settling.settle(listed, &mut settling.scan_budget()) {
                 Ok(_) => panic!("a lost item was settled"),
@@ -1027,7 +1195,12 @@ mod tests {
             let intake = head();
             intake.objects.land_intake(&hash, bytes.clone());
             intake.refs.lose_at_next_write(&lost);
-            assert_damaged(&intake.withheld_intake(&Principal::Static, &hash).expect_err("no digest was recorded"), says);
+            assert_damaged(
+                &intake
+                    .withheld_intake(&Principal::Static, &hash)
+                    .expect_err("no digest was recorded"),
+                says,
+            );
         }
     }
 
@@ -1035,7 +1208,10 @@ mod tests {
     /// applied redaction.
     fn deleting(head: &Head<MemoryObjectStore, MemoryRefStore>, hash: &str, redacted: bool) {
         if redacted {
-            head.refs.edit_row(&format!("redaction#{}", hash), Some(&crate::head::redaction_record(true, &[], Some(1))));
+            head.refs.edit_row(
+                &format!("redaction#{}", hash),
+                Some(&crate::head::redaction_record(true, &[], Some(1))),
+            );
         }
         head.refs.edit_row("chunk-ledger", Some(&deleting_ledger(hash, 1)));
     }
@@ -1060,11 +1236,17 @@ mod tests {
     fn a_withheld_item_lost_while_its_recipe_is_deleted_is_refused_as_damage() {
         let (hash, bytes) = a_recipe();
         let (item, witness) = rows(&hash);
-        let known = format!(r#"{{"version":1,"statement":"s","withheld_at":1,"chunks":"{}"}}"#, "e".repeat(64));
+        let known = format!(
+            r#"{{"version":1,"statement":"s","withheld_at":1,"chunks":"{}"}}"#,
+            "e".repeat(64)
+        );
 
         for (lost, says) in [
             (vec![item.as_str()], "though the witness"),
-            (vec![item.as_str(), witness.as_str()], "is missing from it now, and so is its witness"),
+            (
+                vec![item.as_str(), witness.as_str()],
+                "is missing from it now, and so is its witness",
+            ),
         ] {
             let head = head_with(&hash, Some(&known), Some(WITNESS));
             head.objects.put_verified(&hash, &bytes).expect("the recipe");
@@ -1072,7 +1254,11 @@ mod tests {
 
             head.refs.lose_at_next_write(&lost);
             assert_damaged(&head.advance_round().expect_err("lost"), says);
-            assert_eq!(row(&head, ItemKey::ChunkLedger), deleting_ledger(&hash, 1), "the deletion stays owed");
+            assert_eq!(
+                row(&head, ItemKey::ChunkLedger),
+                deleting_ledger(&hash, 1),
+                "the deletion stays owed"
+            );
         }
 
         // The fill's own write is the first; the record reads the item only after the loss.
@@ -1089,7 +1275,9 @@ mod tests {
             head.objects.put_verified(&hash, &bytes).expect("the recipe");
             deleting(&head, &hash, true);
 
-            let Err(lost) = head.advance_round() else { panic!("{}: the loss was passed over", case) };
+            let Err(lost) = head.advance_round() else {
+                panic!("{}: the loss was passed over", case)
+            };
             assert_damaged(&lost, "is missing from it now, and so is its witness");
             assert_eq!(row(&head, ItemKey::ChunkLedger), deleting_ledger(&hash, 1), "{}", case);
         }
@@ -1125,8 +1313,12 @@ mod tests {
         let (hash, bytes) = a_recipe();
         let (item, _) = rows(&hash);
         let digest = "e".repeat(64);
-        let known = format!(r#"{{"version":1,"statement":"s","withheld_at":1,"chunks":"{}"}}"#, digest);
-        let settled = format!(r#"{{"version":1,"statement":"s","withheld_at":1,"settled":true,"recipe":true,"chunks":"{}"}}"#, digest);
+        let known =
+            format!(r#"{{"version":1,"statement":"s","withheld_at":1,"chunks":"{}"}}"#, digest);
+        let settled = format!(
+            r#"{{"version":1,"statement":"s","withheld_at":1,"settled":true,"recipe":true,"chunks":"{}"}}"#,
+            digest
+        );
         let head = head_with(&hash, Some(&known), Some(WITNESS));
         head.objects.put_verified(&hash, &bytes).expect("the recipe");
         deleting(&head, &hash, true);
@@ -1152,17 +1344,28 @@ mod tests {
         // The ledger may finish the recipe before the redaction's late sweep runs.
         let done = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true,"recipe_deleted":true}"#;
 
-        for (held, copies) in [(true, crate::head::AppliedCopies::RecipeKept), (false, crate::head::AppliedCopies::Deleted)] {
+        for (held, copies) in [
+            (true, crate::head::AppliedCopies::RecipeKept),
+            (false, crate::head::AppliedCopies::Deleted),
+        ] {
             let head = head_with(&hash, Some(ITEM), Some(WITNESS));
             head.objects.put_verified(&hash, &bytes).expect("the recipe");
             head.refs.edit_row(&format!("redaction#{}", hash), Some(done));
 
             if held {
                 let listed = head.withheld_listing().expect("a listing").remove(0);
-                assert!(matches!(head.settle(listed, &mut head.scan_budget()).expect("settles"), Settled::Item(_)));
+                assert!(matches!(
+                    head.settle(listed, &mut head.scan_budget()).expect("settles"),
+                    Settled::Item(_)
+                ));
             }
 
-            let step = crate::head::delete_if_redaction_applied(&head.objects, &head.refs, "lift-1", &hash);
+            let step = crate::head::delete_if_redaction_applied(
+                &head.objects,
+                &head.refs,
+                "lift-1",
+                &hash,
+            );
             assert_eq!(step, Ok(copies), "held by the ledger: {}", held);
             assert_eq!(head.objects.exists(&hash).expect("exists"), held);
         }
@@ -1180,7 +1383,10 @@ mod tests {
         deleting(&head, &hash, true);
 
         let listed = head.withheld_listing().expect("a listing").remove(0);
-        assert!(matches!(head.settle(listed, &mut head.scan_budget()).expect("settles"), Settled::Item(_)));
+        assert!(matches!(
+            head.settle(listed, &mut head.scan_budget()).expect("settles"),
+            Settled::Item(_)
+        ));
         assert_eq!(row(&head, ItemKey::ChunkLedger), deleting_ledger(&hash, 2));
     }
 
@@ -1194,26 +1400,36 @@ mod tests {
         let unsettled = r#"{"version":1,"statement":"s","withheld_at":1,"swept":true,"deleted":true,"recipe_deleted":true}"#;
         let absent = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"absent":true,"swept":true,"recipe_deleted":true}"#;
 
-        for (case, item) in [("unsettled", unsettled), ("settled while the store lacked it", absent)] {
+        for (case, item) in
+            [("unsettled", unsettled), ("settled while the store lacked it", absent)]
+        {
             let head = head_with(&hash, Some(item), Some(WITNESS));
             head.objects.put_verified(&hash, &bytes).expect("the recipe");
 
             let listed = head.withheld_listing().expect("a listing").remove(0);
             let mut budget = head.scan_budget();
             let listed = match listed.item.settled {
-                true => head.withheld_deletion_step(&listed, epoch_seconds(SystemTime::now()), &mut budget)
-                    .expect("a step").expect("written"),
+                true => head
+                    .withheld_deletion_step(&listed, epoch_seconds(SystemTime::now()), &mut budget)
+                    .expect("a step")
+                    .expect("written"),
                 false => match head.settle(listed, &mut budget).expect("settles") {
                     Settled::Item(listed) => listed,
                     Settled::Unsettled(why) => panic!("{}: {}", case, why),
                 },
             };
 
-            let ledger = head.refs.get_item(ItemKey::ChunkLedger).expect("ledger").expect("a ledger");
+            let ledger =
+                head.refs.get_item(ItemKey::ChunkLedger).expect("ledger").expect("a ledger");
             assert!(ledger.contains(&hash), "{}: {}", case, ledger);
             let withholding = Withholding { items: vec![listed] };
             assert!(withholding.has_recipe(), "{}: its rounds run", case);
-            assert_eq!(withholding.served()[0].state, ServedWithholdingState::DeletionOwed, "{}", case);
+            assert_eq!(
+                withholding.served()[0].state,
+                ServedWithholdingState::DeletionOwed,
+                "{}",
+                case
+            );
         }
     }
 
@@ -1225,11 +1441,20 @@ mod tests {
         let (hash, _) = a_recipe();
 
         let lost = head_with(&hash, None, Some(WITNESS));
-        assert_damaged(&lost.withheld_intake_target(&Principal::Static, &hash).expect_err("lost"), "though the witness");
-        assert_damaged(&lost.withheld_intake(&Principal::Static, &hash).expect_err("lost"), "though the witness");
+        assert_damaged(
+            &lost.withheld_intake_target(&Principal::Static, &hash).expect_err("lost"),
+            "though the witness",
+        );
+        assert_damaged(
+            &lost.withheld_intake(&Principal::Static, &hash).expect_err("lost"),
+            "though the witness",
+        );
 
         let never = head_with(&hash, None, None);
-        assert_eq!(never.withheld_intake_target(&Principal::Static, &hash).expect("not withheld").url, None);
+        assert_eq!(
+            never.withheld_intake_target(&Principal::Static, &hash).expect("not withheld").url,
+            None
+        );
         never.withheld_intake(&Principal::Static, &hash).expect("not withheld");
     }
 
@@ -1261,7 +1486,12 @@ mod tests {
 
             // The staging verifier's step for an event delivered late leaves it to the ledger.
             if redacted {
-                let left = crate::head::delete_if_redaction_applied(&head.objects, &head.refs, "lift-1", &hash);
+                let left = crate::head::delete_if_redaction_applied(
+                    &head.objects,
+                    &head.refs,
+                    "lift-1",
+                    &hash,
+                );
                 assert_eq!(left, Ok(crate::head::AppliedCopies::RecipeKept), "{}", case);
                 assert!(head.objects.exists(&hash).expect("exists"), "{}", case);
             }
@@ -1269,14 +1499,20 @@ mod tests {
             head.advance_round().unwrap_or_else(|refused| panic!("{}: {}", case, refused.message));
 
             assert_eq!(head.objects.exists(&hash).expect("exists"), !goes, "{}", case);
-            let ledger = head.refs.get_item(ItemKey::ChunkLedger).expect("ledger").expect("a ledger");
+            let ledger =
+                head.refs.get_item(ItemKey::ChunkLedger).expect("ledger").expect("a ledger");
             assert_eq!(ledger.contains(&hash), !goes, "{}: {}", case, ledger);
             assert_eq!(ledger.contains(r#""refusals":1"#), !goes, "{}: {}", case, ledger);
 
             if goes && item.is_some() {
                 let kept = withheld::read(&head.refs, &hash).expect("reads").expect("an item").item;
                 assert_eq!(kept.chunks.as_deref(), Some(digest.as_str()), "{}", case);
-                assert!(kept.recipe_deleted && !kept.recipe, "{}: nothing else changes: {:?}", case, kept);
+                assert!(
+                    kept.recipe_deleted && !kept.recipe,
+                    "{}: nothing else changes: {:?}",
+                    case,
+                    kept
+                );
             }
         }
     }

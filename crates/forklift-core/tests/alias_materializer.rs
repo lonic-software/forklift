@@ -40,11 +40,19 @@ fn in_working_tree<T>(root: &Path, body: impl FnOnce() -> T) -> T {
 
 /// A fresh working tree with an empty metadata folder.
 fn working_tree(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("forklift-alias-materializer-{}-{}", name, std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "forklift-alias-materializer-{}-{}",
+        name,
+        std::process::id()
+    ));
     let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     std::fs::create_dir_all(root.join(".forklift")).unwrap();
     // A full warehouse, so the main tree checks out every path.
-    std::fs::write(root.join(".forklift").join("warehouse"), forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n")).unwrap();
+    std::fs::write(
+        root.join(".forklift").join("warehouse"),
+        forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n"),
+    )
+    .unwrap();
     root
 }
 
@@ -70,13 +78,17 @@ fn build_tree(entries: &[(&str, &str)]) -> String {
     for (path, content) in entries {
         match path.split_once('/') {
             None => {
-                let hash = store(LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() }));
+                let hash = store(LooseObjectBuilder::build_blob(&Blob {
+                    content: content.as_bytes().to_vec(),
+                }));
                 tree.add_child(TreeItem::new(path.to_string(), hash, DirEntryType::Normal));
             }
-            Some((directory, rest)) => match subdirectories.iter_mut().find(|(name, _)| name == directory) {
-                Some((_, children)) => children.push((rest, content)),
-                None => subdirectories.push((directory.to_string(), vec![(rest, content)])),
-            },
+            Some((directory, rest)) => {
+                match subdirectories.iter_mut().find(|(name, _)| name == directory) {
+                    Some((_, children)) => children.push((rest, content)),
+                    None => subdirectories.push((directory.to_string(), vec![(rest, content)])),
+                }
+            }
         }
     }
 
@@ -89,7 +101,8 @@ fn build_tree(entries: &[(&str, &str)]) -> String {
 
 /// The names `dir` lists, exactly as spelled on disk.
 fn listed(dir: &Path) -> BTreeSet<String> {
-    std::fs::read_dir(dir).unwrap()
+    std::fs::read_dir(dir)
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name != ".forklift")
         .collect()
@@ -135,7 +148,12 @@ fn shift(root: &Path, source: &[(&str, &str)], target: &[(&str, &str)]) -> Vec<S
 
 /// Materialize `target` over `source` where the disk holds one file for the pair, spelled
 /// `on_disk` and holding `kept\n`, and return the working tree.
-fn materialize(name: &str, source: &[(&str, &str)], target: &[(&str, &str)], on_disk: &str) -> Option<PathBuf> {
+fn materialize(
+    name: &str,
+    source: &[(&str, &str)],
+    target: &[(&str, &str)],
+    on_disk: &str,
+) -> Option<PathBuf> {
     let root = prepared(name, &[(on_disk, "kept\n")], true)?;
     shift(&root, source, target);
     Some(root)
@@ -146,10 +164,14 @@ fn materialize(name: &str, source: &[(&str, &str)], target: &[(&str, &str)], on_
 /// removed spelling's content differs, so only the kept file's own content passes.
 #[test]
 fn a_removal_through_an_alias_writes_the_kept_file_back() {
-    let Some(root) = materialize("file",
-                                 &[("README", "kept\n"), ("readme", "other\n")],
-                                 &[("README", "kept\n")],
-                                 "readme") else { return };
+    let Some(root) = materialize(
+        "file",
+        &[("README", "kept\n"), ("readme", "other\n")],
+        &[("README", "kept\n")],
+        "readme",
+    ) else {
+        return;
+    };
 
     assert_eq!(listed(&root), BTreeSet::from(["README".to_string()]));
     assert_eq!(std::fs::read_to_string(root.join("README")).unwrap(), "kept\n");
@@ -160,10 +182,14 @@ fn a_removal_through_an_alias_writes_the_kept_file_back() {
 /// keeping `Docs`.
 #[test]
 fn a_removal_through_an_aliased_directory_writes_the_kept_file_back() {
-    let Some(root) = materialize("directory",
-                                 &[("Docs/a", "kept\n"), ("docs/a", "other\n")],
-                                 &[("Docs/a", "kept\n")],
-                                 "docs/a") else { return };
+    let Some(root) = materialize(
+        "directory",
+        &[("Docs/a", "kept\n"), ("docs/a", "other\n")],
+        &[("Docs/a", "kept\n")],
+        "docs/a",
+    ) else {
+        return;
+    };
 
     assert_eq!(listed(&root), BTreeSet::from(["Docs".to_string()]));
     assert_eq!(listed(&root.join("Docs")), BTreeSet::from(["a".to_string()]));
@@ -174,10 +200,14 @@ fn a_removal_through_an_aliased_directory_writes_the_kept_file_back() {
 /// The pair two levels down, the directories differing at the top.
 #[test]
 fn a_removal_through_an_aliased_ancestor_writes_the_kept_file_back() {
-    let Some(root) = materialize("nested",
-                                 &[("Docs/sub/a", "kept\n"), ("docs/sub/a", "other\n")],
-                                 &[("Docs/sub/a", "kept\n")],
-                                 "docs/sub/a") else { return };
+    let Some(root) = materialize(
+        "nested",
+        &[("Docs/sub/a", "kept\n"), ("docs/sub/a", "other\n")],
+        &[("Docs/sub/a", "kept\n")],
+        "docs/sub/a",
+    ) else {
+        return;
+    };
 
     assert_eq!(listed(&root), BTreeSet::from(["Docs".to_string()]));
     assert_eq!(std::fs::read_to_string(root.join("Docs/sub/a")).unwrap(), "kept\n");
@@ -190,7 +220,8 @@ fn a_removal_through_an_aliased_ancestor_writes_the_kept_file_back() {
 fn a_kept_file_with_its_own_write_is_written_once() {
     let Some(root) = prepared("changed", &[("readme", "kept\n")], true) else { return };
 
-    let writes = shift(&root, &[("README", "kept\n"), ("readme", "other\n")], &[("README", "new\n")]);
+    let writes =
+        shift(&root, &[("README", "kept\n"), ("readme", "other\n")], &[("README", "new\n")]);
 
     assert_eq!(writes, vec!["README".to_string()]);
     assert_eq!(listed(&root), BTreeSet::from(["README".to_string()]));
@@ -202,9 +233,13 @@ fn a_kept_file_with_its_own_write_is_written_once() {
 /// written back.
 #[test]
 fn a_volume_that_tells_the_spellings_apart_writes_nothing_back() {
-    let Some(root) = prepared("apart", &[("README", "kept\n"), ("readme", "other\n")], false) else { return };
+    let Some(root) = prepared("apart", &[("README", "kept\n"), ("readme", "other\n")], false)
+    else {
+        return;
+    };
 
-    let writes = shift(&root, &[("README", "kept\n"), ("readme", "other\n")], &[("README", "kept\n")]);
+    let writes =
+        shift(&root, &[("README", "kept\n"), ("readme", "other\n")], &[("README", "kept\n")]);
 
     assert_eq!(writes, Vec::<String>::new());
     assert_eq!(listed(&root), BTreeSet::from(["README".to_string()]));
@@ -220,7 +255,8 @@ fn hard_links_under_both_spellings_write_nothing_back() {
     let Some(root) = prepared("links", &[("README", "kept\n")], false) else { return };
     std::fs::hard_link(root.join("README"), root.join("readme")).unwrap();
 
-    let writes = shift(&root, &[("README", "kept\n"), ("readme", "kept\n")], &[("README", "kept\n")]);
+    let writes =
+        shift(&root, &[("README", "kept\n"), ("readme", "kept\n")], &[("README", "kept\n")]);
 
     assert_eq!(writes, Vec::<String>::new());
     assert_eq!(listed(&root), BTreeSet::from(["README".to_string()]));
@@ -240,13 +276,20 @@ fn a_merge_deletion_keeps_the_aliased_file_in_scope_only() {
         let removed = vec!["readme".to_string()];
         let planned = HashSet::from(["readme"]);
 
-        let kept = shift_utils::kept_through_aliases(&ours, &removed, &planned, &PathScope::full()).unwrap();
+        let kept = shift_utils::kept_through_aliases(&ours, &removed, &planned, &PathScope::full())
+            .unwrap();
         let readme = ours.get_files().find(|(name, _)| *name == "README").unwrap().1.hash.clone();
-        assert_eq!(kept.iter().map(|(path, item)| (path.as_str(), item.hash.as_str())).collect::<Vec<_>>(),
-                   vec![("README", readme.as_str())]);
+        assert_eq!(
+            kept.iter().map(|(path, item)| (path.as_str(), item.hash.as_str())).collect::<Vec<_>>(),
+            vec![("README", readme.as_str())]
+        );
 
         let scoped = PathScope::from_prefixes(["src"]);
-        assert!(shift_utils::kept_through_aliases(&ours, &removed, &planned, &scoped).unwrap().is_empty());
+        assert!(
+            shift_utils::kept_through_aliases(&ours, &removed, &planned, &scoped)
+                .unwrap()
+                .is_empty()
+        );
     });
 
     forklift_core::util::file_utils::remove_dir_all(&root).ok();

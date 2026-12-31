@@ -62,7 +62,8 @@ pub enum Argument {
 /// `<seconds>.<microseconds>`, as `-ttt` stamps a line, in microseconds.
 fn stamp(text: &str) -> Option<u64> {
     let (seconds, micros) = text.split_once('.')?;
-    if micros.len() != 6 || !seconds.bytes().chain(micros.bytes()).all(|byte| byte.is_ascii_digit()) {
+    if micros.len() != 6 || !seconds.bytes().chain(micros.bytes()).all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
     seconds.parse::<u64>().ok()?.checked_mul(1_000_000)?.checked_add(micros.parse().ok()?)
@@ -96,7 +97,10 @@ pub fn parse(text: &str) -> Result<Vec<Call>, String> {
         if trimmed.starts_with("* ") && trimmed.contains(" bytes in buffer ") {
             continue;
         }
-        let (tid, rest) = line.trim_start().split_once(char::is_whitespace).ok_or_else(|| refuse("no thread id"))?;
+        let (tid, rest) = line
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| refuse("no thread id"))?;
         let tid: u32 = tid.parse().map_err(|_| refuse("no thread id"))?;
         let mut rest = rest.trim_start();
         let mut when = None;
@@ -110,8 +114,11 @@ pub fn parse(text: &str) -> Result<Vec<Call>, String> {
             continue;
         }
         let (whole, entered, when) = if let Some(resumed) = rest.strip_prefix("<... ") {
-            let (_, tail) = resumed.split_once(" resumed>").ok_or_else(|| refuse("a resumed call without its name"))?;
-            let (head, entered, started) = pending.remove(&tid).ok_or_else(|| refuse("a resumed call that never started"))?;
+            let (_, tail) = resumed
+                .split_once(" resumed>")
+                .ok_or_else(|| refuse("a resumed call without its name"))?;
+            let (head, entered, started) =
+                pending.remove(&tid).ok_or_else(|| refuse("a resumed call that never started"))?;
             (format!("{}{}", head, tail), entered, started)
         } else {
             (rest.to_string(), calls.len(), when)
@@ -147,13 +154,26 @@ fn call(tid: u32, text: &str) -> Option<Call> {
     let (arguments, after) = split_arguments(&text[open + 1..])?;
     let returned = after.trim_start().strip_prefix('=')?.trim();
     let returned = if let Some(rest) = returned.strip_prefix('?') {
-        if rest.trim_start().starts_with("ERESTART") { Returned::Restarted } else { Returned::Unknown }
+        if rest.trim_start().starts_with("ERESTART") {
+            Returned::Restarted
+        } else {
+            Returned::Unknown
+        }
     } else if let Some(rest) = returned.strip_prefix("-1 ") {
         Returned::Failed(rest.split_whitespace().next().unwrap_or_default().to_string())
     } else {
         Returned::Value(value_token(returned))
     };
-    Some(Call { tid, name: name.to_string(), arguments, returned, data: Vec::new(), unreadable: None, entered: 0, when: None })
+    Some(Call {
+        tid,
+        name: name.to_string(),
+        arguments,
+        returned,
+        data: Vec::new(),
+        unreadable: None,
+        entered: 0,
+        when: None,
+    })
 }
 
 /// The bytes of one dump row, after its leading `| `: a hex offset of at least five digits (strace
@@ -209,7 +229,9 @@ fn split_arguments(text: &str) -> Option<(Vec<String>, &str)> {
                 }
             }
             // A `-y` annotation follows a descriptor's number or AT_FDCWD, and runs to its `>`.
-            b'<' if index > 0 && (bytes[index - 1].is_ascii_digit() || text[..index].ends_with("AT_FDCWD")) => {
+            b'<' if index > 0
+                && (bytes[index - 1].is_ascii_digit() || text[..index].ends_with("AT_FDCWD")) =>
+            {
                 index += text[index..].find('>')?;
             }
             b'(' | b'[' | b'{' => depth += 1,
@@ -346,9 +368,13 @@ pub enum Unsound {
 impl std::fmt::Display for Unsound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Unsound::Unclassified(what) => write!(f, "unclassified syscall {}: add it to a class in trace.rs", what),
+            Unsound::Unclassified(what) => {
+                write!(f, "unclassified syscall {}: add it to a class in trace.rs", what)
+            }
             Unsound::Unseen(what) => write!(f, "{} writes without a call strace sees", what),
-            Unsound::Unplaced(what) => write!(f, "{} is relative to a folder strace could not name", what),
+            Unsound::Unplaced(what) => {
+                write!(f, "{} is relative to a folder strace could not name", what)
+            }
         }
     }
 }
@@ -414,31 +440,175 @@ const DESCRIPTOR_CALLS: &[(&str, usize, Class)] = &[
 
 /// Calls known not to change any file. Opens, mmap and ioctl are judged by their arguments.
 const INERT: &[&str] = &[
-    "read", "readv", "pread64", "preadv", "preadv2", "close", "close_range", "fstat", "newfstatat", "fstatat64", "stat",
-    "lstat", "statx", "lseek", "_llseek", "munmap", "mremap", "mprotect", "madvise", "mlock", "munlock", "brk", "futex",
-    "futex_waitv", "getrandom", "clock_gettime", "clock_getres", "clock_nanosleep", "nanosleep", "gettimeofday", "time",
-    "rt_sigaction", "rt_sigprocmask", "rt_sigreturn", "rt_sigtimedwait", "rt_sigsuspend", "rt_sigqueueinfo", "sigaltstack",
-    "restart_syscall", "sched_yield", "sched_getaffinity", "sched_setaffinity", "sched_getparam", "sched_getscheduler",
-    "sched_getattr", "getpid", "gettid", "getppid", "getuid", "geteuid", "getgid", "getegid", "getgroups", "getresuid",
-    "getresgid", "getpgrp", "getpgid", "getsid", "setsid", "setpgid", "getcwd", "chdir", "fchdir", "prctl", "arch_prctl",
-    "set_tid_address", "set_robust_list", "get_robust_list", "rseq", "clone", "clone3", "fork", "vfork", "execve",
-    "execveat", "exit", "exit_group", "wait4", "waitid", "kill", "tgkill", "tkill", "epoll_create", "epoll_create1",
-    "epoll_ctl", "epoll_wait", "epoll_pwait", "epoll_pwait2", "eventfd", "eventfd2", "pipe", "pipe2", "socketpair",
-    "socket", "connect", "bind", "listen", "accept", "accept4", "sendto", "recvfrom", "sendmsg", "recvmsg", "sendmmsg",
-    "recvmmsg", "getsockopt", "setsockopt", "getsockname", "getpeername", "shutdown", "poll", "ppoll", "select",
-    "pselect6", "flock", "fcntl", "faccessat", "faccessat2", "access", "readlinkat", "readlink", "getdents64",
-    "getdents", "uname", "sysinfo", "prlimit64", "getrlimit", "setrlimit", "dup", "dup2", "dup3", "umask", "membarrier",
-    "statfs", "fstatfs", "getcpu", "fadvise64", "timerfd_create", "timerfd_settime", "timerfd_gettime", "signalfd4",
-    "getpriority", "setpriority", "capget", "personality", "ioprio_get", "pidfd_open", "pidfd_send_signal", "getxattr",
-    "lgetxattr", "fgetxattr", "listxattr", "llistxattr", "flistxattr", "inotify_init1", "inotify_add_watch",
-    "inotify_rm_watch", "memfd_create", "getrusage", "times",
+    "read",
+    "readv",
+    "pread64",
+    "preadv",
+    "preadv2",
+    "close",
+    "close_range",
+    "fstat",
+    "newfstatat",
+    "fstatat64",
+    "stat",
+    "lstat",
+    "statx",
+    "lseek",
+    "_llseek",
+    "munmap",
+    "mremap",
+    "mprotect",
+    "madvise",
+    "mlock",
+    "munlock",
+    "brk",
+    "futex",
+    "futex_waitv",
+    "getrandom",
+    "clock_gettime",
+    "clock_getres",
+    "clock_nanosleep",
+    "nanosleep",
+    "gettimeofday",
+    "time",
+    "rt_sigaction",
+    "rt_sigprocmask",
+    "rt_sigreturn",
+    "rt_sigtimedwait",
+    "rt_sigsuspend",
+    "rt_sigqueueinfo",
+    "sigaltstack",
+    "restart_syscall",
+    "sched_yield",
+    "sched_getaffinity",
+    "sched_setaffinity",
+    "sched_getparam",
+    "sched_getscheduler",
+    "sched_getattr",
+    "getpid",
+    "gettid",
+    "getppid",
+    "getuid",
+    "geteuid",
+    "getgid",
+    "getegid",
+    "getgroups",
+    "getresuid",
+    "getresgid",
+    "getpgrp",
+    "getpgid",
+    "getsid",
+    "setsid",
+    "setpgid",
+    "getcwd",
+    "chdir",
+    "fchdir",
+    "prctl",
+    "arch_prctl",
+    "set_tid_address",
+    "set_robust_list",
+    "get_robust_list",
+    "rseq",
+    "clone",
+    "clone3",
+    "fork",
+    "vfork",
+    "execve",
+    "execveat",
+    "exit",
+    "exit_group",
+    "wait4",
+    "waitid",
+    "kill",
+    "tgkill",
+    "tkill",
+    "epoll_create",
+    "epoll_create1",
+    "epoll_ctl",
+    "epoll_wait",
+    "epoll_pwait",
+    "epoll_pwait2",
+    "eventfd",
+    "eventfd2",
+    "pipe",
+    "pipe2",
+    "socketpair",
+    "socket",
+    "connect",
+    "bind",
+    "listen",
+    "accept",
+    "accept4",
+    "sendto",
+    "recvfrom",
+    "sendmsg",
+    "recvmsg",
+    "sendmmsg",
+    "recvmmsg",
+    "getsockopt",
+    "setsockopt",
+    "getsockname",
+    "getpeername",
+    "shutdown",
+    "poll",
+    "ppoll",
+    "select",
+    "pselect6",
+    "flock",
+    "fcntl",
+    "faccessat",
+    "faccessat2",
+    "access",
+    "readlinkat",
+    "readlink",
+    "getdents64",
+    "getdents",
+    "uname",
+    "sysinfo",
+    "prlimit64",
+    "getrlimit",
+    "setrlimit",
+    "dup",
+    "dup2",
+    "dup3",
+    "umask",
+    "membarrier",
+    "statfs",
+    "fstatfs",
+    "getcpu",
+    "fadvise64",
+    "timerfd_create",
+    "timerfd_settime",
+    "timerfd_gettime",
+    "signalfd4",
+    "getpriority",
+    "setpriority",
+    "capget",
+    "personality",
+    "ioprio_get",
+    "pidfd_open",
+    "pidfd_send_signal",
+    "getxattr",
+    "lgetxattr",
+    "fgetxattr",
+    "listxattr",
+    "llistxattr",
+    "flistxattr",
+    "inotify_init1",
+    "inotify_add_watch",
+    "inotify_rm_watch",
+    "memfd_create",
+    "getrusage",
+    "times",
 ];
 
 /// ioctl requests known not to change a file.
-const INERT_IOCTLS: &[&str] = &["TCGETS", "TCGETS2", "TIOCGWINSZ", "TIOCGPGRP", "FIONBIO", "FIOCLEX", "FIONCLEX", "FIONREAD"];
+const INERT_IOCTLS: &[&str] =
+    &["TCGETS", "TCGETS2", "TIOCGWINSZ", "TIOCGPGRP", "FIONBIO", "FIOCLEX", "FIONCLEX", "FIONREAD"];
 
 /// ioctl requests that write a file: reflink clone and dedupe.
-const MUTATING_IOCTLS: &[&str] = &["FICLONE", "FICLONERANGE", "FIDEDUPERANGE", "BTRFS_IOC_CLONE", "BTRFS_IOC_CLONE_RANGE"];
+const MUTATING_IOCTLS: &[&str] =
+    &["FICLONE", "FICLONERANGE", "FIDEDUPERANGE", "BTRFS_IOC_CLONE", "BTRFS_IOC_CLONE_RANGE"];
 
 /// What a mutating call does to the path it names, as a write set declares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -475,14 +645,16 @@ impl Kind {
 /// the table does not list as mutating.
 pub fn kind(name: &str) -> Option<Kind> {
     Some(match name {
-        "openat" | "open" | "creat" | "openat2" | "write" | "writev" | "pwrite64" | "pwritev" | "pwritev2" | "ftruncate"
-        | "truncate" | "fallocate" | "copy_file_range" | "sendfile" | "splice" | "ioctl" | "mknodat" | "mknod" => Kind::Write,
+        "openat" | "open" | "creat" | "openat2" | "write" | "writev" | "pwrite64" | "pwritev"
+        | "pwritev2" | "ftruncate" | "truncate" | "fallocate" | "copy_file_range" | "sendfile"
+        | "splice" | "ioctl" | "mknodat" | "mknod" => Kind::Write,
         "renameat" | "renameat2" | "rename" => Kind::Rename,
         "unlinkat" | "unlink" | "rmdir" => Kind::Remove,
         "mkdirat" | "mkdir" => Kind::Mkdir,
         "linkat" | "link" | "symlinkat" | "symlink" => Kind::Link,
-        "fchmodat" | "fchmodat2" | "chmod" | "fchmod" | "fchownat" | "chown" | "lchown" | "fchown" | "setxattr" | "lsetxattr"
-        | "fsetxattr" | "removexattr" | "lremovexattr" | "fremovexattr" | "utimes" | "utime" | "futimesat" | "utimensat" => Kind::Metadata,
+        "fchmodat" | "fchmodat2" | "chmod" | "fchmod" | "fchownat" | "chown" | "lchown"
+        | "fchown" | "setxattr" | "lsetxattr" | "fsetxattr" | "removexattr" | "lremovexattr"
+        | "fremovexattr" | "utimes" | "utime" | "futimesat" | "utimensat" => Kind::Metadata,
         _ => return None,
     })
 }
@@ -495,7 +667,10 @@ pub fn touch(call: &Call) -> Result<Touch, Unsound> {
     let touched = classify(call, &unplaced)?;
     // A write set names a change by its kind: a mutating call without one could match none.
     if touched.class == Class::Mutating && kind(&call.name).is_none() {
-        return Err(Unsound::Unclassified(format!("{} (it mutates, and has no write kind)", call.name)));
+        return Err(Unsound::Unclassified(format!(
+            "{} (it mutates, and has no write kind)",
+            call.name
+        )));
     }
     if let Some(traced) = unplaced.take() {
         if touched.class == Class::Mutating && !matches!(call.returned, Returned::Failed(_)) {
@@ -531,7 +706,8 @@ fn classify(call: &Call, unplaced: &std::cell::Cell<Option<String>>) -> Result<T
     let name = call.name.as_str();
 
     if let Some((_, pairs, class)) = PATH_CALLS.iter().find(|(known, _, _)| *known == name) {
-        let operands: Vec<Operand> = pairs.iter().filter_map(|(directory, path)| named(*directory, *path)).collect();
+        let operands: Vec<Operand> =
+            pairs.iter().filter_map(|(directory, path)| named(*directory, *path)).collect();
         let detail = match name {
             "unlinkat" => call.arguments.get(2).cloned().unwrap_or_default(),
             "renameat2" => call.arguments.get(4).cloned().unwrap_or_default(),
@@ -540,7 +716,11 @@ fn classify(call: &Call, unplaced: &std::cell::Cell<Option<String>>) -> Result<T
         return Ok(Touch { class: *class, operands, detail });
     }
     if let Some((_, index, class)) = DESCRIPTOR_CALLS.iter().find(|(known, _, _)| *known == name) {
-        return Ok(Touch { class: *class, operands: held(*index).into_iter().collect(), detail: String::new() });
+        return Ok(Touch {
+            class: *class,
+            operands: held(*index).into_iter().collect(),
+            detail: String::new(),
+        });
     }
     match name {
         "openat" | "open" | "creat" | "openat2" => {
@@ -550,16 +730,26 @@ fn classify(call: &Call, unplaced: &std::cell::Cell<Option<String>>) -> Result<T
                 "creat" => (named(None, 0), "O_CREAT|O_WRONLY|O_TRUNC".to_string()),
                 _ => (named(Some(0), 1), call.arguments.get(2).cloned().unwrap_or_default()),
             };
-            let writes = ["O_CREAT", "O_TRUNC", "O_WRONLY", "O_RDWR"].iter().any(|flag| flags.contains(flag));
+            let writes = ["O_CREAT", "O_TRUNC", "O_WRONLY", "O_RDWR"]
+                .iter()
+                .any(|flag| flags.contains(flag));
             if !writes {
                 return inert;
             }
-            Ok(Touch { class: Class::Mutating, operands: operand.into_iter().collect(), detail: flags })
+            Ok(Touch {
+                class: Class::Mutating,
+                operands: operand.into_iter().collect(),
+                detail: flags,
+            })
         }
         "utimensat" => {
             // A null path sets the times of the dirfd itself.
             let operand = named(Some(0), 1).or_else(|| held(0));
-            Ok(Touch { class: Class::Mutating, operands: operand.into_iter().collect(), detail: String::new() })
+            Ok(Touch {
+                class: Class::Mutating,
+                operands: operand.into_iter().collect(),
+                detail: String::new(),
+            })
         }
         "sync" => Ok(Touch { class: Class::Syncing, operands: vec![], detail: String::new() }),
         "mmap" | "mmap2" => {
@@ -567,21 +757,30 @@ fn classify(call: &Call, unplaced: &std::cell::Cell<Option<String>>) -> Result<T
             let flags = call.arguments.get(3).map(String::as_str).unwrap_or_default();
             let file = matches!(at(4), Some(Argument::Descriptor { .. }));
             if file && protection.contains("PROT_WRITE") && flags.contains("MAP_SHARED") {
-                return Err(Unsound::Unseen(format!("a shared writable mapping: mmap({})", call.arguments.join(", "))));
+                return Err(Unsound::Unseen(format!(
+                    "a shared writable mapping: mmap({})",
+                    call.arguments.join(", ")
+                )));
             }
             inert
         }
         "ioctl" => {
             let request = call.arguments.get(1).map(String::as_str).unwrap_or_default();
             if MUTATING_IOCTLS.contains(&request) {
-                return Ok(Touch { class: Class::Mutating, operands: held(0).into_iter().collect(), detail: request.to_string() });
+                return Ok(Touch {
+                    class: Class::Mutating,
+                    operands: held(0).into_iter().collect(),
+                    detail: request.to_string(),
+                });
             }
             if INERT_IOCTLS.contains(&request) {
                 return inert;
             }
             Err(Unsound::Unclassified(format!("ioctl {}", request)))
         }
-        name if name.starts_with("io_uring") => Err(Unsound::Unseen(format!("io_uring ({})", name))),
+        name if name.starts_with("io_uring") => {
+            Err(Unsound::Unseen(format!("io_uring ({})", name)))
+        }
         name if INERT.contains(&name) => inert,
         name => Err(Unsound::Unclassified(name.to_string())),
     }
@@ -597,21 +796,34 @@ pub fn thread_groups(calls: &[Call]) -> BTreeMap<u32, u32> {
 /// [`thread_groups`] of a trace attached to the running process `pid`: every thread the trace
 /// shows that no traced clone made was already there, so it is one of the process's own threads.
 pub fn attached_groups(calls: &[Call], pid: u32) -> BTreeMap<u32, u32> {
-    let made: std::collections::BTreeSet<u32> = spawns(calls).into_iter().map(|(_, child, _)| child).collect();
-    let seeds = calls.iter().map(|call| call.tid).filter(|tid| !made.contains(tid)).map(|tid| (tid, pid)).collect();
+    let made: std::collections::BTreeSet<u32> =
+        spawns(calls).into_iter().map(|(_, child, _)| child).collect();
+    let seeds = calls
+        .iter()
+        .map(|call| call.tid)
+        .filter(|tid| !made.contains(tid))
+        .map(|tid| (tid, pid))
+        .collect();
     groups_from(calls, seeds)
 }
 
 /// Every successful clone or fork in `calls`: (parent, child, whether it made a thread).
 fn spawns(calls: &[Call]) -> Vec<(u32, u32, bool)> {
     let mut spawned: Vec<(u32, u32, bool)> = Vec::new();
-    for call in calls.iter().filter(|call| matches!(call.name.as_str(), "clone" | "clone3" | "fork" | "vfork")) {
+    for call in calls
+        .iter()
+        .filter(|call| matches!(call.name.as_str(), "clone" | "clone3" | "fork" | "vfork"))
+    {
         let Returned::Value(child) = &call.returned else { continue };
         let Ok(child) = child.parse::<u32>() else { continue };
         if child == 0 {
             continue;
         }
-        spawned.push((call.tid, child, call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD"))));
+        spawned.push((
+            call.tid,
+            child,
+            call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD")),
+        ));
     }
     spawned
 }
@@ -644,7 +856,8 @@ fn groups_from(calls: &[Call], mut groups: BTreeMap<u32, u32>) -> BTreeMap<u32, 
 
 /// A path made absolute against `base`, with `.` and `..` components resolved lexically.
 pub fn resolve(path: &str, base: &str) -> String {
-    let joined = if path.starts_with('/') { path.to_string() } else { format!("{}/{}", base, path) };
+    let joined =
+        if path.starts_with('/') { path.to_string() } else { format!("{}/{}", base, path) };
     let mut parts: Vec<&str> = Vec::new();
     for part in joined.split('/') {
         match part {
@@ -669,13 +882,18 @@ impl Root {
     /// The root at `path`, which must exist.
     pub fn of(path: &std::path::Path) -> std::io::Result<Root> {
         let given = path.to_string_lossy().trim_end_matches('/').to_string();
-        let canonical = std::fs::canonicalize(path)?.to_string_lossy().trim_end_matches('/').to_string();
+        let canonical =
+            std::fs::canonicalize(path)?.to_string_lossy().trim_end_matches('/').to_string();
         Ok(Root { given, canonical })
     }
 
     /// The spellings, longest first, so a canonical root that extends the given one wins.
     fn spellings(&self) -> [&str; 2] {
-        if self.canonical.len() >= self.given.len() { [&self.canonical, &self.given] } else { [&self.given, &self.canonical] }
+        if self.canonical.len() >= self.given.len() {
+            [&self.canonical, &self.given]
+        } else {
+            [&self.given, &self.canonical]
+        }
     }
 
     /// The rest of `path` below this root, at a component boundary, with which spelling matched
@@ -739,32 +957,45 @@ pub fn without_temp(path: &str, pid: u32) -> (String, bool) {
 /// The prefixes of the temp names git makes with mkstemp, each followed by six random letters or
 /// digits: a loose object, a pack and its index, reverse index, mtimes and bitmap, a commit-graph,
 /// a multi-pack index, and a push's quarantine folder.
-pub const GIT_TEMP_PREFIXES: &[&str] = &["tmp_obj_", "tmp_pack_", "tmp_idx_", "tmp_rev_", "tmp_mtimes_", "tmp_bitmap_", "tmp_graph_", "tmp_midx_", "incoming-"];
+pub const GIT_TEMP_PREFIXES: &[&str] = &[
+    "tmp_obj_",
+    "tmp_pack_",
+    "tmp_idx_",
+    "tmp_rev_",
+    "tmp_mtimes_",
+    "tmp_bitmap_",
+    "tmp_graph_",
+    "tmp_midx_",
+    "incoming-",
+];
 
 /// `path` with the random part of every git temp name ([`GIT_TEMP_PREFIXES`]) replaced by
 /// `<rand>`. True when anything was replaced.
 fn without_git_temp(path: &str) -> (String, bool) {
     let mut changed = false;
-    let parts: Vec<String> = path.split('/').map(|component| {
-        // Repack's packs, `.tmp-<pid>-pack-<hash>.pack`, carry the pid of the repack that named
-        // them, not of the pack-objects that writes them.
-        if let Some(rest) = component.strip_prefix(".tmp-") {
-            let digits = rest.chars().take_while(char::is_ascii_digit).count();
-            if digits > 0 && rest[digits..].starts_with("-pack") {
-                changed = true;
-                return format!(".tmp-<pid>{}", &rest[digits..]);
-            }
-        }
-        for prefix in GIT_TEMP_PREFIXES {
-            if let Some(random) = component.strip_prefix(prefix) {
-                if random.len() == 6 && random.chars().all(|c| c.is_ascii_alphanumeric()) {
+    let parts: Vec<String> = path
+        .split('/')
+        .map(|component| {
+            // Repack's packs, `.tmp-<pid>-pack-<hash>.pack`, carry the pid of the repack that named
+            // them, not of the pack-objects that writes them.
+            if let Some(rest) = component.strip_prefix(".tmp-") {
+                let digits = rest.chars().take_while(char::is_ascii_digit).count();
+                if digits > 0 && rest[digits..].starts_with("-pack") {
                     changed = true;
-                    return format!("{}<rand>", prefix);
+                    return format!(".tmp-<pid>{}", &rest[digits..]);
                 }
             }
-        }
-        component.to_string()
-    }).collect();
+            for prefix in GIT_TEMP_PREFIXES {
+                if let Some(random) = component.strip_prefix(prefix) {
+                    if random.len() == 6 && random.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        changed = true;
+                        return format!("{}<rand>", prefix);
+                    }
+                }
+            }
+            component.to_string()
+        })
+        .collect();
     (parts.join("/"), changed)
 }
 
@@ -773,17 +1004,29 @@ fn without_git_temp(path: &str) -> (String, bool) {
 /// last executed, and before its first execve, what its parent ran when it spawned it, since a
 /// fork without an exec runs the same program. The traced command's own process, the trace's
 /// first, runs the program strace started until it executes another.
-pub fn owned_calls(calls: &[Call], groups: &BTreeMap<u32, u32>, owns: &dyn Fn(&str) -> bool) -> Vec<bool> {
+pub fn owned_calls(
+    calls: &[Call],
+    groups: &BTreeMap<u32, u32>,
+    owns: &dyn Fn(&str) -> bool,
+) -> Vec<bool> {
     let group = |tid: u32| groups.get(&tid).copied().unwrap_or(tid);
-    let parents: BTreeMap<u32, u32> = spawns(calls).into_iter().filter(|(_, _, thread)| !thread)
-        .map(|(parent, child, _)| (group(child), group(parent))).collect();
+    let parents: BTreeMap<u32, u32> = spawns(calls)
+        .into_iter()
+        .filter(|(_, _, thread)| !thread)
+        .map(|(parent, child, _)| (group(child), group(parent)))
+        .collect();
     let mut running: BTreeMap<u32, bool> = BTreeMap::new();
     if let Some(top) = calls.first().map(|call| group(call.tid)) {
         running.insert(top, true);
     }
     // A child's first call can print before its parent's clone returns: it takes what its parent
     // runs then, or, with no parent in the trace, nothing of the subject's.
-    fn verdict(running: &mut BTreeMap<u32, bool>, parents: &BTreeMap<u32, u32>, at: u32, depth: usize) -> bool {
+    fn verdict(
+        running: &mut BTreeMap<u32, bool>,
+        parents: &BTreeMap<u32, u32>,
+        at: u32,
+        depth: usize,
+    ) -> bool {
         if let Some(verdict) = running.get(&at) {
             return *verdict;
         }
@@ -794,30 +1037,39 @@ pub fn owned_calls(calls: &[Call], groups: &BTreeMap<u32, u32>, owns: &dyn Fn(&s
         running.insert(at, inherited);
         inherited
     }
-    calls.iter().map(|call| {
-        let at = group(call.tid);
-        let current = verdict(&mut running, &parents, at, 0);
-        if matches!(call.name.as_str(), "clone" | "clone3" | "fork" | "vfork") && !call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD")) {
-            if let Returned::Value(child) = &call.returned {
-                if let Ok(child) = child.parse::<u32>() {
-                    running.entry(group(child)).or_insert(current);
+    calls
+        .iter()
+        .map(|call| {
+            let at = group(call.tid);
+            let current = verdict(&mut running, &parents, at, 0);
+            if matches!(call.name.as_str(), "clone" | "clone3" | "fork" | "vfork")
+                && !call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD"))
+            {
+                if let Returned::Value(child) = &call.returned {
+                    if let Ok(child) = child.parse::<u32>() {
+                        running.entry(group(child)).or_insert(current);
+                    }
                 }
             }
-        }
-        if call.name == "execve" && matches!(call.returned, Returned::Value(_)) {
-            if let Some(Argument::Text(path)) = call.arguments.first().map(|text| argument(text)) {
-                let now = owns(&canonical(&path));
-                running.insert(at, now);
-                return now;
+            if call.name == "execve" && matches!(call.returned, Returned::Value(_)) {
+                if let Some(Argument::Text(path)) =
+                    call.arguments.first().map(|text| argument(text))
+                {
+                    let now = owns(&canonical(&path));
+                    running.insert(at, now);
+                    return now;
+                }
             }
-        }
-        current
-    }).collect()
+            current
+        })
+        .collect()
 }
 
 /// `path` resolved through the file system, or as given where it cannot be.
 pub fn canonical(path: &str) -> String {
-    std::fs::canonicalize(path).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
+    std::fs::canonicalize(path)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string())
 }
 
 /// Whether a process of the trace other than the traced command's own made a call after that
@@ -826,7 +1078,11 @@ pub fn outlived(calls: &[Call]) -> bool {
     let groups = thread_groups(calls);
     let Some(top) = calls.first().map(|call| call.tid) else { return false };
     let group = |tid: u32| groups.get(&tid).copied().unwrap_or(tid);
-    let Some(exit) = calls.iter().position(|call| call.name == "exit_group" && group(call.tid) == top) else { return false };
+    let Some(exit) =
+        calls.iter().position(|call| call.name == "exit_group" && group(call.tid) == top)
+    else {
+        return false;
+    };
     calls[exit + 1..].iter().any(|call| group(call.tid) != top)
 }
 
@@ -834,26 +1090,33 @@ pub fn outlived(calls: &[Call]) -> bool {
 /// component, or sixteen or more hex digits) replaced by `<hex>`, so every object is one base and a
 /// head publish is another.
 pub fn base(path: &str) -> String {
-    path.split('/').map(|component| {
-        let stem = component.split('.').next().unwrap_or_default();
-        if stem.len() == 2 && stem.chars().all(|c| c.is_ascii_hexdigit()) {
-            return format!("<hex>{}", &component[2..]);
-        }
-        let mut out = String::new();
-        let mut run = String::new();
-        for c in component.chars().chain(std::iter::once('/')) {
-            if c.is_ascii_hexdigit() && c != '/' {
-                run.push(c);
-                continue;
+    path.split('/')
+        .map(|component| {
+            let stem = component.split('.').next().unwrap_or_default();
+            if stem.len() == 2 && stem.chars().all(|c| c.is_ascii_hexdigit()) {
+                return format!("<hex>{}", &component[2..]);
             }
-            if run.len() >= 16 { out.push_str("<hex>") } else { out.push_str(&run) }
-            run.clear();
-            if c != '/' {
-                out.push(c);
+            let mut out = String::new();
+            let mut run = String::new();
+            for c in component.chars().chain(std::iter::once('/')) {
+                if c.is_ascii_hexdigit() && c != '/' {
+                    run.push(c);
+                    continue;
+                }
+                if run.len() >= 16 {
+                    out.push_str("<hex>")
+                } else {
+                    out.push_str(&run)
+                }
+                run.clear();
+                if c != '/' {
+                    out.push(c);
+                }
             }
-        }
-        out
-    }).collect::<Vec<_>>().join("/")
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]
@@ -885,10 +1148,25 @@ mod tests {
         assert_eq!(calls[0].arguments.len(), 3);
         assert_eq!(calls[1].name, "unlinkat");
         assert_eq!(calls[1].returned, Returned::Failed("ENOENT".into()));
-        assert_eq!(calls[2], Call { tid: 88, name: "fsync".into(), arguments: vec!["12</s/work/.forklift/pallets>".into()], returned: Returned::Unknown, data: vec![], unreadable: None, entered: 1, when: None });
+        assert_eq!(
+            calls[2],
+            Call {
+                tid: 88,
+                name: "fsync".into(),
+                arguments: vec!["12</s/work/.forklift/pallets>".into()],
+                returned: Returned::Unknown,
+                data: vec![],
+                unreadable: None,
+                entered: 1,
+                when: None
+            }
+        );
         assert_eq!(calls[3].returned, Returned::Restarted);
         assert!(parse("87    nonsense\n").is_err());
-        assert!(parse("87    <... fsync resumed>) = 0\n").is_err(), "a resumed call that never started");
+        assert!(
+            parse("87    <... fsync resumed>) = 0\n").is_err(),
+            "a resumed call that never started"
+        );
         // A call cut off by the kill with no resumed line never returned.
         let cut = parse("88    write(5</s/a.tmp~87-0>, \"x\", 1 <unfinished ...>\n").unwrap();
         assert_eq!(cut[0].returned, Returned::Unknown);
@@ -899,9 +1177,18 @@ mod tests {
     /// Revert: drop a name from `kind` → its writes would be uncounted by every write set.
     #[test]
     fn every_mutating_call_has_a_kind() {
-        let mutating: BTreeSet<&str> = PATH_CALLS.iter().filter(|(_, _, class)| *class == Class::Mutating).map(|(name, _, _)| *name)
-            .chain(DESCRIPTOR_CALLS.iter().filter(|(_, _, class)| *class == Class::Mutating).map(|(name, _, _)| *name))
-            .chain(["openat", "open", "creat", "openat2", "utimensat", "ioctl"]).collect();
+        let mutating: BTreeSet<&str> = PATH_CALLS
+            .iter()
+            .filter(|(_, _, class)| *class == Class::Mutating)
+            .map(|(name, _, _)| *name)
+            .chain(
+                DESCRIPTOR_CALLS
+                    .iter()
+                    .filter(|(_, _, class)| *class == Class::Mutating)
+                    .map(|(name, _, _)| *name),
+            )
+            .chain(["openat", "open", "creat", "openat2", "utimensat", "ioctl"])
+            .collect();
         for name in &mutating {
             assert!(kind(name).is_some(), "{} mutates and has no kind", name);
         }
@@ -923,7 +1210,10 @@ mod tests {
             87 1731542400.000400 +++ exited with 0 +++\n";
         let calls = parse(text).unwrap();
         assert_eq!(calls.len(), 2);
-        assert_eq!((calls[0].name.as_str(), calls[0].when), ("unlinkat", Some(1_731_542_400_000_200)));
+        assert_eq!(
+            (calls[0].name.as_str(), calls[0].when),
+            ("unlinkat", Some(1_731_542_400_000_200))
+        );
         assert_eq!((calls[1].name.as_str(), calls[1].when), ("fsync", Some(1_731_542_400_000_100)));
         assert_eq!(parse("87 unlinkat(AT_FDCWD</s>, \"a\", 0) = 0\n").unwrap()[0].when, None);
         assert_eq!(stamp("1.5"), None, "-ttt prints six digits");
@@ -942,8 +1232,14 @@ mod tests {
         assert_eq!(argument(&arguments[1]), Argument::Text("a,\"b".into()));
         assert_eq!(argument(&arguments[2]), Argument::Other("O_RDONLY|O_CLOEXEC".into()));
         assert_eq!(argument(&arguments[4]), Argument::Descriptor { fd: 3, target: "/x,y".into() });
-        assert_eq!(argument("4<anon_inode:[eventfd]>"), Argument::Descriptor { fd: 4, target: "anon_inode:[eventfd]".into() });
-        assert_eq!(argument("5</w/gone (deleted)>"), Argument::Descriptor { fd: 5, target: "/w/gone".into() });
+        assert_eq!(
+            argument("4<anon_inode:[eventfd]>"),
+            Argument::Descriptor { fd: 4, target: "anon_inode:[eventfd]".into() }
+        );
+        assert_eq!(
+            argument("5</w/gone (deleted)>"),
+            Argument::Descriptor { fd: 5, target: "/w/gone".into() }
+        );
         assert_eq!(argument("\"\\303\\237\\x41\"..."), Argument::Text("ßA".into()));
         assert_eq!(split_arguments(") = 0").unwrap().0, Vec::<String>::new());
     }
@@ -993,28 +1289,83 @@ mod tests {
     fn calls_classify_against_three_closed_classes() {
         let open = touch(&one("openat(AT_FDCWD</s/w>, \".forklift/lock\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/.forklift/lock>")).unwrap();
         assert_eq!(open.class, Class::Mutating);
-        assert_eq!(open.operands, vec![Operand::Named { traced: ".forklift/lock".into(), base: Some("/s/w".into()) }]);
-        assert_eq!(touch(&one("openat(AT_FDCWD</s/w>, \"a\", O_RDONLY|O_CLOEXEC) = 3</s/w/a>")).unwrap().class, Class::Inert);
-        let rename = touch(&one("rename(\".forklift/pallets/main.tmp~87-3\", \".forklift/pallets/main\") = 0")).unwrap();
+        assert_eq!(
+            open.operands,
+            vec![Operand::Named { traced: ".forklift/lock".into(), base: Some("/s/w".into()) }]
+        );
+        assert_eq!(
+            touch(&one("openat(AT_FDCWD</s/w>, \"a\", O_RDONLY|O_CLOEXEC) = 3</s/w/a>"))
+                .unwrap()
+                .class,
+            Class::Inert
+        );
+        let rename = touch(&one(
+            "rename(\".forklift/pallets/main.tmp~87-3\", \".forklift/pallets/main\") = 0",
+        ))
+        .unwrap();
         assert_eq!(rename.operands.len(), 2);
-        assert_eq!(rename.operands[1], Operand::Named { traced: ".forklift/pallets/main".into(), base: None });
+        assert_eq!(
+            rename.operands[1],
+            Operand::Named { traced: ".forklift/pallets/main".into(), base: None }
+        );
         let write = touch(&one("write(11</s/w/.forklift/x>, \"abc\", 3) = 3")).unwrap();
-        assert_eq!((write.class, write.operands), (Class::Mutating, vec![Operand::Held { target: "/s/w/.forklift/x".into() }]));
+        assert_eq!(
+            (write.class, write.operands),
+            (Class::Mutating, vec![Operand::Held { target: "/s/w/.forklift/x".into() }])
+        );
         assert_eq!(touch(&one("fsync(12</s/w/.forklift>) = 0")).unwrap().class, Class::Syncing);
-        assert_eq!(touch(&one("ioctl(1</dev/null>, TIOCGWINSZ, 0xffff) = -1 ENOTTY (x)")).unwrap().class, Class::Inert);
-        assert!(matches!(touch(&one("ioctl(3</s/a>, FS_IOC_GETFLAGS, 0x1) = 0")), Err(Unsound::Unclassified(_))));
+        assert_eq!(
+            touch(&one("ioctl(1</dev/null>, TIOCGWINSZ, 0xffff) = -1 ENOTTY (x)")).unwrap().class,
+            Class::Inert
+        );
+        assert!(matches!(
+            touch(&one("ioctl(3</s/a>, FS_IOC_GETFLAGS, 0x1) = 0")),
+            Err(Unsound::Unclassified(_))
+        ));
         assert_eq!(touch(&one("ioctl(4</s/b>, FICLONE, 3) = 0")).unwrap().class, Class::Mutating);
-        assert!(matches!(touch(&one("mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_SHARED, 3</s/a>, 0) = 0xffff")), Err(Unsound::Unseen(_))));
-        assert_eq!(touch(&one("mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0xffff")).unwrap().class, Class::Inert);
-        assert_eq!(touch(&one("mmap(NULL, 4096, PROT_READ, MAP_SHARED, 3</s/a>, 0) = 0xffff")).unwrap().class, Class::Inert);
+        assert!(matches!(
+            touch(&one("mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_SHARED, 3</s/a>, 0) = 0xffff")),
+            Err(Unsound::Unseen(_))
+        ));
+        assert_eq!(
+            touch(&one(
+                "mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0xffff"
+            ))
+            .unwrap()
+            .class,
+            Class::Inert
+        );
+        assert_eq!(
+            touch(&one("mmap(NULL, 4096, PROT_READ, MAP_SHARED, 3</s/a>, 0) = 0xffff"))
+                .unwrap()
+                .class,
+            Class::Inert
+        );
         assert!(matches!(touch(&one("io_uring_setup(8, 0xffff) = 3")), Err(Unsound::Unseen(_))));
-        assert_eq!(touch(&one("frobnicate(1) = 0")), Err(Unsound::Unclassified("frobnicate".into())));
+        assert_eq!(
+            touch(&one("frobnicate(1) = 0")),
+            Err(Unsound::Unclassified("frobnicate".into()))
+        );
         // A change under a folder descriptor strace did not name is not placed in the working
         // folder; an absolute path, a failed call or a read needs no folder.
-        assert_eq!(touch(&one("mknodat(5, \"p\", S_IFIFO|0644, 0) = 0")), Err(Unsound::Unplaced("mknodat of \"p\"".into())));
-        assert_eq!(touch(&one("mknodat(5, \"/s/w/p\", S_IFIFO|0644, 0) = 0")).unwrap().class, Class::Mutating);
-        assert_eq!(touch(&one("mknodat(5, \"p\", S_IFIFO|0644, 0) = -1 EBADF (Bad file descriptor)")).unwrap().class, Class::Mutating);
-        assert_eq!(touch(&one("openat(5, \"p\", O_RDONLY) = 3</s/w/p>")).unwrap().class, Class::Inert);
+        assert_eq!(
+            touch(&one("mknodat(5, \"p\", S_IFIFO|0644, 0) = 0")),
+            Err(Unsound::Unplaced("mknodat of \"p\"".into()))
+        );
+        assert_eq!(
+            touch(&one("mknodat(5, \"/s/w/p\", S_IFIFO|0644, 0) = 0")).unwrap().class,
+            Class::Mutating
+        );
+        assert_eq!(
+            touch(&one("mknodat(5, \"p\", S_IFIFO|0644, 0) = -1 EBADF (Bad file descriptor)"))
+                .unwrap()
+                .class,
+            Class::Mutating
+        );
+        assert_eq!(
+            touch(&one("openat(5, \"p\", O_RDONLY) = 3</s/w/p>")).unwrap().class,
+            Class::Inert
+        );
     }
 
     /// A thread clone joins its parent's group and a process clone starts its own, whichever line
@@ -1024,20 +1375,26 @@ mod tests {
     /// with no bound → a reused tid hangs the test.
     #[test]
     fn threads_join_their_parents_group() {
-        let calls = parse("10 execve(\"/f\", [], 0x0) = 0\n\
+        let calls = parse(
+            "10 execve(\"/f\", [], 0x0) = 0\n\
             12 write(1<pipe:[5]>, \"x\", 1) = 1\n\
             10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_THREAD|CLONE_SIGHAND) = 11\n\
             11 clone(child_stack=NULL, flags=CLONE_CHILD_SETTID|SIGCHLD) = 12\n\
-            12 clone3({flags=CLONE_VM|CLONE_THREAD, exit_signal=0}, 88) = 13\n").unwrap();
+            12 clone3({flags=CLONE_VM|CLONE_THREAD, exit_signal=0}, 88) = 13\n",
+        )
+        .unwrap();
         let groups = thread_groups(&calls);
         assert_eq!(groups[&10], 10);
         assert_eq!(groups[&11], 10);
         assert_eq!(groups[&12], 12);
         assert_eq!(groups[&13], 12);
         // A tid reused under two parents wanting different groups settles nowhere; it must not hang.
-        let reused = parse("10 execve(\"/f\", [], 0x0) = 0\n\
+        let reused = parse(
+            "10 execve(\"/f\", [], 0x0) = 0\n\
             10 clone(child_stack=NULL, flags=SIGCHLD) = 60\n\
-            10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_THREAD) = 60\n").unwrap();
+            10 clone(child_stack=0x1, flags=CLONE_VM|CLONE_THREAD) = 60\n",
+        )
+        .unwrap();
         assert!(thread_groups(&reused).contains_key(&60));
     }
 
@@ -1049,12 +1406,15 @@ mod tests {
     /// and none of their calls is a point.
     #[test]
     fn an_attached_trace_counts_every_thread_already_there() {
-        let calls = parse("21 write(1<pipe:[5]>, \"x\", 1) = 1\n\
+        let calls = parse(
+            "21 write(1<pipe:[5]>, \"x\", 1) = 1\n\
             20 write(1<pipe:[5]>, \"x\", 1) = 1\n\
             22 clone3({flags=CLONE_VM|CLONE_THREAD, exit_signal=0}, 88) = 30\n\
             21 clone(child_stack=NULL, flags=CLONE_CHILD_SETTID|SIGCHLD) = 31\n\
             30 write(1<pipe:[5]>, \"x\", 1) = 1\n\
-            31 write(1<pipe:[5]>, \"x\", 1) = 1\n").unwrap();
+            31 write(1<pipe:[5]>, \"x\", 1) = 1\n",
+        )
+        .unwrap();
         let groups = attached_groups(&calls, 20);
         assert_eq!([groups[&20], groups[&21], groups[&22], groups[&30]], [20; 4]);
         assert_eq!(groups[&31], 31);
@@ -1067,13 +1427,23 @@ mod tests {
     /// a `-y` path keeps a root the injected run does not resolve to.
     #[test]
     fn roots_cover_paths_at_component_boundaries_in_both_spellings() {
-        let counting = Root { given: "/tmp/o/0001-c".into(), canonical: "/private/tmp/o/0001-c".into() };
-        let injected = Root { given: "/tmp/o/0001-c-kill-3".into(), canonical: "/private/tmp/o/0001-c-kill-3".into() };
+        let counting =
+            Root { given: "/tmp/o/0001-c".into(), canonical: "/private/tmp/o/0001-c".into() };
+        let injected = Root {
+            given: "/tmp/o/0001-c-kill-3".into(),
+            canonical: "/private/tmp/o/0001-c-kill-3".into(),
+        };
         assert!(counting.holds("/tmp/o/0001-c/work/a"));
         assert!(counting.holds("/private/tmp/o/0001-c"));
         assert!(!counting.holds("/tmp/o/0001-c-kill-3/work"));
-        assert_eq!(counting.rebase("/private/tmp/o/0001-c/home", &injected).as_deref(), Some("/private/tmp/o/0001-c-kill-3/home"));
-        assert_eq!(counting.rebase("/tmp/o/0001-c/work/x", &injected).as_deref(), Some("/tmp/o/0001-c-kill-3/work/x"));
+        assert_eq!(
+            counting.rebase("/private/tmp/o/0001-c/home", &injected).as_deref(),
+            Some("/private/tmp/o/0001-c-kill-3/home")
+        );
+        assert_eq!(
+            counting.rebase("/tmp/o/0001-c/work/x", &injected).as_deref(),
+            Some("/tmp/o/0001-c-kill-3/work/x")
+        );
         assert_eq!(counting.rebase("/srv/x", &injected), None);
         assert_eq!(counting.tokenized("/private/tmp/o/0001-c/work/x"), "<root>/work/x");
         assert_eq!(resolve("../b/./c", "/s/w/a"), "/s/w/b/c");
@@ -1085,25 +1455,70 @@ mod tests {
     /// Revert: replace any digits after a dash → a shard or a record number is taken for a temp.
     #[test]
     fn temp_names_lose_their_pid_and_counter() {
-        assert_eq!(without_temp(".forklift/pallets/main.tmp~87-3", 87), (".forklift/pallets/main.tmp~<pid>-<n>".into(), true));
-        assert_eq!(without_temp("/t/forklift-export-87-0-ab.tmp", 87), ("/t/forklift-export-<pid>-<n>-ab.tmp".into(), true));
-        assert_eq!(without_temp(".compact-87-12.pack.tmp", 87), (".compact-<pid>-<n>.pack.tmp".into(), true));
-        assert_eq!(without_temp(".forklift/graph/187-3", 87), (".forklift/graph/187-3".into(), false));
-        assert_eq!(without_temp(".forklift/pallets/main", 87), (".forklift/pallets/main".into(), false));
-        assert!(GIT_TEMP_PREFIXES.iter().all(|prefix| without_temp(&format!("{}aB3dE9", prefix), 87) == (format!("{}<rand>", prefix), true)));
+        assert_eq!(
+            without_temp(".forklift/pallets/main.tmp~87-3", 87),
+            (".forklift/pallets/main.tmp~<pid>-<n>".into(), true)
+        );
+        assert_eq!(
+            without_temp("/t/forklift-export-87-0-ab.tmp", 87),
+            ("/t/forklift-export-<pid>-<n>-ab.tmp".into(), true)
+        );
+        assert_eq!(
+            without_temp(".compact-87-12.pack.tmp", 87),
+            (".compact-<pid>-<n>.pack.tmp".into(), true)
+        );
+        assert_eq!(
+            without_temp(".forklift/graph/187-3", 87),
+            (".forklift/graph/187-3".into(), false)
+        );
+        assert_eq!(
+            without_temp(".forklift/pallets/main", 87),
+            (".forklift/pallets/main".into(), false)
+        );
+        assert!(
+            GIT_TEMP_PREFIXES.iter().all(|prefix| without_temp(&format!("{}aB3dE9", prefix), 87)
+                == (format!("{}<rand>", prefix), true))
+        );
         // Git's mkstemp names, as a container's git 2.39 staged them; the six characters must be
         // exactly six letters or digits.
-        assert_eq!(without_temp(".git/objects/3f/tmp_obj_Ab9xQz", 87), (".git/objects/3f/tmp_obj_<rand>".into(), true));
-        assert_eq!(without_temp(".git/objects/pack/tmp_pack_k2LmN0", 87), (".git/objects/pack/tmp_pack_<rand>".into(), true));
-        assert_eq!(without_temp(".git/objects/incoming-a1B2c3/pack", 87), (".git/objects/incoming-<rand>/pack".into(), true));
-        assert_eq!(without_temp(".git/objects/3f/tmp_obj_Ab9xQ", 87), (".git/objects/3f/tmp_obj_Ab9xQ".into(), false));
-        assert_eq!(without_temp(".git/objects/3f/tmp_obj_Ab9x-z", 87), (".git/objects/3f/tmp_obj_Ab9x-z".into(), false));
+        assert_eq!(
+            without_temp(".git/objects/3f/tmp_obj_Ab9xQz", 87),
+            (".git/objects/3f/tmp_obj_<rand>".into(), true)
+        );
+        assert_eq!(
+            without_temp(".git/objects/pack/tmp_pack_k2LmN0", 87),
+            (".git/objects/pack/tmp_pack_<rand>".into(), true)
+        );
+        assert_eq!(
+            without_temp(".git/objects/incoming-a1B2c3/pack", 87),
+            (".git/objects/incoming-<rand>/pack".into(), true)
+        );
+        assert_eq!(
+            without_temp(".git/objects/3f/tmp_obj_Ab9xQ", 87),
+            (".git/objects/3f/tmp_obj_Ab9xQ".into(), false)
+        );
+        assert_eq!(
+            without_temp(".git/objects/3f/tmp_obj_Ab9x-z", 87),
+            (".git/objects/3f/tmp_obj_Ab9x-z".into(), false)
+        );
         // Repack's packs carry the repack's pid, whichever process writes them.
-        assert_eq!(without_temp(".git/objects/pack/.tmp-4242-pack-ab12.pack", 87), (".git/objects/pack/.tmp-<pid>-pack-ab12.pack".into(), true));
-        assert_eq!(without_temp(".git/objects/pack/.tmp-pack", 87), (".git/objects/pack/.tmp-pack".into(), false));
-        assert_eq!(base(".forklift/objects/92/0f3a5e9bc1d2e3f4a5b6c7d8e9f00112.tmp~<pid>-<n>"), ".forklift/objects/<hex>/<hex>.tmp~<pid>-<n>");
+        assert_eq!(
+            without_temp(".git/objects/pack/.tmp-4242-pack-ab12.pack", 87),
+            (".git/objects/pack/.tmp-<pid>-pack-ab12.pack".into(), true)
+        );
+        assert_eq!(
+            without_temp(".git/objects/pack/.tmp-pack", 87),
+            (".git/objects/pack/.tmp-pack".into(), false)
+        );
+        assert_eq!(
+            base(".forklift/objects/92/0f3a5e9bc1d2e3f4a5b6c7d8e9f00112.tmp~<pid>-<n>"),
+            ".forklift/objects/<hex>/<hex>.tmp~<pid>-<n>"
+        );
         assert_eq!(base(".forklift/pallets/main"), ".forklift/pallets/main");
-        assert_eq!(base(".forklift/inventory/inv_0123456789abcdef0123/data"), ".forklift/inventory/inv_<hex>/data");
+        assert_eq!(
+            base(".forklift/inventory/inv_0123456789abcdef0123/data"),
+            ".forklift/inventory/inv_<hex>/data"
+        );
     }
 
     /// A child runs what its parent ran when it spawned it, though the parent executes another
@@ -1114,7 +1529,10 @@ mod tests {
     #[test]
     fn a_child_runs_what_its_parent_ran_at_the_spawn() {
         let calls = parse("50 execve(\"/g\", [], 0x1) = 0\n50 clone(child_stack=NULL, flags=SIGCHLD) = 60\n50 execve(\"/sh\", [], 0x1) = 0\n60 write(3</s/a>, \"a\", 1) = 1\n").unwrap();
-        assert_eq!(owned_calls(&calls, &thread_groups(&calls), &|path| path == "/g"), [true, true, false, true]);
+        assert_eq!(
+            owned_calls(&calls, &thread_groups(&calls), &|path| path == "/g"),
+            [true, true, false, true]
+        );
     }
 
     /// Work a command leaves running shows as a call by another process after the command's own

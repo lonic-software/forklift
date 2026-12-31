@@ -16,12 +16,12 @@
 //! and each miss re-reads the record: a read of a whole old tree pays both once per object it
 //! lacks, which is what a presence phase is for.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::OnceLock;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::error::{CoreError, RefusalCode};
-use crate::util::{file_utils, object_utils, pack_utils, scope_utils, sealed_utils, unavailable};
 use crate::util::lock_utils::{RefLock, StoreAccessLock};
+use crate::util::{file_utils, object_utils, pack_utils, scope_utils, sealed_utils, unavailable};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::OnceLock;
 
 /// How a [`FetchHook`]'s fetch ended.
 pub enum Fetched {
@@ -117,7 +117,10 @@ pub fn ensure_present<'a>(hashes: impl IntoIterator<Item = &'a str>) -> Result<(
     ensure_with(HOOK.get(), hashes)
 }
 
-fn ensure_with<'a>(hook: Option<&FetchHook>, hashes: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+fn ensure_with<'a>(
+    hook: Option<&FetchHook>,
+    hashes: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
     if !scope_utils::is_cache_mode().unwrap_or(false) {
         return Ok(());
     }
@@ -155,9 +158,11 @@ pub fn prefetch_trees(roots: &[Option<&str>], descend: impl Fn(&str, &[Option<&s
     let _ = walk_with(HOOK.get(), roots, descend);
 }
 
-fn walk_with(hook: Option<&FetchHook>,
-             roots: &[Option<&str>],
-             descend: impl Fn(&str, &[Option<&str>]) -> bool) -> Result<(), String> {
+fn walk_with(
+    hook: Option<&FetchHook>,
+    roots: &[Option<&str>],
+    descend: impl Fn(&str, &[Option<&str>]) -> bool,
+) -> Result<(), String> {
     if !scope_utils::is_cache_mode().unwrap_or(false) {
         return Ok(());
     }
@@ -166,28 +171,44 @@ fn walk_with(hook: Option<&FetchHook>,
         vec![(String::new(), roots.iter().map(|hash| hash.map(str::to_string)).collect())];
 
     while !level.is_empty() {
-        ensure_with(hook, level.iter().flat_map(|(_, sides)| sides.iter().flatten().map(String::as_str)))?;
+        ensure_with(
+            hook,
+            level.iter().flat_map(|(_, sides)| sides.iter().flatten().map(String::as_str)),
+        )?;
 
         let mut next: Vec<(String, Vec<Option<String>>)> = Vec::new();
 
         for (key, sides) in &level {
-            let trees = sides.iter()
+            let trees = sides
+                .iter()
                 .map(|hash| hash.as_deref().map(object_utils::load_tree).transpose())
                 .collect::<Result<Vec<_>, String>>()?;
 
-            let subtrees: Vec<BTreeMap<&String, &str>> = trees.iter()
-                .map(|tree| tree.as_ref()
-                    .map(|tree| tree.get_subtrees().map(|(name, item)| (name, item.hash.as_str())).collect())
-                    .unwrap_or_default())
+            let subtrees: Vec<BTreeMap<&String, &str>> = trees
+                .iter()
+                .map(|tree| {
+                    tree.as_ref()
+                        .map(|tree| {
+                            tree.get_subtrees()
+                                .map(|(name, item)| (name, item.hash.as_str()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
                 .collect();
-            let names: BTreeSet<&String> = subtrees.iter().flat_map(|side| side.keys().copied()).collect();
+            let names: BTreeSet<&String> =
+                subtrees.iter().flat_map(|side| side.keys().copied()).collect();
 
             for name in names {
-                let child: Vec<Option<&str>> = subtrees.iter().map(|side| side.get(name).copied()).collect();
+                let child: Vec<Option<&str>> =
+                    subtrees.iter().map(|side| side.get(name).copied()).collect();
                 let path = if key.is_empty() { name.clone() } else { format!("{}/{}", key, name) };
 
                 if descend(&path, &child) {
-                    next.push((path, child.into_iter().map(|hash| hash.map(str::to_string)).collect()));
+                    next.push((
+                        path,
+                        child.into_iter().map(|hash| hash.map(str::to_string)).collect(),
+                    ));
                 }
             }
         }
@@ -204,7 +225,9 @@ fn walk_with(hook: Option<&FetchHook>,
 /// ([`UnavailableSet::lacks`](unavailable::UnavailableSet::lacks)) is left out: no checkout writes
 /// it, and its origin's host refuses it, so neither it nor the chunks its absent recipe would name
 /// are asked for.
-pub fn ensure_files_present<'a>(files: impl IntoIterator<Item = (&'a str, DirEntryType)>) -> Result<(), String> {
+pub fn ensure_files_present<'a>(
+    files: impl IntoIterator<Item = (&'a str, DirEntryType)>,
+) -> Result<(), String> {
     if !scope_utils::is_cache_mode().unwrap_or(false) {
         return Ok(());
     }
@@ -251,8 +274,11 @@ fn refill_with(hook: Option<&FetchHook>, absent: &[String]) -> Result<bool, Stri
     // An object a redaction this warehouse applied names is never fetched, even when the record
     // holds it too: its bytes were taken away on purpose. Met as a file's content, since what a
     // miss is met as is not known here, so no applied hash is fetched at all.
-    let wanted: Vec<String> = absent.iter()
-        .filter(|hash| tolerated.held(hash, sealed_utils::At::File) == Some(sealed_utils::Held::Sealed))
+    let wanted: Vec<String> = absent
+        .iter()
+        .filter(|hash| {
+            tolerated.held(hash, sealed_utils::At::File) == Some(sealed_utils::Held::Sealed)
+        })
         .cloned()
         .collect();
 
@@ -261,10 +287,12 @@ fn refill_with(hook: Option<&FetchHook>, absent: &[String]) -> Result<bool, Stri
     }
 
     let named = describe(&wanted);
-    let unfetched = |why: &str| Err(format!(
-        "{} not in this cache warehouse, and could not be fetched from its origin here: {}.",
-        named.is, why
-    ));
+    let unfetched = |why: &str| {
+        Err(format!(
+            "{} not in this cache warehouse, and could not be fetched from its origin here: {}.",
+            named.is, why
+        ))
+    };
 
     let Some(hook) = hook else {
         return unfetched("this program does not fetch content a cache warehouse lacks");
@@ -334,7 +362,8 @@ fn refill_with(hook: Option<&FetchHook>, absent: &[String]) -> Result<bool, Stri
     if !missing.is_empty() {
         return Err(format!(
             "{} not in this cache warehouse, and the origin did not send {}.",
-            describe(&missing).is, describe(&missing).them
+            describe(&missing).is,
+            describe(&missing).them
         ));
     }
 
@@ -363,7 +392,10 @@ struct Named {
 fn describe(hashes: &[String]) -> Named {
     match hashes {
         [hash] => Named { is: format!("Object {} is", hash), them: "it" },
-        [first, ..] => Named { is: format!("{} objects (the first {}) are", hashes.len(), first), them: "them" },
+        [first, ..] => Named {
+            is: format!("{} objects (the first {}) are", hashes.len(), first),
+            them: "them",
+        },
         [] => Named { is: "No object is".to_string(), them: "them" },
     }
 }
@@ -409,11 +441,12 @@ impl Group {
         self.bytes = 0;
 
         let hold = StoreAccessLock::try_shared()?;
-        let refs: Vec<(&str, &[u8])> = objects.iter().map(|(hash, bytes)| (hash.as_str(), bytes.as_slice())).collect();
+        let refs: Vec<(&str, &[u8])> =
+            objects.iter().map(|(hash, bytes)| (hash.as_str(), bytes.as_slice())).collect();
 
-        sealed_utils::refill_all(&hold, &refs).map_err(|why| format!(
-            "Could not store {}, fetched from the origin: {}", describe_held(&objects), why
-        ))
+        sealed_utils::refill_all(&hold, &refs).map_err(|why| {
+            format!("Could not store {}, fetched from the origin: {}", describe_held(&objects), why)
+        })
     }
 }
 
@@ -427,8 +460,6 @@ fn describe_held(objects: &[(String, Vec<u8>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use crate::builder::object::loose_object_builder::LooseObjectBuilder;
     use crate::globals::StorageRootScope;
     use crate::model::blob::Blob;
@@ -436,6 +467,8 @@ mod tests {
     use crate::util::object_utils;
     use crate::util::sealed_utils::SealOp;
     use crate::util::warehouse_utils::{self, WarehouseMode};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A cache warehouse whose root tree (`src/a`, `web/b`) is recorded and absent, as is its
     /// `web` subtree, which nothing records. Returns the root's hash and bytes and the `web` hash.
@@ -448,7 +481,11 @@ mod tests {
     }
 
     fn fixture(name: &str) -> Fixture {
-        let dir = std::env::temp_dir().join(format!("forklift-cache-miss-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-cache-miss-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = StorageRootScope::enter(&dir);
@@ -468,7 +505,8 @@ mod tests {
     }
 
     fn blob(content: &str) -> String {
-        let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+        let mut object =
+            LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
         object.store().unwrap();
         object.hash
     }
@@ -493,14 +531,25 @@ mod tests {
     }
 
     /// A hook that runs `fetch` on each batch it is asked for, and how many times it was asked.
-    fn hook(fetch: impl Fn(&[String], Deliver) -> Fetched + Send + Sync + 'static) -> (FetchHook, Arc<AtomicUsize>) {
+    fn hook(
+        fetch: impl Fn(&[String], Deliver) -> Fetched + Send + Sync + 'static,
+    ) -> (FetchHook, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
-        (Box::new(move |hashes, deliver| { counted.fetch_add(1, Ordering::SeqCst); fetch(hashes, deliver) }), calls)
+        (
+            Box::new(move |hashes, deliver| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                fetch(hashes, deliver)
+            }),
+            calls,
+        )
     }
 
     /// A hook that delivers `objects`, whatever it is asked for, then ends with `end`.
-    fn sending(objects: Vec<(String, Vec<u8>)>, end: impl Fn() -> Fetched + Send + Sync + 'static) -> (FetchHook, Arc<AtomicUsize>) {
+    fn sending(
+        objects: Vec<(String, Vec<u8>)>,
+        end: impl Fn() -> Fetched + Send + Sync + 'static,
+    ) -> (FetchHook, Arc<AtomicUsize>) {
         hook(move |_, deliver| {
             for (hash, bytes) in &objects {
                 if let Err(why) = deliver(hash.clone(), bytes.clone()) {
@@ -516,7 +565,10 @@ mod tests {
     }
 
     fn unreachable() -> Fetched {
-        Fetched::Unreachable { origin: "http://origin.example".to_string(), why: "connection refused".to_string() }
+        Fetched::Unreachable {
+            origin: "http://origin.example".to_string(),
+            why: "connection refused".to_string(),
+        }
     }
 
     fn bytes_of(hash: &str) -> Vec<u8> {
@@ -529,15 +581,20 @@ mod tests {
         for hash in hashes {
             expected.extend(sealed_utils::encode_frame(SealOp::Record, hash).unwrap());
         }
-        assert_eq!(sealed_utils::read_sealed().unwrap(), sealed_utils::parse(&expected).unwrap().set,
-            "the record must name exactly {:?}", hashes);
+        assert_eq!(
+            sealed_utils::read_sealed().unwrap(),
+            sealed_utils::parse(&expected).unwrap().set,
+            "the record must name exactly {:?}",
+            hashes
+        );
     }
 
     // Revert: drop the push-down → the record misses the absent `web` subtree.
     #[test]
     fn a_recorded_absence_is_stored_and_its_record_pushed_down() {
         let fixture = fixture("refill");
-        let (hook, calls) = sending(vec![(fixture.root.clone(), fixture.bytes.clone())], || Fetched::Done);
+        let (hook, calls) =
+            sending(vec![(fixture.root.clone(), fixture.bytes.clone())], || Fetched::Done);
 
         assert!(refill(&hook, &fixture.root).unwrap());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -551,7 +608,8 @@ mod tests {
     #[test]
     fn nothing_is_fetched_under_a_ref_lock_or_in_an_unfetched_scope() {
         let fixture = fixture("gated");
-        let (hook, calls) = sending(vec![(fixture.root.clone(), fixture.bytes.clone())], || Fetched::Done);
+        let (hook, calls) =
+            sending(vec![(fixture.root.clone(), fixture.bytes.clone())], || Fetched::Done);
 
         let lock = RefLock::acquire().unwrap();
         let refused = refill(&hook, &fixture.root).unwrap_err();
@@ -660,12 +718,19 @@ mod tests {
     fn a_phase_fetches_a_tree_and_its_recorded_subtree_in_one_batch() {
         let fixture = fixture("batch");
         sealed_utils::append(&[(SealOp::Record, &fixture.web)]).unwrap();
-        let (hook, calls) = sending(vec![
-            (fixture.root.clone(), fixture.bytes.clone()),
-            (fixture.web.clone(), fixture.web_bytes.clone()),
-        ], || Fetched::Done);
+        let (hook, calls) = sending(
+            vec![
+                (fixture.root.clone(), fixture.bytes.clone()),
+                (fixture.web.clone(), fixture.web_bytes.clone()),
+            ],
+            || Fetched::Done,
+        );
 
-        ensure_with(Some(&hook), [fixture.root.as_str(), fixture.web.as_str(), fixture.root.as_str()]).unwrap();
+        ensure_with(
+            Some(&hook),
+            [fixture.root.as_str(), fixture.web.as_str(), fixture.root.as_str()],
+        )
+        .unwrap();
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(held(&fixture.root) && held(&fixture.web));
@@ -676,7 +741,8 @@ mod tests {
     #[test]
     fn a_phase_fetches_inside_an_unfetched_scope_and_skips_what_is_held() {
         let fixture = fixture("phase-scope");
-        let (hook, calls) = sending(vec![(fixture.root.clone(), fixture.bytes.clone())], || Fetched::Done);
+        let (hook, calls) =
+            sending(vec![(fixture.root.clone(), fixture.bytes.clone())], || Fetched::Done);
         let held_blob = blob("a");
 
         let _unfetched = Unfetched::enter();
@@ -695,7 +761,8 @@ mod tests {
         sealed_utils::append(&[(SealOp::Record, &fixture.web)]).unwrap();
         let (hook, _) = sending(vec![(fixture.root.clone(), fixture.bytes.clone())], unreachable);
 
-        let refused = ensure_with(Some(&hook), [fixture.root.as_str(), fixture.web.as_str()]).unwrap_err();
+        let refused =
+            ensure_with(Some(&hook), [fixture.root.as_str(), fixture.web.as_str()]).unwrap_err();
 
         match CoreError::from(refused) {
             CoreError::Refusal { code, message, next_step, .. } => {
@@ -711,21 +778,26 @@ mod tests {
     }
 
     /// A hook that delivers whichever of `objects` it is asked for, and every batch it was asked.
-    fn serving(objects: Vec<(String, Vec<u8>)>) -> (FetchHook, Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
+    fn serving(
+        objects: Vec<(String, Vec<u8>)>,
+    ) -> (FetchHook, Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
         let asked: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Default::default();
         let saw = asked.clone();
         let objects: std::collections::HashMap<String, Vec<u8>> = objects.into_iter().collect();
-        (Box::new(move |hashes, deliver| {
-            saw.lock().unwrap().push(hashes.to_vec());
-            for hash in hashes {
-                if let Some(bytes) = objects.get(hash) {
-                    if let Err(why) = deliver(hash.clone(), bytes.clone()) {
-                        return Fetched::Failed(why);
+        (
+            Box::new(move |hashes, deliver| {
+                saw.lock().unwrap().push(hashes.to_vec());
+                for hash in hashes {
+                    if let Some(bytes) = objects.get(hash) {
+                        if let Err(why) = deliver(hash.clone(), bytes.clone()) {
+                            return Fetched::Failed(why);
+                        }
                     }
                 }
-            }
-            Fetched::Done
-        }), asked)
+                Fetched::Done
+            }),
+            asked,
+        )
     }
 
     // Revert: fetch each tree the walk reaches on its own → four batches, not three; ignore the
@@ -734,10 +806,14 @@ mod tests {
     fn a_tree_walk_fetches_one_batch_per_level_and_only_where_it_descends() {
         let fixture = fixture("tree-walk");
         let deep = tree(&[("c", &blob("c"), DirEntryType::Normal)]);
-        let docs = tree(&[("d", &blob("d"), DirEntryType::Normal), ("deep", &deep, DirEntryType::Tree)]);
-        let root = tree(&[("src", &fixture.root, DirEntryType::Tree), ("docs", &docs, DirEntryType::Tree)]);
-        let mut objects: Vec<(String, Vec<u8>)> = [&root, &docs, &deep].iter()
-            .map(|hash| (hash.to_string(), bytes_of(hash))).collect();
+        let docs =
+            tree(&[("d", &blob("d"), DirEntryType::Normal), ("deep", &deep, DirEntryType::Tree)]);
+        let root = tree(&[
+            ("src", &fixture.root, DirEntryType::Tree),
+            ("docs", &docs, DirEntryType::Tree),
+        ]);
+        let mut objects: Vec<(String, Vec<u8>)> =
+            [&root, &docs, &deep].iter().map(|hash| (hash.to_string(), bytes_of(hash))).collect();
         objects.push((fixture.root.clone(), fixture.bytes.clone()));
         objects.push((fixture.web.clone(), fixture.web_bytes.clone()));
         sealed_utils::append(&[(SealOp::Record, &root)]).unwrap();
@@ -749,12 +825,22 @@ mod tests {
         walk_with(Some(&hook), &[Some(&root)], |path, _| path != "docs/deep").unwrap();
 
         let asked = asked.lock().unwrap().clone();
-        let mut levels: Vec<Vec<String>> = asked.into_iter().map(|mut batch| { batch.sort(); batch }).collect();
+        let mut levels: Vec<Vec<String>> = asked
+            .into_iter()
+            .map(|mut batch| {
+                batch.sort();
+                batch
+            })
+            .collect();
         let mut second = vec![fixture.root.clone(), docs.clone()];
         second.sort();
         assert_eq!(levels.remove(0), vec![root.clone()]);
         assert_eq!(levels.remove(0), second);
-        assert_eq!(levels.remove(0), vec![fixture.web.clone()], "the third level is `src/web`, `src` being the fixture's root");
+        assert_eq!(
+            levels.remove(0),
+            vec![fixture.web.clone()],
+            "the third level is `src/web`, `src` being the fixture's root"
+        );
         assert!(levels.is_empty(), "nothing else is asked for: {:?}", levels);
         assert!(!held(&deep), "a subtree the planner does not descend into is not fetched");
         assert_recorded(&[&deep]);
@@ -777,18 +863,29 @@ mod tests {
         sealed_utils::append(&[(SealOp::Record, &meta)]).unwrap();
         remove(&meta);
 
-        let refused = shift_utils::diff_trees_in(None, &root, &PathScope::full()).err().expect("the shift refuses");
+        let refused = shift_utils::diff_trees_in(None, &root, &PathScope::full())
+            .err()
+            .expect("the shift refuses");
         assert!(refused.contains("metadata folder"), "{}", refused);
 
         let held_in = tree(&[("a", &blob("a"), DirEntryType::Normal)]);
         let their_in = tree(&[("b", &blob("b"), DirEntryType::Normal)]);
-        let side = |out: &str, inner: &str| tree(&[("in", inner, DirEntryType::Tree), ("out.txt", &blob(out), DirEntryType::Normal)]);
+        let side = |out: &str, inner: &str| {
+            tree(&[
+                ("in", inner, DirEntryType::Tree),
+                ("out.txt", &blob(out), DirEntryType::Normal),
+            ])
+        };
         let (base, ours, theirs) = (side("0", &held_in), side("1", &held_in), side("2", &their_in));
         sealed_utils::append(&[(SealOp::Record, &their_in)]).unwrap();
         remove(&their_in);
 
         let scope = PathScope::from_prefixes(["in"]);
-        match CoreError::from(merge_utils::compute_merge_actions(&base, &ours, &theirs, "ours", "theirs", &scope).err().expect("the merge refuses")) {
+        match CoreError::from(
+            merge_utils::compute_merge_actions(&base, &ours, &theirs, "ours", "theirs", &scope)
+                .err()
+                .expect("the merge refuses"),
+        ) {
             CoreError::Refusal { code, .. } => assert_eq!(code, RefusalCode::OutOfScopeConflict),
             other => panic!("not the planner's refusal: {:?}", other),
         }
@@ -825,12 +922,16 @@ mod tests {
     fn a_corrupt_object_in_a_batch_keeps_the_ones_before_it() {
         let fixture = fixture("corrupt-batch");
         sealed_utils::append(&[(SealOp::Record, &fixture.web)]).unwrap();
-        let (hook, _) = sending(vec![
-            (fixture.root.clone(), fixture.bytes.clone()),
-            (fixture.web.clone(), fixture.bytes.clone()),
-        ], || Fetched::Done);
+        let (hook, _) = sending(
+            vec![
+                (fixture.root.clone(), fixture.bytes.clone()),
+                (fixture.web.clone(), fixture.bytes.clone()),
+            ],
+            || Fetched::Done,
+        );
 
-        let failed = ensure_with(Some(&hook), [fixture.root.as_str(), fixture.web.as_str()]).unwrap_err();
+        let failed =
+            ensure_with(Some(&hook), [fixture.root.as_str(), fixture.web.as_str()]).unwrap_err();
 
         assert!(failed.contains("corrupt") && failed.contains(&fixture.web), "{}", failed);
         assert!(held(&fixture.root) && !held(&fixture.web));

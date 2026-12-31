@@ -1,13 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Arc;
+use crate::commands::export_git::SkippedTag;
+use crate::events;
+use crate::output::{self, CommandOutput};
 use chrono::{TimeZone, Utc};
-use serde::Serialize;
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
-use forklift_core::error::sanitize;
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
+use forklift_core::error::sanitize;
 use forklift_core::model::blob::Blob;
 use forklift_core::model::object::loose_object::LooseObject;
 use forklift_core::model::operator::Operator;
@@ -16,14 +14,19 @@ use forklift_core::model::parcel_action::ParcelAction;
 use forklift_core::model::tree_item::TreeItem;
 use forklift_core::parser::object::tree::tree_parser;
 use forklift_core::util::file_utils::BulkStoreSession;
-use forklift_core::util::pack_utils::{IngestBase, IngestStored, StoreIngest};
-use forklift_core::util::meta_tree::{MetaWriter, MAX_CELL_BYTES};
-use forklift_core::util::tag_utils::{self, Tag};
-use forklift_core::util::{config_utils, inventory_utils, object_utils, office_utils, operation_utils, pallet_utils, shift_utils};
+use forklift_core::util::meta_tree::{MAX_CELL_BYTES, MetaWriter};
 use forklift_core::util::operation_utils::{Operation, OperationKind};
-use crate::commands::export_git::SkippedTag;
-use crate::events;
-use crate::output::{self, CommandOutput};
+use forklift_core::util::pack_utils::{IngestBase, IngestStored, StoreIngest};
+use forklift_core::util::tag_utils::{self, Tag};
+use forklift_core::util::{
+    config_utils, inventory_utils, object_utils, office_utils, operation_utils, pallet_utils,
+    shift_utils,
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Arc;
 
 /// Handle the git import command (§7.8): one-way migration of a git repository's history
 /// into this warehouse. Git commits become parcels, trees become trees, blobs become
@@ -67,10 +70,9 @@ pub fn handle_command(path: &str, no_compact: bool) -> Result<(), String> {
     // Imported parcels are unsigned; a trusted warehouse rejects those, so import must
     // come first — enrolling afterwards records the imported heads as the legacy boundary.
     if office_utils::read_trust_anchor()?.is_some() {
-        return Err(
-            "Trust is already established here; unsigned git history cannot be imported. \
-            Import into a fresh warehouse, then \"forklift office enroll\".".to_string()
-        );
+        return Err("Trust is already established here; unsigned git history cannot be imported. \
+            Import into a fresh warehouse, then \"forklift office enroll\"."
+            .to_string());
     }
 
     // Validate it is a git repository up front (a clear error beats a cryptic one later).
@@ -102,13 +104,18 @@ pub fn handle_command(path: &str, no_compact: bool) -> Result<(), String> {
     let commits = all_commits(path)?;
     for (done, commit) in commits.iter().enumerate() {
         converter.convert_commit(commit)?;
-        progress.fraction(done + 1, commits.len(), || format!("{}/{} commits", done + 1, commits.len()));
+        progress.fraction(done + 1, commits.len(), || {
+            format!("{}/{} commits", done + 1, commits.len())
+        });
     }
 
     // Every tag is sorted before anything is written, against the tags already here: a tag name
     // is immutable, so one already taken is left out rather than failing the import.
     let taken = tag_utils::read_tags()?;
-    let taken: HashSet<String> = taken.tags.into_iter().map(|tag| tag.tag.name)
+    let taken: HashSet<String> = taken
+        .tags
+        .into_iter()
+        .map(|tag| tag.tag.name)
         .chain(taken.unreadable.into_iter().map(|tag| tag.name))
         .collect();
     let (planned, skipped_tags) = converter.plan_tags(path, &taken)?;
@@ -136,9 +143,11 @@ pub fn handle_command(path: &str, no_compact: bool) -> Result<(), String> {
     };
 
     for ((branch, commit), pallet) in branches.iter().zip(pallets) {
-        let head = converter.commits.get(commit).cloned().ok_or(format!(
-            "Branch \"{}\" points at a commit that was not imported.", branch
-        ))?;
+        let head = converter
+            .commits
+            .get(commit)
+            .cloned()
+            .ok_or(format!("Branch \"{}\" points at a commit that was not imported.", branch))?;
 
         pallet_utils::update_pallet_head(&pallet, None, &head, &unsigned)?;
         imported.push((branch.clone(), pallet));
@@ -147,7 +156,8 @@ pub fn handle_command(path: &str, no_compact: bool) -> Result<(), String> {
     // Check out git's HEAD branch (or the first branch) as the current pallet, and build
     // the inventory from it so a colocated working tree reads clean wherever it holds the tree.
     let default_branch = default_branch(path).ok();
-    let current = default_branch.as_ref()
+    let current = default_branch
+        .as_ref()
         .and_then(|branch| imported.iter().find(|(name, _)| name == branch))
         .or_else(|| imported.first())
         .map(|(_, pallet)| pallet.clone());
@@ -159,12 +169,20 @@ pub fn handle_command(path: &str, no_compact: bool) -> Result<(), String> {
 
     if let Some(pallet) = &current {
         let head = pallet_utils::get_pallet_head(pallet)?;
-        let tree = head.as_deref().map(|head| object_utils::load_parcel(head).map(|parcel| parcel.tree_hash)).transpose()?;
+        let tree = head
+            .as_deref()
+            .map(|head| object_utils::load_parcel(head).map(|parcel| parcel.tree_hash))
+            .transpose()?;
 
         // Raised before the position, which comes before the inventory build, and that build can
         // fail on a file it cannot read: until staging is built, nothing may commit it.
         let position = pallet_utils::BayPosition::new(pallet, head.clone());
-        let mut operation = Operation::new(OperationKind::ImportGit, position.clone(), tree.clone(), position.clone());
+        let mut operation = Operation::new(
+            OperationKind::ImportGit,
+            position.clone(),
+            tree.clone(),
+            position.clone(),
+        );
         operation.target_tree = tree.clone();
         operation_utils::raise(&operation)?;
 
@@ -172,7 +190,10 @@ pub fn handle_command(path: &str, no_compact: bool) -> Result<(), String> {
 
         if let Some(tree) = tree {
             progress.status("Building the inventory");
-            let built = shift_utils::build_inventories_for_tree(&tree, shift_utils::TreeProvenance::Verify)?;
+            let built = shift_utils::build_inventories_for_tree(
+                &tree,
+                shift_utils::TreeProvenance::Verify,
+            )?;
             inventory_utils::replace_all_inventories(&built.shards)?;
             unheld = built.unheld;
         }
@@ -250,7 +271,9 @@ fn record_tags(planned: Vec<PlannedTag>) -> Result<Vec<String>, (Vec<String>, St
             Some(tagger) => tagger,
             None => match &importer {
                 Some(importer) => importer.clone(),
-                None => importer.insert(config_utils::get_operator().map_err(|why| (Vec::new(), why))?).clone(),
+                None => importer
+                    .insert(config_utils::get_operator().map_err(|why| (Vec::new(), why))?)
+                    .clone(),
             },
         };
 
@@ -264,7 +287,8 @@ fn record_tags(planned: Vec<PlannedTag>) -> Result<Vec<String>, (Vec<String>, St
 
         let description = format!("import {} git tag(s)", tags.len());
         let actor = Operator { identifier };
-        if let Err(why) = tag_utils::record_tags(&tags, &MetaWriter::Unsigned, &actor, &description) {
+        if let Err(why) = tag_utils::record_tags(&tags, &MetaWriter::Unsigned, &actor, &description)
+        {
             names.sort();
             return Err((names, why));
         }
@@ -317,7 +341,10 @@ fn parse_tag(text: &str) -> Result<GitTag, String> {
         } else if let Some(rest) = line.strip_prefix("object ") {
             object = Some(rest.trim().to_string());
         } else if let Some(rest) = line.strip_prefix("tagger ") {
-            tagger = Some(parse_identity(rest).map_err(|why| format!("its tagger cannot be read ({})", why))?);
+            tagger = Some(
+                parse_identity(rest)
+                    .map_err(|why| format!("its tagger cannot be read ({})", why))?,
+            );
         }
     }
 
@@ -345,9 +372,12 @@ fn parse_tag(text: &str) -> Result<GitTag, String> {
 fn git_tags(path: &str) -> Result<Vec<(String, String)>, String> {
     let text = git_str(path, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/tags/"])?;
 
-    Ok(text.lines()
+    Ok(text
+        .lines()
         .filter_map(|line| line.split_once(' '))
-        .filter_map(|(object, refname)| Some((refname.strip_prefix("refs/tags/")?.to_string(), object.to_string())))
+        .filter_map(|(object, refname)| {
+            Some((refname.strip_prefix("refs/tags/")?.to_string(), object.to_string()))
+        })
         .collect())
 }
 
@@ -371,7 +401,12 @@ fn unheld_warning(unheld: &[String]) -> Option<String> {
         return None;
     }
 
-    let mut named = unheld.iter().take(UNHELD_NAMED).map(|key| format!("\"{}\"", key)).collect::<Vec<_>>().join(", ");
+    let mut named = unheld
+        .iter()
+        .take(UNHELD_NAMED)
+        .map(|key| format!("\"{}\"", key))
+        .collect::<Vec<_>>()
+        .join(", ");
     if unheld.len() > UNHELD_NAMED {
         named.push_str(&format!(" and {} more", unheld.len() - UNHELD_NAMED));
     }
@@ -382,7 +417,8 @@ fn unheld_warning(unheld: &[String]) -> Option<String> {
         it out (line endings, \"ident\", a filter). \"forklift load\" and stack a path to keep it as it is; \
         for a file you did not edit, \"forklift restore --confirm\" writes its imported content back instead, \
         discarding what the file holds.",
-        unheld.len(), named
+        unheld.len(),
+        named
     ))
 }
 
@@ -399,7 +435,8 @@ struct GitBatch {
 impl GitBatch {
     fn new(path: &str) -> Result<GitBatch, String> {
         let mut child = Command::new("git")
-            .arg("-C").arg(path)
+            .arg("-C")
+            .arg(path)
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -407,7 +444,8 @@ impl GitBatch {
             .map_err(|e| format!("Could not run git (is it installed and on your PATH?): {}", e))?;
 
         let stdin = child.stdin.take().ok_or("git cat-file: no stdin pipe".to_string())?;
-        let stdout = BufReader::new(child.stdout.take().ok_or("git cat-file: no stdout pipe".to_string())?);
+        let stdout =
+            BufReader::new(child.stdout.take().ok_or("git cat-file: no stdout pipe".to_string())?);
 
         Ok(GitBatch { child, stdin, stdout })
     }
@@ -416,33 +454,38 @@ impl GitBatch {
     /// The batch protocol answers each request line with a `<sha> <type> <size>\n` header,
     /// then exactly `<size>` content bytes, then a trailing newline.
     fn read(&mut self, hash: &str) -> Result<(String, Vec<u8>), String> {
-        self.stdin.write_all(hash.as_bytes())
+        self.stdin
+            .write_all(hash.as_bytes())
             .and_then(|_| self.stdin.write_all(b"\n"))
             .and_then(|_| self.stdin.flush())
             .map_err(|e| format!("git cat-file: could not request {}: {}", hash, e))?;
 
         let mut header = String::new();
-        self.stdout.read_line(&mut header)
+        self.stdout
+            .read_line(&mut header)
             .map_err(|e| format!("git cat-file: could not read the header for {}: {}", hash, e))?;
         let header = header.trim_end();
 
         let mut parts = header.split(' ');
         let _sha = parts.next();
-        let kind = parts.next()
-            .ok_or_else(|| format!("git cat-file: malformed header \"{}\"", header))?;
+        let kind =
+            parts.next().ok_or_else(|| format!("git cat-file: malformed header \"{}\"", header))?;
         if kind == "missing" {
             return Err(format!("git cat-file: object {} is missing", hash));
         }
-        let size: usize = parts.next()
+        let size: usize = parts
+            .next()
             .and_then(|value| value.parse().ok())
             .ok_or_else(|| format!("git cat-file: no size in header \"{}\"", header))?;
 
         let mut content = vec![0u8; size];
-        self.stdout.read_exact(&mut content)
+        self.stdout
+            .read_exact(&mut content)
             .map_err(|e| format!("git cat-file: short read for {}: {}", hash, e))?;
 
         let mut terminator = [0u8; 1];
-        self.stdout.read_exact(&mut terminator)
+        self.stdout
+            .read_exact(&mut terminator)
             .map_err(|e| format!("git cat-file: missing record terminator for {}: {}", hash, e))?;
 
         Ok((kind.to_string(), content))
@@ -507,7 +550,8 @@ const BASE_CACHE_BYTES: usize = 256 * 1024 * 1024;
 /// The cache budget for this run: `FORKLIFT_IMPORT_CACHE_BYTES` if set and parseable, else the
 /// default. Read once at converter construction, not on every lookup.
 fn cache_budget() -> usize {
-    std::env::var("FORKLIFT_IMPORT_CACHE_BYTES").ok()
+    std::env::var("FORKLIFT_IMPORT_CACHE_BYTES")
+        .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(BASE_CACHE_BYTES)
 }
@@ -582,13 +626,19 @@ impl Converter {
                     operator: commit.author,
                     action: ParcelActionType::Author,
                     description: None,
-                    timestamp: Utc.timestamp_opt(commit.author_time, 0).single().unwrap_or_else(Utc::now),
+                    timestamp: Utc
+                        .timestamp_opt(commit.author_time, 0)
+                        .single()
+                        .unwrap_or_else(Utc::now),
                 },
                 ParcelAction {
                     operator: commit.committer,
                     action: ParcelActionType::Stack,
                     description: None,
-                    timestamp: Utc.timestamp_opt(commit.committer_time, 0).single().unwrap_or_else(Utc::now),
+                    timestamp: Utc
+                        .timestamp_opt(commit.committer_time, 0)
+                        .single()
+                        .unwrap_or_else(Utc::now),
                 },
             ],
             description: (!commit.message.is_empty()).then_some(commit.message),
@@ -612,7 +662,11 @@ impl Converter {
     /// # Returns
     /// * `Ok((Vec<PlannedTag>, Vec<SkippedTag>))` - The tags to record, and the tags left out.
     /// * `Err(String)`                            - If git could not list or read the tags.
-    fn plan_tags(&mut self, path: &str, taken: &HashSet<String>) -> Result<(Vec<PlannedTag>, Vec<SkippedTag>), String> {
+    fn plan_tags(
+        &mut self,
+        path: &str,
+        taken: &HashSet<String>,
+    ) -> Result<(Vec<PlannedTag>, Vec<SkippedTag>), String> {
         let mut planned: Vec<PlannedTag> = Vec::new();
         let mut skipped: Vec<SkippedTag> = Vec::new();
         let now = Utc::now().timestamp();
@@ -638,11 +692,12 @@ impl Converter {
                 Ok((subject, outer, signed)) => {
                     // A tagger with no email names no operator, so the importing operator records
                     // the tag, at git's time.
-                    let (tagger, tagged_at) = match outer.as_ref().and_then(|tag| tag.tagger.clone()) {
-                        Some((tagger, time)) if tagger.identifier.is_empty() => (None, time),
-                        Some((tagger, time)) => (Some(tagger), time),
-                        None => (None, now),
-                    };
+                    let (tagger, tagged_at) =
+                        match outer.as_ref().and_then(|tag| tag.tagger.clone()) {
+                            Some((tagger, time)) if tagger.identifier.is_empty() => (None, time),
+                            Some((tagger, time)) => (Some(tagger), time),
+                            None => (None, now),
+                        };
 
                     let tag = Tag {
                         name: name.clone(),
@@ -659,7 +714,9 @@ impl Converter {
                         (Some(_), None) => config_utils::get_operator().ok(),
                     };
 
-                    if recorder.is_some_and(|recorder| !tag_utils::unsigned_tag_fits(&tag, &recorder)) {
+                    if recorder
+                        .is_some_and(|recorder| !tag_utils::unsigned_tag_fits(&tag, &recorder))
+                    {
                         skipped.push(skip(format!(
                             "it is too long: with its message and its tagger it takes more than the {} \
                             bytes one metadata entry may take",
@@ -695,7 +752,9 @@ impl Converter {
                 return Ok((parcel.clone(), outer, signed));
             }
 
-            let (kind, bytes) = self.batch.read(&cursor)
+            let (kind, bytes) = self
+                .batch
+                .read(&cursor)
                 .map_err(|why| format!("git could not read what it points at: {}", why))?;
 
             match kind.as_str() {
@@ -732,10 +791,13 @@ impl Converter {
 
         let (_, bytes) = self.batch.read(git_hash)?;
         // A refused name stops the whole import, so say where it is: the directory, from the root.
-        let entries = parse_raw_tree(&bytes, self.oid_len).map_err(|e| format!(
-            "{} It is in the directory {:?} of the git history.",
-            e, if path_prefix.is_empty() { "/" } else { path_prefix }
-        ))?;
+        let entries = parse_raw_tree(&bytes, self.oid_len).map_err(|e| {
+            format!(
+                "{} It is in the directory {:?} of the git history.",
+                e,
+                if path_prefix.is_empty() { "/" } else { path_prefix }
+            )
+        })?;
         for entry in entries {
             refuse_metadata_alias(git_hash, path_prefix, &entry.name)?;
 
@@ -747,7 +809,10 @@ impl Converter {
                 }
                 "160000" => {
                     // A submodule (gitlink) has no content to import — record it and skip.
-                    self.warnings.push(format!("skipped submodule \"{}\" (git gitlinks are not imported)", entry.name));
+                    self.warnings.push(format!(
+                        "skipped submodule \"{}\" (git gitlinks are not imported)",
+                        entry.name
+                    ));
                     continue;
                 }
                 mode => {
@@ -776,7 +841,12 @@ impl Converter {
     /// the same directory when that saves space. `git_hash` is this tree's own git hash, so a
     /// later version at `path` can find it via `latest_tree_at_path` (and re-derive it on a
     /// cache miss — an ingested tree is not otherwise re-readable before publication).
-    fn store_tree(&mut self, object: &mut LooseObject, path: &str, git_hash: &str) -> Result<(), String> {
+    fn store_tree(
+        &mut self,
+        object: &mut LooseObject,
+        path: &str,
+        git_hash: &str,
+    ) -> Result<(), String> {
         if self.ingest.is_none() {
             object.store()?;
             return Ok(());
@@ -784,12 +854,16 @@ impl Converter {
 
         let base = self.tree_base_for(path)?;
         let ingest = self.ingest.as_mut().expect("pack-direct mode was just checked");
-        let stored = ingest.store_with_base(object, base.as_ref().map(|(hash, bytes, depth)| {
-            IngestBase { hash, bytes, depth: *depth }
-        }))?;
+        let stored = ingest.store_with_base(
+            object,
+            base.as_ref().map(|(hash, bytes, depth)| IngestBase { hash, bytes, depth: *depth }),
+        )?;
 
         self.record_depth(&object.hash.clone(), &stored);
-        self.cache_base(&tree_cache_key(&object.hash), Arc::new(std::mem::take(&mut object.content)));
+        self.cache_base(
+            &tree_cache_key(&object.hash),
+            Arc::new(std::mem::take(&mut object.content)),
+        );
         self.latest_tree_at_path.insert(path.to_string(), git_hash.to_string());
 
         Ok(())
@@ -851,7 +925,11 @@ impl Converter {
     /// (what was actually stored) before handing back bytes a delta could be built against.
     /// A mismatch, or a child hash this run never converted, is fail-safe: no base, never a
     /// corrupt one.
-    fn rederive_tree_base(&mut self, git_hash: &str, expect_fork_hash: &str) -> Result<Option<Arc<Vec<u8>>>, String> {
+    fn rederive_tree_base(
+        &mut self,
+        git_hash: &str,
+        expect_fork_hash: &str,
+    ) -> Result<Option<Arc<Vec<u8>>>, String> {
         let (_, bytes) = self.batch.read(git_hash)?;
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
 
@@ -914,9 +992,10 @@ impl Converter {
         let stored = if self.ingest.is_some() {
             let base = self.delta_base_for(path)?;
             let ingest = self.ingest.as_mut().expect("pack-direct mode was just checked");
-            ingest.store_with_base(&object, base.as_ref().map(|(hash, bytes, depth)| {
-                IngestBase { hash, bytes, depth: *depth }
-            }))?
+            ingest.store_with_base(
+                &object,
+                base.as_ref().map(|(hash, bytes, depth)| IngestBase { hash, bytes, depth: *depth }),
+            )?
         } else {
             object.store()?;
             IngestStored::Full
@@ -938,7 +1017,10 @@ impl Converter {
     /// after an eviction — are re-read through the already-open batch pipe and rebuilt, so
     /// density never depends on the cache budget.
     #[allow(clippy::type_complexity)]
-    fn delta_base_for(&mut self, path: &str) -> Result<Option<(String, Arc<Vec<u8>>, u32)>, String> {
+    fn delta_base_for(
+        &mut self,
+        path: &str,
+    ) -> Result<Option<(String, Arc<Vec<u8>>, u32)>, String> {
         let Some(base_git) = self.latest_blob_at_path.get(path).cloned() else {
             return Ok(None);
         };
@@ -997,11 +1079,7 @@ fn tree_cache_key(fork_hash: &str) -> String {
 
 /// Join a tree path prefix and a child name (the root prefix is empty).
 fn join_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", prefix, name)
-    }
+    if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
 }
 
 /// A parsed git commit.
@@ -1025,7 +1103,8 @@ struct GitTreeEntry {
 /// Run `git -C <path> <args>` and return its stdout bytes.
 fn git(path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
-        .arg("-C").arg(path)
+        .arg("-C")
+        .arg(path)
         .args(args)
         .output()
         .map_err(|e| format!("Could not run git (is it installed and on your PATH?): {}", e))?;
@@ -1062,7 +1141,8 @@ fn git_str(path: &str, args: &[&str]) -> Result<String, String> {
 /// names: git shortens a branch to `heads/<name>` whenever it finds the name ambiguous (a tag of
 /// the same name, or on Windows a device name it probes as a file).
 fn branches(path: &str) -> Result<Vec<(String, String)>, String> {
-    let text = git_str(path, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"])?;
+    let text =
+        git_str(path, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"])?;
 
     text.lines()
         .filter_map(|line| line.split_once(' '))
@@ -1077,7 +1157,8 @@ fn default_branch(path: &str) -> Result<String, String> {
 
 /// A branch's name from its full ref name.
 fn branch_name(refname: &str) -> Result<String, String> {
-    refname.strip_prefix("refs/heads/")
+    refname
+        .strip_prefix("refs/heads/")
         .map(str::to_string)
         .ok_or(format!("Git reported \"{}\", which is not a local branch.", refname))
 }
@@ -1135,7 +1216,9 @@ fn parse_identity(text: &str) -> Result<(Operator, i64), String> {
     let email_start = text.find(" <").ok_or("A git identity has no email.".to_string())?;
 
     let after_lt = email_start + 2;
-    let email_len = text[after_lt..].find('>').ok_or("A git identity has an unterminated email.".to_string())?;
+    let email_len = text[after_lt..]
+        .find('>')
+        .ok_or("A git identity has an unterminated email.".to_string())?;
     let email = text[after_lt..after_lt + email_len].to_string();
 
     let time = text[after_lt + email_len + 1..]
@@ -1184,20 +1267,27 @@ fn parse_raw_tree(bytes: &[u8], oid_len: usize) -> Result<Vec<GitTreeEntry>, Str
     let mut i = 0;
 
     while i < bytes.len() {
-        let space = i + bytes[i..].iter().position(|&b| b == b' ')
+        let space = i + bytes[i..]
+            .iter()
+            .position(|&b| b == b' ')
             .ok_or("A git tree entry has no mode.".to_string())?;
         let mode = String::from_utf8_lossy(&bytes[i..space]).into_owned();
 
         let name_start = space + 1;
-        let nul = name_start + bytes[name_start..].iter().position(|&b| b == 0)
-            .ok_or("A git tree entry has an unterminated name.".to_string())?;
+        let nul = name_start
+            + bytes[name_start..]
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or("A git tree entry has an unterminated name.".to_string())?;
         // A name becomes a working-directory path on checkout, so unlike display text it is not
         // coerced: a lossy name would check out under a path the source never had, and two names
         // could collapse into one entry. Refuse it, and anything the tree parser would refuse.
-        let name = String::from_utf8(bytes[name_start..nul].to_vec()).map_err(|e| format!(
-            "A git tree entry name is not UTF-8 ({:?}), so it cannot be imported.",
-            String::from_utf8_lossy(e.as_bytes())
-        ))?;
+        let name = String::from_utf8(bytes[name_start..nul].to_vec()).map_err(|e| {
+            format!(
+                "A git tree entry name is not UTF-8 ({:?}), so it cannot be imported.",
+                String::from_utf8_lossy(e.as_bytes())
+            )
+        })?;
         tree_parser::check_entry_name(&name)?;
 
         let oid_start = nul + 1;
@@ -1229,7 +1319,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 /// the import naming the branch or branches when a mapped name is not a valid pallet name, when
 /// two branches map to one name, or when the name is already a pallet in this warehouse.
 fn map_branches(branches: &[(String, String)]) -> Result<Vec<String>, String> {
-    let pallets: Vec<String> = branches.iter().map(|(branch, _)| sanitize_pallet_name(branch)).collect();
+    let pallets: Vec<String> =
+        branches.iter().map(|(branch, _)| sanitize_pallet_name(branch)).collect();
 
     for ((branch, _), pallet) in branches.iter().zip(&pallets) {
         if let Err(e) = pallet_utils::validate_pallet_name(pallet) {
@@ -1249,10 +1340,12 @@ fn map_branches(branches: &[(String, String)]) -> Result<Vec<String>, String> {
         let sharing = &by_pallet[pallet.as_str()];
 
         if sharing.len() > 1 {
-            let names: Vec<String> = sharing.iter().map(|branch| format!("\"{}\"", branch)).collect();
+            let names: Vec<String> =
+                sharing.iter().map(|branch| format!("\"{}\"", branch)).collect();
             return Err(format!(
                 "Branches {} all map to pallet \"{}\"; rename all but one in git and import again.",
-                names.join(", "), pallet
+                names.join(", "),
+                pallet
             ));
         }
     }
@@ -1285,9 +1378,13 @@ fn map_branches(branches: &[(String, String)]) -> Result<Vec<String>, String> {
     for existing in pallet_utils::list_pallets()? {
         let nested = folders_of(&existing)
             .find_map(|folder| by_pallet.get(folder).map(|owners| (owners[0], folder.to_string())))
-            .or_else(|| branches.iter().zip(&pallets).find_map(|((branch, _), pallet)| {
-                folders_of(pallet).any(|folder| folder == existing).then(|| (branch.as_str(), pallet.clone()))
-            }));
+            .or_else(|| {
+                branches.iter().zip(&pallets).find_map(|((branch, _), pallet)| {
+                    folders_of(pallet)
+                        .any(|folder| folder == existing)
+                        .then(|| (branch.as_str(), pallet.clone()))
+                })
+            });
 
         if let Some((branch, pallet)) = nested {
             return Err(format!(
@@ -1311,18 +1408,28 @@ fn folders_of(pallet: &str) -> impl Iterator<Item = &str> {
 /// allow replaced (it keeps `/`, so `feature/x` survives). The result may still be refused (a
 /// component ending in `.`, or a device name such as `con`); [`map_branches`] checks it.
 fn sanitize_pallet_name(branch: &str) -> String {
-    let sanitized: String = branch.chars()
+    let sanitized: String = branch
+        .chars()
         .map(|c| c.to_ascii_lowercase())
-        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '/') { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '/') {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
 
     // A component starting with '-' (or an empty result) would be refused; anchor it, in every
     // component alike, so `@wip` and `feature/@wip` map the same way.
-    sanitized.split('/')
-        .map(|component| if component.is_empty() || component.starts_with('-') {
-            format!("branch-{}", component.trim_start_matches('-'))
-        } else {
-            component.to_string()
+    sanitized
+        .split('/')
+        .map(|component| {
+            if component.is_empty() || component.starts_with('-') {
+                format!("branch-{}", component.trim_start_matches('-'))
+            } else {
+                component.to_string()
+            }
         })
         .collect::<Vec<_>>()
         .join("/")
@@ -1385,7 +1492,10 @@ impl CommandOutput for ImportReport {
     fn render_human(&self) {
         println!(
             "Imported {} commit(s) into {} pallet(s) ({} tree(s), {} blob(s)).",
-            self.commits, self.pallets.len(), self.trees, self.blobs
+            self.commits,
+            self.pallets.len(),
+            self.trees,
+            self.blobs
         );
 
         if let Some(current) = &self.current {
@@ -1398,7 +1508,11 @@ impl CommandOutput for ImportReport {
 
         // A git tag name is the imported repository's text, so it is sanitized.
         for skipped in &self.skipped_tags {
-            println!("  warning: tag \"{}\" was not imported: {}.", sanitize(&skipped.name), sanitize(&skipped.reason));
+            println!(
+                "  warning: tag \"{}\" was not imported: {}.",
+                sanitize(&skipped.name),
+                sanitize(&skipped.reason)
+            );
         }
 
         // A warning may run over several lines (a refused ignore file's reason does); each one
@@ -1429,13 +1543,10 @@ impl CommandOutput for ImportReport {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<ImportReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<ImportReport>()]
 }
 
 #[cfg(test)]
@@ -1454,14 +1565,17 @@ mod tests {
     #[test]
     fn a_git_tree_name_that_is_not_one_path_component_is_refused() {
         for name in [&b".."[..], b".", b"a/b"] {
-            let error = parse_raw_tree(&raw_entry("100644", name), 20).err().expect("must be refused");
+            let error =
+                parse_raw_tree(&raw_entry("100644", name), 20).err().expect("must be refused");
             assert!(error.contains(&format!("{:?}", String::from_utf8_lossy(name))), "{}", error);
         }
     }
 
     #[test]
     fn a_git_tree_name_that_is_not_utf8_is_refused_not_coerced() {
-        let error = parse_raw_tree(&raw_entry("100644", b"caf\xe9.txt"), 20).err().expect("must be refused");
+        let error = parse_raw_tree(&raw_entry("100644", b"caf\xe9.txt"), 20)
+            .err()
+            .expect("must be refused");
         assert!(error.contains("not UTF-8"), "{}", error);
     }
 

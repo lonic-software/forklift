@@ -1,20 +1,20 @@
-use chrono::Utc;
 use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::parcel_action_type::ParcelActionType;
 use crate::model::operator::Operator;
 use crate::model::parcel::Parcel;
 use crate::model::parcel_action::ParcelAction;
+use crate::util::audit_utils::{self, VerifiedOffice};
+use crate::util::cherry_pick_utils::CherryPickState;
+use crate::util::merge_utils::ConsolidationState;
+use crate::util::office_utils::TrustAnchor;
+use crate::util::pallet_utils::{AnchorPrecondition, RefPreconditions, RefUpdateError};
+use crate::util::take_utils::{self, FetchAt, TakeTrust};
 use crate::util::{
     cherry_pick_utils, config_utils, file_utils, inventory_utils, journal_utils, load_guard_utils,
-    merge_utils, object_utils, office_utils, operation_utils, pallet_utils, scope_utils, sign_utils,
-    tree_utils,
+    merge_utils, object_utils, office_utils, operation_utils, pallet_utils, scope_utils,
+    sign_utils, tree_utils,
 };
-use crate::util::audit_utils::{self, VerifiedOffice};
-use crate::util::office_utils::TrustAnchor;
-use crate::util::take_utils::{self, FetchAt, TakeTrust};
-use crate::util::pallet_utils::{AnchorPrecondition, RefPreconditions, RefUpdateError};
-use crate::util::merge_utils::ConsolidationState;
-use crate::util::cherry_pick_utils::CherryPickState;
+use chrono::Utc;
 
 /// Why [`stack_parcel`] failed: its head write did not go through (which a merge or pick
 /// completion has to settle, see `consolidate`'s caller), or anything else.
@@ -25,21 +25,12 @@ pub enum StackError {
     /// may still have landed — the pallet then holds `parcel`, and the staged state it consumed is
     /// already cleaned up). Nothing else in the bay was touched: the working tree still holds
     /// `tree`, the stacked parcel's tree.
-    HeadWrite {
-        error: RefUpdateError,
-        pallet: String,
-        parcel: String,
-        tree: String,
-    },
+    HeadWrite { error: RefUpdateError, pallet: String, parcel: String, tree: String },
 
     /// This bay stands on `base`, but another bay or process moved `pallet` to `head` since;
     /// nothing was stacked. A merge or pick in progress needs its own way out, so the caller words
     /// the refusal.
-    Behind {
-        pallet: String,
-        base: Option<String>,
-        head: Option<String>,
-    },
+    Behind { pallet: String, base: Option<String>, head: Option<String> },
 
     /// Any other failure; nothing was stacked, unless the message says the parcel stands (a step
     /// after the ref write failed: see [`pallet_utils::landed_but`]).
@@ -63,8 +54,9 @@ impl From<StackError> for String {
         match error {
             StackError::HeadWrite { error, .. } => error.into(),
             StackError::Behind { pallet, base, head } => {
-                pallet_utils::behind_refusal(&pallet, base.as_deref(), head.as_deref(), "stacked").into()
-            },
+                pallet_utils::behind_refusal(&pallet, base.as_deref(), head.as_deref(), "stacked")
+                    .into()
+            }
             StackError::Other(error) => error,
         }
     }
@@ -80,11 +72,7 @@ pub enum Signing {
 
     /// The parcel is signed with `key_id`, the operator's active key in the verified `office`,
     /// verified against `anchor`.
-    Signed {
-        key_id: String,
-        anchor: TrustAnchor,
-        office: VerifiedOffice,
-    },
+    Signed { key_id: String, anchor: TrustAnchor, office: VerifiedOffice },
 }
 
 impl Signing {
@@ -99,17 +87,21 @@ impl Signing {
     /// Move `pallet` from `expected` to `new`, a parcel signed this way, conditioned on the signing
     /// choice: an anchor established since an unsigned choice, or an office or anchor changed since
     /// a signed one, refuses the write (see [`pallet_utils::update_pallet_head`]).
-    pub fn write_head(&self, pallet: &str, expected: Option<&str>, new: &str) -> Result<(), RefUpdateError> {
+    pub fn write_head(
+        &self,
+        pallet: &str,
+        expected: Option<&str>,
+        new: &str,
+    ) -> Result<(), RefUpdateError> {
         pallet_utils::update_pallet_head(pallet, expected, new, &self.preconditions())
     }
 
     /// The preconditions of a head write of a parcel signed this way.
     fn preconditions(&self) -> RefPreconditions {
         match self {
-            Signing::Unsigned => RefPreconditions {
-                anchor: AnchorPrecondition::Absent,
-                ..RefPreconditions::NONE
-            },
+            Signing::Unsigned => {
+                RefPreconditions { anchor: AnchorPrecondition::Absent, ..RefPreconditions::NONE }
+            }
             Signing::Signed { office, .. } => office.preconditions(),
         }
     }
@@ -134,8 +126,10 @@ pub fn resolve_signing_key(operator: &Operator) -> Result<Signing, String> {
         return Ok(Signing::Unsigned);
     }
 
-    let (anchor, office) = audit_utils::verified_local_trust()?
-        .ok_or("Trust is not established for this warehouse yet; use \"forklift office enroll\" first.".to_string())?;
+    let (anchor, office) = audit_utils::verified_local_trust()?.ok_or(
+        "Trust is not established for this warehouse yet; use \"forklift office enroll\" first."
+            .to_string(),
+    )?;
 
     if office.find_user(&operator.identifier).is_none() {
         return Err(format!(
@@ -146,13 +140,13 @@ pub fn resolve_signing_key(operator: &Operator) -> Result<Signing, String> {
         ));
     }
 
-    let key_id = office.signing_key_of(&operator.identifier)
-        .map(|key| key.key_id.clone())
-        .ok_or(format!(
+    let key_id = office.signing_key_of(&operator.identifier).map(|key| key.key_id.clone()).ok_or(
+        format!(
             "No active key of \"{}\" is present on this machine; parcels cannot be \
             stacked without a signature.",
             operator.identifier
-        ))?;
+        ),
+    )?;
 
     Ok(Signing::Signed { key_id, anchor, office })
 }
@@ -168,10 +162,11 @@ pub fn is_blank(description: Option<&str>) -> bool {
 /// `history` shows with no description at all.
 pub fn refuse_blank_description(description: Option<&str>) -> Result<(), String> {
     match description {
-        Some(_) if is_blank(description) => Err(
-            "Nothing was changed: a parcel's description cannot be blank. Give one with \
-            \"-m <description>\".".to_string()
-        ),
+        Some(_) if is_blank(description) => {
+            Err("Nothing was changed: a parcel's description cannot be blank. Give one with \
+            \"-m <description>\"."
+                .to_string())
+        }
         _ => Ok(()),
     }
 }
@@ -180,10 +175,14 @@ pub fn refuse_blank_description(description: Option<&str>) -> Result<(), String>
 /// the one a clean consolidation records ([`merge_utils::consolidation_description`]), and a
 /// pick's is the one it stored (the source parcel's, unless the pick was given one). `None` when
 /// neither is in progress, or the pick's source had no description.
-fn default_description_of(consolidation: Option<&ConsolidationState>,
-                          cherry_pick: Option<&CherryPickState>) -> Option<String> {
+fn default_description_of(
+    consolidation: Option<&ConsolidationState>,
+    cherry_pick: Option<&CherryPickState>,
+) -> Option<String> {
     match (consolidation, cherry_pick) {
-        (Some(state), _) => Some(merge_utils::consolidation_description(&state.their_pallet, &state.our_pallet)),
+        (Some(state), _) => {
+            Some(merge_utils::consolidation_description(&state.their_pallet, &state.our_pallet))
+        }
         (None, Some(state)) => state.description.clone(),
         (None, None) => None,
     }
@@ -214,8 +213,10 @@ fn default_description_of(consolidation: Option<&ConsolidationState>,
 ///   a merge or pick in progress, the operator identity is not configured, conflicts are
 ///   unresolved, an operation failed, or the head write did not go through
 ///   (`StackError::HeadWrite`).
-pub async fn stack_parcel(description: Option<String>,
-                          expected_base: Option<&str>) -> Result<(String, String), StackError> {
+pub async fn stack_parcel(
+    description: Option<String>,
+    expected_base: Option<&str>,
+) -> Result<(String, String), StackError> {
     // The cheapest possible pre-check runs first: a `load` that started but never finished
     // cleanly (crashed mid-walk, or returned an error) leaves a marker behind
     // (`load_guard_utils`), and stacking now could silently commit an incomplete inventory as a
@@ -259,12 +260,16 @@ pub async fn stack_parcel(description: Option<String>,
     // pallet since (any of them, not only `shift`) must not get it stacked onto another one.
     if expected_base.is_none() {
         let started_on = match (&consolidation, &cherry_pick) {
-            (Some(state), _) => Some(("consolidation", &state.our_pallet, merge_utils::abandon_hint())),
+            (Some(state), _) => {
+                Some(("consolidation", &state.our_pallet, merge_utils::abandon_hint()))
+            }
             (None, Some(state)) => Some(("pick", &state.our_pallet, merge_utils::abandon_hint())),
             (None, None) => None,
         };
 
-        if let Some((what, started_on, abort)) = started_on.filter(|(_, started_on, _)| **started_on != pallet) {
+        if let Some((what, started_on, abort)) =
+            started_on.filter(|(_, started_on, _)| **started_on != pallet)
+        {
             return Err(StackError::Other(format!(
                 "This {} was started on pallet \"{}\", but the current pallet is \"{}\". Nothing was \
                 stacked: its output was built on \"{}\" and belongs there. Abort it ({}), then redo it \
@@ -287,29 +292,41 @@ pub async fn stack_parcel(description: Option<String>,
         let head = position.head()?;
 
         if head != position.base {
-            return Err(StackError::Behind { pallet: pallet.clone(), base: position.base.clone(), head });
+            return Err(StackError::Behind {
+                pallet: pallet.clone(),
+                base: position.base.clone(),
+                head,
+            });
         }
 
         let started_at = match (&consolidation, &cherry_pick) {
-            (Some(state), _) => Some(("consolidation", &state.our_head, merge_utils::abandon_hint())),
+            (Some(state), _) => {
+                Some(("consolidation", &state.our_head, merge_utils::abandon_hint()))
+            }
             (None, Some(state)) => Some(("pick", &state.our_head, merge_utils::abandon_hint())),
             (None, None) => None,
         };
 
         // Not "forklift abort": it puts back the head the merge was built on, which the bay no
         // longer stands on, so it refuses here too.
-        if let Some((what, our_head, abandon)) = started_at.filter(|(_, our_head, _)| position.base.as_ref() != Some(*our_head)) {
+        if let Some((what, our_head, abandon)) =
+            started_at.filter(|(_, our_head, _)| position.base.as_ref() != Some(*our_head))
+        {
             return Err(StackError::Other(format!(
                 "This {} was started on parcel {}, but this bay's files stand on {}. Nothing was \
                 stacked. Abandon it ({}), then redo it from where the bay stands.",
-                what, our_head, position.base.as_deref().unwrap_or("no parcel"), abandon
+                what,
+                our_head,
+                position.base.as_deref().unwrap_or("no parcel"),
+                abandon
             )));
         }
     }
 
     // A parcel without a description shows as a blank line in `history`. Refused here, before the
     // tree build, so a forgotten -m costs no time on a large inventory.
-    let description = description.or_else(|| default_description_of(consolidation.as_ref(), cherry_pick.as_ref()));
+    let description = description
+        .or_else(|| default_description_of(consolidation.as_ref(), cherry_pick.as_ref()));
     if is_blank(description.as_deref()) {
         return Err(StackError::Other(
             "Nothing was stacked: a parcel needs a description, and none was given. Stack again with \
@@ -347,7 +364,8 @@ pub async fn stack_parcel(description: Option<String>,
     if inventory_utils::has_conflict_entries_in(&prepared) {
         return Err(StackError::Other(
             "There are unresolved conflicts in the inventory. Resolve them, \"forklift load\" the \
-            resolved files, and stack again (see \"forklift stocktake\" for the list).".to_string()
+            resolved files, and stack again (see \"forklift stocktake\" for the list)."
+                .to_string(),
         ));
     }
 
@@ -386,9 +404,12 @@ pub async fn stack_parcel(description: Option<String>,
     // `track_tree_hashes: true` — the per-key hashes below are read to stamp shards' rollups
     // after a successful stack (DESIGN.html §5.0 D item 10, finding #8; `park`'s own call passes
     // `false`, since it discards the map immediately instead).
-    let (partial_root, tree_hashes) = tree_utils::build_tree_from_inventory_deferred(&prepared, &batch, true).await?;
-    let partial_root = partial_root
-        .ok_or("There is nothing to stack. Use the \"forklift load\" command to stage changes first.".to_string())?;
+    let (partial_root, tree_hashes) =
+        tree_utils::build_tree_from_inventory_deferred(&prepared, &batch, true).await?;
+    let partial_root = partial_root.ok_or(
+        "There is nothing to stack. Use the \"forklift load\" command to stage changes first."
+            .to_string(),
+    )?;
 
     // A staged file whose content the store lost since its `load` must stop the stack here: a
     // parcel naming it would pass `audit` and fail only at a later `restore`.
@@ -415,7 +436,11 @@ pub async fn stack_parcel(description: Option<String>,
         // Runs sequentially (no TaskExecutor here), but staged into the very same batch as the
         // parallel tree build above so every spine object it writes joins the same one barrier.
         tree_utils::build_scoped_root_tree(
-            head_root_hash.as_deref(), &partial_root, &scope, skeleton.entries(), &batch,
+            head_root_hash.as_deref(),
+            &partial_root,
+            &scope,
+            skeleton.entries(),
+            &batch,
         )?
     };
 
@@ -445,7 +470,8 @@ pub async fn stack_parcel(description: Option<String>,
     let stamp_hashes: std::collections::BTreeMap<String, String> = if scope.is_full() {
         tree_hashes
     } else {
-        tree_hashes.into_iter()
+        tree_hashes
+            .into_iter()
             .filter(|(key, _)| scope.classify(key) == scope_utils::ScopeClass::InScope)
             .collect()
     };
@@ -454,7 +480,8 @@ pub async fn stack_parcel(description: Option<String>,
 
     if head.is_none() && root_is_empty {
         return Err(StackError::Other(
-            "There is nothing to stack. Use the \"forklift load\" command to stage changes first.".to_string()
+            "There is nothing to stack. Use the \"forklift load\" command to stage changes first."
+                .to_string(),
         ));
     }
 
@@ -481,7 +508,8 @@ pub async fn stack_parcel(description: Option<String>,
 
                 return Err(StackError::Other(
                     "The pick is empty: applying it changes nothing (the head already \
-                    has these changes). Nothing was stacked.".to_string()
+                    has these changes). Nothing was stacked."
+                        .to_string(),
                 ));
             }
 
@@ -504,8 +532,14 @@ pub async fn stack_parcel(description: Option<String>,
         if let Signing::Signed { anchor, office, .. } = &signing {
             let trust = TakeTrust::Held { anchor: anchor.clone(), office: office.clone() };
 
-            take_utils::verify_take(None, &trust, &state.their_head, &pallet, FetchAt::Warehouse).await
-                .map_err(|refusal| StackError::Other(crate::error::append_to_message(refusal, "Nothing was stacked.")))?;
+            take_utils::verify_take(None, &trust, &state.their_head, &pallet, FetchAt::Warehouse)
+                .await
+                .map_err(|refusal| {
+                    StackError::Other(crate::error::append_to_message(
+                        refusal,
+                        "Nothing was stacked.",
+                    ))
+                })?;
         }
 
         parents.push(state.their_head.clone());
@@ -519,16 +553,20 @@ pub async fn stack_parcel(description: Option<String>,
 
     let actions = match &cherry_pick {
         Some(state) => {
-            let authors = cherry_pick_utils::collect_source_authors(&state.source, &operator).map_err(|e| {
-                StackError::Other(format!(
-                    "The pick in progress cannot be completed: its source parcel {} cannot \
+            let authors = cherry_pick_utils::collect_source_authors(&state.source, &operator)
+                .map_err(|e| {
+                    StackError::Other(format!(
+                        "The pick in progress cannot be completed: its source parcel {} cannot \
                     be read ({}). Nothing was stacked. Abort the pick ({}); stacking its changes \
                     after that records you as their only author.",
-                    state.source, e, merge_utils::abandon_hint()
-                ))
-            })?;
+                        state.source,
+                        e,
+                        merge_utils::abandon_hint()
+                    ))
+                })?;
 
-            let mut actions: Vec<ParcelAction> = authors.into_iter()
+            let mut actions: Vec<ParcelAction> = authors
+                .into_iter()
                 .map(|author| ParcelAction {
                     operator: author,
                     action: ParcelActionType::Author,
@@ -562,12 +600,7 @@ pub async fn stack_parcel(description: Option<String>,
         ],
     };
 
-    let parcel = Parcel {
-        tree_hash: root_tree.hash.clone(),
-        parents,
-        actions,
-        description,
-    };
+    let parcel = Parcel { tree_hash: root_tree.hash.clone(), parents, actions, description };
 
     // The parcel object itself joins the same batch as the tree objects it points to: the head
     // will reference it directly, so it must be just as durable as everything beneath it before
@@ -610,24 +643,32 @@ pub async fn stack_parcel(description: Option<String>,
         Ok(()) => {}
 
         // Another bay already moved the pallet to this very parcel: the move stands.
-        Err(RefUpdateError::Moved(moved)) if moved.found.as_deref() == Some(object.hash.as_str()) => {}
+        Err(RefUpdateError::Moved(moved))
+            if moved.found.as_deref() == Some(object.hash.as_str()) => {}
 
         Err(error) => {
             // A failed write can still have landed, so whether the parcel is on the pallet is read
             // back, never inferred from the error. If it is, the staged state it consumed is
             // cleaned up exactly as on success, and the failure is still reported.
             let landed = matches!(error, RefUpdateError::Failed(_))
-                && pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref() == Some(object.hash.as_str());
+                && pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref()
+                    == Some(object.hash.as_str());
 
             if landed {
                 if let Err(cleanup) = clean_up_after_stack(&prepared, &stamp_hashes)
                     .map_err(|e| cleanup_failed(&pallet, &object.hash, &e))
-                    .and_then(|()| pallet_utils::record_landed(&pallet, &object.hash)) {
+                    .and_then(|()| pallet_utils::record_landed(&pallet, &object.hash))
+                {
                     return Err(StackError::Other(format!("{} {}", error, cleanup)));
                 }
             }
 
-            return Err(StackError::HeadWrite { error, pallet, parcel: object.hash, tree: root_tree.hash });
+            return Err(StackError::HeadWrite {
+                error,
+                pallet,
+                parcel: object.hash,
+                tree: root_tree.hash,
+            });
         }
     }
 
@@ -635,7 +676,8 @@ pub async fn stack_parcel(description: Option<String>,
     // whose files already match the new parcel and nothing in progress, which catching up
     // (`shift <pallet>`) records without touching a file. The other order would leave the base at
     // the new parcel with a merge still recorded on the old one.
-    clean_up_after_stack(&prepared, &stamp_hashes).map_err(|e| cleanup_failed(&pallet, &object.hash, &e))?;
+    clean_up_after_stack(&prepared, &stamp_hashes)
+        .map_err(|e| cleanup_failed(&pallet, &object.hash, &e))?;
     pallet_utils::record_landed(&pallet, &object.hash)?;
 
     Ok((object.hash, pallet))
@@ -647,13 +689,16 @@ fn cleanup_failed(pallet: &str, parcel: &str, error: &str) -> String {
     format!(
         "{} If a consolidation or pick is still recorded, this parcel completed it: abort it \
         (\"forklift shift {}\" names how) before catching up.",
-        pallet_utils::landed_but(pallet, parcel, error), pallet
+        pallet_utils::landed_but(pallet, parcel, error),
+        pallet
     )
 }
 
 /// Clean up what a stacked parcel consumed: see the call in [`stack_parcel`].
-fn clean_up_after_stack(prepared: &inventory_utils::PreparedInventory,
-                        stamp_hashes: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+fn clean_up_after_stack(
+    prepared: &inventory_utils::PreparedInventory,
+    stamp_hashes: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
     // The parcel consumed the staged removals (and the consolidation or cherry-pick, if any).
     // Reuses the same parsed snapshot the conflict check and tree build already read — nothing
     // between then and here changes a shard's content on disk, only the object store, the ref
@@ -676,23 +721,35 @@ mod tests {
     // anchor established meanwhile.
     #[test]
     fn an_unsigned_write_whose_anchor_appeared_after_the_signing_choice_is_refused() {
-        let root = std::env::temp_dir().join(format!("forklift-stack-utils-anchor-appeared-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-stack-utils-anchor-appeared-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = crate::globals::StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let operator = Operator { identifier: "test".to_string() };
 
         let signing = resolve_signing_key(&operator).unwrap();
         assert_eq!(signing.key_id(), None, "no anchor: the choice is unsigned");
         office_utils::write_trust_anchor(&office_utils::TrustAnchor {
-            genesis: "0".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+            genesis: "0".repeat(64),
+            enabled_at: 1,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let refused = signing.write_head("main", None, &pallet_utils::tests::stub_parcel("1"));
 
-        assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), None, "the pallet must be unchanged");
+        assert_eq!(
+            pallet_utils::get_pallet_head("main").unwrap(),
+            None,
+            "the pallet must be unchanged"
+        );
         assert_eq!(refused, Err(RefUpdateError::AnchorMoved));
         let _ = crate::util::file_utils::remove_dir_all(&root);
     }

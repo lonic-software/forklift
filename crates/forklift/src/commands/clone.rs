@@ -1,26 +1,30 @@
-use std::path::{Path, PathBuf};
-use serde::Serialize;
+use crate::commands::lower::{self, RepairReport};
+use crate::commands::redact;
+use crate::output::{self, CommandOutput};
 use forklift_core::enums::config_scope::ConfigScope;
 use forklift_core::error::{self, CoreError, RefusalCode};
 use forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT;
 use forklift_core::model::remote::WarehouseInfo;
-use forklift_core::util::franchise_utils::{self, Admission, Attempt, BundleState, Failure, FranchiseRecord, Phase, Request};
+use forklift_core::util::franchise_utils::{
+    self, Admission, Attempt, BundleState, Failure, FranchiseRecord, Phase, Request,
+};
 use forklift_core::util::office_utils::TrustReadMode;
+use forklift_core::util::operation_utils::{Operation, OperationKind};
 use forklift_core::util::path_utils::WarehousePath;
 use forklift_core::util::progress_utils::Progress;
-use forklift_core::util::remote_utils::{self as remote, BatchLaneClosure, BundleDownload, PartialBundle, RemoteClient, TorSettings};
+use forklift_core::util::remote_utils::{
+    self as remote, BatchLaneClosure, BundleDownload, PartialBundle, RemoteClient, TorSettings,
+};
 use forklift_core::util::scope_utils::PathScope;
+use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use forklift_core::util::warehouse_utils::PrepareMode;
 use forklift_core::util::{
-    bundle_utils, config_utils, file_utils, held_heads, lock_utils, object_utils, operation_utils, origin_utils,
-    pack_utils, pallet_utils, remote_utils, repair_utils, scope_utils, shift_utils, take_utils, trust_utils,
-    warehouse_utils,
+    bundle_utils, config_utils, file_utils, held_heads, lock_utils, object_utils, operation_utils,
+    origin_utils, pack_utils, pallet_utils, remote_utils, repair_utils, scope_utils, shift_utils,
+    take_utils, trust_utils, warehouse_utils,
 };
-use forklift_core::util::operation_utils::{Operation, OperationKind};
-use forklift_core::util::take_utils::{FetchAt, TakeTrust};
-use crate::commands::lower::{self, RepairReport};
-use crate::commands::redact;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
 
 /// Handle the clone command: open a local clone of a remote
 /// warehouse — prepare a fresh warehouse in the target directory, remember the remote,
@@ -66,14 +70,16 @@ use crate::output::{self, CommandOutput};
 ///   empty, the directory is not empty (or holds a clone of another remote), the remote is
 ///   unreachable, its trust anchor is not the expected one, or the pallet does not exist. After
 ///   it: a `clone_incomplete` refusal naming the cause, with the directory kept.
-pub async fn handle_command(url: &str,
-                            directory: &str,
-                            pallet: Option<String>,
-                            token: Option<String>,
-                            only: Vec<String>,
-                            cache: bool,
-                            expect: Option<String>,
-                            repair: bool) -> Result<(), String> {
+pub async fn handle_command(
+    url: &str,
+    directory: &str,
+    pallet: Option<String>,
+    token: Option<String>,
+    only: Vec<String>,
+    cache: bool,
+    expect: Option<String>,
+    repair: bool,
+) -> Result<(), String> {
     // Normalize the sparse scope up front (before any warehouse is created), so a malformed
     // --only refuses cleanly. An empty list is a full (ordinary) clone.
     let fetch_scope = resolve_fetch_scope(&only)?;
@@ -87,7 +93,7 @@ pub async fn handle_command(url: &str,
     if token.as_deref().is_some_and(config_utils::is_blank) {
         return Err(
             "The access token (--token) cannot be empty. Omit it for a remote that needs none."
-                .to_string()
+                .to_string(),
         );
     }
 
@@ -116,7 +122,9 @@ pub async fn handle_command(url: &str,
     }
 
     // A --token wins, then the environment's, then the one an unfinished attempt recorded.
-    let dial_token = token.clone().or(environment_token)
+    let dial_token = token
+        .clone()
+        .or(environment_token)
         .or_else(|| recorded.as_ref().and_then(|record| record.token.clone()));
     let token = token.or_else(|| recorded.as_ref().and_then(|record| record.token.clone()));
     let recorded_pin = recorded.as_ref().and_then(|record| record.genesis.clone());
@@ -143,9 +151,8 @@ pub async fn handle_command(url: &str,
     // The handshake already carries the remote's trust anchor, so a stripped anchor and a pin are
     // checked here — before the bundle download and before the target is touched. A resume
     // enforces the genesis its first attempt bound to as if `--expect` were given again.
-    trust_utils::check_handshake_trust(client.url(), &info, None, pin.as_deref()).map_err(|e| {
-        if implicit_pin { repin_advice(e, directory) } else { e }
-    })?;
+    trust_utils::check_handshake_trust(client.url(), &info, None, pin.as_deref())
+        .map_err(|e| if implicit_pin { repin_advice(e, directory) } else { e })?;
 
     // Resolve the pallet from the handshake alone — no I/O — so a `--pallet` typo is refused
     // immediately, before anything is fetched or mutated. (The `--only` scope cannot be validated
@@ -197,8 +204,16 @@ pub async fn handle_command(url: &str,
     };
 
     let outcome = enter_and_franchise(
-        &mut attempt, &absolute_target, expected, resolution, fetch_scope, partial, &client, info,
-    ).await;
+        &mut attempt,
+        &absolute_target,
+        expected,
+        resolution,
+        fetch_scope,
+        partial,
+        &client,
+        info,
+    )
+    .await;
 
     // Drop any mmap'd pack handles this run loaded (reading a cloned bundle's packs while
     // adopting trust or meta pallets), and get back to where we started.
@@ -210,18 +225,25 @@ pub async fn handle_command(url: &str,
 
 /// Refuse a resume of the clone `record` describes that cannot be one: another remote, or an
 /// `--expect` pin that is not the genesis the clone is bound to.
-fn check_resume(directory: &str, record: &FranchiseRecord, url: &str, expect: Option<&str>) -> Result<(), String> {
+fn check_resume(
+    directory: &str,
+    record: &FranchiseRecord,
+    url: &str,
+    expect: Option<&str>,
+) -> Result<(), String> {
     let command = franchise_utils::resume_command(&record.url, directory, &record.request);
 
     if !origin_utils::same_remote(&record.url, url) {
         return Err(CoreError::refusal_with_details(
             RefusalCode::CloneIncomplete,
             format!(
-                "\"{}\" holds a clone of {} that has not finished, not of {}.", directory, record.url, url
+                "\"{}\" holds a clone of {} that has not finished, not of {}.",
+                directory, record.url, url
             ),
             format!("Run \"{}\" to resume it, or delete \"{}\" first.", command, directory),
             franchise_details(directory, record),
-        ).into());
+        )
+        .into());
     }
 
     match (expect, record.genesis.as_deref()) {
@@ -233,10 +255,12 @@ fn check_resume(directory: &str, record: &FranchiseRecord, url: &str, expect: Op
             ),
             format!(
                 "Verify out of band which genesis the remote should have. To resume, run \"{}\" \
-                without --expect; to start over, delete \"{}\".", command, directory
+                without --expect; to start over, delete \"{}\".",
+                command, directory
             ),
             franchise_details(directory, record),
-        ).into()),
+        )
+        .into()),
         _ => Ok(()),
     }
 }
@@ -253,17 +277,21 @@ fn franchise_details(directory: &str, record: &FranchiseRecord) -> serde_json::V
 /// afresh, once that is verified.
 fn repin_advice(error: CoreError, directory: &str) -> CoreError {
     match error {
-        CoreError::Refusal { code: RefusalCode::TrustChanged, message, details, .. } => CoreError::Refusal {
-            code: RefusalCode::TrustChanged,
-            message: error::sanitize(&format!(
-                "{} \"{}\" is bound to the genesis its first attempt saw.", message, directory
-            )),
-            next_step: error::sanitize(&format!(
-                "Verify out of band which genesis the remote should have; then delete \"{}\" and \
-                clone again.", directory
-            )),
-            details,
-        },
+        CoreError::Refusal { code: RefusalCode::TrustChanged, message, details, .. } => {
+            CoreError::Refusal {
+                code: RefusalCode::TrustChanged,
+                message: error::sanitize(&format!(
+                    "{} \"{}\" is bound to the genesis its first attempt saw.",
+                    message, directory
+                )),
+                next_step: error::sanitize(&format!(
+                    "Verify out of band which genesis the remote should have; then delete \"{}\" and \
+                clone again.",
+                    directory
+                )),
+                details,
+            }
+        }
         other => other,
     }
 }
@@ -307,29 +335,45 @@ impl FranchiseAttempt {
     /// failure that repeats without storing anything is reported as `change`. Recording is best
     /// effort, and its failure is appended rather than hiding the cause.
     fn fail(&mut self, error: String) -> String {
-        if self.finishing && franchise_utils::read(&self.forklift).is_ok_and(|record| record.is_none()) {
+        if self.finishing
+            && franchise_utils::read(&self.forklift).is_ok_and(|record| record.is_none())
+        {
             return error;
         }
 
         let (cause_code, retry) = franchise_utils::classify_failure(&error);
-        let mut failure = Failure { request: self.record.request.clone(), phase: self.phase, cause_code, retry };
+        let mut failure =
+            Failure { request: self.record.request.clone(), phase: self.phase, cause_code, retry };
 
         // A census that cannot be taken counts as progress: never told to give up on a guess.
         let progressed = franchise_utils::census(&self.forklift)
             .map_or(true, |census| census > self.record.start_census)
             || franchise_utils::bundle_progressed(&self.bundle_at_start, &self.record.bundle);
 
-        failure.retry = franchise_utils::bound_retry(failure.retry, &failure, self.record.last_failure.as_ref(), progressed);
+        failure.retry = franchise_utils::bound_retry(
+            failure.retry,
+            &failure,
+            self.record.last_failure.as_ref(),
+            progressed,
+        );
 
         self.record.attempt = Attempt::Failed;
         self.record.last_failure = Some(failure.clone());
 
         let written = franchise_utils::write(&self.forklift, &self.record);
-        let refusal = String::from(franchise_utils::failure_refusal(&self.directory, &self.record, &error, &failure));
+        let refusal = String::from(franchise_utils::failure_refusal(
+            &self.directory,
+            &self.record,
+            &error,
+            &failure,
+        ));
 
         match written {
             Ok(()) => refusal,
-            Err(e) => error::append_to_message(refusal, &format!("(Recording the failure did not succeed: {})", e)),
+            Err(e) => error::append_to_message(
+                refusal,
+                &format!("(Recording the failure did not succeed: {})", e),
+            ),
         }
     }
 }
@@ -342,8 +386,10 @@ impl FranchiseAttempt {
 /// served under one tag, or a crash damaged it, so it is downloaded once more in full. A bundle
 /// downloaded in one piece in a version this build does not read is skipped; any other failure
 /// discards the download and fails the attempt.
-async fn fetch_and_import_bundle(attempt: &mut FranchiseAttempt,
-                                 client: &RemoteClient) -> Result<Option<bundle_utils::ImportStats>, String> {
+async fn fetch_and_import_bundle(
+    attempt: &mut FranchiseAttempt,
+    client: &RemoteClient,
+) -> Result<Option<bundle_utils::ImportStats>, String> {
     let download = bundle_utils::get_bundle_download_path();
 
     if let Some(parent) = download.parent() {
@@ -359,11 +405,15 @@ async fn fetch_and_import_bundle(attempt: &mut FranchiseAttempt,
 
         // The record in memory is updated too: a failing attempt writes it back from there.
         let mut checkpoint = |partial: Option<&PartialBundle>| {
-            record.bundle = partial.map_or(BundleState::None, |partial| BundleState::Partial(partial.clone()));
+            record.bundle =
+                partial.map_or(BundleState::None, |partial| BundleState::Partial(partial.clone()));
             franchise_utils::write(forklift, record)
         };
 
-        let resumed = match client.download_bundle(&download, kept.as_ref(), checkpoint_bytes, &mut checkpoint).await? {
+        let resumed = match client
+            .download_bundle(&download, kept.as_ref(), checkpoint_bytes, &mut checkpoint)
+            .await?
+        {
             BundleDownload::Absent => return Ok(None),
             BundleDownload::Complete { resumed } => resumed,
         };
@@ -382,17 +432,27 @@ async fn fetch_and_import_bundle(attempt: &mut FranchiseAttempt,
         };
 
         discard_bundle_download(attempt).map_err(|e| {
-            error::append_to_message(error.clone(), &format!("(Discarding the downloaded bundle did not succeed: {})", e))
+            error::append_to_message(
+                error.clone(),
+                &format!("(Discarding the downloaded bundle did not succeed: {})", e),
+            )
         })?;
 
-        if resumed && (bundle_utils::is_bundle_header_error(&error) || bundle_utils::is_bundle_digest_error(&error)) {
+        if resumed
+            && (bundle_utils::is_bundle_header_error(&error)
+                || bundle_utils::is_bundle_digest_error(&error))
+        {
             kept = None;
             continue;
         }
 
         // A future envelope is only an optimization this client cannot use: the verified
         // incremental-object walk goes on without it. Known-format corruption stays fatal.
-        return if bundle_utils::is_unsupported_bundle_error(&error) { Ok(None) } else { Err(error) };
+        return if bundle_utils::is_unsupported_bundle_error(&error) {
+            Ok(None)
+        } else {
+            Err(error)
+        };
     }
 }
 
@@ -408,7 +468,8 @@ fn discard_bundle_download(attempt: &mut FranchiseAttempt) -> Result<(), String>
 /// set to a positive number (tests cut a download after several checkpoints; not a user-facing
 /// knob), else [`remote::BUNDLE_CHECKPOINT_BYTES`].
 fn bundle_checkpoint_bytes() -> u64 {
-    std::env::var("FORKLIFT_BUNDLE_CHECKPOINT_BYTES").ok()
+    std::env::var("FORKLIFT_BUNDLE_CHECKPOINT_BYTES")
+        .ok()
         .and_then(|value| value.parse().ok())
         .filter(|bytes| *bytes > 0)
         .unwrap_or(remote::BUNDLE_CHECKPOINT_BYTES)
@@ -449,7 +510,10 @@ async fn enter_and_franchise(
     };
 
     let outcome = match start_attempt(attempt, absolute_target, previous.as_ref(), &keep) {
-        Ok(()) => franchise_into_prepared_target(attempt, resolution, fetch_scope, partial, client, info).await,
+        Ok(()) => {
+            franchise_into_prepared_target(attempt, resolution, fetch_scope, partial, client, info)
+                .await
+        }
         Err(e) => Err(e),
     };
 
@@ -458,13 +522,23 @@ async fn enter_and_franchise(
 
 /// The second admission, under the lock: the target must still hold this clone — its remote
 /// and its trust binding — and nothing a user could be working in. Returns the record found.
-fn readmit(directory: &str, absolute_target: &Path, url: &str, expected: &Expected) -> Result<Option<FranchiseRecord>, String> {
-    let changed = || format!(
-        "\"{}\" changed while this clone was connecting to the remote. Run the command again.", directory
-    );
+fn readmit(
+    directory: &str,
+    absolute_target: &Path,
+    url: &str,
+    expected: &Expected,
+) -> Result<Option<FranchiseRecord>, String> {
+    let changed = || {
+        format!(
+            "\"{}\" changed while this clone was connecting to the remote. Run the command again.",
+            directory
+        )
+    };
 
     match (franchise_utils::admit(absolute_target)?, expected) {
-        (Admission::Resume(Some(record)), Expected::Record(genesis)) if origin_utils::same_remote(&record.url, url) && &record.genesis == genesis => {
+        (Admission::Resume(Some(record)), Expected::Record(genesis))
+            if origin_utils::same_remote(&record.url, url) && &record.genesis == genesis =>
+        {
             Ok(Some(record))
         }
         (Admission::Resume(None), Expected::Debris) => Ok(None),
@@ -477,10 +551,12 @@ fn readmit(directory: &str, absolute_target: &Path, url: &str, expected: &Expect
 /// Until the start is recorded, a failure records the earlier attempt's bundle, census and format,
 /// so a resume that fails while clearing claims nothing it did not keep, and the next one clears
 /// another format's leftovers again.
-fn start_attempt(attempt: &mut FranchiseAttempt,
-                 absolute_target: &Path,
-                 previous: Option<&FranchiseRecord>,
-                 keep: &BundleState) -> Result<(), String> {
+fn start_attempt(
+    attempt: &mut FranchiseAttempt,
+    absolute_target: &Path,
+    previous: Option<&FranchiseRecord>,
+    keep: &BundleState,
+) -> Result<(), String> {
     if let Some(previous) = previous {
         attempt.record.bundle = keep.clone();
         attempt.record.start_census = previous.start_census;
@@ -535,16 +611,30 @@ async fn franchise_into_prepared_target(
 
     // A standing record the readers refuse is a mismatch too, reported the same way: the way out
     // is this directory's, not the one the reader names for a warehouse in use.
-    let recorded = (|| Ok::<_, String>((
-        warehouse_utils::warehouse_mode()?, scope_utils::read_fetch_scope()?, scope_utils::read_main_tree_scope()?,
-        origin_utils::read_origin()?,
-    )))();
+    let recorded = (|| {
+        Ok::<_, String>((
+            warehouse_utils::warehouse_mode()?,
+            scope_utils::read_fetch_scope()?,
+            scope_utils::read_main_tree_scope()?,
+            origin_utils::read_origin()?,
+        ))
+    })();
     let origin = partial.any().then(|| url.clone());
     let found = match recorded {
-        Ok(recorded) if recorded == (mode.mode(), fetch_scope.clone(), fetch_scope.clone(), origin) => None,
+        Ok(recorded)
+            if recorded == (mode.mode(), fetch_scope.clone(), fetch_scope.clone(), origin) =>
+        {
+            None
+        }
         Ok((mode, fetch, main, origin)) => Some(format!(
-            "a {} one fetching {} and checking out {}, {}", mode.word(), describe_scope(&fetch), describe_scope(&main),
-            origin.map_or("with no origin".to_string(), |origin| format!("cloned from \"{}\"", origin))
+            "a {} one fetching {} and checking out {}, {}",
+            mode.word(),
+            describe_scope(&fetch),
+            describe_scope(&main),
+            origin.map_or("with no origin".to_string(), |origin| format!(
+                "cloned from \"{}\"",
+                origin
+            ))
         )),
         Err(reason) => Some(format!("one Forklift cannot use ({})", reason)),
     };
@@ -599,7 +689,8 @@ async fn franchise_into_prepared_target(
 
     // `None` because the pin was already checked against this same handshake by
     // `check_handshake_trust` in `handle_command`, before the download — not because there is none.
-    let mut trust = remote_utils::prepare_remote_trust(client, &info, None, TrustReadMode::Checked).await?;
+    let mut trust =
+        remote_utils::prepare_remote_trust(client, &info, None, TrustReadMode::Checked).await?;
     let take_trust = trust.take_trust().unwrap_or(TakeTrust::Untrusted);
 
     let PalletResolution { pallet_name, remote_head } = resolution;
@@ -622,13 +713,28 @@ async fn franchise_into_prepared_target(
     if let (true, Some(remote_head)) = (sparse, &remote_head) {
         let checked = async {
             let parcel = object_utils::parse_parcel_bytes(
-                remote_head, &remote_utils::read_object_verified(client, remote_head).await?,
+                remote_head,
+                &remote_utils::read_object_verified(client, remote_head).await?,
             )?;
 
-            remote_utils::first_non_directory(client, &parcel.tree_hash, fetch_scope.prefixes(), |_| true).await
-        }.await.map_err(|e| error::prefix_message(
-            &format!("Could not check the --only path(s) against pallet \"{}\" on the remote", pallet_name), e,
-        ))?;
+            remote_utils::first_non_directory(
+                client,
+                &parcel.tree_hash,
+                fetch_scope.prefixes(),
+                |_| true,
+            )
+            .await
+        }
+        .await
+        .map_err(|e| {
+            error::prefix_message(
+                &format!(
+                    "Could not check the --only path(s) against pallet \"{}\" on the remote",
+                    pallet_name
+                ),
+                e,
+            )
+        })?;
 
         if let Some(prefix) = checked {
             return Err(CoreError::refusal(
@@ -639,22 +745,40 @@ async fn franchise_into_prepared_target(
                     prefix, pallet_name
                 ),
                 "Name a directory of the pallet with --only.",
-            ).into());
+            )
+            .into());
         }
     }
 
     let fetched = async {
         match &remote_head {
             Some(remote_head) => {
-                let mut stats = remote_utils::fetch_history_at(client, remote_head, &pallet_name, &fetch_scope, &Progress::NONE).await?;
-                take_utils::verify_take(Some(client), &take_trust, remote_head, &pallet_name, FetchAt::Scope(&fetch_scope)).await?;
-                stats.add(&remote_utils::fetch_head_content(client, remote_head, &Progress::NONE).await?);
+                let mut stats = remote_utils::fetch_history_at(
+                    client,
+                    remote_head,
+                    &pallet_name,
+                    &fetch_scope,
+                    &Progress::NONE,
+                )
+                .await?;
+                take_utils::verify_take(
+                    Some(client),
+                    &take_trust,
+                    remote_head,
+                    &pallet_name,
+                    FetchAt::Scope(&fetch_scope),
+                )
+                .await?;
+                stats.add(
+                    &remote_utils::fetch_head_content(client, remote_head, &Progress::NONE).await?,
+                );
                 Ok::<_, String>(Some(stats))
             }
             // Unborn on the remote: no history to judge.
             None => Ok(None),
         }
-    }.await;
+    }
+    .await;
 
     client.skip_files(std::collections::HashSet::new());
 
@@ -662,7 +786,9 @@ async fn franchise_into_prepared_target(
 
     // A new warehouse holds no pallet head yet, so this judges nothing; a first-contact install
     // still refuses without it.
-    trust.judge_local_heads(client, &remote_head.iter().map(String::as_str).collect::<Vec<_>>()).await?;
+    trust
+        .judge_local_heads(client, &remote_head.iter().map(String::as_str).collect::<Vec<_>>())
+        .await?;
 
     let trust = trust.commit()?;
     report.adopted_genesis = trust.adopted_genesis;
@@ -699,7 +825,8 @@ async fn franchise_into_prepared_target(
 
         report.pallet = pallet_name;
         report.unborn = true;
-        report.redactions = lower::settle_redactions(client.url(), &info, early.settle(), &mut None);
+        report.redactions =
+            lower::settle_redactions(client.url(), &info, early.settle(), &mut None);
         emit_report(&mut report, client);
 
         return Ok(());
@@ -714,8 +841,17 @@ async fn franchise_into_prepared_target(
     // or an --only that leaves the path out, finishes it.
     let repair = attempt.record.request.repair;
     if !repair {
-        if let Some(path) = shift_utils::first_unmaterializable_path(None, &tree_hash, &scope_utils::current_scope()?)? {
-            return Err(remote_utils::head_not_materializable_refusal(&pallet_name, &path, remote_utils::RepairRoute::ResumeClone(client.url())).into());
+        if let Some(path) = shift_utils::first_unmaterializable_path(
+            None,
+            &tree_hash,
+            &scope_utils::current_scope()?,
+        )? {
+            return Err(remote_utils::head_not_materializable_refusal(
+                &pallet_name,
+                &path,
+                remote_utils::RepairRoute::ResumeClone(client.url()),
+            )
+            .into());
         }
     }
 
@@ -735,15 +871,29 @@ async fn franchise_into_prepared_target(
     // clone record outlives it: a clone interrupted anywhere is resumed by `clone`,
     // which discards the marker with the rest of the attempt.
     let position = pallet_utils::BayPosition::new(&pallet_name, Some(head.clone()));
-    operation_utils::raise(&Operation::new(OperationKind::Franchise, position.clone(), None, position))?;
+    operation_utils::raise(&Operation::new(
+        OperationKind::Franchise,
+        position.clone(),
+        None,
+        position,
+    ))?;
 
     // A clone fills a fresh warehouse (a resume discarded every ref), so the pallet is unborn
     // here. The write stands only on the trust the history was verified against. It adopts the
     // remote's head, so a redaction the remote holds pending does not refuse it; a repair is a
     // new parcel, and is checked in full.
     let served = forklift_core::util::redaction_utils::Served::adopting(&remote_head, &info);
-    pallet_utils::adopt_pallet_head(&pallet_name, None, &head, served, &take_utils::installed(&take_trust)?)?;
-    pallet_utils::write_position(&pallet_utils::BayPosition::new(&pallet_name, Some(head.clone())))?;
+    pallet_utils::adopt_pallet_head(
+        &pallet_name,
+        None,
+        &head,
+        served,
+        &take_utils::installed(&take_trust)?,
+    )?;
+    pallet_utils::write_position(&pallet_utils::BayPosition::new(
+        &pallet_name,
+        Some(head.clone()),
+    ))?;
 
     // The head this warehouse was filled from is one the remote held, so a scope prune may later
     // ask whether it still does. A repair descends from it, so it is recorded all the same. Best
@@ -758,18 +908,29 @@ async fn franchise_into_prepared_target(
     // the error points at `--only`, which a resume may change without refetching.
     attempt.phase = Phase::Materialize;
 
-    shift_utils::materialize_tree(None, &tree_hash, "Cloning", file_utils::take_stat_anchor()?, &Progress::NONE, &[]).map_err(|e| error::append_to_message(
-        e,
-        "(the signed history was already fetched and verified; only checking out the working \
+    shift_utils::materialize_tree(
+        None,
+        &tree_hash,
+        "Cloning",
+        file_utils::take_stat_anchor()?,
+        &Progress::NONE,
+        &[],
+    )
+    .map_err(|e| {
+        error::append_to_message(
+            e,
+            "(the signed history was already fetched and verified; only checking out the working \
         tree failed. If the same path keeps failing, resume with --only to route around it)",
-    ))?;
+        )
+    })?;
     operation_utils::finish()?;
     attempt.finishing = true;
     franchise_utils::finish(&attempt.forklift)?;
 
     report.pallet = pallet_name;
     report.head = Some(remote_head.clone());
-    report.repair = repair.map(|repair| RepairReport { parcel: repair.parcel, removed: repair.removed });
+    report.repair =
+        repair.map(|repair| RepairReport { parcel: repair.parcel, removed: repair.removed });
     report.fetched_objects = stats.fetched_objects;
 
     // Once the clone is finished: a failure only warns, and `redact apply` finishes it. Nothing
@@ -870,17 +1031,19 @@ impl WayOut {
 
         match &self.names {
             Names::AnyName => sentences.push(
-                "The remote has nothing stacked yet: name a pallet to start with --pallet.".to_string()
+                "The remote has nothing stacked yet: name a pallet to start with --pallet."
+                    .to_string(),
             ),
-            Names::OneOf(names) => sentences.push(
-                format!("Name one to check out with --pallet: {}.", quoted(names))
-            ),
+            Names::OneOf(names) => {
+                sentences.push(format!("Name one to check out with --pallet: {}.", quoted(names)))
+            }
             Names::Nothing => {}
         }
 
         if let Some(default) = &self.default {
             sentences.push(format!(
-                "Leave out --pallet to check out the remote's default pallet \"{}\".", default
+                "Leave out --pallet to check out the remote's default pallet \"{}\".",
+                default
             ));
         }
 
@@ -905,7 +1068,8 @@ impl WayOut {
 /// Names as a refusal lists them, each quoted with its own `"` and `\` escaped, so a name holding
 /// a comma, a full stop or a quote still reads as one name.
 fn quoted(names: &[String]) -> String {
-    names.iter()
+    names
+        .iter()
         .map(|name| format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")))
         .collect::<Vec<_>>()
         .join(", ")
@@ -920,7 +1084,10 @@ struct PalletRefused {
 
 impl From<PalletRefused> for String {
     fn from(refused: PalletRefused) -> String {
-        std::iter::once(refused.problem).chain(refused.way_out.sentences()).collect::<Vec<_>>().join(" ")
+        std::iter::once(refused.problem)
+            .chain(refused.way_out.sentences())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -935,27 +1102,31 @@ impl From<PalletRefused> for String {
 /// # Returns
 /// * `Ok(PalletResolution)`  - The pallet to check out, and its head (`None` if unborn).
 /// * `Err(PalletRefused)`    - The pallet cannot be checked out, and what can be instead.
-fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<PalletResolution, PalletRefused> {
+fn resolve_pallet(
+    info: &WarehouseInfo,
+    pallet: Option<String>,
+) -> Result<PalletResolution, PalletRefused> {
     let explicitly_requested = pallet.is_some();
     let pallet_name = pallet.unwrap_or_else(|| info.default_pallet.clone());
     let checks_out = |name: &str| {
-        !name.starts_with(pallet_utils::META_QUALIFIER) && pallet_utils::pallet_name_problem(name).is_none()
+        !name.starts_with(pallet_utils::META_QUALIFIER)
+            && pallet_utils::pallet_name_problem(name).is_none()
     };
 
     // Meta pallets (`@office`, …) are not working pallets: a remote with only those is still
     // fresh. A listed name this build cannot check out, which a remote with other naming rules
     // may use, counts as stacked but is never offered.
-    let user_pallets: Vec<&String> = info.pallets.keys()
+    let user_pallets: Vec<&String> = info
+        .pallets
+        .keys()
         .filter(|name| !name.starts_with(pallet_utils::META_QUALIFIER))
         .collect();
     let is_fresh = user_pallets.is_empty();
     let default = Some(info.default_pallet.clone()).filter(|name| checks_out(name));
-    let (checkable, unusable): (Vec<&String>, Vec<&String>) = user_pallets.into_iter()
-        .partition(|name| checks_out(name));
-    let checkable: Vec<String> = checkable.into_iter()
-        .filter(|name| default.as_ref() != Some(*name))
-        .cloned()
-        .collect();
+    let (checkable, unusable): (Vec<&String>, Vec<&String>) =
+        user_pallets.into_iter().partition(|name| checks_out(name));
+    let checkable: Vec<String> =
+        checkable.into_iter().filter(|name| default.as_ref() != Some(*name)).cloned().collect();
     let way_out = WayOut {
         default,
         names: if is_fresh {
@@ -1025,10 +1196,9 @@ fn resolve_fetch_scope(only: &[String]) -> Result<PathScope, String> {
         let path = WarehousePath::from_user_input(raw)?;
 
         if path.is_root() {
-            return Err(
-                "A clone scope of the warehouse root is the whole tree — clone without \
-                --only instead.".to_string()
-            );
+            return Err("A clone scope of the warehouse root is the whole tree — clone without \
+                --only instead."
+                .to_string());
         }
 
         keys.push(path.as_key().to_string());
@@ -1142,8 +1312,11 @@ impl CommandOutput for CloneReport {
         } else {
             println!(
                 "Cloned {} into \"{}\": pallet \"{}\" at {} ({} object(s) fetched loose).",
-                self.remote, self.directory, self.pallet,
-                self.head.as_deref().unwrap_or(""), self.fetched_objects
+                self.remote,
+                self.directory,
+                self.pallet,
+                self.head.as_deref().unwrap_or(""),
+                self.fetched_objects
             );
         }
 
@@ -1151,7 +1324,8 @@ impl CommandOutput for CloneReport {
             println!(
                 "Repaired the remote's head: parcel {} removes \"{}\", which no client can check out, and \
                 is checked out instead. \"forklift lift\" publishes it.",
-                repair.parcel, forklift_core::error::sanitize(&repair.removed.join("\", \""))
+                repair.parcel,
+                forklift_core::error::sanitize(&repair.removed.join("\", \""))
             );
         }
 
@@ -1171,13 +1345,10 @@ impl CommandOutput for CloneReport {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<CloneReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<CloneReport>()]
 }
 
 #[cfg(test)]
@@ -1189,14 +1360,24 @@ mod tests {
         FranchiseRecord {
             url: "http://example.com:9418".to_string(),
             token: None,
-            request: Request { pallet: None, only: vec!["src/ap".to_string()], cache: false, repair: false },
+            request: Request {
+                pallet: None,
+                only: vec!["src/ap".to_string()],
+                cache: false,
+                repair: false,
+            },
             genesis: Some("abc".to_string()),
             bundle: BundleState::None,
             attempt: Attempt::Failed,
             start_census: 3,
             format: warehouse_utils::WAREHOUSE_FORMAT,
             last_failure: Some(Failure {
-                request: Request { pallet: None, only: vec!["src/ap".to_string()], cache: false, repair: false },
+                request: Request {
+                    pallet: None,
+                    only: vec!["src/ap".to_string()],
+                    cache: false,
+                    repair: false,
+                },
                 phase: Phase::Fetch,
                 cause_code: "only_prefix_not_found".to_string(),
                 retry: Retry::Change,
@@ -1248,7 +1429,12 @@ mod tests {
             for default in defaults {
                 cells += 1;
                 let cell = format!("{} remote, --pallet naming its default {:?}", state, default);
-                check_request(&cell, &info(default, pallets), Some(default), matches!(default, "dev" | "main"));
+                check_request(
+                    &cell,
+                    &info(default, pallets),
+                    Some(default),
+                    matches!(default, "dev" | "main"),
+                );
             }
 
             for (class, name, possible_in) in &classes {
@@ -1264,7 +1450,10 @@ mod tests {
 
                 for default in defaults {
                     cells += 1;
-                    let cell = format!("{} name, {} remote, --pallet beside default {:?}", class, state, default);
+                    let cell = format!(
+                        "{} name, {} remote, --pallet beside default {:?}",
+                        class, state, default
+                    );
                     let accepted = match *class {
                         "valid listed" => true,
                         "valid unlisted" => *state == "fresh",
@@ -1274,14 +1463,18 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cells, 72, "every cell of request x name class x remote state x default was visited, \
-            the handshake-refused meta default included");
+        assert_eq!(
+            cells, 72,
+            "every cell of request x name class x remote state x default was visited, \
+            the handshake-refused meta default included"
+        );
     }
 
     /// The handshake `resolve_pallet` reads, from the default pallet and the listed pallets.
     fn info(default_pallet: &str, pallets: &[&str]) -> WarehouseInfo {
         let hash = "ab".repeat(32);
-        let pallets: serde_json::Map<String, serde_json::Value> = pallets.iter()
+        let pallets: serde_json::Map<String, serde_json::Value> = pallets
+            .iter()
             .map(|name| (name.to_string(), serde_json::Value::from(hash.clone())))
             .collect();
         serde_json::from_value(serde_json::json!({
@@ -1289,7 +1482,8 @@ mod tests {
             "default_pallet": default_pallet,
             "pallets": pallets,
             "trust": null,
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     /// Resolve one request and hold it to the cell's expected outcome; a refusal is held to its
@@ -1305,20 +1499,35 @@ mod tests {
             }
             Err(refused) => {
                 assert!(!accepted, "{}: must resolve, refused: {:?}", cell, refused);
-                assert!(!refused.problem.contains("the lowercase"),
-                    "{}: no lowercase name the remote may lack is offered: {}", cell, refused.problem);
+                assert!(
+                    !refused.problem.contains("the lowercase"),
+                    "{}: no lowercase name the remote may lack is offered: {}",
+                    cell,
+                    refused.problem
+                );
                 let expected_problem = if requested.starts_with('@') && name.is_some() {
                     "names a meta pallet (a leading \"@\")".to_string()
                 } else if name.is_none() {
-                    format!("The remote's default pallet \"{}\" is not a name this version can check out", requested)
+                    format!(
+                        "The remote's default pallet \"{}\" is not a name this version can check out",
+                        requested
+                    )
                 } else if requested == "Trunk" {
-                    format!("The remote's pallet \"{}\" is not a name this version can check out", requested)
+                    format!(
+                        "The remote's pallet \"{}\" is not a name this version can check out",
+                        requested
+                    )
                 } else if requested == "My Pallet" || requested == "Bad Default" {
                     format!("Pallet \"{}\" is not a name this version can check out", requested)
                 } else {
                     format!("The remote has no pallet \"{}\".", requested)
                 };
-                assert!(refused.problem.contains(&expected_problem), "{}: {}", cell, refused.problem);
+                assert!(
+                    refused.problem.contains(&expected_problem),
+                    "{}: {}",
+                    cell,
+                    refused.problem
+                );
                 check_way_out(cell, remote, &requested, &refused);
             }
         }
@@ -1332,89 +1541,149 @@ mod tests {
     /// problem followed by the way out's sentences, and nothing else.
     fn check_way_out(cell: &str, remote: &WarehouseInfo, requested: &str, refused: &PalletRefused) {
         let way_out = &refused.way_out;
-        let resolves = |name: Option<&str>| resolve_pallet(remote, name.map(str::to_string)).is_ok();
+        let resolves =
+            |name: Option<&str>| resolve_pallet(remote, name.map(str::to_string)).is_ok();
 
         // Every request that could resolve: the default, each listed name, and one unlisted name of
         // each class besides.
         let mut names: Vec<&str> = remote.pallets.keys().map(String::as_str).collect();
-        names.extend([remote.default_pallet.as_str(), "feature", "team/feature", "My Pallet", "@office", "@tags"]);
+        names.extend([
+            remote.default_pallet.as_str(),
+            "feature",
+            "team/feature",
+            "My Pallet",
+            "@office",
+            "@tags",
+        ]);
         let offered = |name: &str| match &way_out.names {
             Names::AnyName => pallet_utils::pallet_name_problem(name).is_none() && !name.starts_with('@'),
             Names::OneOf(listed) => listed.iter().any(|listed| listed == name),
             Names::Nothing => false,
         } || way_out.default.as_deref() == Some(name);
 
-        assert_eq!(way_out.default.is_some(), resolves(None), "{}: the default is offered iff it resolves", cell);
+        assert_eq!(
+            way_out.default.is_some(),
+            resolves(None),
+            "{}: the default is offered iff it resolves",
+            cell
+        );
         if let Some(default) = &way_out.default {
             assert_eq!(default, &remote.default_pallet, "{}", cell);
         }
         for name in &names {
-            assert_eq!(offered(name), resolves(Some(name)), "{}: {:?} is offered iff it resolves", cell, name);
+            assert_eq!(
+                offered(name),
+                resolves(Some(name)),
+                "{}: {:?} is offered iff it resolves",
+                cell,
+                name
+            );
         }
         if let Names::OneOf(listed) = &way_out.names {
-            assert!(!listed.contains(&remote.default_pallet), "{}: the default is offered once", cell);
+            assert!(
+                !listed.contains(&remote.default_pallet),
+                "{}: the default is offered once",
+                cell
+            );
         }
 
-        let unusable: Vec<&String> = remote.pallets.keys()
+        let unusable: Vec<&String> = remote
+            .pallets
+            .keys()
             .filter(|name| !name.starts_with('@') && name.as_str() != requested)
             .filter(|name| pallet_utils::pallet_name_problem(name).is_some())
             .collect();
-        assert_eq!(way_out.unusable.iter().collect::<Vec<_>>(), unusable, "{}: the unusable names", cell);
+        assert_eq!(
+            way_out.unusable.iter().collect::<Vec<_>>(),
+            unusable,
+            "{}: the unusable names",
+            cell
+        );
 
         let nothing_resolves = !resolves(None) && !names.iter().any(|name| resolves(Some(name)));
         let sentences = way_out.sentences();
         let denies = sentences.iter().any(|sentence| sentence.contains("cannot clone it"));
-        assert_eq!(denies, nothing_resolves, "{}: the denial is said iff no request resolves: {:?}", cell, sentences);
+        assert_eq!(
+            denies, nothing_resolves,
+            "{}: the denial is said iff no request resolves: {:?}",
+            cell, sentences
+        );
 
-        let expected = std::iter::once(refused.problem.clone()).chain(sentences).collect::<Vec<_>>().join(" ");
-        assert_eq!(String::from(refused.clone()), expected, "{}: the problem, then the way out", cell);
+        let expected =
+            std::iter::once(refused.problem.clone()).chain(sentences).collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            String::from(refused.clone()),
+            expected,
+            "{}: the problem, then the way out",
+            cell
+        );
     }
 
     /// What each way out says, against literals.
     #[test]
     fn a_refused_clone_pallet_names_each_way_out() {
         let refusal = |default: &str, pallets: &[&str], name: Option<&str>| {
-            String::from(resolve_pallet(&info(default, pallets), name.map(str::to_string)).err().unwrap())
+            String::from(
+                resolve_pallet(&info(default, pallets), name.map(str::to_string)).err().unwrap(),
+            )
         };
 
-        assert_eq!(refusal("main", &["@office"], Some("@office")),
+        assert_eq!(
+            refusal("main", &["@office"], Some("@office")),
             "\"@office\" names a meta pallet (a leading \"@\"), which is never checked out as the working \
             pallet. The remote has nothing stacked yet: name a pallet to start with --pallet. Leave out \
-            --pallet to check out the remote's default pallet \"main\".");
-        assert_eq!(refusal("main", &["main", "dev", "Trunk"], Some("feature")),
+            --pallet to check out the remote's default pallet \"main\"."
+        );
+        assert_eq!(
+            refusal("main", &["main", "dev", "Trunk"], Some("feature")),
             "The remote has no pallet \"feature\". Name one to check out with --pallet: \"dev\". Leave \
             out --pallet to check out the remote's default pallet \"main\". Pallets on the remote whose \
-            names this version cannot check out: \"Trunk\".");
-        assert_eq!(refusal("dev", &["Trunk", "Release, Q3"], Some("feature")),
+            names this version cannot check out: \"Trunk\"."
+        );
+        assert_eq!(
+            refusal("dev", &["Trunk", "Release, Q3"], Some("feature")),
             "The remote has no pallet \"feature\". Leave out --pallet to check out the remote's default \
             pallet \"dev\". Pallets on the remote whose names this version cannot check out: \
-            \"Release, Q3\", \"Trunk\".");
-        assert_eq!(refusal("dev", &["a\", \"b", "Back\\slash"], Some("feature")),
+            \"Release, Q3\", \"Trunk\"."
+        );
+        assert_eq!(
+            refusal("dev", &["a\", \"b", "Back\\slash"], Some("feature")),
             "The remote has no pallet \"feature\". Leave out --pallet to check out the remote's default \
             pallet \"dev\". Pallets on the remote whose names this version cannot check out: \
-            \"Back\\\\slash\", \"a\\\", \\\"b\".");
-        assert_eq!(refusal("Trunk", &["main", "Trunk"], None),
+            \"Back\\\\slash\", \"a\\\", \\\"b\"."
+        );
+        assert_eq!(
+            refusal("Trunk", &["main", "Trunk"], None),
             "The remote's default pallet \"Trunk\" is not a name this version can check out: only lowercase \
             ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Name one to check out with \
-            --pallet: \"main\".");
-        assert_eq!(refusal("Trunk", &["Trunk", "Other"], None),
+            --pallet: \"main\"."
+        );
+        assert_eq!(
+            refusal("Trunk", &["Trunk", "Other"], None),
             "The remote's default pallet \"Trunk\" is not a name this version can check out: only lowercase \
             ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Pallets on the remote whose \
             names this version cannot check out: \"Other\". Neither the remote's default pallet nor any \
-            pallet it has is a name this version can check out, so this version cannot clone it.");
+            pallet it has is a name this version can check out, so this version cannot clone it."
+        );
 
         // The `--pallet` names offered per remote state, against literals: any name on a remote
         // with nothing stacked, none on one stacked only under unusable names, and the listed
         // checkable ones (the default aside) otherwise.
         let names = |default: &str, pallets: &[&str]| {
-            resolve_pallet(&info(default, pallets), Some("My Pallet".to_string())).err().unwrap().way_out.names
+            resolve_pallet(&info(default, pallets), Some("My Pallet".to_string()))
+                .err()
+                .unwrap()
+                .way_out
+                .names
         };
         assert_eq!(names("main", &["@office"]), Names::AnyName);
         assert_eq!(names("main", &["Trunk", "@office"]), Names::Nothing);
         assert_eq!(names("dev", &["main", "Trunk"]), Names::OneOf(vec!["main".to_string()]));
         assert_eq!(names("main", &["main", "Trunk"]), Names::Nothing);
-        assert!(resolve_pallet(&info("main", &["@office"]), Some("team/feature".to_string())).is_ok(),
-            "any name means any valid name, a \"/\" included");
+        assert!(
+            resolve_pallet(&info("main", &["@office"]), Some("team/feature".to_string())).is_ok(),
+            "any name means any valid name, a \"/\" included"
+        );
     }
 
     #[test]
@@ -1422,15 +1691,21 @@ mod tests {
         assert_eq!(check_resume("d", &record(), "http://example.com:9418/", None), Ok(()));
         assert_eq!(check_resume("d", &record(), "http://example.com:9418", Some("abc")), Ok(()));
 
-        let (code, message, details) = refusal(check_resume("d", &record(), "http://other:1", None));
+        let (code, message, details) =
+            refusal(check_resume("d", &record(), "http://other:1", None));
         assert_eq!(code, RefusalCode::CloneIncomplete);
         assert!(message.contains("not of http://other:1"), "{}", message);
         assert_eq!(details["remote"], "http://example.com:9418");
         assert_eq!(details["cause_code"], "only_prefix_not_found");
 
-        let (code, message, _) = refusal(check_resume("d", &record(), "http://example.com:9418", Some("abd")));
+        let (code, message, _) =
+            refusal(check_resume("d", &record(), "http://example.com:9418", Some("abd")));
         assert_eq!(code, RefusalCode::CloneIncomplete);
-        assert!(message.contains("bound to trust genesis abc, not the expected abd"), "{}", message);
+        assert!(
+            message.contains("bound to trust genesis abc, not the expected abd"),
+            "{}",
+            message
+        );
 
         // A clone that recorded no genesis accepts any pin: the pin binds it from now on.
         let unbound = FranchiseRecord { genesis: None, ..record() };
@@ -1439,12 +1714,20 @@ mod tests {
 
     #[test]
     fn a_resume_refused_for_a_changed_anchor_is_told_to_start_over() {
-        let changed = CoreError::refusal(RefusalCode::TrustChanged, "The anchor changed.", "Verify it before re-running.");
+        let changed = CoreError::refusal(
+            RefusalCode::TrustChanged,
+            "The anchor changed.",
+            "Verify it before re-running.",
+        );
 
         match repin_advice(changed, "copy") {
             CoreError::Refusal { code, message, next_step, .. } => {
                 assert_eq!(code, RefusalCode::TrustChanged);
-                assert!(message.contains("\"copy\" is bound to the genesis its first attempt saw"), "{}", message);
+                assert!(
+                    message.contains("\"copy\" is bound to the genesis its first attempt saw"),
+                    "{}",
+                    message
+                );
                 assert!(next_step.contains("delete \"copy\" and clone again"), "{}", next_step);
             }
             other => panic!("{:?}", other),
@@ -1455,7 +1738,11 @@ mod tests {
     }
 
     fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-clone-cmd-{}-{}", label, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-clone-cmd-{}-{}",
+            label,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1465,7 +1752,12 @@ mod tests {
         FranchiseAttempt {
             directory: "copy".to_string(),
             forklift,
-            record: FranchiseRecord { attempt: Attempt::Running, last_failure: None, start_census: 0, ..record() },
+            record: FranchiseRecord {
+                attempt: Attempt::Running,
+                last_failure: None,
+                start_census: 0,
+                ..record()
+            },
             phase: Phase::Prepare,
             bundle_at_start: BundleState::None,
             finishing: false,
@@ -1481,19 +1773,29 @@ mod tests {
 
         let mut finishing = attempt(forklift.clone());
         finishing.finishing = true;
-        assert_eq!(finishing.fail("Error while syncing: EIO".to_string()), "Error while syncing: EIO");
+        assert_eq!(
+            finishing.fail("Error while syncing: EIO".to_string()),
+            "Error while syncing: EIO"
+        );
         assert!(matches!(franchise_utils::read(&forklift), Ok(None)));
 
         // Finishing failed before the record went: the failure is recorded like any other.
         franchise_utils::write(&forklift, &finishing.record).unwrap();
         let refusal = finishing.fail("Error while clearing the clone record: EACCES".to_string());
-        assert!(matches!(CoreError::from(refusal), CoreError::Refusal { code: RefusalCode::CloneIncomplete, .. }));
+        assert!(matches!(
+            CoreError::from(refusal),
+            CoreError::Refusal { code: RefusalCode::CloneIncomplete, .. }
+        ));
         assert_eq!(franchise_utils::read(&forklift).unwrap().unwrap().attempt, Attempt::Failed);
-        forklift_core::util::file_utils::remove_file(franchise_utils::record_path(&forklift)).unwrap();
+        forklift_core::util::file_utils::remove_file(franchise_utils::record_path(&forklift))
+            .unwrap();
 
         let mut failing = attempt(forklift.clone());
         let refusal = failing.fail("Error while writing: No space left on device".to_string());
-        assert!(matches!(CoreError::from(refusal), CoreError::Refusal { code: RefusalCode::CloneIncomplete, .. }));
+        assert!(matches!(
+            CoreError::from(refusal),
+            CoreError::Refusal { code: RefusalCode::CloneIncomplete, .. }
+        ));
         assert!(franchise_utils::read(&forklift).unwrap().is_some());
     }
 
@@ -1510,20 +1812,24 @@ mod tests {
         // A `.forklift` that is a link: the resume refuses to clear through it.
         std::os::unix::fs::symlink(&elsewhere, target.join(".forklift")).unwrap();
 
-        let previous = FranchiseRecord { bundle: BundleState::Imported, start_census: 7, ..record() };
+        let previous =
+            FranchiseRecord { bundle: BundleState::Imported, start_census: 7, ..record() };
         let recorded = root.join("record");
         std::fs::create_dir_all(recorded.join("objects")).unwrap();
         std::fs::create_dir_all(recorded.join("bundles")).unwrap();
 
         let mut resumed = attempt(recorded.clone());
-        assert!(start_attempt(&mut resumed, &target, Some(&previous), &BundleState::Imported).is_err());
+        assert!(
+            start_attempt(&mut resumed, &target, Some(&previous), &BundleState::Imported).is_err()
+        );
         assert_eq!(resumed.record.bundle, BundleState::Imported);
         assert_eq!(resumed.bundle_at_start, BundleState::Imported);
         assert_eq!(resumed.record.start_census, 7);
 
         // Nor does it claim this build's format over what another format's build left: the next
         // resume must clear that again.
-        let older = FranchiseRecord { format: warehouse_utils::WAREHOUSE_FORMAT + 1, ..previous.clone() };
+        let older =
+            FranchiseRecord { format: warehouse_utils::WAREHOUSE_FORMAT + 1, ..previous.clone() };
         let mut other = attempt(recorded.clone());
         assert!(start_attempt(&mut other, &target, Some(&older), &BundleState::Imported).is_err());
         assert_eq!(other.record.format, older.format);
@@ -1531,10 +1837,14 @@ mod tests {
         // A resume that was not keeping the bundle (a sparse one) never claims it.
         let mut sparse = attempt(recorded.clone());
         assert!(start_attempt(&mut sparse, &target, Some(&previous), &BundleState::None).is_err());
-        assert_eq!((sparse.record.bundle, sparse.bundle_at_start), (BundleState::None, BundleState::None));
+        assert_eq!(
+            (sparse.record.bundle, sparse.bundle_at_start),
+            (BundleState::None, BundleState::None)
+        );
 
         // A kept download counts while its file holds what was recorded, and not once it is shorter.
-        let partial = BundleState::Partial(PartialBundle { etag: "\"t\"".to_string(), total: 10, length: 4 });
+        let partial =
+            BundleState::Partial(PartialBundle { etag: "\"t\"".to_string(), total: 10, length: 4 });
         let downloading = FranchiseRecord { bundle: partial.clone(), ..previous.clone() };
         std::fs::write(recorded.join("bundles/partial"), b"abcd").unwrap();
         let mut kept = attempt(recorded.clone());
@@ -1544,12 +1854,20 @@ mod tests {
         std::fs::write(recorded.join("bundles/partial"), b"abc").unwrap();
         let mut short = attempt(recorded.clone());
         assert!(start_attempt(&mut short, &target, Some(&downloading), &partial).is_err());
-        assert_eq!((short.record.bundle, short.bundle_at_start), (BundleState::None, BundleState::None));
+        assert_eq!(
+            (short.record.bundle, short.bundle_at_start),
+            (BundleState::None, BundleState::None)
+        );
 
         // Nor does one whose clearing already took the bundle away.
         forklift_core::util::file_utils::remove_dir_all(recorded.join("bundles")).unwrap();
         let mut cleared = attempt(recorded);
-        assert!(start_attempt(&mut cleared, &target, Some(&previous), &BundleState::Imported).is_err());
-        assert_eq!((cleared.record.bundle, cleared.bundle_at_start), (BundleState::None, BundleState::None));
+        assert!(
+            start_attempt(&mut cleared, &target, Some(&previous), &BundleState::Imported).is_err()
+        );
+        assert_eq!(
+            (cleared.record.bundle, cleared.bundle_at_start),
+            (BundleState::None, BundleState::None)
+        );
     }
 }

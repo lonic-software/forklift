@@ -17,8 +17,8 @@
 # That is read from cargo's closing "Finished" line, so a cargo config with term.quiet set reads
 # every run as unfinished.
 #
-# One lint is left out: doc_overindented_list_items, which fires on the hand-formatted doc comments'
-# list continuations (Forklift is formatted by hand; see docs/guide/contributing.md, "Formatting").
+# One lint is left out: doc_overindented_list_items, which fires on the list continuations of most
+# older doc comments; bin/fmt leaves comments as they are.
 set -euo pipefail
 
 IGNORE_RE='doc list item overindented'

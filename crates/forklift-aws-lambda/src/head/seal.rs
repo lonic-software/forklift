@@ -14,11 +14,11 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use super::Head;
 use super::chunks::ROUND_RETRY_AFTER_SECONDS;
 use super::redaction::epoch_seconds;
-use super::Head;
 use crate::error::{HeadError, HeadResult};
-use crate::format::{fenced, AWS_FORMAT};
+use crate::format::{AWS_FORMAT, fenced};
 use crate::reissue::request_token;
 use crate::store::{ItemKey, ItemWrite, ObjectStore, RedactionWrite, RefStore};
 
@@ -29,7 +29,10 @@ const SEAL_VERSION: u64 = 1;
 // one built before the seal reader would commit a ref update straight through it. Format 4 is the
 // first that only such binaries serve, and the format gate keeps every older binary off a
 // warehouse upgraded to it. So this build refuses to compile the seal's writer below that format.
-const _: () = assert!(AWS_FORMAT >= 4, "the trust seal's writer needs a format that only seal-reading builds serve");
+const _: () = assert!(
+    AWS_FORMAT >= 4,
+    "the trust seal's writer needs a format that only seal-reading builds serve"
+);
 
 /// The longest lease a seal may carry, in seconds. With [`SEAL_CLOCK_SKEW_SECONDS`] and the
 /// refusal's `Retry-After` it stays under how long a client keeps retrying such a refusal, so a
@@ -123,8 +126,8 @@ fn read(stored: Option<&str>, now: u64) -> Result<Read, String> {
         ));
     }
 
-    let seal: Seal =
-        serde_json::from_str(stored).map_err(|error| format!("The trust-seal item cannot be read: {}", error))?;
+    let seal: Seal = serde_json::from_str(stored)
+        .map_err(|error| format!("The trust-seal item cannot be read: {}", error))?;
 
     match (seal.state, seal.sealed_until) {
         (SealState::Lifted, None) => Ok(Read::Open),
@@ -162,16 +165,28 @@ fn lifted() -> Result<String, String> {
 
 /// A lifted seal's bytes, under `token`.
 fn lifted_under(token: &str) -> Result<String, String> {
-    let seal = Seal { version: SEAL_VERSION, state: SealState::Lifted, token: token.to_string(), sealed_until: None };
+    let seal = Seal {
+        version: SEAL_VERSION,
+        state: SealState::Lifted,
+        token: token.to_string(),
+        sealed_until: None,
+    };
 
-    serde_json::to_string(&seal).map_err(|error| format!("encoding the trust seal failed: {}", error))
+    serde_json::to_string(&seal)
+        .map_err(|error| format!("encoding the trust seal failed: {}", error))
 }
 
 /// A sealed seal's bytes, under `token`, holding until `until` (seconds since the Unix epoch).
 fn sealed_under(token: &str, until: u64) -> Result<String, String> {
-    let seal = Seal { version: SEAL_VERSION, state: SealState::Sealed, token: token.to_string(), sealed_until: Some(until) };
+    let seal = Seal {
+        version: SEAL_VERSION,
+        state: SealState::Sealed,
+        token: token.to_string(),
+        sealed_until: Some(until),
+    };
 
-    serde_json::to_string(&seal).map_err(|error| format!("encoding the trust seal failed: {}", error))
+    serde_json::to_string(&seal)
+        .map_err(|error| format!("encoding the trust seal failed: {}", error))
 }
 
 /// A sealed seal's state under `token`, holding until `until`, exactly as an install writes one:
@@ -256,7 +271,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         let lifted = lifted().map_err(HeadError::internal)?;
-        let write = [ItemWrite { key: ItemKey::TrustSeal, state: &lifted, expected: Some(&sealed_bytes) }];
+        let write =
+            [ItemWrite { key: ItemKey::TrustSeal, state: &lifted, expected: Some(&sealed_bytes) }];
         let outcome = fenced(
             &self.refs,
             |fence| self.refs.put_items(&write, fence).map_err(HeadError::internal),
@@ -295,7 +311,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// Before it writes, the install must have [`SEAL_INSTALL_RESERVE`] of its invocation left.
     pub(super) fn seal_for_install(&self) -> HeadResult<String> {
-        if self.deadline.is_some_and(|deadline| SystemTime::now() + SEAL_INSTALL_RESERVE > deadline) {
+        if self.deadline.is_some_and(|deadline| SystemTime::now() + SEAL_INSTALL_RESERVE > deadline)
+        {
             return Err(install_out_of_time());
         }
 
@@ -308,8 +325,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             Read::FarAhead { until } => log_far_ahead("an install", until, now),
         }
 
-        let sealed_bytes = sealed_under(&request_token(), now + TRUST_SEAL_LEASE_SECONDS).map_err(HeadError::internal)?;
-        let write = [ItemWrite { key: ItemKey::TrustSeal, state: &sealed_bytes, expected: stored.as_deref() }];
+        let sealed_bytes = sealed_under(&request_token(), now + TRUST_SEAL_LEASE_SECONDS)
+            .map_err(HeadError::internal)?;
+        let write = [ItemWrite {
+            key: ItemKey::TrustSeal,
+            state: &sealed_bytes,
+            expected: stored.as_deref(),
+        }];
         let outcome = fenced(
             &self.refs,
             |fence| self.refs.put_items(&write, fence).map_err(HeadError::internal),
@@ -334,7 +356,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     Err(HeadError::internal(error))
                 }
             },
-            Ok(RedactionWrite::FormatMoved) => unreachable!("`fenced` answers a moved format itself"),
+            Ok(RedactionWrite::FormatMoved) => {
+                unreachable!("`fenced` answers a moved format itself")
+            }
             // A fault may follow a write that landed: lift it in case.
             Err(error) => {
                 self.lift_install_seal(&sealed_bytes, SealWrite::MayBeInFlight);
@@ -350,7 +374,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let Ok(lifted) = lifted() else {
             return;
         };
-        let write = [ItemWrite { key: ItemKey::TrustSeal, state: &lifted, expected: Some(sealed_bytes) }];
+        let write =
+            [ItemWrite { key: ItemKey::TrustSeal, state: &lifted, expected: Some(sealed_bytes) }];
 
         let outcome = fenced(
             &self.refs,
@@ -366,11 +391,19 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             Ok(RedactionWrite::Written) => {}
             Ok(RedactionWrite::Moved) => {
                 if seal_write == SealWrite::MayBeInFlight {
-                    eprintln!("trust: an install's seal write of unknown fate may still land and hold ref updates until its lease ends");
+                    eprintln!(
+                        "trust: an install's seal write of unknown fate may still land and hold ref updates until its lease ends"
+                    );
                 }
             }
-            Ok(other) => eprintln!("trust: an install's seal may not have been lifted ({:?}); it would hold ref updates until its lease ends", other),
-            Err(error) => eprintln!("trust: an install's seal may not have been lifted: {}; it would hold ref updates until its lease ends", error.message),
+            Ok(other) => eprintln!(
+                "trust: an install's seal may not have been lifted ({:?}); it would hold ref updates until its lease ends",
+                other
+            ),
+            Err(error) => eprintln!(
+                "trust: an install's seal may not have been lifted: {}; it would hold ref updates until its lease ends",
+                error.message
+            ),
         }
     }
 
@@ -410,15 +443,25 @@ mod tests {
     fn a_lease_and_a_wait_fit_the_clients_patience() {
         let patience = forklift_core::util::remote_utils::UNAVAILABLE_PATIENCE.as_secs();
 
-        assert!(TRUST_SEAL_LEASE_SECONDS + SEAL_CLOCK_SKEW_SECONDS + u64::from(TRUST_SEAL_RETRY_AFTER_SECONDS) < patience);
+        assert!(
+            TRUST_SEAL_LEASE_SECONDS
+                + SEAL_CLOCK_SKEW_SECONDS
+                + u64::from(TRUST_SEAL_RETRY_AFTER_SECONDS)
+                < patience
+        );
     }
 
     #[test]
     fn a_seal_reads_by_its_lease_and_a_lifted_one_is_open() {
-        let sealed = |until: u64| format!(r#"{{"version":1,"state":"sealed","token":"t","sealed_until":{}}}"#, until);
+        let sealed = |until: u64| {
+            format!(r#"{{"version":1,"state":"sealed","token":"t","sealed_until":{}}}"#, until)
+        };
 
         assert_eq!(read(None, 100), Ok(Read::Open));
-        assert_eq!(read(Some(r#"{"version":1,"state":"lifted","token":"t"}"#), 100), Ok(Read::Open));
+        assert_eq!(
+            read(Some(r#"{"version":1,"state":"lifted","token":"t"}"#), 100),
+            Ok(Read::Open)
+        );
         assert_eq!(read(Some(&sealed(101)), 100), Ok(Read::Live));
         assert_eq!(read(Some(&sealed(100)), 100), Ok(Read::Expired));
 
@@ -449,17 +492,26 @@ mod tests {
     #[test]
     fn only_a_missing_or_lifted_seal_reads_lifted() {
         let store = |state: Option<String>| {
-            let mut items = vec![("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string())];
+            let mut items = vec![(
+                "format".to_string(),
+                "state".to_string(),
+                crate::format::AWS_FORMAT.to_string(),
+            )];
             items.extend(state.map(|state| ("trust-seal".to_string(), "state".to_string(), state)));
             crate::memory::MemoryRefStore::from_items(&items).unwrap()
         };
-        let sealed = |until: u64| format!(r#"{{"version":1,"state":"sealed","token":"t","sealed_until":{}}}"#, until);
+        let sealed = |until: u64| {
+            format!(r#"{{"version":1,"state":"sealed","token":"t","sealed_until":{}}}"#, until)
+        };
 
         assert!(reads_lifted(&store(None)).unwrap());
         assert!(reads_lifted(&store(Some(fixture_item("t").unwrap()))).unwrap());
         assert!(!reads_lifted(&store(Some(sealed(1)))).unwrap());
         assert!(!reads_lifted(&store(Some(sealed(u64::MAX)))).unwrap());
-        assert!(reads_lifted(&store(Some(r#"{"version":2,"state":"lifted","token":"t"}"#.to_string()))).is_err());
+        assert!(
+            reads_lifted(&store(Some(r#"{"version":2,"state":"lifted","token":"t"}"#.to_string())))
+                .is_err()
+        );
     }
 
     /// The sealed seal an install writes, byte for byte. The format fixture freezes only the lifted

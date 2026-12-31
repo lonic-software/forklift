@@ -232,7 +232,8 @@ fn op_actions() -> BTreeMap<&'static str, &'static [&'static str]> {
 /// `S3Ops::build`/`DynamoOps::build` now only ever turn an already-resolved `SdkConfig` into a
 /// client. **Matched by bare call name only** — see the module docs' closing note on what that
 /// does and does not verify.
-const CONSTRUCTOR_CALL_ALLOWLIST: &[&str] = &["new", "from", "force_path_style", "build", "from_conf"];
+const CONSTRUCTOR_CALL_ALLOWLIST: &[&str] =
+    &["new", "from", "force_path_style", "build", "from_conf"];
 
 /// `Sid`s whose `Condition` has been reviewed and is a deliberate least-privilege narrowing, not
 /// an unrepresentable exception the union model would silently misreport.
@@ -281,7 +282,8 @@ fn parse_source(src: &str) -> syn::File {
 /// Every `.rs` file anywhere under `src/`, recursively — the smuggling guard's scope.
 fn all_source_files() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        for entry in fs::read_dir(dir).unwrap_or_else(|err| panic!("reading {}: {}", dir.display(), err))
+        for entry in
+            fs::read_dir(dir).unwrap_or_else(|err| panic!("reading {}: {}", dir.display(), err))
         {
             let path = entry.expect("dir entry").path();
 
@@ -374,8 +376,11 @@ mod checks {
                 continue;
             }
 
-            let name =
-                attr.path().get_ident().map(|ident| ident.to_string()).unwrap_or_else(|| "?".to_string());
+            let name = attr
+                .path()
+                .get_ident()
+                .map(|ident| ident.to_string())
+                .unwrap_or_else(|| "?".to_string());
             violations.push(format!(
                 "file-level attribute `#![{}(...)]` is not allowed here — only \
                  `#![deny(dead_code)]` and doc comments may appear at file scope in a wrapper \
@@ -452,8 +457,11 @@ mod checks {
             .iter()
             .filter(|attr| !attr.path().is_ident("doc") && !is_the_one_allowed_derive(attr))
             .map(|attr| {
-                let name =
-                    attr.path().get_ident().map(|ident| ident.to_string()).unwrap_or_else(|| "?".to_string());
+                let name = attr
+                    .path()
+                    .get_ident()
+                    .map(|ident| ident.to_string())
+                    .unwrap_or_else(|| "?".to_string());
                 format!("{} carries a disallowed attribute `#[{}(...)]`", label, name)
             })
             .collect()
@@ -525,8 +533,12 @@ mod checks {
         match vis {
             syn::Visibility::Public(_) => "pub",
             syn::Visibility::Inherited => "private (no visibility modifier)",
-            syn::Visibility::Restricted(restricted) if restricted.path.is_ident("crate") => "pub(crate)",
-            syn::Visibility::Restricted(_) => "a restricted visibility other than pub(crate) (pub(self)/pub(super)/pub(in ...))",
+            syn::Visibility::Restricted(restricted) if restricted.path.is_ident("crate") => {
+                "pub(crate)"
+            }
+            syn::Visibility::Restricted(_) => {
+                "a restricted visibility other than pub(crate) (pub(self)/pub(super)/pub(in ...))"
+            }
         }
     }
 
@@ -679,7 +691,8 @@ mod checks {
                 };
 
                 let Expr::MethodCall(call) = expr else {
-                    violations.push(format!("{}::{}'s body is not a method call", struct_name, name));
+                    violations
+                        .push(format!("{}::{}'s body is not a method call", struct_name, name));
                     continue;
                 };
 
@@ -773,7 +786,11 @@ mod checks {
     /// names. No call-site walk over `aws/s3.rs`/`aws/dynamo.rs` is needed — rustc's privacy
     /// already guarantees nothing outside this file can name an operation this impl does not
     /// expose (see the module docs).
-    pub fn derived_ops(file: &syn::File, struct_name: &str, constructor_name: &str) -> BTreeSet<String> {
+    pub fn derived_ops(
+        file: &syn::File,
+        struct_name: &str,
+        constructor_name: &str,
+    ) -> BTreeSet<String> {
         let mut ops = BTreeSet::new();
 
         for item in &file.items {
@@ -857,8 +874,7 @@ mod smuggling {
         let first = path.segments.first().expect("checked len >= 2").ident.to_string();
         let resolved_root = aliases.get(&first).copied().unwrap_or(first.as_str());
 
-        let last_is_client =
-            path.segments.last().expect("checked len >= 2").ident == "Client";
+        let last_is_client = path.segments.last().expect("checked len >= 2").ident == "Client";
 
         SANCTIONED_ROOTS.contains(&resolved_root) && last_is_client
     }
@@ -897,7 +913,8 @@ mod smuggling {
     /// would let a later `Client::new(...)` evade [`client_token_count`]'s match; a glob is the
     /// same hole (v3's bug: `UseTree::Glob(_) => false` was the literal "unseen -> OK" bucket).
     fn imports_bare_client(tree: &syn::UseTree, prefix: &[String]) -> bool {
-        let is_sanctioned_root = matches!(prefix.first(), Some(root) if SANCTIONED_ROOTS.contains(&root.as_str()));
+        let is_sanctioned_root =
+            matches!(prefix.first(), Some(root) if SANCTIONED_ROOTS.contains(&root.as_str()));
 
         match tree {
             syn::UseTree::Path(path) => {
@@ -907,7 +924,9 @@ mod smuggling {
             }
             syn::UseTree::Name(name) => name.ident == "Client" && is_sanctioned_root,
             syn::UseTree::Rename(rename) => rename.ident == "Client" && is_sanctioned_root,
-            syn::UseTree::Group(group) => group.items.iter().any(|item| imports_bare_client(item, prefix)),
+            syn::UseTree::Group(group) => {
+                group.items.iter().any(|item| imports_bare_client(item, prefix))
+            }
             // Flipped from v3's `=> false`: a glob under a sanctioned root imports `Client`
             // (among everything else) just as surely as a named import does.
             syn::UseTree::Glob(_) => is_sanctioned_root,
@@ -975,22 +994,22 @@ fn granted_actions(policy_json: &str, reviewed_conditioned_sids: &[&str]) -> BTr
             other => panic!("unexpected Action shape in policy JSON: {:?}", other),
         };
 
-        let in_scope: Vec<String> =
-            these.into_iter().filter(|action| action.starts_with("s3:") || action.starts_with("dynamodb:")).collect();
+        let in_scope: Vec<String> = these
+            .into_iter()
+            .filter(|action| action.starts_with("s3:") || action.starts_with("dynamodb:"))
+            .collect();
 
         if in_scope.is_empty() {
             continue; // out of C11's scope entirely (Logs, KMS) — see the module docs.
         }
 
         assert_ne!(
-            effect,
-            "Deny",
+            effect, "Deny",
             "policy statement {:?} carries `Effect: Deny` on in-scope action(s) {:?} — the union \
              model this test pins (\"is this action granted anywhere\") cannot represent a Deny; \
              unrepresentable input is an error here, not something to silently fold into \
              \"not granted\".",
-            sid,
-            in_scope,
+            sid, in_scope,
         );
 
         if statement.get("Condition").is_some() && !reviewed_conditioned_sids.contains(&sid) {
@@ -1047,7 +1066,10 @@ fn has_unconditional_list_bucket_on_bucket(policy_json: &str) -> bool {
 }
 
 /// Direction A: every derived op must have an entry in `actions`.
-fn unmapped_ops<'a>(derived: &'a BTreeSet<String>, actions: &BTreeMap<&str, &[&str]>) -> Vec<&'a String> {
+fn unmapped_ops<'a>(
+    derived: &'a BTreeSet<String>,
+    actions: &BTreeMap<&str, &[&str]>,
+) -> Vec<&'a String> {
     derived.iter().filter(|op| !actions.contains_key(op.as_str())).collect()
 }
 
@@ -1455,9 +1477,8 @@ mod escape_probes {
     /// Probe 8 — an unmapped op (one `op_actions` has never heard of) must be red, direction A.
     #[test]
     fn probe_an_unmapped_op_is_red() {
-        let derived: BTreeSet<String> = ["get_object".to_string(), "a_brand_new_operation".to_string()]
-            .into_iter()
-            .collect();
+        let derived: BTreeSet<String> =
+            ["get_object".to_string(), "a_brand_new_operation".to_string()].into_iter().collect();
         let unmapped = unmapped_ops(&derived, &op_actions());
         assert!(
             unmapped.iter().any(|op| op.as_str() == "a_brand_new_operation"),
@@ -1642,8 +1663,12 @@ mod escape_probes {
             }
         "#;
         let file = parse_source(src);
-        let violations =
-            checks::constructor_call_violations(&file, "S3Ops", "build", CONSTRUCTOR_CALL_ALLOWLIST);
+        let violations = checks::constructor_call_violations(
+            &file,
+            "S3Ops",
+            "build",
+            CONSTRUCTOR_CALL_ALLOWLIST,
+        );
         assert!(
             !violations.is_empty(),
             "a constructor call not on CONSTRUCTOR_CALL_ALLOWLIST must be reported"

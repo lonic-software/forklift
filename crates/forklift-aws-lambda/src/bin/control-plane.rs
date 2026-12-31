@@ -10,14 +10,14 @@
 //!
 //! Build with `cargo build -p forklift-aws-lambda --features lambda --release`.
 
-use forklift_aws_lambda::aws::{build_clients, DynamoOps, S3Ops};
+use forklift_aws_lambda::aws::{DynamoOps, S3Ops, build_clients};
 use forklift_aws_lambda::{
-    auth_from_env, check_auth_fits_routing, config_from_env, handle, AsyncBridge, AuthConfig,
-    AwsConfig, DynamoRefStore, Head, Routing, S3ObjectStore,
+    AsyncBridge, AuthConfig, AwsConfig, DynamoRefStore, Head, Routing, S3ObjectStore,
+    auth_from_env, check_auth_fits_routing, config_from_env, handle,
 };
 use std::time::SystemTime;
 
-use lambda_http::{run, service_fn, Body, Error, Request, RequestExt, Response};
+use lambda_http::{Body, Error, Request, RequestExt, Response, run, service_fn};
 use tokio::sync::OnceCell;
 
 /// Built once per cold start, reused by every warm invocation. The SDK clients are cheap to
@@ -101,7 +101,12 @@ async fn handler(event: Request) -> Result<Response<Body>, Error> {
     let request = http::Request::from_parts(parts, body_to_vec(body));
 
     let response = tokio::task::spawn_blocking(move || {
-        handle(&ctx.routing, &ctx.auth, |warehouse_id| ctx.build_head(warehouse_id, deadline), request)
+        handle(
+            &ctx.routing,
+            &ctx.auth,
+            |warehouse_id| ctx.build_head(warehouse_id, deadline),
+            request,
+        )
     })
     .await
     .map_err(|e| Error::from(format!("The request handler panicked: {}", e)))?;

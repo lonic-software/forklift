@@ -1,11 +1,11 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::error::{CoreError, RefusalCode};
-use forklift_core::util::{bay_utils, journal_utils, tree_utils, unavailable};
 use forklift_core::util::lock_utils::StoreAccessLock;
 use forklift_core::util::path_utils::WarehousePath;
-use forklift_core::util::scope_utils::{self, PathScope, ScopeClass};
 use forklift_core::util::prune_utils;
-use crate::output::{self, CommandOutput};
+use forklift_core::util::scope_utils::{self, PathScope, ScopeClass};
+use forklift_core::util::{bay_utils, journal_utils, tree_utils, unavailable};
+use serde::Serialize;
 
 /// Handle `scope prune` (§7.6): the deliberate, destructive counterpart of `scope narrow`.
 /// It narrows the shared warehouse fetch scope by dropping a fetched path, then frees the
@@ -68,7 +68,14 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // The plan reads the head a haul not yet merged proposes under the same hold: every haul
     // write takes it shared.
     let removed_heads = journal_utils::removed_heads()?;
-    let plan = prune_utils::plan_prune(&to_reclaim, &post_prune, &held.heads, &held.withheld, &removed_heads, &store_access)?;
+    let plan = prune_utils::plan_prune(
+        &to_reclaim,
+        &post_prune,
+        &held.heads,
+        &held.withheld,
+        &removed_heads,
+        &store_access,
+    )?;
 
     // Rule 5: freeing content is destructive, so it needs --confirm. A plan that frees nothing
     // only narrows the fetch scope, which "scope fetch" undoes, so it runs without it.
@@ -101,14 +108,17 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
             RefusalCode::ConfirmationRequired,
             format!(
                 "Pruning {} would free {} loose object(s); nothing was changed.",
-                preview.pruned.join(", "), preview.would_free
+                preview.pruned.join(", "),
+                preview.would_free
             ),
             format!(
                 "Check what it would free, then run \"{}\" to free it.{}",
-                preview.rerun.command, preview.rerun.note()
+                preview.rerun.command,
+                preview.rerun.note()
             ),
             serde_json::json!(preview),
-        ).into());
+        )
+        .into());
     }
 
     // Durable before destructive: narrow the shared fetch scope FIRST (a no-op write when every
@@ -200,11 +210,14 @@ fn judge_request(paths: &[String]) -> Result<PruneRequest, String> {
                 freshly_pruned.push(key);
             }
             None if fetch.classify(&key) == ScopeClass::OutOfScope => resumed.push(key),
-            None => return Err(format!(
-                "\"{}\" is not one of the warehouse's fetched paths, so it cannot be pruned. \
+            None => {
+                return Err(format!(
+                    "\"{}\" is not one of the warehouse's fetched paths, so it cannot be pruned. \
                 Fetched: {}.",
-                raw, fetch.prefixes().join(", ")
-            )),
+                    raw,
+                    fetch.prefixes().join(", ")
+                ));
+            }
         }
     }
 
@@ -216,7 +229,8 @@ fn judge_request(paths: &[String]) -> Result<PruneRequest, String> {
     if keep.is_empty() {
         return Err(
             "Pruning every fetched path would leave the warehouse with no content at all; keep \
-            at least one. To reclaim everything, remove the warehouse.".to_string()
+            at least one. To reclaim everything, remove the warehouse."
+                .to_string(),
         );
     }
 
@@ -263,7 +277,11 @@ fn guard_checkout_scopes(pruned: &[String], post_prune: &PathScope) -> Result<()
     }
 
     if !blockers.is_empty() {
-        return Err(scope_utils::scope_prune_blocked_refusal(&pruned.join(", "), &blockers.join(", "), main_tree_blocks));
+        return Err(scope_utils::scope_prune_blocked_refusal(
+            &pruned.join(", "),
+            &blockers.join(", "),
+            main_tree_blocks,
+        ));
     }
 
     Ok(())
@@ -358,7 +376,9 @@ impl CommandOutput for ScopePruneReport {
         if self.preview {
             println!(
                 "Pruning {} would free {} loose object(s) and leave the fetch scope at {}.",
-                self.pruned.join(", "), self.would_free, self.scope.join(", ")
+                self.pruned.join(", "),
+                self.would_free,
+                self.scope.join(", ")
             );
         } else if self.freed == 0 && self.still_packed > 0 {
             // Nothing loose to reclaim, but the pruned content still exists — packed, not
@@ -368,14 +388,16 @@ impl CommandOutput for ScopePruneReport {
             println!(
                 "{} pruned; nothing was loose to free — its content is packed, awaiting a repack. \
                 Fetch scope now: {}.",
-                self.pruned.join(", "), self.scope.join(", ")
+                self.pruned.join(", "),
+                self.scope.join(", ")
             );
         } else if self.freed == 0 && self.kept_for_deltas > 0 {
             // Nothing freed because packed content needs what was left; the footer gives the count.
             println!(
                 "{} pruned, but nothing was freed: packed content is stored against what is left. \
                 Fetch scope now: {}.",
-                self.pruned.join(", "), self.scope.join(", ")
+                self.pruned.join(", "),
+                self.scope.join(", ")
             );
         } else if self.freed == 0 && self.retained_shared > 0 {
             // Nothing freed because the pruned content is shared (by hash) with a scope that is
@@ -383,26 +405,31 @@ impl CommandOutput for ScopePruneReport {
             println!(
                 "{} pruned, but nothing was freed: its content is still retained by other scopes. \
                 Fetch scope now: {}.",
-                self.pruned.join(", "), self.scope.join(", ")
+                self.pruned.join(", "),
+                self.scope.join(", ")
             );
         } else if self.freed == 0 && self.all_resumed {
             // Every requested path was already outside the fetch scope: an earlier, interrupted
             // prune already finished the job, and this call found nothing left to do.
             println!(
                 "{} already pruned; nothing left to free. Fetch scope now: {}.",
-                self.pruned.join(", "), self.scope.join(", ")
+                self.pruned.join(", "),
+                self.scope.join(", ")
             );
         } else if self.freed == 0 {
             // A fresh prune of a path with no reclaimable, packed, or shared content at all
             // (e.g. it was always empty) — an honest no-op, not an error.
             println!(
                 "{} pruned; nothing to free. Fetch scope now: {}.",
-                self.pruned.join(", "), self.scope.join(", ")
+                self.pruned.join(", "),
+                self.scope.join(", ")
             );
         } else {
             println!(
                 "Pruned {}; freed {} loose object(s). Fetch scope now: {}.",
-                self.pruned.join(", "), self.freed, self.scope.join(", ")
+                self.pruned.join(", "),
+                self.freed,
+                self.scope.join(", ")
             );
         }
 
@@ -426,14 +453,23 @@ impl CommandOutput for ScopePruneReport {
             let pallets = if self.unlifted_pallets.is_empty() {
                 String::new()
             } else {
-                format!(" (pallets {})", self.unlifted_pallets.iter()
-                    .map(|name| format!("\"{}\"", name)).collect::<Vec<_>>().join(", "))
+                format!(
+                    " (pallets {})",
+                    self.unlifted_pallets
+                        .iter()
+                        .map(|name| format!("\"{}\"", name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             };
             println!(
                 "{} object(s) were kept because lifting history the remote does not hold yet reads \
                 them{}; some may be the only copy. Lift that work (or lower, if the remote is \
                 ahead), then run \"{}\" again to free them.{}",
-                self.kept_unlifted, pallets, self.rerun.command, self.rerun.note()
+                self.kept_unlifted,
+                pallets,
+                self.rerun.command,
+                self.rerun.note()
             );
         }
 
@@ -483,13 +519,16 @@ impl CommandOutput for ScopePruneReport {
         }
 
         if self.preview {
-            println!("What it frees is re-fetchable from the origin with \"forklift scope fetch\".");
+            println!(
+                "What it frees is re-fetchable from the origin with \"forklift scope fetch\"."
+            );
         } else {
-            println!("What was freed is re-fetchable from the origin with \"forklift scope fetch\".");
+            println!(
+                "What was freed is re-fetchable from the origin with \"forklift scope fetch\"."
+            );
         }
     }
 }
-
 
 /// A command line that runs the prune again, for a hint: the paths as given, which resolve from
 /// the directory it was run in as the pruned keys (relative to the root) would not.
@@ -506,27 +545,37 @@ impl Rerun {
     /// The re-run of a prune of `paths` on the platform `windows`.
     fn when(paths: &[String], windows: bool) -> Rerun {
         let mut placeholders = Vec::new();
-        let args: Vec<String> = paths.iter().map(|path| match tree_utils::remedy_path_when(path, windows) {
-            Some(arg) => arg,
-            None => {
-                placeholders.push(path.clone());
-                "<path>".to_string()
-            }
-        }).collect();
+        let args: Vec<String> = paths
+            .iter()
+            .map(|path| match tree_utils::remedy_path_when(path, windows) {
+                Some(arg) => arg,
+                None => {
+                    placeholders.push(path.clone());
+                    "<path>".to_string()
+                }
+            })
+            .collect();
         let separator = if placeholders.is_empty() { "" } else { "-- " };
 
-        Rerun { command: format!("forklift scope prune --confirm {}{}", separator, args.join(" ")), placeholders }
+        Rerun {
+            command: format!("forklift scope prune --confirm {}{}", separator, args.join(" ")),
+            placeholders,
+        }
     }
 
     /// The sentence that follows the one naming [`Rerun::command`]: which path goes in place of
     /// each `<path>`, or nothing when there is none (with a leading space otherwise).
     fn note(&self) -> String {
-        let quoted: Vec<String> = self.placeholders.iter().map(|path| format!("\"{}\"", path)).collect();
+        let quoted: Vec<String> =
+            self.placeholders.iter().map(|path| format!("\"{}\"", path)).collect();
 
         match quoted.len() {
             0 => String::new(),
             1 => format!(" In place of <path>, put {}, quoted for your shell.", quoted[0]),
-            _ => format!(" In place of each <path>, put {}, in that order, quoted for your shell.", quoted.join(", then ")),
+            _ => format!(
+                " In place of each <path>, put {}, in that order, quoted for your shell.",
+                quoted.join(", then ")
+            ),
         }
     }
 }
@@ -534,9 +583,7 @@ impl Rerun {
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<ScopePruneReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<ScopePruneReport>()]
 }
 
 #[cfg(test)]
@@ -550,20 +597,54 @@ mod tests {
     fn a_rerun_names_each_path_as_one_argument() {
         let paths = |list: &[&str]| list.iter().map(|path| path.to_string()).collect::<Vec<_>>();
         let cases = [
-            (paths(&["src/api_v2.d-x"]), false, "forklift scope prune --confirm src/api_v2.d-x", ""),
+            (
+                paths(&["src/api_v2.d-x"]),
+                false,
+                "forklift scope prune --confirm src/api_v2.d-x",
+                "",
+            ),
             (paths(&["src/api_v2.d-x"]), true, "forklift scope prune --confirm src/api_v2.d-x", ""),
-            (paths(&["-drafts.v2", "docs"]), false, "forklift scope prune --confirm ./-drafts.v2 docs", ""),
-            (paths(&["-drafts.v2", "docs"]), true, "forklift scope prune --confirm ./-drafts.v2 docs", ""),
-            (paths(&["design docs", "it's"]), false, "forklift scope prune --confirm 'design docs' 'it'\\''s'", ""),
-            (paths(&["design docs"]), true, "forklift scope prune --confirm -- <path>",
-                " In place of <path>, put \"design docs\", quoted for your shell."),
-            (paths(&["docs", "design docs", "-a b"]), true, "forklift scope prune --confirm -- docs <path> <path>",
-                " In place of each <path>, put \"design docs\", then \"-a b\", in that order, quoted for your shell."),
+            (
+                paths(&["-drafts.v2", "docs"]),
+                false,
+                "forklift scope prune --confirm ./-drafts.v2 docs",
+                "",
+            ),
+            (
+                paths(&["-drafts.v2", "docs"]),
+                true,
+                "forklift scope prune --confirm ./-drafts.v2 docs",
+                "",
+            ),
+            (
+                paths(&["design docs", "it's"]),
+                false,
+                "forklift scope prune --confirm 'design docs' 'it'\\''s'",
+                "",
+            ),
+            (
+                paths(&["design docs"]),
+                true,
+                "forklift scope prune --confirm -- <path>",
+                " In place of <path>, put \"design docs\", quoted for your shell.",
+            ),
+            (
+                paths(&["docs", "design docs", "-a b"]),
+                true,
+                "forklift scope prune --confirm -- docs <path> <path>",
+                " In place of each <path>, put \"design docs\", then \"-a b\", in that order, quoted for your shell.",
+            ),
         ];
 
         for (paths, windows, command, note) in cases {
             let rerun = Rerun::when(&paths, windows);
-            assert_eq!((rerun.command.as_str(), rerun.note().as_str()), (command, note), "{:?} (windows: {})", paths, windows);
+            assert_eq!(
+                (rerun.command.as_str(), rerun.note().as_str()),
+                (command, note),
+                "{:?} (windows: {})",
+                paths,
+                windows
+            );
         }
     }
 }

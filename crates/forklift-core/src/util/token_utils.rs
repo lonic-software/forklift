@@ -32,7 +32,8 @@ impl TokenDigest {
     /// where its digest belongs.
     pub fn parse_hex(hex: &str) -> Result<TokenDigest, String> {
         // An object hash's spelling is exactly a SHA-256 digest's: 64 lowercase hex characters.
-        let malformed = || "a token digest must be 64 lowercase hex characters (a SHA-256 digest)".to_string();
+        let malformed =
+            || "a token digest must be 64 lowercase hex characters (a SHA-256 digest)".to_string();
 
         if !is_object_hash(hex) {
             return Err(malformed());
@@ -105,8 +106,10 @@ impl Credentials {
     /// Assemble the accepted credentials. Refused when an identifier is blank, and when one
     /// digest is bound twice: among the operators, or as both the shared bearer and an operator,
     /// where the shared bearer's match would silently make that operator an administrator.
-    pub fn new(static_token: Option<TokenDigest>,
-               operators: Vec<(TokenDigest, String)>) -> Result<Credentials, String> {
+    pub fn new(
+        static_token: Option<TokenDigest>,
+        operators: Vec<(TokenDigest, String)>,
+    ) -> Result<Credentials, String> {
         let mut bound = HashMap::new();
         for (digest, identifier) in operators {
             if identifier.trim().is_empty() {
@@ -174,13 +177,22 @@ mod tests {
     /// string: a configuration holding that would admit a blank bearer.
     #[test]
     fn a_token_digest_is_64_lowercase_hex_and_never_the_empty_strings() {
-        assert_eq!(TokenDigest::parse_hex(&hex_digest("secret")).unwrap(), TokenDigest::of_token("secret").unwrap());
+        assert_eq!(
+            TokenDigest::parse_hex(&hex_digest("secret")).unwrap(),
+            TokenDigest::of_token("secret").unwrap()
+        );
 
         assert!(TokenDigest::parse_hex(&hex_digest("")).is_err(), "the empty string's digest");
         assert!(TokenDigest::parse_hex(&hex_digest("secret").to_uppercase()).is_err(), "uppercase");
         assert!(TokenDigest::parse_hex(&hex_digest("secret")[1..]).is_err(), "63 characters");
-        assert!(TokenDigest::parse_hex(&format!("{}0", hex_digest("secret"))).is_err(), "65 characters");
-        assert!(TokenDigest::parse_hex(&format!("g{}", &hex_digest("secret")[1..])).is_err(), "a non-hex digit");
+        assert!(
+            TokenDigest::parse_hex(&format!("{}0", hex_digest("secret"))).is_err(),
+            "65 characters"
+        );
+        assert!(
+            TokenDigest::parse_hex(&format!("g{}", &hex_digest("secret")[1..])).is_err(),
+            "a non-hex digit"
+        );
         assert!(TokenDigest::parse_hex("").is_err(), "empty");
         assert!(TokenDigest::parse_hex("secret").is_err(), "a plaintext token");
 
@@ -202,21 +214,29 @@ mod tests {
     fn credentials_refuse_a_blank_identifier_and_every_double_binding() {
         let digest = |token: &str| TokenDigest::of_token(token).unwrap();
 
-        let error = Credentials::new(None, vec![(digest("ada-token"), "  ".to_string())]).unwrap_err();
+        let error =
+            Credentials::new(None, vec![(digest("ada-token"), "  ".to_string())]).unwrap_err();
         assert_eq!(error, "an operator token is bound to a blank identifier");
 
         let error = Credentials::new(
             None,
-            vec![(digest("ada-token"), "ada@example".to_string()), (digest("ada-token"), "eve@example".to_string())],
+            vec![
+                (digest("ada-token"), "ada@example".to_string()),
+                (digest("ada-token"), "eve@example".to_string()),
+            ],
         )
         .unwrap_err();
         assert_eq!(error, "one operator token digest is bound more than once");
 
-        let error = Credentials::new(Some(digest("shared")), vec![(digest("shared"), "ada@example".to_string())])
-            .unwrap_err();
+        let error = Credentials::new(
+            Some(digest("shared")),
+            vec![(digest("shared"), "ada@example".to_string())],
+        )
+        .unwrap_err();
         assert_eq!(error, "an operator token's digest is also the shared bearer's");
 
-        let kept = Credentials::new(None, vec![(digest("ada-token"), " ada@example".to_string())]).unwrap();
+        let kept = Credentials::new(None, vec![(digest("ada-token"), " ada@example".to_string())])
+            .unwrap();
         assert_eq!(kept.match_bearer("ada-token"), Some(Bearer::Operator(" ada@example")));
 
         assert!(Credentials::new(None, Vec::new()).unwrap().is_empty());
@@ -228,7 +248,10 @@ mod tests {
     fn a_presented_bearer_matches_its_own_credential_only() {
         let credentials = Credentials::new(
             Some(TokenDigest::parse_hex(&hex_digest("secret")).unwrap()),
-            vec![(TokenDigest::parse_hex(&hex_digest("ada-token")).unwrap(), "ada@example".to_string())],
+            vec![(
+                TokenDigest::parse_hex(&hex_digest("ada-token")).unwrap(),
+                "ada@example".to_string(),
+            )],
         )
         .unwrap();
 
@@ -237,7 +260,11 @@ mod tests {
         assert_eq!(credentials.match_bearer("secrft"), None, "an equal-length near miss");
         assert_eq!(credentials.match_bearer("SECRET"), None, "a token is case-sensitive");
         assert_eq!(credentials.match_bearer("ada@example"), None, "an identifier is not a token");
-        assert_eq!(credentials.match_bearer(&hex_digest("secret")), None, "a digest is not its token");
+        assert_eq!(
+            credentials.match_bearer(&hex_digest("secret")),
+            None,
+            "a digest is not its token"
+        );
     }
 
     /// A blank bearer is refused before anything is hashed, so no configured digest can match
@@ -248,7 +275,9 @@ mod tests {
         for blank in ["", "   "] {
             let credentials = Credentials {
                 static_token: Some(TokenDigest::hash(blank)),
-                operators: [(TokenDigest::hash(blank), "ada@example".to_string())].into_iter().collect(),
+                operators: [(TokenDigest::hash(blank), "ada@example".to_string())]
+                    .into_iter()
+                    .collect(),
             };
 
             assert_eq!(credentials.match_bearer(blank), None, "{:?}", blank);

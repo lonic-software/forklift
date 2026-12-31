@@ -1,5 +1,3 @@
-use std::io::{Read, Write};
-use std::path::Path;
 use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::object::loose_object_version::LooseObjectVersion;
@@ -12,8 +10,10 @@ use crate::model::parcel::Parcel;
 use crate::model::recipe::{Recipe, RecipeChunk};
 use crate::model::tree_item::TreeItem;
 use crate::parser;
-use crate::util::{byte_utils, chunk_utils, fanout_utils, file_utils};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{byte_utils, chunk_utils, fanout_utils, file_utils};
+use std::io::{Read, Write};
+use std::path::Path;
 
 /// The largest *whole* object any store or bundle will accept on the way in — the write/import
 /// ceiling that closes the max-object-size policy (DESIGN.html §9.4b, §5.0 row D item 7). After
@@ -63,8 +63,9 @@ pub(crate) const MAX_DECODE_WINDOW_LOG: u32 = 23;
 /// * `Ok(Decoder)`       - The window-bounded decoder.
 /// * `Err(io::Error)`    - The decoder could not be created.
 #[allow(clippy::disallowed_methods)] // the bounded constructor every other decoder goes through
-pub(crate) fn bounded_zstd_decoder<'a, R: std::io::BufRead>(reader: R)
-    -> std::io::Result<zstd::stream::read::Decoder<'a, R>> {
+pub(crate) fn bounded_zstd_decoder<'a, R: std::io::BufRead>(
+    reader: R,
+) -> std::io::Result<zstd::stream::read::Decoder<'a, R>> {
     let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)?;
     decoder.window_log_max(MAX_DECODE_WINDOW_LOG)?;
     Ok(decoder)
@@ -81,8 +82,10 @@ pub(crate) fn bounded_zstd_decoder<'a, R: std::io::BufRead>(reader: R)
 /// * `Ok(Decoder)`       - The window-bounded decoder.
 /// * `Err(io::Error)`    - The decoder could not be created.
 #[allow(clippy::disallowed_methods)] // the bounded constructor every other decoder goes through
-pub(crate) fn bounded_zstd_dictionary_decoder<'a>(payload: &'a [u8], dictionary: &[u8])
-    -> std::io::Result<zstd::stream::read::Decoder<'static, &'a [u8]>> {
+pub(crate) fn bounded_zstd_dictionary_decoder<'a>(
+    payload: &'a [u8],
+    dictionary: &[u8],
+) -> std::io::Result<zstd::stream::read::Decoder<'static, &'a [u8]>> {
     let mut decoder = zstd::stream::read::Decoder::with_dictionary(payload, dictionary)?;
     decoder.window_log_max(MAX_DECODE_WINDOW_LOG)?;
     Ok(decoder)
@@ -94,7 +97,8 @@ pub(crate) fn bounded_zstd_dictionary_decoder<'a>(payload: &'a [u8], dictionary:
 /// that nothing reads.
 pub(crate) fn is_one_zstd_frame(bytes: &[u8]) -> bool {
     const ZSTD_FRAME_MAGIC: [u8; 4] = 0xFD2F_B528u32.to_le_bytes();
-    bytes.starts_with(&ZSTD_FRAME_MAGIC) && zstd::zstd_safe::find_frame_compressed_size(bytes) == Ok(bytes.len())
+    bytes.starts_with(&ZSTD_FRAME_MAGIC)
+        && zstd::zstd_safe::find_frame_compressed_size(bytes) == Ok(bytes.len())
 }
 
 /// Why a bounded zstd decode of untrusted bytes failed.
@@ -123,10 +127,11 @@ pub(crate) enum BoundedDecodeError {
 /// "silently truncated at the ceiling" (an over-ceiling frame returned as plausible bytes).
 pub(crate) fn decode_object_bounded(compressed: impl Read) -> Result<Vec<u8>, BoundedDecodeError> {
     let buffered = std::io::BufReader::with_capacity(zstd::zstd_safe::DCtx::in_size(), compressed);
-    let mut decoder = bounded_zstd_decoder(buffered)
-        .map_err(|e| BoundedDecodeError::Malformed(e.to_string()))?;
+    let mut decoder =
+        bounded_zstd_decoder(buffered).map_err(|e| BoundedDecodeError::Malformed(e.to_string()))?;
     let mut bytes = Vec::new();
-    decoder.by_ref()
+    decoder
+        .by_ref()
         .take(MAX_OBJECT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| BoundedDecodeError::Malformed(e.to_string()))?;
@@ -246,14 +251,20 @@ fn read_parcel_bytes_faulted(hash: &str) -> Result<ParcelBytes, (String, file_ut
     let memo_active = PARCEL_BYTES_MEMO.with(|memo| memo.borrow().is_some());
 
     if !memo_active {
-        return Ok(ParcelBytes::Owned(file_utils::retrieve_object_by_hash_uncached_classified(hash).map_err(faulted)?));
+        return Ok(ParcelBytes::Owned(
+            file_utils::retrieve_object_by_hash_uncached_classified(hash).map_err(faulted)?,
+        ));
     }
 
-    if let Some(hit) = PARCEL_BYTES_MEMO.with(|memo| memo.borrow().as_ref().and_then(|c| c.get(hash).cloned())) {
+    if let Some(hit) =
+        PARCEL_BYTES_MEMO.with(|memo| memo.borrow().as_ref().and_then(|c| c.get(hash).cloned()))
+    {
         return Ok(ParcelBytes::Shared(hit));
     }
 
-    let bytes = std::rc::Rc::new(file_utils::retrieve_object_by_hash_uncached_classified(hash).map_err(faulted)?);
+    let bytes = std::rc::Rc::new(
+        file_utils::retrieve_object_by_hash_uncached_classified(hash).map_err(faulted)?,
+    );
 
     PARCEL_BYTES_MEMO.with(|memo| {
         if let Some(cache) = memo.borrow_mut().as_mut() {
@@ -285,7 +296,9 @@ pub fn load_parcel(hash: &str) -> Result<Parcel, String> {
 
 /// [`load_parcel`], telling a store that cannot give the parcel's bytes (the outer error, with
 /// what the store's answer says of the parcel) from bytes that are not a parcel (the inner one).
-pub(crate) fn load_parcel_judged(hash: &str) -> Result<Result<Parcel, NotAParcel>, (String, file_utils::ReadFault)> {
+pub(crate) fn load_parcel_judged(
+    hash: &str,
+) -> Result<Result<Parcel, NotAParcel>, (String, file_utils::ReadFault)> {
     let bytes = read_parcel_bytes_faulted(hash)?;
 
     Ok(decode_parcel_judged(hash, &bytes))
@@ -305,7 +318,8 @@ pub(crate) fn load_parcel_faulted(hash: &str) -> Result<Parcel, (String, file_ut
 /// cannot parse are no damage, so their refusal is [`file_utils::ReadFault::Newer`], never a
 /// verdict.
 fn parse_verified(bytes: &[u8]) -> Result<ParsedObject, (String, file_utils::ReadFault)> {
-    parser::object::loose_object_parser::parse(bytes).map_err(|error| (error, file_utils::ReadFault::Newer))
+    parser::object::loose_object_parser::parse(bytes)
+        .map_err(|error| (error, file_utils::ReadFault::Newer))
 }
 
 /// The refusal of a whole object of a kind this build knows that is not the kind asked for: the
@@ -342,11 +356,15 @@ pub(crate) fn decode_parcel(hash: &str, bytes: &[u8]) -> Result<Parcel, String> 
 
 /// [`decode_parcel`], telling bytes that are another kind of object from bytes that are none.
 pub(crate) fn decode_parcel_judged(hash: &str, bytes: &[u8]) -> Result<Parcel, NotAParcel> {
-    match parser::object::loose_object_parser::parse(bytes)
-        .map_err(|e| NotAParcel::Newer(format!("Parcel {} could not be read by this Forklift: {}", hash, e)))?
-    {
+    match parser::object::loose_object_parser::parse(bytes).map_err(|e| {
+        NotAParcel::Newer(format!("Parcel {} could not be read by this Forklift: {}", hash, e))
+    })? {
         ParsedObject::Parcel(parcel) => Ok(parcel),
-        other => Err(NotAParcel::Other(format!("Object {} is a {}, not a parcel.", hash, other.get_type()))),
+        other => Err(NotAParcel::Other(format!(
+            "Object {} is a {}, not a parcel.",
+            hash,
+            other.get_type()
+        ))),
     }
 }
 
@@ -379,9 +397,12 @@ const TREE_PARSE_CACHE_MAX_ENTRY: usize = TREE_PARSE_CACHE_BUDGET / 8;
 fn tree_parse_cache() -> &'static crate::util::two_gen_cache::TwoGenCache<TreeItem> {
     static CACHE: std::sync::OnceLock<crate::util::two_gen_cache::TwoGenCache<TreeItem>> =
         std::sync::OnceLock::new();
-    CACHE.get_or_init(||
-        crate::util::two_gen_cache::TwoGenCache::new(TREE_PARSE_CACHE_BUDGET, TREE_PARSE_CACHE_MAX_ENTRY)
-    )
+    CACHE.get_or_init(|| {
+        crate::util::two_gen_cache::TwoGenCache::new(
+            TREE_PARSE_CACHE_BUDGET,
+            TREE_PARSE_CACHE_MAX_ENTRY,
+        )
+    })
 }
 
 fn tree_parse_cache_get(hash: &str) -> Option<std::sync::Arc<TreeItem>> {
@@ -413,14 +434,22 @@ fn parse_tree_uncached(hash: &str) -> Result<(TreeItem, usize), String> {
 /// [`parse_tree_uncached`], whose error says what it tells of the tree: a whole object of another
 /// kind is [`file_utils::Decided::OtherKind`], and bytes this build cannot parse
 /// [`file_utils::ReadFault::Newer`] ([`parse_verified`]).
-fn parse_tree_uncached_faulted(hash: &str) -> Result<(TreeItem, usize), (String, file_utils::ReadFault)> {
+fn parse_tree_uncached_faulted(
+    hash: &str,
+) -> Result<(TreeItem, usize), (String, file_utils::ReadFault)> {
     // Only the parse borrows the bytes, so take the shared `Arc` — a byte-cache hit is a pointer
     // clone under its lock, not a copy of the whole tree object.
     let bytes = file_utils::retrieve_object_by_hash_shared_classified(hash)
         .map_err(|(error, cause)| (error, file_utils::ReadFault::of(cause)))?;
     let tree = match parse_verified(&bytes)? {
         ParsedObject::Tree(tree) => tree,
-        other => return Err(other_kind(format!("Object {} is a {}, not a tree.", hash, other.get_type()))),
+        other => {
+            return Err(other_kind(format!(
+                "Object {} is a {}, not a tree.",
+                hash,
+                other.get_type()
+            )));
+        }
     };
 
     Ok((tree, bytes.len()))
@@ -703,8 +732,10 @@ pub fn load_chunk(hash: &str) -> Result<Chunk, String> {
 /// * `Ok(Some((String, DirEntryType)))` - The file's blob hash and entry type.
 /// * `Ok(None)`                         - If the path does not exist (or is a directory).
 /// * `Err(String)`                      - If a tree object could not be loaded.
-pub fn resolve_tree_file(root_tree_hash: &str,
-                         path: &str) -> Result<Option<(String, DirEntryType)>, String> {
+pub fn resolve_tree_file(
+    root_tree_hash: &str,
+    path: &str,
+) -> Result<Option<(String, DirEntryType)>, String> {
     // Every ancestor along the walk is only ever borrowed (name/hash lookups), so the shared
     // form pays off here in particular: a caller resolving many paths under the same root (a
     // `diff --staged` render loop, one call per changed file) re-enters the same shared ancestor
@@ -717,14 +748,16 @@ pub fn resolve_tree_file(root_tree_hash: &str,
         let is_last = index == components.len() - 1;
 
         if is_last {
-            let file = current.get_files()
+            let file = current
+                .get_files()
                 .find(|(name, _)| name == component)
                 .map(|(_, item)| (item.hash.clone(), item.item_type));
 
             return Ok(file);
         }
 
-        let subtree = current.get_subtrees()
+        let subtree = current
+            .get_subtrees()
             .find(|(name, _)| name == component)
             .map(|(_, item)| item.hash.clone());
 
@@ -764,27 +797,26 @@ pub fn empty_tree_hash() -> Result<String, String> {
 /// # Returns
 /// * `Ok(Blob)`    - The blob for the file.
 /// * `Err(String)` - The error message if the blob could not be created.
-pub fn get_blob_for_file(file_name: &str,
-                         entry_path: &Path,
-                         item_type: &DirEntryType) -> Result<Blob, String> {
+pub fn get_blob_for_file(
+    file_name: &str,
+    entry_path: &Path,
+    item_type: &DirEntryType,
+) -> Result<Blob, String> {
     let file_content = if *item_type == DirEntryType::SymbolicLink {
-        let target = std::fs::read_link(entry_path).map_err(|e|
+        let target = std::fs::read_link(entry_path).map_err(|e| {
             format!("Failed to read the target of symlink \"{}\": {}", file_name, e)
-        )?;
+        })?;
 
-        target.to_str().ok_or(
-            "Error while parsing the name of a symlink as UTF-8.".to_string()
-        ).map(|s| s.as_bytes().to_vec())
+        target
+            .to_str()
+            .ok_or("Error while parsing the name of a symlink as UTF-8.".to_string())
+            .map(|s| s.as_bytes().to_vec())
     } else {
         std::fs::read(entry_path)
             .map_err(|e| format!("Error while reading file \"{}\": {}", file_name, e))
     }?;
 
-    Ok (
-        Blob {
-            content: file_content
-        }
-    )
+    Ok(Blob { content: file_content })
 }
 
 /// The loose bytes of a blob holding `content`: an object the store accepts, for a test that needs
@@ -873,7 +905,11 @@ pub(crate) fn store_copy_in_version(hash: &str, version: u8) -> String {
     assert!(version < 0x80 && bytes[0] == 1, "a single-byte version over the current one");
     bytes[0] = version;
     let newer = hash_object_bytes(&bytes);
-    file_utils::write_object_to_file(&DurablePath::loose_object(&newer).unwrap(), zstd::encode_all(&bytes[..], 0).unwrap()).unwrap();
+    file_utils::write_object_to_file(
+        &DurablePath::loose_object(&newer).unwrap(),
+        zstd::encode_all(&bytes[..], 0).unwrap(),
+    )
+    .unwrap();
     newer
 }
 
@@ -956,7 +992,11 @@ pub(crate) fn force_store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Resu
 /// between the two is whether the presence gate (`file_utils::does_object_exist`) is consulted
 /// before writing — everything else (hash check, ceilings, compression, the write itself) is one
 /// code path so the two can never silently drift apart.
-fn store_object_bytes_impl(claimed_hash: &str, bytes: &[u8], check_presence: bool) -> Result<bool, String> {
+fn store_object_bytes_impl(
+    claimed_hash: &str,
+    bytes: &[u8],
+    check_presence: bool,
+) -> Result<bool, String> {
     let actual = hash_object_bytes(bytes);
 
     if actual != claimed_hash {
@@ -1091,9 +1131,12 @@ fn unknown_version_error(claimed_hash: &str, version: u64) -> String {
 pub fn peek_object_header(bytes: &[u8]) -> Result<(ObjectType, usize), PeekError> {
     let peeked = peek_object_header_prefix(bytes)?;
 
-    let header_len = peeked.header_len.ok_or_else(|| PeekError::Malformed(
-        "The object header does not end in a null byte right after its content length.".to_string()
-    ))?;
+    let header_len = peeked.header_len.ok_or_else(|| {
+        PeekError::Malformed(
+            "The object header does not end in a null byte right after its content length."
+                .to_string(),
+        )
+    })?;
     check_declared_length(peeked.content_length, (bytes.len() - header_len) as u64)?;
 
     Ok((peeked.object_type, header_len))
@@ -1146,15 +1189,20 @@ fn peek_object_header_prefix(bytes: &[u8]) -> Result<PeekedHeader, PeekError> {
     let object_type = ObjectType::from_code(type_code).map_err(PeekError::Malformed)?;
 
     let (content_length, length_len) = byte_utils::number_from_vlq_bytes(after_type, bytes)
-        .map_err(|e| PeekError::Malformed(format!("Failed to peek object content length: {}", e)))?;
+        .map_err(|e| {
+            PeekError::Malformed(format!("Failed to peek object content length: {}", e))
+        })?;
     let after_length = after_type + length_len;
 
     let header_len = match bytes.get(after_length) {
         None => None,
         Some(&globals::BYTE_NULL) => Some(after_length + 1),
-        Some(_) => return Err(PeekError::Malformed(
-            "The object header does not end in a null byte right after its content length.".to_string()
-        )),
+        Some(_) => {
+            return Err(PeekError::Malformed(
+                "The object header does not end in a null byte right after its content length."
+                    .to_string(),
+            ));
+        }
     };
 
     Ok(PeekedHeader { object_type, header_len, content_length })
@@ -1202,8 +1250,12 @@ pub fn peek_object_type(prefix: &[u8]) -> Result<ObjectType, String> {
 fn enforce_header_policy(claimed_hash: &str, bytes: &[u8]) -> Result<(), String> {
     let (object_type, header_len) = match peek_object_header(bytes) {
         Ok(header) => header,
-        Err(PeekError::UnknownVersion(version)) => return Err(unknown_version_error(claimed_hash, version)),
-        Err(PeekError::Malformed(reason)) => return Err(malformed_object_error(claimed_hash, &reason)),
+        Err(PeekError::UnknownVersion(version)) => {
+            return Err(unknown_version_error(claimed_hash, version));
+        }
+        Err(PeekError::Malformed(reason)) => {
+            return Err(malformed_object_error(claimed_hash, &reason));
+        }
     };
 
     match object_type {
@@ -1212,7 +1264,9 @@ fn enforce_header_policy(claimed_hash: &str, bytes: &[u8]) -> Result<(), String>
             if payload_len > chunk_utils::MAX_CHUNK_BYTES {
                 return Err(format!(
                     "Chunk object {} has a {}-byte payload, above the {}-byte chunk ceiling; refusing to store it.",
-                    claimed_hash, payload_len, chunk_utils::MAX_CHUNK_BYTES
+                    claimed_hash,
+                    payload_len,
+                    chunk_utils::MAX_CHUNK_BYTES
                 ));
             }
         }
@@ -1255,7 +1309,10 @@ fn enforce_structured_body(claimed_hash: &str, bytes: &[u8]) -> Result<(), Strin
 
 /// The refusal for an object arriving from elsewhere that is not well-formed.
 fn malformed_object_error(claimed_hash: &str, reason: &str) -> String {
-    format!("Object {} is not a well-formed object ({}); refusing to store it.", claimed_hash, reason)
+    format!(
+        "Object {} is not a well-formed object ({}); refusing to store it.",
+        claimed_hash, reason
+    )
 }
 
 /// The honest refusal for an object that exceeds the whole-object ceiling: it names the limit and,
@@ -1265,11 +1322,15 @@ fn malformed_object_error(claimed_hash: &str, reason: &str) -> String {
 fn object_ceiling_error(object_type: Option<&ObjectType>, len: usize) -> String {
     let implication = match object_type {
         // ~88 bytes/entry ⇒ ~762,000 entries in one directory at the ceiling.
-        Some(ObjectType::Tree) => ": a single directory of roughly 762,000 entries. Split it \
-            across subdirectories",
+        Some(ObjectType::Tree) => {
+            ": a single directory of roughly 762,000 entries. Split it \
+            across subdirectories"
+        }
         // ~68 bytes/entry ⇒ ~987,000 chunks ⇒ ~964 GiB at the average chunk size.
-        Some(ObjectType::Recipe) => ": a chunked file of roughly 964 GiB at the average chunk \
-            size. A single file beyond that is not representable by one recipe",
+        Some(ObjectType::Recipe) => {
+            ": a chunked file of roughly 964 GiB at the average chunk \
+            size. A single file beyond that is not representable by one recipe"
+        }
         _ => "",
     };
 
@@ -1401,10 +1462,15 @@ impl ObjectFormCheck {
             prefix.extend_from_slice(data);
             match peek_object_header_prefix(prefix) {
                 Ok(PeekedHeader { object_type, header_len: Some(header_len), content_length }) => {
-                    if matches!(object_type, ObjectType::Tree | ObjectType::Parcel | ObjectType::Recipe) {
+                    if matches!(
+                        object_type,
+                        ObjectType::Tree | ObjectType::Parcel | ObjectType::Recipe
+                    ) {
                         // One that declares itself past the ceiling is refused without ever being
                         // held; one that only grows past it is let go of below.
-                        if (header_len as u64).saturating_add(content_length) > MAX_OBJECT_BYTES as u64 {
+                        if (header_len as u64).saturating_add(content_length)
+                            > MAX_OBJECT_BYTES as u64
+                        {
                             self.over_ceiling = true;
                         } else {
                             self.structured = Some(std::mem::take(prefix));
@@ -1417,10 +1483,12 @@ impl ObjectFormCheck {
                 }
                 Ok(PeekedHeader { header_len: None, .. }) => {}
                 // A whole version is judged at once, however short the prefix.
-                Err(PeekError::UnknownVersion(version)) =>
-                    self.header = StreamHeader::Refused(StreamRefusal::UnknownVersion(version)),
-                Err(PeekError::Malformed(reason)) if prefix.len() >= MAX_HEADER_BYTES =>
-                    self.header = StreamHeader::Refused(StreamRefusal::Malformed(reason)),
+                Err(PeekError::UnknownVersion(version)) => {
+                    self.header = StreamHeader::Refused(StreamRefusal::UnknownVersion(version))
+                }
+                Err(PeekError::Malformed(reason)) if prefix.len() >= MAX_HEADER_BYTES => {
+                    self.header = StreamHeader::Refused(StreamRefusal::Malformed(reason))
+                }
                 Err(PeekError::Malformed(_)) => {}
             }
         }
@@ -1439,10 +1507,13 @@ impl ObjectFormCheck {
         // A `Chunk`-typed object whose payload exceeds the per-chunk ceiling is refused mid-stream,
         // before the whole (bounded) payload is even read.
         if let StreamHeader::Read { object_type: ObjectType::Chunk, header_len, .. } = self.header {
-            if self.read_total.saturating_sub(header_len as u64) > chunk_utils::MAX_CHUNK_BYTES as u64 {
+            if self.read_total.saturating_sub(header_len as u64)
+                > chunk_utils::MAX_CHUNK_BYTES as u64
+            {
                 return Err(format!(
                     "Chunk object {} exceeds the {}-byte chunk ceiling; refusing to store it.",
-                    self.claimed_hash, chunk_utils::MAX_CHUNK_BYTES
+                    self.claimed_hash,
+                    chunk_utils::MAX_CHUNK_BYTES
                 ));
             }
         }
@@ -1474,26 +1545,43 @@ impl ObjectFormCheck {
         let refusal = match self.header {
             StreamHeader::Pending(prefix) => match peek_object_header(&prefix) {
                 Ok(_) => None,
-                Err(PeekError::UnknownVersion(version)) => Some(StreamRefusal::UnknownVersion(version)),
+                Err(PeekError::UnknownVersion(version)) => {
+                    Some(StreamRefusal::UnknownVersion(version))
+                }
                 Err(PeekError::Malformed(reason)) => Some(StreamRefusal::Malformed(reason)),
             },
             // The declared length is judged first, as the buffered check judges it: a header that
             // declares more than followed is malformed, not over the ceiling.
-            StreamHeader::Read { object_type, header_len, content_length } =>
+            StreamHeader::Read { object_type, header_len, content_length } => {
                 match check_declared_length(content_length, self.read_total - header_len as u64) {
                     Err(error) => Some(StreamRefusal::Malformed(error.to_string())),
-                    Ok(()) if self.over_ceiling => Some(StreamRefusal::OverCeiling(object_type, self.read_total)),
-                    Ok(()) => self.blob_head.as_deref().map_or(Ok(()), check_blob_version).err().map(StreamRefusal::Malformed),
-                },
+                    Ok(()) if self.over_ceiling => {
+                        Some(StreamRefusal::OverCeiling(object_type, self.read_total))
+                    }
+                    Ok(()) => self
+                        .blob_head
+                        .as_deref()
+                        .map_or(Ok(()), check_blob_version)
+                        .err()
+                        .map(StreamRefusal::Malformed),
+                }
+            }
             StreamHeader::Refused(refusal) => Some(refusal),
         };
 
         match refusal {
-            Some(StreamRefusal::UnknownVersion(version)) => Err(unknown_version_error(claimed_hash, version)),
-            Some(StreamRefusal::Malformed(reason)) => Err(malformed_object_error(claimed_hash, &reason)),
-            Some(StreamRefusal::OverCeiling(object_type, length)) =>
-                Err(object_ceiling_error(Some(&object_type), length as usize)),
-            None => self.structured.map_or(Ok(()), |bytes| enforce_structured_body(claimed_hash, &bytes)),
+            Some(StreamRefusal::UnknownVersion(version)) => {
+                Err(unknown_version_error(claimed_hash, version))
+            }
+            Some(StreamRefusal::Malformed(reason)) => {
+                Err(malformed_object_error(claimed_hash, &reason))
+            }
+            Some(StreamRefusal::OverCeiling(object_type, length)) => {
+                Err(object_ceiling_error(Some(&object_type), length as usize))
+            }
+            None => self
+                .structured
+                .map_or(Ok(()), |bytes| enforce_structured_body(claimed_hash, &bytes)),
         }
     }
 }
@@ -1546,12 +1634,16 @@ impl ObjectFormCheck {
 ///                   [`file_utils::sync_dir_or_taint`]). A later
 ///                   `heal_utils::heal_if_tainted` call restages exactly that path and clears the
 ///                   taint once it is durable again.
-pub fn store_object_stream(claimed_hash: &str,
-                           reader: &mut impl Read,
-                           expected_len: u64) -> Result<bool, String> {
+pub fn store_object_stream(
+    claimed_hash: &str,
+    reader: &mut impl Read,
+    expected_len: u64,
+) -> Result<bool, String> {
     // One path for the temp, the rename and the directory sync, so all three name one directory.
     let final_path = DurablePath::loose_object(claimed_hash)?;
-    let (Some(folder_path), Some(file_name)) = (final_path.as_path().parent(), final_path.as_path().file_name()) else {
+    let (Some(folder_path), Some(file_name)) =
+        (final_path.as_path().parent(), final_path.as_path().file_name())
+    else {
         return Err(format!("The object path for {} has no fan-out folder.", claimed_hash));
     };
     let file_name = file_name.to_string_lossy();
@@ -1573,7 +1665,10 @@ pub fn store_object_stream(claimed_hash: &str,
     // Every return before the rename hands the temp off removes it, so a failed import leaves no
     // partial file behind.
     let temp = file_utils::UnpublishedTemp::new(folder_path.join(format!(
-        "{}.stream.tmp{}-{}", file_name, std::process::id(), write_id
+        "{}.stream.tmp{}-{}",
+        file_name,
+        std::process::id(),
+        write_id
     )));
 
     // Stream to the temp file, hashing and (chunk-)ceiling-checking as we go.
@@ -1626,10 +1721,12 @@ pub fn store_object_stream(claimed_hash: &str,
 /// `Chunk`-typed object mid-stream. Returns what it observed; the caller verifies length + hash and
 /// form, then promotes or discards the temp file. Peak memory is one read block plus zstd's own
 /// window, and for a tree, parcel or recipe the object itself, under the whole-object ceiling.
-fn stream_to_temp(claimed_hash: &str,
-                  reader: &mut impl Read,
-                  expected_len: u64,
-                  temp_path: &Path) -> Result<StreamOutcome, String> {
+fn stream_to_temp(
+    claimed_hash: &str,
+    reader: &mut impl Read,
+    expected_len: u64,
+    temp_path: &Path,
+) -> Result<StreamOutcome, String> {
     let temp_file = std::fs::File::create(temp_path)
         .map_err(|e| format!("Error while creating a streamed object temp file: {}", e))?;
     let mut encoder = zstd::stream::Encoder::new(std::io::BufWriter::new(temp_file), 0)
@@ -1643,7 +1740,8 @@ fn stream_to_temp(claimed_hash: &str,
     let mut bounded = reader.take(expected_len);
 
     loop {
-        let read = bounded.read(&mut block)
+        let read = bounded
+            .read(&mut block)
             .map_err(|e| format!("Error while reading a streamed object: {}", e))?;
         if read == 0 {
             break;
@@ -1651,19 +1749,22 @@ fn stream_to_temp(claimed_hash: &str,
 
         let data = &block[..read];
         hasher.update(data);
-        encoder.write_all(data)
+        encoder
+            .write_all(data)
             .map_err(|e| format!("Error while writing a streamed object: {}", e))?;
         read_total += read as u64;
 
         form.update(data)?;
     }
 
-    let buf_writer = encoder.finish()
-        .map_err(|e| format!("Error while finishing a streamed object: {}", e))?;
-    let temp_file = buf_writer.into_inner()
+    let buf_writer =
+        encoder.finish().map_err(|e| format!("Error while finishing a streamed object: {}", e))?;
+    let temp_file = buf_writer
+        .into_inner()
         .map_err(|e| format!("Error while flushing a streamed object: {}", e.into_error()))?;
     if file_utils::fsync_enabled() {
-        temp_file.sync_all()
+        temp_file
+            .sync_all()
             .map_err(|e| format!("Error while syncing a streamed object: {}", e))?;
     }
     // Close the handle before the caller renames it (renaming an open file fails on Windows).
@@ -1732,10 +1833,12 @@ const CHUNK_BUFFER_COMPACT_BYTES: usize = chunk_utils::CHUNK_THRESHOLD_BYTES;
 /// # Returns
 /// * `Ok(IngestedFile)` - The file's identity (and, for a small file, its unstored blob).
 /// * `Err(String)`      - If the file could not be read or an object could not be stored.
-pub fn ingest_file(file_name: &str,
-                   entry_path: &Path,
-                   item_type: DirEntryType,
-                   mode: IngestMode) -> Result<IngestedFile, String> {
+pub fn ingest_file(
+    file_name: &str,
+    entry_path: &Path,
+    item_type: DirEntryType,
+    mode: IngestMode,
+) -> Result<IngestedFile, String> {
     // A symlink's content is its (tiny) target path — never chunked, and never large.
     if item_type == DirEntryType::SymbolicLink {
         let blob = get_blob_for_file(file_name, entry_path, &item_type)?;
@@ -1865,10 +1968,12 @@ pub fn ingest_file(file_name: &str,
 /// * `Ok(None)`                - The file cannot hold the entry's content: it changed between a
 ///   symlink and a file, or its length changed while it was read.
 /// * `Err(String)`             - If the file could not be read.
-pub fn hash_file_as_entry(file_name: &str,
-                          entry_path: &Path,
-                          entry_type: DirEntryType,
-                          current_type: DirEntryType) -> Result<Option<HashedAsEntry>, String> {
+pub fn hash_file_as_entry(
+    file_name: &str,
+    entry_path: &Path,
+    entry_type: DirEntryType,
+    current_type: DirEntryType,
+) -> Result<Option<HashedAsEntry>, String> {
     let entry_is_link = entry_type == DirEntryType::SymbolicLink;
     if entry_is_link != (current_type == DirEntryType::SymbolicLink) {
         return Ok(None);
@@ -1879,15 +1984,28 @@ pub fn hash_file_as_entry(file_name: &str,
         let file_size = blob.content.len() as u64;
         let object = LooseObjectBuilder::build_blob(&blob);
 
-        return Ok(Some(HashedAsEntry { hash: object.hash.clone(), file_size, blob: Some(object) }));
+        return Ok(Some(HashedAsEntry {
+            hash: object.hash.clone(),
+            file_size,
+            blob: Some(object),
+        }));
     }
 
     if entry_type.is_chunked() {
         // Below the threshold this yields a blob hash, which can never equal a recipe's: the
         // file shrank, so its content changed.
-        let ingested = ingest_file(file_name, entry_path, current_type.on_disk_kind(), IngestMode::ComputeOnly)?;
+        let ingested = ingest_file(
+            file_name,
+            entry_path,
+            current_type.on_disk_kind(),
+            IngestMode::ComputeOnly,
+        )?;
 
-        return Ok(Some(HashedAsEntry { hash: ingested.hash, file_size: ingested.file_size, blob: None }));
+        return Ok(Some(HashedAsEntry {
+            hash: ingested.hash,
+            file_size: ingested.file_size,
+            blob: None,
+        }));
     }
 
     hash_file_as_plain_blob(file_name, entry_path)
@@ -1916,7 +2034,10 @@ pub struct HashedAsEntry {
 /// * `Ok(None)`                - The file's length changed while it was read, so no consistent
 ///   content was seen and nothing can be proven.
 /// * `Err(String)`             - If the file could not be read.
-fn hash_file_as_plain_blob(file_name: &str, entry_path: &Path) -> Result<Option<HashedAsEntry>, String> {
+fn hash_file_as_plain_blob(
+    file_name: &str,
+    entry_path: &Path,
+) -> Result<Option<HashedAsEntry>, String> {
     let failed = |e: std::io::Error| format!("Error while reading file \"{}\": {}", file_name, e);
     let mut file = std::fs::File::open(entry_path).map_err(failed)?;
     let length = file.metadata().map_err(failed)?.len();
@@ -1930,17 +2051,21 @@ fn hash_file_as_plain_blob(file_name: &str, entry_path: &Path) -> Result<Option<
 
         let object = LooseObjectBuilder::build_blob(&Blob { content });
 
-        return Ok(Some(HashedAsEntry { hash: object.hash.clone(), file_size: length, blob: Some(object) }));
+        return Ok(Some(HashedAsEntry {
+            hash: object.hash.clone(),
+            file_size: length,
+            blob: Some(object),
+        }));
     }
 
     // The blob object's bytes: the loose-object header over the blob content, which is the blob
     // version followed by the raw file bytes. See `LooseObjectBuilder::build_blob`.
     let blob_version = byte_utils::number_to_vlq_bytes(
-        crate::enums::object::blob_version::BlobVersion::latest().get_code()
+        crate::enums::object::blob_version::BlobVersion::latest().get_code(),
     );
     let mut header: Vec<u8> = Vec::new();
     header.extend(byte_utils::number_to_vlq_bytes(
-        crate::enums::object::loose_object_version::LooseObjectVersion::latest().get_code()
+        crate::enums::object::loose_object_version::LooseObjectVersion::latest().get_code(),
     ));
     header.extend(byte_utils::number_to_vlq_bytes(ObjectType::Blob.get_code()));
     header.extend(byte_utils::number_to_vlq_bytes(blob_version.len() as u64 + length));
@@ -1965,14 +2090,20 @@ fn hash_file_as_plain_blob(file_name: &str, entry_path: &Path) -> Result<Option<
         return Ok(None);
     }
 
-    Ok(Some(HashedAsEntry { hash: hasher.finalize().to_hex().to_string(), file_size: length, blob: None }))
+    Ok(Some(HashedAsEntry {
+        hash: hasher.finalize().to_hex().to_string(),
+        file_size: length,
+        blob: None,
+    }))
 }
 
 /// Hash (and, in `Store` mode, store) a batch of chunks in parallel, appending their
 /// `(hash, size)` to `recipe_chunks` in the batch's order. The batch is drained.
-fn flush_chunk_batch(batch: &mut Vec<Vec<u8>>,
-                     recipe_chunks: &mut Vec<RecipeChunk>,
-                     mode: IngestMode) -> Result<(), String> {
+fn flush_chunk_batch(
+    batch: &mut Vec<Vec<u8>>,
+    recipe_chunks: &mut Vec<RecipeChunk>,
+    mode: IngestMode,
+) -> Result<(), String> {
     if batch.is_empty() {
         return Ok(());
     }
@@ -2010,7 +2141,9 @@ fn flush_chunk_batch(batch: &mut Vec<Vec<u8>>,
 fn read_up_to(reader: &mut impl Read, limit: usize, file_name: &str) -> Result<Vec<u8>, String> {
     let mut buffer = Vec::new();
 
-    reader.take(limit as u64).read_to_end(&mut buffer)
+    reader
+        .take(limit as u64)
+        .read_to_end(&mut buffer)
         .map_err(|e| format!("Error while reading file \"{}\": {}", file_name, e))?;
 
     Ok(buffer)
@@ -2031,7 +2164,10 @@ fn read_up_to(reader: &mut impl Read, limit: usize, file_name: &str) -> Result<V
 /// # Returns
 /// * `Ok(u64)`     - The number of bytes written (the assembled file size).
 /// * `Err(String)` - If a chunk is missing/corrupt, or the assembled hash mismatches.
-pub fn assemble_chunked_file(recipe_hash: &str, writer: &mut impl std::io::Write) -> Result<u64, String> {
+pub fn assemble_chunked_file(
+    recipe_hash: &str,
+    writer: &mut impl std::io::Write,
+) -> Result<u64, String> {
     let recipe = load_recipe(recipe_hash)?;
 
     let mut hasher = blake3::Hasher::new();
@@ -2041,7 +2177,8 @@ pub fn assemble_chunked_file(recipe_hash: &str, writer: &mut impl std::io::Write
         let bytes = load_chunk(&chunk.hash)?.content;
 
         hasher.update(&bytes);
-        writer.write_all(&bytes)
+        writer
+            .write_all(&bytes)
             .map_err(|e| format!("Error while assembling chunked file {}: {}", recipe_hash, e))?;
         written += bytes.len() as u64;
     }
@@ -2075,7 +2212,10 @@ mod tests {
             static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!(
-                "forklift-object-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-object-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
@@ -2136,7 +2276,8 @@ mod tests {
         let recipe = store_recipe(&"f".repeat(64), &[(a, 6), (b, 5)]); // lying content_hash
 
         let mut out = Vec::new();
-        let err = assemble_chunked_file(&recipe, &mut out).expect_err("a lying content_hash must fail");
+        let err =
+            assemble_chunked_file(&recipe, &mut out).expect_err("a lying content_hash must fail");
         assert!(err.contains("integrity"), "unexpected error: {}", err);
     }
 
@@ -2149,7 +2290,8 @@ mod tests {
         let small_path = scratch.root.join("small.bin");
         let small = vec![0x41u8; chunk_utils::CHUNK_THRESHOLD_BYTES - 1];
         std::fs::File::create(&small_path).unwrap().write_all(&small).unwrap();
-        let ingested = ingest_file("small.bin", &small_path, DirEntryType::Normal, IngestMode::Store).unwrap();
+        let ingested =
+            ingest_file("small.bin", &small_path, DirEntryType::Normal, IngestMode::Store).unwrap();
         assert_eq!(ingested.item_type, DirEntryType::Normal, "below the threshold stays a blob");
         assert!(ingested.deferred.is_some(), "a blob is returned unstored for the caller");
 
@@ -2165,8 +2307,13 @@ mod tests {
         big.truncate(chunk_utils::CHUNK_THRESHOLD_BYTES);
         std::fs::File::create(&big_path).unwrap().write_all(&big).unwrap();
 
-        let ingested = ingest_file("big.bin", &big_path, DirEntryType::Normal, IngestMode::Store).unwrap();
-        assert_eq!(ingested.item_type, DirEntryType::NormalChunked, "at the threshold becomes a recipe");
+        let ingested =
+            ingest_file("big.bin", &big_path, DirEntryType::Normal, IngestMode::Store).unwrap();
+        assert_eq!(
+            ingested.item_type,
+            DirEntryType::NormalChunked,
+            "at the threshold becomes a recipe"
+        );
         assert!(ingested.deferred.is_none(), "a chunked file stores its own objects");
         assert_eq!(ingested.file_size, chunk_utils::CHUNK_THRESHOLD_BYTES as u64);
 
@@ -2199,17 +2346,24 @@ mod tests {
         let content = pseudo_random_file(&path, chunk_utils::CHUNK_THRESHOLD_BYTES + 12_345);
 
         let expected = LooseObjectBuilder::build_blob(&Blob { content: content.clone() }).hash;
-        let hashed = hash_file_as_entry("big.bin", &path, DirEntryType::Normal, DirEntryType::Normal)
-            .unwrap().unwrap();
+        let hashed =
+            hash_file_as_entry("big.bin", &path, DirEntryType::Normal, DirEntryType::Normal)
+                .unwrap()
+                .unwrap();
         assert_eq!(hashed.hash, expected, "a streamed plain blob must hash as build_blob does");
         assert_eq!(hashed.file_size, content.len() as u64);
         assert!(hashed.blob.is_none(), "a streamed blob is not built");
 
         let small = scratch.root.join("small.bin");
         let small_content = pseudo_random_file(&small, 1000);
-        let hashed = hash_file_as_entry("small.bin", &small, DirEntryType::Executable, DirEntryType::Normal)
-            .unwrap().unwrap();
-        assert_eq!(hashed.hash, LooseObjectBuilder::build_blob(&Blob { content: small_content }).hash);
+        let hashed =
+            hash_file_as_entry("small.bin", &small, DirEntryType::Executable, DirEntryType::Normal)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            hashed.hash,
+            LooseObjectBuilder::build_blob(&Blob { content: small_content }).hash
+        );
         assert!(hashed.blob.is_some(), "a small blob is built so a writer can heal it");
     }
 
@@ -2220,10 +2374,17 @@ mod tests {
         let path = scratch.root.join("big.bin");
         pseudo_random_file(&path, chunk_utils::CHUNK_THRESHOLD_BYTES);
 
-        let ingested = ingest_file("big.bin", &path, DirEntryType::Normal, IngestMode::ComputeOnly).unwrap();
+        let ingested =
+            ingest_file("big.bin", &path, DirEntryType::Normal, IngestMode::ComputeOnly).unwrap();
         assert_eq!(ingested.item_type, DirEntryType::NormalChunked);
-        let hashed = hash_file_as_entry("big.bin", &path, DirEntryType::ExecutableChunked, DirEntryType::Executable)
-            .unwrap().unwrap();
+        let hashed = hash_file_as_entry(
+            "big.bin",
+            &path,
+            DirEntryType::ExecutableChunked,
+            DirEntryType::Executable,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(hashed.hash, ingested.hash);
     }
 
@@ -2238,13 +2399,32 @@ mod tests {
         let link = scratch.root.join("link");
         std::os::unix::fs::symlink("target", &link).unwrap();
 
-        assert!(hash_file_as_entry("link", &link, DirEntryType::Normal, DirEntryType::SymbolicLink).unwrap().is_none());
-        assert!(hash_file_as_entry("file", &file, DirEntryType::SymbolicLink, DirEntryType::Normal).unwrap().is_none());
+        assert!(
+            hash_file_as_entry("link", &link, DirEntryType::Normal, DirEntryType::SymbolicLink)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            hash_file_as_entry("file", &file, DirEntryType::SymbolicLink, DirEntryType::Normal)
+                .unwrap()
+                .is_none()
+        );
 
-        let as_link = hash_file_as_entry("link", &link, DirEntryType::SymbolicLink, DirEntryType::SymbolicLink)
-            .unwrap().unwrap();
-        let as_file = hash_file_as_entry("file", &file, DirEntryType::Normal, DirEntryType::Normal).unwrap().unwrap();
-        assert_eq!(as_link.hash, as_file.hash, "sanity: the link target and the file hold the same bytes");
+        let as_link = hash_file_as_entry(
+            "link",
+            &link,
+            DirEntryType::SymbolicLink,
+            DirEntryType::SymbolicLink,
+        )
+        .unwrap()
+        .unwrap();
+        let as_file = hash_file_as_entry("file", &file, DirEntryType::Normal, DirEntryType::Normal)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            as_link.hash, as_file.hash,
+            "sanity: the link target and the file hold the same bytes"
+        );
     }
 
     #[test]
@@ -2261,11 +2441,15 @@ mod tests {
         }
         std::fs::File::create(&big_path).unwrap().write_all(&big).unwrap();
 
-        let ingested = ingest_file("big.bin", &big_path, DirEntryType::Normal, IngestMode::ComputeOnly).unwrap();
+        let ingested =
+            ingest_file("big.bin", &big_path, DirEntryType::Normal, IngestMode::ComputeOnly)
+                .unwrap();
         assert_eq!(ingested.item_type, DirEntryType::NormalChunked);
         // Nothing was written — the recipe it computed is not in the store (read-only stocktake).
-        assert!(!file_utils::does_object_exist(&ingested.hash).unwrap(),
-                "ComputeOnly must not write the recipe");
+        assert!(
+            !file_utils::does_object_exist(&ingested.hash).unwrap(),
+            "ComputeOnly must not write the recipe"
+        );
     }
 
     #[test]
@@ -2288,7 +2472,8 @@ mod tests {
         let first = ingest_file("a.bin", &a_path, DirEntryType::Normal, IngestMode::Store).unwrap();
         let count_after_first = loose_object_count(&scratch.root);
 
-        let second = ingest_file("b.bin", &b_path, DirEntryType::Normal, IngestMode::Store).unwrap();
+        let second =
+            ingest_file("b.bin", &b_path, DirEntryType::Normal, IngestMode::Store).unwrap();
         let count_after_second = loose_object_count(&scratch.root);
 
         // Identical content → identical recipe hash → whole-file dedup, and no new chunk objects.
@@ -2400,38 +2585,75 @@ mod tests {
         let streamed_peak = |name: &str, raw: &[u8], hash: &str| {
             let _scratch = Scratch::new(name);
             let mut reader = std::io::Cursor::new(raw);
-            let (stored, peak) = crate::util::peak_alloc::measure(|| store_object_stream(hash, &mut reader, raw.len() as u64));
+            let (stored, peak) = crate::util::peak_alloc::measure(|| {
+                store_object_stream(hash, &mut reader, raw.len() as u64)
+            });
             assert_eq!(stored, Ok(true), "{} streams", name);
             peak
         };
-        let assert_parsed_within = |case: &str, object: &crate::model::object::loose_object::LooseObject| {
-            let (tree, peak) = crate::util::peak_alloc::measure(|| parse_tree_bytes(&object.hash, &object.content));
-            assert!(tree.is_ok(), "the tree parses");
-            crate::util::peak_alloc::assert_within("a parsed tree", case, object.content.len(), peak, PARSED_TREE_FACTOR, 1 << 20);
-        };
+        let assert_parsed_within =
+            |case: &str, object: &crate::model::object::loose_object::LooseObject| {
+                let (tree, peak) = crate::util::peak_alloc::measure(|| {
+                    parse_tree_bytes(&object.hash, &object.content)
+                });
+                assert!(tree.is_ok(), "the tree parses");
+                crate::util::peak_alloc::assert_within(
+                    "a parsed tree",
+                    case,
+                    object.content.len(),
+                    peak,
+                    PARSED_TREE_FACTOR,
+                    1 << 20,
+                );
+            };
 
         // A blob is hashed and compressed as it arrives, so what it holds does not grow with its
         // size: measured at about 170 KiB for both sizes. The zstd encoder's own allocations are
         // C-side and not counted.
         let mut blob_peaks = Vec::new();
         for extra in [1 << 20, 8 << 20] {
-            let object = LooseObjectBuilder::build_blob(&Blob { content: vec![0x3Cu8; STREAM_STORE_THRESHOLD_BYTES + extra] });
+            let object = LooseObjectBuilder::build_blob(&Blob {
+                content: vec![0x3Cu8; STREAM_STORE_THRESHOLD_BYTES + extra],
+            });
             let peak = streamed_peak("stream-bound-blob", &object.content, &object.hash);
-            crate::util::peak_alloc::assert_within("a streamed blob", "a blob", 0, peak, 0, STREAMED_BLOB_PEAK_BYTES);
+            crate::util::peak_alloc::assert_within(
+                "a streamed blob",
+                "a blob",
+                0,
+                peak,
+                0,
+                STREAMED_BLOB_PEAK_BYTES,
+            );
             blob_peaks.push(peak);
         }
-        assert!(blob_peaks[1] <= blob_peaks[0] + 16 * 1024,
-            "a streamed blob's memory grew with its size: {:?} for bodies 1 MiB and 8 MiB above the threshold", blob_peaks);
+        assert!(
+            blob_peaks[1] <= blob_peaks[0] + 16 * 1024,
+            "a streamed blob's memory grew with its size: {:?} for bodies 1 MiB and 8 MiB above the threshold",
+            blob_peaks
+        );
 
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         for index in 0..60_000 {
-            tree.add_child(TreeItem::new(format!("entry-{:08}", index), format!("{:064x}", index), DirEntryType::Normal));
+            tree.add_child(TreeItem::new(
+                format!("entry-{:08}", index),
+                format!("{:064x}", index),
+                DirEntryType::Normal,
+            ));
         }
         let object = LooseObjectBuilder::build_tree(&tree);
-        assert!(object.content.len() > STREAM_STORE_THRESHOLD_BYTES, "the tree is large enough to stream");
+        assert!(
+            object.content.len() > STREAM_STORE_THRESHOLD_BYTES,
+            "the tree is large enough to stream"
+        );
         let peak = streamed_peak("stream-bound-tree", &object.content, &object.hash);
-        crate::util::peak_alloc::assert_within("a streamed tree", "60,000 entries", object.content.len(), peak,
-            STREAMED_TREE_FACTOR, 1 << 20);
+        crate::util::peak_alloc::assert_within(
+            "a streamed tree",
+            "60,000 entries",
+            object.content.len(),
+            peak,
+            STREAMED_TREE_FACTOR,
+            1 << 20,
+        );
         assert_parsed_within("60,000 entries", &object);
 
         // The shortest names a tree can hold, where each parsed entry outweighs its bytes most.
@@ -2440,27 +2662,54 @@ mod tests {
             loop {
                 name.push(char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[index % 36]));
                 index /= 36;
-                if index == 0 { return name; }
+                if index == 0 {
+                    return name;
+                }
             }
         };
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         for index in 0..240_000 {
-            tree.add_child(TreeItem::new(short_name(index), format!("{:064x}", index), DirEntryType::Normal));
+            tree.add_child(TreeItem::new(
+                short_name(index),
+                format!("{:064x}", index),
+                DirEntryType::Normal,
+            ));
         }
         let object = LooseObjectBuilder::build_tree(&tree);
-        assert!(object.content.len() > STREAM_STORE_THRESHOLD_BYTES, "the short-named tree is large enough to stream");
+        assert!(
+            object.content.len() > STREAM_STORE_THRESHOLD_BYTES,
+            "the short-named tree is large enough to stream"
+        );
         let peak = streamed_peak("stream-bound-short-tree", &object.content, &object.hash);
-        crate::util::peak_alloc::assert_within("a streamed tree", "240,000 short names", object.content.len(), peak,
-            STREAMED_TREE_FACTOR, 1 << 20);
+        crate::util::peak_alloc::assert_within(
+            "a streamed tree",
+            "240,000 short names",
+            object.content.len(),
+            peak,
+            STREAMED_TREE_FACTOR,
+            1 << 20,
+        );
         assert_parsed_within("240,000 short names", &object);
 
-        let chunks = (0..200_000u64).map(|index| RecipeChunk { hash: format!("{:064x}", index), size: 1000 }).collect();
-        let recipe = Recipe { content_hash: format!("{:064x}", 7), total_size: 200_000 * 1000, chunks };
+        let chunks = (0..200_000u64)
+            .map(|index| RecipeChunk { hash: format!("{:064x}", index), size: 1000 })
+            .collect();
+        let recipe =
+            Recipe { content_hash: format!("{:064x}", 7), total_size: 200_000 * 1000, chunks };
         let object = LooseObjectBuilder::build_recipe(&recipe);
-        assert!(object.content.len() > STREAM_STORE_THRESHOLD_BYTES, "the recipe is large enough to stream");
+        assert!(
+            object.content.len() > STREAM_STORE_THRESHOLD_BYTES,
+            "the recipe is large enough to stream"
+        );
         let peak = streamed_peak("stream-bound-recipe", &object.content, &object.hash);
-        crate::util::peak_alloc::assert_within("a streamed recipe", "200,000 chunks", object.content.len(), peak,
-            STREAMED_RECIPE_FACTOR, 1 << 20);
+        crate::util::peak_alloc::assert_within(
+            "a streamed recipe",
+            "200,000 chunks",
+            object.content.len(),
+            peak,
+            STREAMED_RECIPE_FACTOR,
+            1 << 20,
+        );
     }
 
     /// Fire-site d (durable-taint wiring): `store_object_stream`'s own promote-then-sync — the
@@ -2471,10 +2720,12 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn store_object_stream_dir_sync_failure_taints_the_single_final_path_once_activated() {
-        use crate::util::taint_utils;
         use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
         let scratch = Scratch::new("stream-taint");
@@ -2496,13 +2747,18 @@ mod tests {
 
         let (folder, file_name) = file_utils::get_path_for_object(&object.hash).unwrap();
         let final_path = std::path::Path::new(&folder).join(&file_name);
-        assert!(final_path.exists(), "the rename must have landed before the directory sync failed");
+        assert!(
+            final_path.exists(),
+            "the rename must have landed before the directory sync failed"
+        );
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         let expected: std::collections::BTreeSet<PathBuf> =
             [final_path.strip_prefix(&forklift).unwrap().to_path_buf()].into_iter().collect();
-        assert_eq!(state.recorded, expected,
-            "the taint must record exactly the single final path, root-relative");
+        assert_eq!(
+            state.recorded, expected,
+            "the taint must record exactly the single final path, root-relative"
+        );
 
         drop(scratch);
     }
@@ -2515,13 +2771,19 @@ mod tests {
     fn store_object_stream_refuses_under_a_standing_taint_and_leaves_nothing() {
         use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
         let scratch = Scratch::new("stream-standing-taint");
         let taint = crate::globals::forklift_root().join("taint");
         std::fs::create_dir_all(&taint).unwrap();
-        std::fs::write(taint.join("taint-99999-0"), taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint.join("taint-99999-0"),
+            taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
 
         let content = vec![0x33u8; STREAM_STORE_THRESHOLD_BYTES + 10_000];
         let object = LooseObjectBuilder::build_blob(&Blob { content });
@@ -2533,7 +2795,10 @@ mod tests {
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
 
         let (folder, file_name) = file_utils::get_path_for_object(&object.hash).unwrap();
-        assert!(!std::path::Path::new(&folder).join(&file_name).exists(), "a refused promote renames nothing");
+        assert!(
+            !std::path::Path::new(&folder).join(&file_name).exists(),
+            "a refused promote renames nothing"
+        );
         assert!(no_temp_files_left(&scratch.root), "the temp file must be cleaned up");
     }
 
@@ -2544,7 +2809,9 @@ mod tests {
     fn store_object_stream_removes_its_temp_when_the_presence_check_fails() {
         use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
         let scratch = Scratch::new("stream-presence-fails");
@@ -2553,7 +2820,8 @@ mod tests {
         let raw = object.content.clone();
 
         // The in-memory gate makes the loose-path presence check refuse.
-        let unrelated = crate::globals::forklift_root().join("objects").join("ff").join("unrelated");
+        let unrelated =
+            crate::globals::forklift_root().join("objects").join("ff").join("unrelated");
         taint_utils::record_taint(&[unrelated.as_path()]).unwrap();
 
         let mut reader = std::io::Cursor::new(raw.clone());
@@ -2584,7 +2852,10 @@ mod tests {
             .expect_err("a hash mismatch must be refused");
         assert!(err.contains("does not match its claimed hash"), "{}", err);
 
-        assert!(!file_utils::does_object_exist(&wrong_hash).unwrap(), "nothing unverified may land");
+        assert!(
+            !file_utils::does_object_exist(&wrong_hash).unwrap(),
+            "nothing unverified may land"
+        );
         assert!(no_temp_files_left(&_scratch.root), "the temp file must be cleaned up");
     }
 
@@ -2603,13 +2874,19 @@ mod tests {
         let err = store_object_stream(&object.hash, &mut reader, raw.len() as u64)
             .expect_err("an over-ceiling chunk must be refused");
         assert!(err.contains("chunk ceiling"), "{}", err);
-        assert!(!file_utils::does_object_exist(&object.hash).unwrap(), "nothing unverified may land");
+        assert!(
+            !file_utils::does_object_exist(&object.hash).unwrap(),
+            "nothing unverified may land"
+        );
         assert!(no_temp_files_left(&_scratch.root), "the temp file must be cleaned up");
     }
 
     /// `object`'s bytes with their loose object version replaced by `version` (a single VLQ byte),
     /// and the hash of the result, so the object is content-addressed correctly but unreadable.
-    fn with_version(object: &crate::model::object::loose_object::LooseObject, version: u8) -> (String, Vec<u8>) {
+    fn with_version(
+        object: &crate::model::object::loose_object::LooseObject,
+        version: u8,
+    ) -> (String, Vec<u8>) {
         assert!(version < 0x80, "a single-byte VLQ");
         assert_eq!(object.content[0], 1, "the current loose object version is 1");
         let mut bytes = object.content.clone();
@@ -2628,7 +2905,11 @@ mod tests {
         assert_eq!(peek_object_header(&empty.content), Ok((ObjectType::Blob, 4)));
 
         let long = LooseObjectBuilder::build_blob(&Blob { content: vec![7u8; 300] });
-        assert_eq!(peek_object_header(&long.content), Ok((ObjectType::Blob, 5)), "a two-byte length");
+        assert_eq!(
+            peek_object_header(&long.content),
+            Ok((ObjectType::Blob, 5)),
+            "a two-byte length"
+        );
     }
 
     /// An unknown version is its own error, judged as soon as the version is whole, while a
@@ -2641,8 +2922,14 @@ mod tests {
         assert_eq!(peek_object_header(&bytes), Err(PeekError::UnknownVersion(2)));
         assert_eq!(peek_object_header(&bytes[..1]), Err(PeekError::UnknownVersion(2)));
         assert_eq!(peek_object_header(&[0x81, 0x01]), Err(PeekError::UnknownVersion(129)));
-        assert!(matches!(peek_object_header(&[0x81]), Err(PeekError::Malformed(_))), "an unfinished version");
-        assert!(matches!(peek_object_header(&blob.content[..2]), Err(PeekError::Malformed(_))), "a known version, cut short");
+        assert!(
+            matches!(peek_object_header(&[0x81]), Err(PeekError::Malformed(_))),
+            "an unfinished version"
+        );
+        assert!(
+            matches!(peek_object_header(&blob.content[..2]), Err(PeekError::Malformed(_))),
+            "a known version, cut short"
+        );
     }
 
     /// The buffered store refuses an object of an unknown version, though its hash is right, and
@@ -2654,11 +2941,15 @@ mod tests {
         let blob = LooseObjectBuilder::build_blob(&Blob { content: vec![9u8; 64] });
         let (hash, bytes) = with_version(&blob, 2);
 
-        let err = store_object_bytes(&hash, &bytes).expect_err("an unknown version must be refused");
+        let err =
+            store_object_bytes(&hash, &bytes).expect_err("an unknown version must be refused");
         assert!(err.contains("loose object version 2"), "{}", err);
         assert!(!file_utils::does_object_exist(&hash).unwrap(), "nothing unreadable may land");
 
-        assert!(store_object_bytes(&blob.hash, &blob.content).unwrap(), "the readable version is stored");
+        assert!(
+            store_object_bytes(&blob.hash, &blob.content).unwrap(),
+            "the readable version is stored"
+        );
     }
 
     /// The streaming store refuses an object of an unknown version even when its prefix arrives a
@@ -2678,8 +2969,10 @@ mod tests {
         assert!(no_temp_files_left(&_scratch.root), "the temp file must be cleaned up");
 
         let mut reader = OneByteAtATime { remaining: &blob.content, consumed: 0 };
-        assert!(store_object_stream(&blob.hash, &mut reader, blob.content.len() as u64).unwrap(),
-            "the readable version streams in a byte at a time");
+        assert!(
+            store_object_stream(&blob.hash, &mut reader, blob.content.len() as u64).unwrap(),
+            "the readable version streams in a byte at a time"
+        );
     }
 
     /// A damaged object whose first byte now reads as an unknown version is reported by the
@@ -2699,7 +2992,8 @@ mod tests {
             .expect_err("damaged bytes must be refused");
         assert!(err.contains("does not match its claimed hash"), "{}", err);
 
-        let err = store_object_bytes(&blob.hash, &damaged).expect_err("damaged bytes must be refused");
+        let err =
+            store_object_bytes(&blob.hash, &damaged).expect_err("damaged bytes must be refused");
         assert!(err.contains("does not match its claimed hash"), "{}", err);
     }
 
@@ -2747,15 +3041,28 @@ mod tests {
         assert!(parser::object::loose_object_parser::parse_blob(&blob).is_ok());
 
         for (what, bytes) in respelled_blobs() {
-            assert!(matches!(peek_object_header(&bytes), Err(PeekError::Malformed(_))), "{} peeks", what);
-            assert!(parser::object::loose_object_parser::parse_blob(&bytes).is_err(), "{} parses", what);
+            assert!(
+                matches!(peek_object_header(&bytes), Err(PeekError::Malformed(_))),
+                "{} peeks",
+                what
+            );
+            assert!(
+                parser::object::loose_object_parser::parse_blob(&bytes).is_err(),
+                "{} parses",
+                what
+            );
         }
 
         // An arriving prefix that ends right after the length is not judged yet; one whose next
         // byte is not the null is.
-        assert_eq!(peek_object_header_prefix(&blob[..3]),
-            Ok(PeekedHeader { object_type: ObjectType::Blob, header_len: None, content_length: 4 }));
-        assert!(matches!(peek_object_header_prefix(&[&blob[..3], b"X"].concat()), Err(PeekError::Malformed(_))));
+        assert_eq!(
+            peek_object_header_prefix(&blob[..3]),
+            Ok(PeekedHeader { object_type: ObjectType::Blob, header_len: None, content_length: 4 })
+        );
+        assert!(matches!(
+            peek_object_header_prefix(&[&blob[..3], b"X"].concat()),
+            Err(PeekError::Malformed(_))
+        ));
     }
 
     /// The buffered and the streaming store refuse every respelled header alike, however the bytes
@@ -2776,7 +3083,8 @@ mod tests {
             let mut reader = OneByteAtATime { remaining: &bytes, consumed: 0 };
             let err = store_object_stream(&hash, &mut reader, bytes.len() as u64).expect_err(what);
             assert!(err.contains("not a well-formed object"), "{}: {}", what, err);
-            let err = store_object_stream(&hash, &mut bytes.as_slice(), bytes.len() as u64).expect_err(what);
+            let err = store_object_stream(&hash, &mut bytes.as_slice(), bytes.len() as u64)
+                .expect_err(what);
             assert!(err.contains("not a well-formed object"), "{}: {}", what, err);
 
             assert!(!file_utils::does_object_exist(&hash).unwrap(), "{} landed", what);
@@ -2804,7 +3112,11 @@ mod tests {
             ("an overlong version", wrap(ObjectType::Blob, &[0x81, 0x00, 7, 7])),
         ];
         for (what, bytes) in cases {
-            assert!(parser::object::loose_object_parser::parse_blob(&bytes).is_err(), "{} parses", what);
+            assert!(
+                parser::object::loose_object_parser::parse_blob(&bytes).is_err(),
+                "{} parses",
+                what
+            );
             let hash = hash_object_bytes(&bytes);
             let err = store_object_bytes(&hash, &bytes).expect_err(what);
             assert!(err.contains("not a well-formed object"), "{}: {}", what, err);
@@ -2830,7 +3142,8 @@ mod tests {
     #[test]
     fn the_form_check_never_holds_a_tree_declared_past_the_ceiling() {
         let header = |body_len: usize| {
-            let mut header = byte_utils::number_to_vlq_bytes(LooseObjectVersion::latest().get_code());
+            let mut header =
+                byte_utils::number_to_vlq_bytes(LooseObjectVersion::latest().get_code());
             header.extend(byte_utils::number_to_vlq_bytes(ObjectType::Tree.get_code()));
             header.extend(byte_utils::number_to_vlq_bytes(body_len as u64));
             header.push(0);
@@ -2840,13 +3153,19 @@ mod tests {
         let mut over = ObjectFormCheck::new("over");
         over.update(&header(MAX_OBJECT_BYTES)).expect("a header");
         over.update(&[0u8; 1024]).expect("some body");
-        assert!(over.structured.is_none() && over.over_ceiling, "a declared-over-ceiling tree is held");
+        assert!(
+            over.structured.is_none() && over.over_ceiling,
+            "a declared-over-ceiling tree is held"
+        );
         let err = over.finish().expect_err("short of its declared length");
         assert!(err.contains("declares") && !err.contains("ceiling"), "{}", err);
 
         let mut under = ObjectFormCheck::new("under");
         under.update(&header(16)).expect("a header");
-        assert!(under.structured.is_some() && !under.over_ceiling, "a small tree is held to be parsed");
+        assert!(
+            under.structured.is_some() && !under.over_ceiling,
+            "a small tree is held to be parsed"
+        );
 
         let mut overrun = ObjectFormCheck::new("overrun");
         overrun.update(&header(16)).expect("a header");
@@ -2882,7 +3201,8 @@ mod tests {
         let err = store_object_stream(&hash, &mut short, total).expect_err("a short stream");
         assert!(err.contains("truncated"), "{}", err);
 
-        let mut whole = std::io::Read::chain(header.as_slice(), std::io::repeat(0).take(body_len as u64));
+        let mut whole =
+            std::io::Read::chain(header.as_slice(), std::io::repeat(0).take(body_len as u64));
         let err = store_object_stream(&hash, &mut whole, total).expect_err("an over-ceiling tree");
         assert!(err.contains("ceiling"), "{}", err);
         assert!(!file_utils::does_object_exist(&hash).unwrap());
@@ -2911,8 +3231,11 @@ mod tests {
         let swapped = [&body[..1], &body[1 + record..], &body[1..1 + record]].concat();
         let respelled = wrap(ObjectType::Tree, &swapped);
         let hash = hash_object_bytes(&respelled);
-        assert_eq!(parse_tree_bytes(&hash, &respelled).map(|_| ()).err().map(|e| e.contains("canonical")), Some(true),
-            "the parser refuses it as not canonical");
+        assert_eq!(
+            parse_tree_bytes(&hash, &respelled).map(|_| ()).err().map(|e| e.contains("canonical")),
+            Some(true),
+            "the parser refuses it as not canonical"
+        );
 
         let err = store_object_bytes(&hash, &respelled).expect_err("the buffered store refuses it");
         assert!(err.contains("not a well-formed object"), "{}", err);
@@ -2922,7 +3245,14 @@ mod tests {
         assert!(!file_utils::does_object_exist(&hash).unwrap());
 
         // The policy runs before the presence check, so the second store judges the bytes too.
-        assert!(store_object_stream(&built.hash, &mut built.content.as_slice(), built.content.len() as u64).unwrap());
+        assert!(
+            store_object_stream(
+                &built.hash,
+                &mut built.content.as_slice(),
+                built.content.len() as u64
+            )
+            .unwrap()
+        );
         assert_eq!(store_object_bytes(&built.hash, &built.content), Ok(false));
     }
 
@@ -2935,26 +3265,48 @@ mod tests {
         let _scratch = Scratch::new("stream-trickled-chunk");
 
         // One byte per read until the header is past, so a prefix without its null is peeked.
-        struct Trickle<'a> { bytes: &'a [u8], at: usize }
+        struct Trickle<'a> {
+            bytes: &'a [u8],
+            at: usize,
+        }
         impl Read for Trickle<'_> {
             fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-                let take = if self.at < 32 { 1 } else { out.len() }.min(self.bytes.len() - self.at).min(out.len());
+                let take = if self.at < 32 { 1 } else { out.len() }
+                    .min(self.bytes.len() - self.at)
+                    .min(out.len());
                 out[..take].copy_from_slice(&self.bytes[self.at..self.at + take]);
                 self.at += take;
                 Ok(take)
             }
         }
 
-        let at_ceiling = LooseObjectBuilder::build_chunk(&Chunk { content: vec![3u8; chunk_utils::MAX_CHUNK_BYTES] });
-        assert_eq!(enforce_header_policy(&at_ceiling.hash, &at_ceiling.content), Ok(()), "the buffered store takes it");
-        store_object_stream(&at_ceiling.hash, &mut Trickle { bytes: &at_ceiling.content, at: 0 }, at_ceiling.content.len() as u64)
-            .expect("the streaming store takes it too");
+        let at_ceiling = LooseObjectBuilder::build_chunk(&Chunk {
+            content: vec![3u8; chunk_utils::MAX_CHUNK_BYTES],
+        });
+        assert_eq!(
+            enforce_header_policy(&at_ceiling.hash, &at_ceiling.content),
+            Ok(()),
+            "the buffered store takes it"
+        );
+        store_object_stream(
+            &at_ceiling.hash,
+            &mut Trickle { bytes: &at_ceiling.content, at: 0 },
+            at_ceiling.content.len() as u64,
+        )
+        .expect("the streaming store takes it too");
 
-        let over = LooseObjectBuilder::build_chunk(&Chunk { content: vec![3u8; chunk_utils::MAX_CHUNK_BYTES + 1] });
-        let err = enforce_header_policy(&over.hash, &over.content).expect_err("the buffered store refuses it");
+        let over = LooseObjectBuilder::build_chunk(&Chunk {
+            content: vec![3u8; chunk_utils::MAX_CHUNK_BYTES + 1],
+        });
+        let err = enforce_header_policy(&over.hash, &over.content)
+            .expect_err("the buffered store refuses it");
         assert!(err.contains("chunk ceiling"), "{}", err);
-        let err = store_object_stream(&over.hash, &mut Trickle { bytes: &over.content, at: 0 }, over.content.len() as u64)
-            .expect_err("the streaming store refuses it too");
+        let err = store_object_stream(
+            &over.hash,
+            &mut Trickle { bytes: &over.content, at: 0 },
+            over.content.len() as u64,
+        )
+        .expect_err("the streaming store refuses it too");
         assert!(err.contains("chunk ceiling"), "{}", err);
     }
 
@@ -2964,7 +3316,8 @@ mod tests {
         let blob = LooseObjectBuilder::build_blob(&Blob { content: vec![5u8; 64] });
         let (hash, bytes) = with_version(&blob, 2);
 
-        let err = validate_imported_object(&hash, &bytes).expect_err("an unknown version must be refused");
+        let err = validate_imported_object(&hash, &bytes)
+            .expect_err("an unknown version must be refused");
         assert!(err.contains("loose object version 2"), "{}", err);
         assert!(validate_imported_object(&blob.hash, &blob.content).is_ok());
     }
@@ -3003,41 +3356,50 @@ mod tests {
         let hash = object.hash.clone();
         let root = scratch.root.clone();
 
-        let handles: Vec<_> = (0..8).map(|i| {
-            let raw = raw.clone();
-            let hash = hash.clone();
-            let root = root.clone();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let raw = raw.clone();
+                let hash = hash.clone();
+                let root = root.clone();
 
-            std::thread::spawn(move || {
-                // `StorageRootScope` is thread-local, so a spawned thread must re-enter it.
-                let _scope = crate::globals::StorageRootScope::enter(&root);
+                std::thread::spawn(move || {
+                    // `StorageRootScope` is thread-local, so a spawned thread must re-enter it.
+                    let _scope = crate::globals::StorageRootScope::enter(&root);
 
-                if i % 2 == 0 {
-                    store_object_bytes(&hash, &raw)
-                } else {
-                    let mut reader = std::io::Cursor::new(raw.clone());
-                    store_object_stream(&hash, &mut reader, raw.len() as u64)
-                }
+                    if i % 2 == 0 {
+                        store_object_bytes(&hash, &raw)
+                    } else {
+                        let mut reader = std::io::Cursor::new(raw.clone());
+                        store_object_stream(&hash, &mut reader, raw.len() as u64)
+                    }
+                })
             })
-        }).collect();
+            .collect();
 
         for handle in handles {
             handle.join().expect("no writer thread panics").expect("no writer fails");
         }
 
-        assert_eq!(file_utils::retrieve_object_by_hash(&hash).unwrap(), raw,
-            "the object lands byte-identical regardless of which writer's temp path won the race");
+        assert_eq!(
+            file_utils::retrieve_object_by_hash(&hash).unwrap(),
+            raw,
+            "the object lands byte-identical regardless of which writer's temp path won the race"
+        );
     }
 
     /// Whether any `.tmp*` file is left under the object store (a failed streamed store must clean
     /// up after itself).
     fn no_temp_files_left(root: &Path) -> bool {
         let objects = root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("objects");
-        let Ok(folders) = std::fs::read_dir(&objects) else { return true; };
+        let Ok(folders) = std::fs::read_dir(&objects) else {
+            return true;
+        };
         for folder in folders.flatten() {
             if let Ok(files) = std::fs::read_dir(folder.path()) {
                 for file in files.flatten() {
-                    if file.file_name().to_string_lossy().contains(".tmp") { return false; }
+                    if file.file_name().to_string_lossy().contains(".tmp") {
+                        return false;
+                    }
                 }
             }
         }
@@ -3048,13 +3410,19 @@ mod tests {
     fn loose_object_count(root: &Path) -> usize {
         let objects = root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("objects");
         let mut count = 0;
-        let Ok(folders) = std::fs::read_dir(&objects) else { return 0; };
+        let Ok(folders) = std::fs::read_dir(&objects) else {
+            return 0;
+        };
         for folder in folders.flatten() {
             let name = folder.file_name().to_string_lossy().to_string();
-            if name.len() != 2 || !folder.path().is_dir() { continue; }
+            if name.len() != 2 || !folder.path().is_dir() {
+                continue;
+            }
             if let Ok(files) = std::fs::read_dir(folder.path()) {
                 for file in files.flatten() {
-                    if !file.file_name().to_string_lossy().ends_with(".sig") { count += 1; }
+                    if !file.file_name().to_string_lossy().ends_with(".sig") {
+                        count += 1;
+                    }
                 }
             }
         }
@@ -3107,11 +3475,17 @@ mod tests {
 
         let result = decode_object_bounded(&mut throttled);
 
-        assert!(matches!(result, Err(BoundedDecodeError::OverCeiling)),
-            "a bomb frame must be refused as over-ceiling");
-        assert!(throttled.consumed < frame.len(),
+        assert!(
+            matches!(result, Err(BoundedDecodeError::OverCeiling)),
+            "a bomb frame must be refused as over-ceiling"
+        );
+        assert!(
+            throttled.consumed < frame.len(),
             "the decoder must stop pulling input before the frame is fully consumed \
-            (consumed {} of {} bytes)", throttled.consumed, frame.len());
+            (consumed {} of {} bytes)",
+            throttled.consumed,
+            frame.len()
+        );
     }
 
     #[test]
@@ -3132,8 +3506,10 @@ mod tests {
 
         let result = decode_object_bounded(frame.as_slice());
 
-        assert!(matches!(result, Err(BoundedDecodeError::OverCeiling)),
-            "a frame one byte over the ceiling must be refused, not truncated to Ok");
+        assert!(
+            matches!(result, Err(BoundedDecodeError::OverCeiling)),
+            "a frame one byte over the ceiling must be refused, not truncated to Ok"
+        );
     }
 
     /// A zstd frame of `content` whose header declares a `window_log` window (a stream encoder
@@ -3141,7 +3517,9 @@ mod tests {
     fn frame_with_window(content: &[u8], window_log: u32, dictionary: Option<&[u8]>) -> Vec<u8> {
         let mut out = Vec::new();
         let mut encoder = match dictionary {
-            Some(dictionary) => zstd::stream::Encoder::with_dictionary(&mut out, 3, dictionary).unwrap(),
+            Some(dictionary) => {
+                zstd::stream::Encoder::with_dictionary(&mut out, 3, dictionary).unwrap()
+            }
             None => zstd::stream::Encoder::new(&mut out, 3).unwrap(),
         };
         encoder.window_log(window_log).unwrap();
@@ -3171,7 +3549,10 @@ mod tests {
         assert!(crate::util::delta_utils::decompress_delta(&base, &over, target.len()).is_err());
 
         let at = frame_with_window(&target, MAX_DECODE_WINDOW_LOG, Some(&base));
-        assert_eq!(crate::util::delta_utils::decompress_delta(&base, &at, target.len()).unwrap(), target);
+        assert_eq!(
+            crate::util::delta_utils::decompress_delta(&base, &at, target.len()).unwrap(),
+            target
+        );
     }
 
     /// Mixed content — runs of repeats far apart, interleaved with incompressible noise — large
@@ -3179,7 +3560,12 @@ mod tests {
     /// bound. Every writer this build has must still produce frames the bounded decoders read.
     fn large_mixed_content(len: usize, seed: u64) -> Vec<u8> {
         let mut state = seed;
-        let mut noise = || { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state as u8 };
+        let mut noise = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        };
         let motif: Vec<u8> = (0..4096).map(|_| noise()).collect();
         let mut content = Vec::with_capacity(len);
 
@@ -3206,6 +3592,9 @@ mod tests {
         target.extend(b"appended");
         target.truncate(crate::util::delta_utils::MAX_DELTA_TARGET_BYTES);
         let delta = crate::util::delta_utils::compress_delta(&base, &target).unwrap();
-        assert_eq!(crate::util::delta_utils::decompress_delta(&base, &delta, target.len()).unwrap(), target);
+        assert_eq!(
+            crate::util::delta_utils::decompress_delta(&base, &delta, target.len()).unwrap(),
+            target
+        );
     }
 }

@@ -23,13 +23,13 @@
 //! meta or adopted head reaches (evict keeps those in full, so they were never sealed by it), and a
 //! target found only beneath an absent tree.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::util::lock_utils::StoreAccessLock;
 use crate::util::remote_utils::{self, HandshakeError, RemoteClient};
 use crate::util::{
     cache_miss, file_utils, gc_utils, held_heads, object_utils, office_utils, pallet_utils,
     recovery_utils, sealed_utils,
 };
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// What [`reseal_held`] did.
 #[derive(Debug, Default)]
@@ -64,7 +64,10 @@ pub enum ResealError {
 ///                         could not finish records nothing and says why in a note.
 /// * `Err(ResealError)`  - The origin sent no response, or the client, the handshake or the
 ///                         origin's trust refused. Nothing was recorded.
-pub async fn reseal_held(lost: &BTreeSet<String>, _store_access: &StoreAccessLock) -> Result<Resealed, ResealError> {
+pub async fn reseal_held(
+    lost: &BTreeSet<String>,
+    _store_access: &StoreAccessLock,
+) -> Result<Resealed, ResealError> {
     let mut resealed = Resealed::default();
     if lost.is_empty() {
         return Ok(resealed);
@@ -76,10 +79,13 @@ pub async fn reseal_held(lost: &BTreeSet<String>, _store_access: &StoreAccessLoc
         HandshakeError::NoResponse(why) => ResealError::NoResponse(why),
         HandshakeError::Answered(why) => ResealError::Refused(why),
     })?;
-    remote_utils::check_remote_trust(&client, &info, None, office_utils::TrustReadMode::Checked).map_err(refused)?;
+    remote_utils::check_remote_trust(&client, &info, None, office_utils::TrustReadMode::Checked)
+        .map_err(refused)?;
 
     // Meta history is fetched and kept in full, never sealed, so its heads seal nothing here.
-    let held: BTreeMap<String, String> = info.held_pallet_heads().into_iter()
+    let held: BTreeMap<String, String> = info
+        .held_pallet_heads()
+        .into_iter()
         .filter(|(pallet, _)| !pallet.starts_with(pallet_utils::META_QUALIFIER))
         .collect();
     let mut heads: Vec<String> = held.values().cloned().collect();
@@ -101,19 +107,26 @@ pub async fn reseal_held(lost: &BTreeSet<String>, _store_access: &StoreAccessLoc
         )),
     }
 
-    let withheld: HashSet<String> = info.withheld.iter().flatten().map(|item| item.hash.clone()).collect();
+    let withheld: HashSet<String> =
+        info.withheld.iter().flatten().map(|item| item.hash.clone()).collect();
 
     let met = match met_under(&heads, lost, &withheld) {
         Ok(met) => met,
         Err(why) => {
-            resealed.notes.push(format!("Nothing was re-sealed: the walk of the origin's held history could not finish: {}", why.trim_end_matches('.')));
+            resealed.notes.push(format!(
+                "Nothing was re-sealed: the walk of the origin's held history could not finish: {}",
+                why.trim_end_matches('.')
+            ));
             return Ok(resealed);
         }
     };
 
     match sealed_utils::record_held_absences(&met) {
         Ok(recorded) => resealed.recorded = recorded,
-        Err(why) => resealed.notes.push(format!("Nothing was re-sealed: the sealed record could not be written: {}", why.trim_end_matches('.'))),
+        Err(why) => resealed.notes.push(format!(
+            "Nothing was re-sealed: the sealed record could not be written: {}",
+            why.trim_end_matches('.')
+        )),
     }
 
     Ok(resealed)
@@ -122,7 +135,11 @@ pub async fn reseal_held(lost: &BTreeSet<String>, _store_access: &StoreAccessLoc
 /// Those of `targets` a local walk from `heads` meets as a tree, a file or a chunk, but no
 /// `withheld` one and none a local meta or adopted head reaches, sorted. The walk descends only
 /// present trees and present recipes that are not withheld, and stops once every target is met.
-fn met_under(heads: &[String], targets: &BTreeSet<String>, withheld: &HashSet<String>) -> Result<Vec<String>, String> {
+fn met_under(
+    heads: &[String],
+    targets: &BTreeSet<String>,
+    withheld: &HashSet<String>,
+) -> Result<Vec<String>, String> {
     let _unfetched = cache_miss::Unfetched::enter();
 
     let mut met: BTreeSet<String> = BTreeSet::new();
@@ -161,7 +178,10 @@ fn met_under(heads: &[String], targets: &BTreeSet<String>, withheld: &HashSet<St
             }
 
             meet(&file.hash, &mut met);
-            if file.item_type.is_chunked() && !withheld.contains(&file.hash) && file_utils::is_present_for_sweep(&file.hash)? {
+            if file.item_type.is_chunked()
+                && !withheld.contains(&file.hash)
+                && file_utils::is_present_for_sweep(&file.hash)?
+            {
                 for chunk in object_utils::recipe_chunk_hashes(&file.hash)? {
                     meet(&chunk, &mut met);
                 }
@@ -179,7 +199,10 @@ fn met_under(heads: &[String], targets: &BTreeSet<String>, withheld: &HashSet<St
 
     let local_meta = meta_reach()?;
 
-    Ok(met.into_iter().filter(|hash| !withheld.contains(hash) && !local_meta.contains(hash)).collect())
+    Ok(met
+        .into_iter()
+        .filter(|hash| !withheld.contains(hash) && !local_meta.contains(hash))
+        .collect())
 }
 
 /// Every object the local meta pallet heads and the trust anchor's adopted pin reach, present or
@@ -200,7 +223,10 @@ fn meta_reach() -> Result<HashSet<String>, String> {
 
         let tree = object_utils::load_tree(&hash)?;
         for (_, file) in tree.get_files() {
-            if reach.insert(file.hash.clone()) && file.item_type.is_chunked() && file_utils::is_present_for_sweep(&file.hash)? {
+            if reach.insert(file.hash.clone())
+                && file.item_type.is_chunked()
+                && file_utils::is_present_for_sweep(&file.hash)?
+            {
                 reach.extend(object_utils::recipe_chunk_hashes(&file.hash)?);
             }
         }

@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use crate::corpus::{self, Corpus};
 use crate::damage::{self, Kind, Warehouse};
-use crate::oracle::{self, Admissible, Evidence, Expectation, Grade, Readback, Recoverability, Rescue, Verdict};
+use crate::host::Host;
+use crate::oracle::{
+    self, Admissible, Evidence, Expectation, Grade, Readback, Recoverability, Rescue, Verdict,
+};
 use crate::remedy::{self, Remedy};
 use crate::runner::{self, RunError, Taken, TakenBy};
-use crate::scenario::{bind, Mark, Op, Scenario, Tool};
+use crate::scenario::{Mark, Op, Scenario, Tool, bind};
 use crate::scrub::{Environment, Scratch};
-use crate::host::Host;
 use crate::tool::{self, Invocation, Outcome};
 
 /// The programs a faulted run drives, each by absolute path.
@@ -45,7 +47,8 @@ impl Programs {
 /// warehouse: one of the walked paths it matches, chosen by `seed` so a corpus of seeds spreads
 /// the damage over every match. None when nothing matches.
 pub fn resolve(pattern: &str, walked: &[String], seed: u64) -> Option<String> {
-    let matching: Vec<&String> = walked.iter().filter(|path| crate::census::matches(pattern, path)).collect();
+    let matching: Vec<&String> =
+        walked.iter().filter(|path| crate::census::matches(pattern, path)).collect();
     if matching.is_empty() {
         return None;
     }
@@ -108,14 +111,21 @@ impl serde::Serialize for HistoryReadback {
         // Destructured whole, so a field added to either is a compile error here, not one the
         // details silently leave out.
         let HistoryReadback { export, records, parked, reads } = self;
-        let reads = reads.iter().map(|read| {
-            let Outcome { arguments, exit, stdout, stderr, failure } = read;
-            let kept = !read.succeeded();
-            Read {
-                arguments, exit: *exit, stdout: kept.then_some(stdout.as_slice()),
-                stdout_bytes: (!kept).then_some(stdout.len()), stderr, failure,
-            }
-        }).collect();
+        let reads = reads
+            .iter()
+            .map(|read| {
+                let Outcome { arguments, exit, stdout, stderr, failure } = read;
+                let kept = !read.succeeded();
+                Read {
+                    arguments,
+                    exit: *exit,
+                    stdout: kept.then_some(stdout.as_slice()),
+                    stdout_bytes: (!kept).then_some(stdout.len()),
+                    stderr,
+                    failure,
+                }
+            })
+            .collect();
         Written { export, records, parked: parked.as_ref(), reads }.serialize(serializer)
     }
 }
@@ -134,20 +144,29 @@ pub struct ParkedReadback {
 
 impl HistoryReadback {
     fn refused(&self) -> bool {
-        !self.export.succeeded() || self.parked.as_ref().is_some_and(|parked| !parked.listing.succeeded())
+        !self.export.succeeded()
+            || self.parked.as_ref().is_some_and(|parked| !parked.listing.succeeded())
     }
 
     /// Any record served wrong with exit 0, or parked work a listing that exited 0 left out.
     fn silent(&self) -> bool {
         self.records.iter().any(|record| record.verdicts.contains(&Verdict::Silent))
-            || self.parked.as_ref().is_some_and(|parked| parked.owed && parked.listing.succeeded() && !parked.missing.is_empty())
+            || self.parked.as_ref().is_some_and(|parked| {
+                parked.owed && parked.listing.succeeded() && !parked.missing.is_empty()
+            })
     }
 
     /// Every record in `wanted` served, and served as expected, and the work parked still listed.
     fn reads(&self, wanted: &[Mark]) -> bool {
-        !self.refused() && self.parked.as_ref().is_none_or(|parked| parked.missing.is_empty())
-            && wanted.iter().all(|mark| self.records.iter().any(|record| record.mark == *mark
-            && !record.verdicts.is_empty() && record.verdicts.iter().all(|verdict| *verdict == Verdict::Expected)))
+        !self.refused()
+            && self.parked.as_ref().is_none_or(|parked| parked.missing.is_empty())
+            && wanted.iter().all(|mark| {
+                self.records.iter().any(|record| {
+                    record.mark == *mark
+                        && !record.verdicts.is_empty()
+                        && record.verdicts.iter().all(|verdict| *verdict == Verdict::Expected)
+                })
+            })
     }
 }
 
@@ -237,7 +256,11 @@ impl Context<'_> {
     /// as every command of its own is bound.
     fn subject(&self, arguments: Vec<String>) -> Vec<String> {
         match self.tool {
-            Tool::GitTuned => crate::scenario::GIT_TUNED.iter().map(|argument| argument.to_string()).chain(arguments).collect(),
+            Tool::GitTuned => crate::scenario::GIT_TUNED
+                .iter()
+                .map(|argument| argument.to_string())
+                .chain(arguments)
+                .collect(),
             Tool::Forklift | Tool::Git => arguments,
         }
     }
@@ -247,8 +270,14 @@ impl Context<'_> {
         self.programs.of(self.tool)
     }
 
-    pub(crate) fn run(&self, program: &Path, arguments: Vec<String>, directory: PathBuf) -> Result<Outcome, RunError> {
-        let invocation = Invocation { program: program.to_path_buf(), arguments, directory, limit: self.limit };
+    pub(crate) fn run(
+        &self,
+        program: &Path,
+        arguments: Vec<String>,
+        directory: PathBuf,
+    ) -> Result<Outcome, RunError> {
+        let invocation =
+            Invocation { program: program.to_path_buf(), arguments, directory, limit: self.limit };
         tool::run(&invocation, self.scratch, self.environment).map_err(RunError::Tool)
     }
 
@@ -274,15 +303,26 @@ impl Context<'_> {
     /// The faulted command retried at line `from`, the one an earlier attempt did not land: the
     /// snapshot written again, as the user's files still hold it, then the lines from `from` on.
     /// Says whether every line landed, and where the next retry resumes.
-    fn retry_from(&self, index: usize, from: Resume, steps: &mut Vec<Outcome>) -> Result<(bool, Resume), RunError> {
+    fn retry_from(
+        &self,
+        index: usize,
+        from: Resume,
+        steps: &mut Vec<Outcome>,
+    ) -> Result<(bool, Resume), RunError> {
         self.write_snapshot(index)?;
         let lines = self.lines(index)?;
-        resume_lines(lines, from, steps, |arguments| self.run(self.program(), arguments, self.scratch.work()))
+        resume_lines(lines, from, steps, |arguments| {
+            self.run(self.program(), arguments, self.scratch.work())
+        })
     }
 
     /// The faulted command's lines for corpus record `index`, run in order until one fails, its
     /// snapshot already written: an environment fault is set between the two.
-    pub(crate) fn run_lines(&self, index: usize, steps: &mut Vec<Outcome>) -> Result<bool, RunError> {
+    pub(crate) fn run_lines(
+        &self,
+        index: usize,
+        steps: &mut Vec<Outcome>,
+    ) -> Result<bool, RunError> {
         for arguments in self.lines(index)? {
             let outcome = self.run(self.program(), arguments, self.scratch.work())?;
             let succeeded = outcome.succeeded();
@@ -299,11 +339,21 @@ impl Context<'_> {
         // Over a real history the probe file is written beside the history's own files, which stay.
         if self.history.is_some() {
             let probe = self.scratch.work().join(PROBE_FILE);
-            return std::fs::write(&probe, PROBE_BYTES).map_err(|error| RunError::Io(format!("{}: {}", probe.display(), error)));
+            return std::fs::write(&probe, PROBE_BYTES)
+                .map_err(|error| RunError::Io(format!("{}: {}", probe.display(), error)));
         }
         let snapshot = &self.corpus.records[index];
-        let snapshot = match self.scope { Some(scope) => corpus::within(snapshot, scope), None => snapshot.clone() };
-        corpus::write(&snapshot, &self.corpus.modes, &self.scratch.work(), self.scratch.work_moved()).map_err(|error| RunError::Io(error.to_string()))
+        let snapshot = match self.scope {
+            Some(scope) => corpus::within(snapshot, scope),
+            None => snapshot.clone(),
+        };
+        corpus::write(
+            &snapshot,
+            &self.corpus.modes,
+            &self.scratch.work(),
+            self.scratch.work_moved(),
+        )
+        .map_err(|error| RunError::Io(error.to_string()))
     }
 
     /// The command lines of the faulted command for corpus record `index`: the record operation's,
@@ -311,10 +361,17 @@ impl Context<'_> {
     pub(crate) fn lines(&self, index: usize) -> Result<Vec<Vec<String>>, RunError> {
         let mut lines = Vec::new();
         for op in std::iter::once(&Op::Record { index }).chain(self.then) {
-            let bound = bind(self.tool, op).ok_or_else(|| RunError::Io(format!("{:?} has no {:?} binding", op, self.tool)))?;
+            let bound = bind(self.tool, op)
+                .ok_or_else(|| RunError::Io(format!("{:?} has no {:?} binding", op, self.tool)))?;
             for arguments in bound {
-                lines.push(runner::fill(arguments, self.url, &self.scratch.work())
-                    .map_err(|placeholder| RunError::Io(format!("{:?} needs {} and the scenario hosts nothing", op, placeholder)))?);
+                lines.push(runner::fill(arguments, self.url, &self.scratch.work()).map_err(
+                    |placeholder| {
+                        RunError::Io(format!(
+                            "{:?} needs {} and the scenario hosts nothing",
+                            op, placeholder
+                        ))
+                    },
+                )?);
             }
         }
         Ok(lines)
@@ -326,11 +383,21 @@ impl Context<'_> {
     pub(crate) fn line_ops(&self, index: usize) -> Result<Vec<String>, RunError> {
         let record = Op::Record { index };
         let all: Vec<&Op> = std::iter::once(&record).chain(self.then).collect();
-        let tags = all.iter().map(|op| serde_json::to_value(op).ok().and_then(|value| value.get("op").and_then(|tag| tag.as_str()).map(str::to_string))
-            .ok_or_else(|| RunError::Io(format!("{:?} serializes without an op tag", op)))).collect::<Result<Vec<String>, RunError>>()?;
+        let tags = all
+            .iter()
+            .map(|op| {
+                serde_json::to_value(op)
+                    .ok()
+                    .and_then(|value| {
+                        value.get("op").and_then(|tag| tag.as_str()).map(str::to_string)
+                    })
+                    .ok_or_else(|| RunError::Io(format!("{:?} serializes without an op tag", op)))
+            })
+            .collect::<Result<Vec<String>, RunError>>()?;
         let mut ops = Vec::new();
         for (at, op) in all.iter().enumerate() {
-            let bound = bind(self.tool, op).ok_or_else(|| RunError::Io(format!("{:?} has no {:?} binding", op, self.tool)))?;
+            let bound = bind(self.tool, op)
+                .ok_or_else(|| RunError::Io(format!("{:?} has no {:?} binding", op, self.tool)))?;
             ops.extend(bound.iter().map(|_| op_labels(&tags)[at].clone()));
         }
         Ok(ops)
@@ -345,7 +412,13 @@ impl Context<'_> {
     /// Reads every record in `marks` back through the tool, from `bay`: the work tree, or the fresh
     /// clone the own remedy set made in its place. `expectation` gives what each may hold; a record
     /// in `required` that an export exiting 0 leaves out was served as missing, which is silent.
-    fn read_back(&self, bay: &Path, marks: &[Mark], required: &[Mark], expectation: impl Fn(Mark) -> Expectation) -> Result<HistoryReadback, RunError> {
+    fn read_back(
+        &self,
+        bay: &Path,
+        marks: &[Mark],
+        required: &[Mark],
+        expectation: impl Fn(Mark) -> Expectation,
+    ) -> Result<HistoryReadback, RunError> {
         if let Some(positions) = self.history {
             return self.read_back_history(bay, positions, marks, expectation);
         }
@@ -353,25 +426,47 @@ impl Context<'_> {
             return self.read_back_git(bay, marks, required, expectation);
         }
         if let Some(scope) = self.scope {
-            return self.read_back_scoped(bay, scope, marks, required, |mark| within(expectation(mark), scope));
+            return self.read_back_scoped(bay, scope, marks, required, |mark| {
+                within(expectation(mark), scope)
+            });
         }
         // The warehouse read: the work tree's, or a fresh clone of the host. A clone that fails
         // refuses every record, as a failed export does.
         let bay = if self.via_host {
-            let url = self.url.ok_or_else(|| RunError::Io("a host-side readback needs a host".to_string()))?;
+            let url = self
+                .url
+                .ok_or_else(|| RunError::Io("a host-side readback needs a host".to_string()))?;
             let clone = self.fresh("clone");
-            let cloned = self.run(&self.programs.forklift, vec!["--json".into(), "clone".into(), url.to_string(), clone.display().to_string()], self.scratch.root().to_path_buf())?;
+            let cloned = self.run(
+                &self.programs.forklift,
+                vec!["--json".into(), "clone".into(), url.to_string(), clone.display().to_string()],
+                self.scratch.root().to_path_buf(),
+            )?;
             if !cloned.succeeded() {
-                return Ok(HistoryReadback { export: cloned, records: Vec::new(), parked: None, reads: Vec::new() });
+                return Ok(HistoryReadback {
+                    export: cloned,
+                    records: Vec::new(),
+                    parked: None,
+                    reads: Vec::new(),
+                });
             }
             clone
         } else {
             bay.to_path_buf()
         };
         let exported = self.fresh("readback");
-        let export = self.run(&self.programs.forklift, vec!["--json".into(), "git".into(), "export".into(), exported.display().to_string()], bay.clone())?;
+        let export = self.run(
+            &self.programs.forklift,
+            vec!["--json".into(), "git".into(), "export".into(), exported.display().to_string()],
+            bay.clone(),
+        )?;
         if !export.succeeded() {
-            return Ok(HistoryReadback { export, records: Vec::new(), parked: None, reads: Vec::new() });
+            return Ok(HistoryReadback {
+                export,
+                records: Vec::new(),
+                parked: None,
+                reads: Vec::new(),
+            });
         }
         // The listing names the records the export left files out of, so it is read only when the
         // export left something out. When it refuses, the records go unnamed, and each file the
@@ -381,22 +476,35 @@ impl Context<'_> {
         // read of it is not taken for a silent one.
         let document = runner::document(&export.stdout);
         let left_out = if leaves_out(&document) {
-            let listing = self.run(&self.programs.forklift, vec!["--json".into(), "history".into()], bay)?;
+            let listing =
+                self.run(&self.programs.forklift, vec!["--json".into(), "history".into()], bay)?;
             if listing.succeeded() {
                 left_out(&document, &runner::described_parcels(&listing.stdout))
             } else {
-                where_transformed(left_out(&document, &in_every_record(&document, marks)), marks, &expectation)
+                where_transformed(
+                    left_out(&document, &in_every_record(&document, marks)),
+                    marks,
+                    &expectation,
+                )
             }
         } else {
             Default::default()
         };
 
-        let git = |arguments: &[&str]| self.run(&self.programs.git, arguments.iter().map(|argument| argument.to_string()).collect(), exported.clone());
+        let git = |arguments: &[&str]| {
+            self.run(
+                &self.programs.git,
+                arguments.iter().map(|argument| argument.to_string()).collect(),
+                exported.clone(),
+            )
+        };
         let log = git(&["log", "--all", "--format=%H%x09%s"])?;
         // An export that exits 0 but leaves no readable repository served nothing.
         let subjects: Vec<(String, String)> = if log.succeeded() {
-            String::from_utf8_lossy(&log.stdout).lines()
-                .filter_map(|line| line.split_once('\t')).map(|(hash, subject)| (hash.to_string(), subject.to_string()))
+            String::from_utf8_lossy(&log.stdout)
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .map(|(hash, subject)| (hash.to_string(), subject.to_string()))
                 .collect()
         } else {
             Vec::new()
@@ -406,16 +514,25 @@ impl Context<'_> {
         for &mark in marks {
             let message = mark.message();
             let mut verdicts = Vec::new();
-            let mut hashes: Vec<&String> = subjects.iter().filter(|(_, subject)| *subject == message).map(|(hash, _)| hash).collect();
+            let mut hashes: Vec<&String> = subjects
+                .iter()
+                .filter(|(_, subject)| *subject == message)
+                .map(|(hash, _)| hash)
+                .collect();
             hashes.dedup();
             for hash in hashes {
                 let laid_out = self.fresh("record");
-                std::fs::create_dir(&laid_out).map_err(|error| RunError::Io(format!("{}: {}", laid_out.display(), error)))?;
+                std::fs::create_dir(&laid_out)
+                    .map_err(|error| RunError::Io(format!("{}: {}", laid_out.display(), error)))?;
                 let work_tree = format!("--work-tree={}", laid_out.display());
                 let checkout = git(&[&work_tree, "checkout", "-f", "-q", hash, "--", "."])?;
                 let readback = if checkout.succeeded() {
-                    let tree = oracle::read_tree_when(&laid_out, self.corpus.modes.judged()).map_err(|error| RunError::Io(error.to_string()))?;
-                    Readback::Served { tree, documented: left_out.get(&message).cloned().unwrap_or_default() }
+                    let tree = oracle::read_tree_when(&laid_out, self.corpus.modes.judged())
+                        .map_err(|error| RunError::Io(error.to_string()))?;
+                    Readback::Served {
+                        tree,
+                        documented: left_out.get(&message).cloned().unwrap_or_default(),
+                    }
                 } else {
                     // The export wrote a commit git cannot lay out: what the tool served is broken.
                     Readback::Served { tree: Default::default(), documented: Default::default() }
@@ -438,7 +555,13 @@ impl Context<'_> {
     /// refuses is git refusing to read, never an empty tree served; a record a log that exits 0
     /// leaves out was served as missing. Read through the host, the history read is that of a
     /// fresh clone of it.
-    fn read_back_git(&self, bay: &Path, marks: &[Mark], required: &[Mark], expectation: impl Fn(Mark) -> Expectation) -> Result<HistoryReadback, RunError> {
+    fn read_back_git(
+        &self,
+        bay: &Path,
+        marks: &[Mark],
+        required: &[Mark],
+        expectation: impl Fn(Mark) -> Expectation,
+    ) -> Result<HistoryReadback, RunError> {
         if self.scope.is_some() {
             return Err(RunError::Io("git reads back only an unscoped history".to_string()));
         }
@@ -448,30 +571,56 @@ impl Context<'_> {
         // that fails refuses every record.
         let clone;
         let bay = if self.via_host {
-            let url = self.url.ok_or_else(|| RunError::Io("a host-side readback needs a host".to_string()))?;
+            let url = self
+                .url
+                .ok_or_else(|| RunError::Io("a host-side readback needs a host".to_string()))?;
             clone = self.fresh("clone");
-            let arguments = self.subject(vec!["clone".into(), "-q".into(), "--no-local".into(), "--no-checkout".into(), url.to_string(), clone.display().to_string()]);
+            let arguments = self.subject(vec![
+                "clone".into(),
+                "-q".into(),
+                "--no-local".into(),
+                "--no-checkout".into(),
+                url.to_string(),
+                clone.display().to_string(),
+            ]);
             let cloned = self.run(self.program(), arguments, self.scratch.root().to_path_buf())?;
             if !cloned.succeeded() {
-                return Ok(HistoryReadback { export: cloned, records: Vec::new(), parked: None, reads: Vec::new() });
+                return Ok(HistoryReadback {
+                    export: cloned,
+                    records: Vec::new(),
+                    parked: None,
+                    reads: Vec::new(),
+                });
             }
             clone.as_path()
         } else {
             bay
         };
-        let log = self.git_with(bay, &self.fresh("index"), &["log", "--all", "--format=%H%x09%s"])?;
+        let log =
+            self.git_with(bay, &self.fresh("index"), &["log", "--all", "--format=%H%x09%s"])?;
         if !log.succeeded() {
-            return Ok(HistoryReadback { export: log, records: Vec::new(), parked: None, reads: Vec::new() });
+            return Ok(HistoryReadback {
+                export: log,
+                records: Vec::new(),
+                parked: None,
+                reads: Vec::new(),
+            });
         }
-        let subjects: Vec<(String, String)> = String::from_utf8_lossy(&log.stdout).lines()
-            .filter_map(|line| line.split_once('\t')).map(|(hash, subject)| (hash.to_string(), subject.to_string()))
+        let subjects: Vec<(String, String)> = String::from_utf8_lossy(&log.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(hash, subject)| (hash.to_string(), subject.to_string()))
             .collect();
 
         let mut records = Vec::new();
         for &mark in marks {
             let message = mark.message();
             let mut verdicts = Vec::new();
-            let mut hashes: Vec<&String> = subjects.iter().filter(|(_, subject)| *subject == message).map(|(hash, _)| hash).collect();
+            let mut hashes: Vec<&String> = subjects
+                .iter()
+                .filter(|(_, subject)| *subject == message)
+                .map(|(hash, _)| hash)
+                .collect();
             hashes.dedup();
             for hash in hashes {
                 let (readback, _) = self.lay_out_git(bay, hash)?;
@@ -491,8 +640,10 @@ impl Context<'_> {
         let mut environment = self.environment.clone();
         environment.variables.insert("GIT_INDEX_FILE".to_string(), index.display().to_string());
         let invocation = Invocation {
-            program: self.programs.git.clone(), arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
-            directory: bay.to_path_buf(), limit: self.limit,
+            program: self.programs.git.clone(),
+            arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
+            directory: bay.to_path_buf(),
+            limit: self.limit,
         };
         tool::run(&invocation, self.scratch, &environment).map_err(RunError::Tool)
     }
@@ -502,7 +653,8 @@ impl Context<'_> {
     /// carry into the next; a read or layout git refuses is a refusal. With the commands it ran.
     fn lay_out_git(&self, bay: &Path, hash: &str) -> Result<(Readback, Vec<Outcome>), RunError> {
         let laid_out = self.fresh("record");
-        std::fs::create_dir(&laid_out).map_err(|error| RunError::Io(format!("{}: {}", laid_out.display(), error)))?;
+        std::fs::create_dir(&laid_out)
+            .map_err(|error| RunError::Io(format!("{}: {}", laid_out.display(), error)))?;
         let index = self.fresh("index");
         let work_tree = format!("--work-tree={}", laid_out.display());
         let read = self.git_with(bay, &index, &["read-tree", hash])?;
@@ -511,7 +663,11 @@ impl Context<'_> {
         }
         let checkout = self.git_with(bay, &index, &[&work_tree, "checkout-index", "-a", "-f"])?;
         let readback = if checkout.succeeded() {
-            Readback::Served { tree: oracle::read_tree_when(&laid_out, self.corpus.modes.judged()).map_err(|error| RunError::Io(error.to_string()))?, documented: Default::default() }
+            Readback::Served {
+                tree: oracle::read_tree_when(&laid_out, self.corpus.modes.judged())
+                    .map_err(|error| RunError::Io(error.to_string()))?,
+                documented: Default::default(),
+            }
         } else {
             Readback::Refused { code: None }
         };
@@ -532,59 +688,119 @@ impl Context<'_> {
     /// the copy's path is written back as `bay`'s, and a remedy named by path acts on the
     /// warehouse being graded. A resolve or layout the subject refuses refuses that record; a walk
     /// that exits 0 and ends before the depth served the record as missing, which is silent.
-    fn read_back_history(&self, bay: &Path, positions: &[Position], marks: &[Mark], expectation: impl Fn(Mark) -> Expectation) -> Result<HistoryReadback, RunError> {
+    fn read_back_history(
+        &self,
+        bay: &Path,
+        positions: &[Position],
+        marks: &[Mark],
+        expectation: impl Fn(Mark) -> Expectation,
+    ) -> Result<HistoryReadback, RunError> {
         let (export, served, reads) = self.serve_history(bay, positions, marks)?;
-        let records = served.into_iter().map(|(mark, readback, reached, _)| RecordReadback { mark, verdicts: vec![judged_history(&readback, reached, &expectation(mark))] }).collect();
+        let records = served
+            .into_iter()
+            .map(|(mark, readback, reached, _)| RecordReadback {
+                mark,
+                verdicts: vec![judged_history(&readback, reached, &expectation(mark))],
+            })
+            .collect();
         Ok(HistoryReadback { export, records, parked: None, reads })
     }
 
     /// What [`Context::read_back_history`] judges: the readback's own command, what each mark
     /// read back as (nothing when that command refused), and the commands that read them.
-    fn serve_history(&self, bay: &Path, positions: &[Position], marks: &[Mark]) -> Result<Served, RunError> {
+    fn serve_history(
+        &self,
+        bay: &Path,
+        positions: &[Position],
+        marks: &[Mark],
+    ) -> Result<Served, RunError> {
         let forklift = |arguments: &[&str], directory: PathBuf| {
-            self.run(&self.programs.forklift, std::iter::once("--json").chain(arguments.iter().copied()).map(str::to_string).collect(), directory)
+            self.run(
+                &self.programs.forklift,
+                std::iter::once("--json")
+                    .chain(arguments.iter().copied())
+                    .map(str::to_string)
+                    .collect(),
+                directory,
+            )
         };
         let graded = bay;
         let copy;
         let (export, bay) = match self.tool {
             Tool::Forklift => {
                 copy = self.fresh("readback");
-                crate::scrub::copy_tree(bay, &copy).map_err(|error| RunError::Io(format!("{:?}", error)))?;
+                crate::scrub::copy_tree(bay, &copy)
+                    .map_err(|error| RunError::Io(format!("{:?}", error)))?;
                 (forklift(&["pallet", "list"], copy.clone())?, copy.as_path())
             }
-            Tool::Git | Tool::GitTuned => (self.git_with(bay, &self.fresh("index"), &["for-each-ref", "--format=%(refname) %(objectname)"])?, bay),
+            Tool::Git | Tool::GitTuned => (
+                self.git_with(
+                    bay,
+                    &self.fresh("index"),
+                    &["for-each-ref", "--format=%(refname) %(objectname)"],
+                )?,
+                bay,
+            ),
         };
-        let rebase = |outcome: Outcome| if self.tool == Tool::Forklift { rebased(outcome, bay, graded) } else { outcome };
+        let rebase = |outcome: Outcome| {
+            if self.tool == Tool::Forklift { rebased(outcome, bay, graded) } else { outcome }
+        };
         let export = rebase(export);
         if !export.succeeded() {
             return Ok((export, Vec::new(), Vec::new()));
         }
         let mut deepest: BTreeMap<&str, usize> = BTreeMap::new();
         for &mark in marks {
-            if let Some(position) = match mark { Mark::Position(index) => positions.get(index), _ => None } {
+            if let Some(position) = match mark {
+                Mark::Position(index) => positions.get(index),
+                _ => None,
+            } {
                 let depth = deepest.entry(position.reference.as_str()).or_default();
                 *depth = (*depth).max(position.depth);
             }
         }
-        let heads = if self.tool == Tool::Forklift { pallet_heads(&export.stdout) } else { BTreeMap::new() };
+        let heads = if self.tool == Tool::Forklift {
+            pallet_heads(&export.stdout)
+        } else {
+            BTreeMap::new()
+        };
         let mut chains: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
         let mut listed: BTreeMap<&str, usize> = BTreeMap::new();
         let mut reads = Vec::new();
         let mut records = Vec::new();
         for &mark in marks {
             let (reference, depth) = match mark {
-                Mark::Position(index) => positions.get(index).map(|position| (position.reference.as_str(), position.depth))
-                    .ok_or_else(|| RunError::Io(format!("position {} is past the sample's {}", index, positions.len())))?,
+                Mark::Position(index) => positions
+                    .get(index)
+                    .map(|position| (position.reference.as_str(), position.depth))
+                    .ok_or_else(|| {
+                        RunError::Io(format!(
+                            "position {} is past the sample's {}",
+                            index,
+                            positions.len()
+                        ))
+                    })?,
                 Mark::Record(0) => (PROBE_REF, 0),
-                other => return Err(RunError::Io(format!("{:?} is no record of a real history", other))),
+                other => {
+                    return Err(RunError::Io(format!(
+                        "{:?} is no record of a real history",
+                        other
+                    )));
+                }
             };
             let first = reads.len();
             let mut reached = true;
             let readback = match self.tool {
                 Tool::Git | Tool::GitTuned => {
                     let revision = format!("refs/heads/{}~{}^{{commit}}", reference, depth);
-                    let resolved = self.git_with(bay, &self.fresh("index"), &["rev-parse", "--verify", "-q", &revision])?;
-                    let hash = resolved.succeeded().then(|| String::from_utf8_lossy(&resolved.stdout).trim().to_string());
+                    let resolved = self.git_with(
+                        bay,
+                        &self.fresh("index"),
+                        &["rev-parse", "--verify", "-q", &revision],
+                    )?;
+                    let hash = resolved
+                        .succeeded()
+                        .then(|| String::from_utf8_lossy(&resolved.stdout).trim().to_string());
                     reads.push(resolved);
                     match hash {
                         Some(hash) => {
@@ -599,7 +815,13 @@ impl Context<'_> {
                     if !chains.contains_key(reference) {
                         let listing = forklift(&["history", reference], bay.to_path_buf())?;
                         let wanted = deepest.get(reference).copied().unwrap_or_default() + 1;
-                        let chain = listing.succeeded().then(|| first_parents(heads.get(reference).map(String::as_str), &listing.stdout, wanted));
+                        let chain = listing.succeeded().then(|| {
+                            first_parents(
+                                heads.get(reference).map(String::as_str),
+                                &listing.stdout,
+                                wanted,
+                            )
+                        });
                         listed.insert(reference, reads.len());
                         reads.push(listing);
                         chains.insert(reference, chain);
@@ -609,22 +831,42 @@ impl Context<'_> {
                         // A walk that exits 0 without reaching the depth leaves the record out.
                         Some(chain) if chain.len() <= depth => {
                             reached = false;
-                            Readback::Served { tree: Default::default(), documented: Default::default() }
+                            Readback::Served {
+                                tree: Default::default(),
+                                documented: Default::default(),
+                            }
                         }
                         Some(chain) => {
                             let side = self.fresh("position");
-                            let name = side.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                            let added = forklift(&["bay", "add", &name, &side.display().to_string()], bay.to_path_buf())?;
+                            let name = side
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let added = forklift(
+                                &["bay", "add", &name, &side.display().to_string()],
+                                bay.to_path_buf(),
+                            )?;
                             let opened = added.succeeded();
                             reads.push(added);
                             // The bay checks out a pallet of its own name at the current head, so the
                             // position's pallet is named apart from it.
                             let at = format!("{}-at", name);
-                            let created = if opened { Some(forklift(&["pallet", "create", &at, &chain[depth]], side.clone())?) } else { None };
+                            let created = if opened {
+                                Some(forklift(
+                                    &["pallet", "create", &at, &chain[depth]],
+                                    side.clone(),
+                                )?)
+                            } else {
+                                None
+                            };
                             let laid_out = created.as_ref().is_some_and(Outcome::succeeded);
                             reads.extend(created);
                             if laid_out {
-                                Readback::Served { tree: oracle::read_tree_when(&side, self.corpus.modes.judged()).map_err(|error| RunError::Io(error.to_string()))?, documented: Default::default() }
+                                Readback::Served {
+                                    tree: oracle::read_tree_when(&side, self.corpus.modes.judged())
+                                        .map_err(|error| RunError::Io(error.to_string()))?,
+                                    documented: Default::default(),
+                                }
                             } else {
                                 Readback::Refused { code: None }
                             }
@@ -633,7 +875,13 @@ impl Context<'_> {
                 }
             };
             // A walk listed for an earlier mark on the same ref is this mark's evidence too.
-            let evidence = listed.get(reference).copied().filter(|&index| index < first).into_iter().chain(first..reads.len()).collect();
+            let evidence = listed
+                .get(reference)
+                .copied()
+                .filter(|&index| index < first)
+                .into_iter()
+                .chain(first..reads.len())
+                .collect();
             records.push((mark, readback, reached, evidence));
         }
         Ok((export, records, reads.into_iter().map(rebase).collect()))
@@ -642,18 +890,32 @@ impl Context<'_> {
     /// What the subject's listing of parked work says of the `parked` entries, read in `bay`:
     /// `park list` naming each parcel, or `git stash list` each stash commit; `owed` when `bay`
     /// is the work tree, which must still list them. Nothing when none were parked.
-    fn read_back_parked(&self, bay: &Path, parked: &[String], owed: bool) -> Result<Option<ParkedReadback>, RunError> {
+    fn read_back_parked(
+        &self,
+        bay: &Path,
+        parked: &[String],
+        owed: bool,
+    ) -> Result<Option<ParkedReadback>, RunError> {
         if parked.is_empty() {
             return Ok(None);
         }
         type ReadListing = fn(&[u8]) -> Option<Vec<String>>;
         let (arguments, read): (Vec<String>, ReadListing) = match self.tool {
-            Tool::Forklift => (vec!["--json".into(), "park".into(), "list".into()], runner::parked_parcels),
-            Tool::Git | Tool::GitTuned => (runner::STASH_LIST.iter().map(|argument| argument.to_string()).collect(), runner::stashed_commits),
+            Tool::Forklift => {
+                (vec!["--json".into(), "park".into(), "list".into()], runner::parked_parcels)
+            }
+            Tool::Git | Tool::GitTuned => (
+                runner::STASH_LIST.iter().map(|argument| argument.to_string()).collect(),
+                runner::stashed_commits,
+            ),
         };
         let listing = self.run(self.program(), arguments, bay.to_path_buf())?;
         // A listing that exits 0 but cannot be read names nothing, so every park is missing.
-        let listed = if listing.succeeded() { read(&listing.stdout).unwrap_or_default() } else { Vec::new() };
+        let listed = if listing.succeeded() {
+            read(&listing.stdout).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let missing = parked.iter().filter(|parcel| !listed.contains(parcel)).cloned().collect();
         Ok(Some(ParkedReadback { listing, missing, owed }))
     }
@@ -663,39 +925,89 @@ impl Context<'_> {
     /// whose description is a record's message, which materializes that record's scope there. The
     /// work tree under test, dirty or not, is left as it is. The parcels come from the history
     /// listing; a listing that cannot be read served nothing.
-    fn read_back_scoped(&self, bay: &Path, scope: &str, marks: &[Mark], required: &[Mark], expectation: impl Fn(Mark) -> Expectation) -> Result<HistoryReadback, RunError> {
+    fn read_back_scoped(
+        &self,
+        bay: &Path,
+        scope: &str,
+        marks: &[Mark],
+        required: &[Mark],
+        expectation: impl Fn(Mark) -> Expectation,
+    ) -> Result<HistoryReadback, RunError> {
         let work = bay.to_path_buf();
-        let listing = self.run(&self.programs.forklift, vec!["--json".into(), "history".into()], work.clone())?;
+        let listing = self.run(
+            &self.programs.forklift,
+            vec!["--json".into(), "history".into()],
+            work.clone(),
+        )?;
         if !listing.succeeded() {
-            return Ok(HistoryReadback { export: listing, records: Vec::new(), parked: None, reads: Vec::new() });
+            return Ok(HistoryReadback {
+                export: listing,
+                records: Vec::new(),
+                parked: None,
+                reads: Vec::new(),
+            });
         }
         let parcels = runner::described_parcels(&listing.stdout);
 
         let side = self.fresh("readback");
-        let name = side.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let opened = self.run(&self.programs.forklift, vec![
-            "--json".into(), "bay".into(), "add".into(), name.clone(), side.display().to_string(), "--scope".into(), scope.to_string(),
-        ], work)?;
+        let name =
+            side.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let opened = self.run(
+            &self.programs.forklift,
+            vec![
+                "--json".into(),
+                "bay".into(),
+                "add".into(),
+                name.clone(),
+                side.display().to_string(),
+                "--scope".into(),
+                scope.to_string(),
+            ],
+            work,
+        )?;
         if !opened.succeeded() {
-            return Ok(HistoryReadback { export: opened, records: Vec::new(), parked: None, reads: Vec::new() });
+            return Ok(HistoryReadback {
+                export: opened,
+                records: Vec::new(),
+                parked: None,
+                reads: Vec::new(),
+            });
         }
 
         let mut records = Vec::new();
         let mut pallets = 0;
         for &mark in marks {
             let message = mark.message();
-            let mut wanted: Vec<&String> = parcels.iter().filter(|(description, _)| *description == message).map(|(_, parcel)| parcel).collect();
+            let mut wanted: Vec<&String> = parcels
+                .iter()
+                .filter(|(description, _)| *description == message)
+                .map(|(_, parcel)| parcel)
+                .collect();
             wanted.dedup();
             let mut verdicts = Vec::new();
             for parcel in wanted {
                 pallets += 1;
-                let created = self.run(&self.programs.forklift, vec![
-                    "--json".into(), "pallet".into(), "create".into(), format!("{}-{}", name, pallets), parcel.clone(),
-                ], side.clone())?;
+                let created = self.run(
+                    &self.programs.forklift,
+                    vec![
+                        "--json".into(),
+                        "pallet".into(),
+                        "create".into(),
+                        format!("{}-{}", name, pallets),
+                        parcel.clone(),
+                    ],
+                    side.clone(),
+                )?;
                 let readback = if created.succeeded() {
-                    Readback::Served { tree: oracle::read_tree_when(&side, self.corpus.modes.judged()).map_err(|error| RunError::Io(error.to_string()))?, documented: Default::default() }
+                    Readback::Served {
+                        tree: oracle::read_tree_when(&side, self.corpus.modes.judged())
+                            .map_err(|error| RunError::Io(error.to_string()))?,
+                        documented: Default::default(),
+                    }
                 } else {
-                    Readback::Refused { code: created.failure.as_ref().map(|failure| failure.code.clone()) }
+                    Readback::Refused {
+                        code: created.failure.as_ref().map(|failure| failure.code.clone()),
+                    }
                 };
                 verdicts.push(oracle::judge(&readback, &expectation(mark)));
             }
@@ -712,27 +1024,39 @@ impl Context<'_> {
 /// the pallet's head, so there is nothing left to stack.
 fn already_stacked(outcome: &Outcome) -> bool {
     outcome.arguments.iter().any(|argument| argument == "stack")
-        && outcome.failure.as_ref().is_some_and(|failure| failure.message.starts_with("Nothing to stack"))
+        && outcome
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.message.starts_with("Nothing to stack"))
 }
 
 /// Whether an export reported leaving any file out, withheld or redacted.
 fn leaves_out(export: &serde_json::Value) -> bool {
-    ["withheld", "redacted"].iter().any(|key| export["data"][*key].as_array().is_some_and(|entries| !entries.is_empty()))
+    ["withheld", "redacted"]
+        .iter()
+        .any(|key| export["data"][*key].as_array().is_some_and(|entries| !entries.is_empty()))
 }
 
 /// Every parcel an export names a left-out file in, paired with every record's message: what
 /// [`left_out`] is given when the history listing that maps parcels to records refuses.
 fn in_every_record(export: &serde_json::Value, marks: &[Mark]) -> Vec<(String, String)> {
-    let parcels: std::collections::BTreeSet<&str> = ["withheld", "redacted"].iter()
+    let parcels: std::collections::BTreeSet<&str> = ["withheld", "redacted"]
+        .iter()
         .flat_map(|key| export["data"][*key].as_array().into_iter().flatten())
-        .flat_map(|entry| entry["parcels"].as_array().into_iter().flatten().filter_map(|parcel| parcel.as_str()))
+        .flat_map(|entry| {
+            entry["parcels"].as_array().into_iter().flatten().filter_map(|parcel| parcel.as_str())
+        })
         .collect();
-    marks.iter().flat_map(|mark| parcels.iter().map(move |parcel| (mark.message(), parcel.to_string()))).collect()
+    marks
+        .iter()
+        .flat_map(|mark| parcels.iter().map(move |parcel| (mark.message(), parcel.to_string())))
+        .collect()
 }
 
 /// `left_out` keeping, per record, only the paths that record's expectation opens as transformed.
 fn where_transformed(
-    mut left_out: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>, marks: &[Mark],
+    mut left_out: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    marks: &[Mark],
     expectation: impl Fn(Mark) -> Expectation,
 ) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
     for &mark in marks {
@@ -749,22 +1073,43 @@ fn where_transformed(
 /// variant is recorded off it, on a side pallet, and every scenario switches back before the
 /// faulted command, so a variant acknowledged last is not what the work tree holds.
 fn before_of(acknowledged: &[Mark], corpus: &Corpus) -> crate::oracle::Tree {
-    acknowledged.iter().rev().find(|mark| matches!(mark, Mark::Record(_)))
-        .and_then(|mark| mark.snapshot(corpus)).map(|snapshot| corpus::expected(&snapshot, &corpus.modes)).unwrap_or_default()
+    acknowledged
+        .iter()
+        .rev()
+        .find(|mark| matches!(mark, Mark::Record(_)))
+        .and_then(|mark| mark.snapshot(corpus))
+        .map(|snapshot| corpus::expected(&snapshot, &corpus.modes))
+        .unwrap_or_default()
 }
 
 /// What an export reported leaving out, per record message: path → the documented code of a read
 /// of it. An export lists each file it left out with the parcels naming it, `withheld` content as
 /// the warehouse's own `content_withheld` refusal, `redacted` as `content_redacted`; `described`
 /// maps a parcel to its record's message.
-fn left_out(export: &serde_json::Value, described: &[(String, String)]) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
-    let mut left_out: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> = Default::default();
+fn left_out(
+    export: &serde_json::Value,
+    described: &[(String, String)],
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+    let mut left_out: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, String>,
+    > = Default::default();
     for (key, code) in [("withheld", "content_withheld"), ("redacted", "content_redacted")] {
         for entry in export["data"][key].as_array().into_iter().flatten() {
             let Some(path) = entry["path"].as_str() else { continue };
-            for parcel in entry["parcels"].as_array().into_iter().flatten().filter_map(|parcel| parcel.as_str()) {
-                for (description, _) in described.iter().filter(|(_, described)| described == parcel) {
-                    left_out.entry(description.clone()).or_default().insert(path.to_string(), code.to_string());
+            for parcel in entry["parcels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|parcel| parcel.as_str())
+            {
+                for (description, _) in
+                    described.iter().filter(|(_, described)| described == parcel)
+                {
+                    left_out
+                        .entry(description.clone())
+                        .or_default()
+                        .insert(path.to_string(), code.to_string());
                 }
             }
         }
@@ -777,7 +1122,11 @@ fn within(expectation: Expectation, scope: &str) -> Expectation {
     let prefix = format!("{}/", scope);
     let inside = |path: &String| path.starts_with(&prefix);
     Expectation {
-        trees: expectation.trees.into_iter().map(|tree| tree.into_iter().filter(|(path, _)| inside(path)).collect()).collect(),
+        trees: expectation
+            .trees
+            .into_iter()
+            .map(|tree| tree.into_iter().filter(|(path, _)| inside(path)).collect())
+            .collect(),
         transformed: expectation.transformed.into_iter().filter(|(path, _)| inside(path)).collect(),
     }
 }
@@ -794,7 +1143,14 @@ fn admissible(taken: &Taken, reader: oracle::WithholdReader) -> Vec<Admissible> 
 /// The corpus record the faulted command writes: the next one after every record the history
 /// made. A variant does not count, since it is off the corpus's line.
 fn next_record(acknowledged: &[Mark]) -> usize {
-    acknowledged.iter().filter_map(|mark| match mark { Mark::Record(index) => Some(index + 1), Mark::Variant(_) | Mark::Position(_) => None }).max().unwrap_or(0)
+    acknowledged
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Record(index) => Some(index + 1),
+            Mark::Variant(_) | Mark::Position(_) => None,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// How many leading lines of a faulted command that runs its record and then `then` acknowledge
@@ -827,7 +1183,9 @@ fn own_lines(tool: Tool) -> Result<usize, String> {
 /// How many lines `op` runs as `tool`, refusing an operation `tool` has no binding for: a count
 /// of none would misplace every line after it.
 fn line_count(tool: Tool, op: &Op) -> Result<usize, String> {
-    bind(tool, op).map(|lines| lines.len()).ok_or_else(|| format!("{} has no binding for {:?}", tool.label(), op))
+    bind(tool, op)
+        .map(|lines| lines.len())
+        .ok_or_else(|| format!("{} has no binding for {:?}", tool.label(), op))
 }
 
 /// Per line of a faulted command that runs its record and then `then`, whether a settle that finds
@@ -862,7 +1220,11 @@ impl Made {
     /// What a first attempt that ran `ran`, one outcome per line from the first, established:
     /// the lines up to the first that did not succeed landed.
     pub(crate) fn of(ran: &[Outcome], acknowledging: usize, lines: usize) -> Made {
-        Made::through(ran.iter().take_while(|outcome| outcome.succeeded()).count(), acknowledging, lines)
+        Made::through(
+            ran.iter().take_while(|outcome| outcome.succeeded()).count(),
+            acknowledging,
+            lines,
+        )
     }
 
     /// Settled as acknowledged by an answer asking nothing further, as `promoted`, the
@@ -882,16 +1244,30 @@ impl Made {
     /// runs again, so a refusal for good is refused again and never completes. An attempt
     /// acknowledged by landing stopped at or past the acknowledging lines, at a line refused for
     /// good, and is not run again.
-    fn rest(&self, before: Made, stopped: Resume, acknowledging: usize, vouched: &[bool], own: usize) -> Option<Resume> {
+    fn rest(
+        &self,
+        before: Made,
+        stopped: Resume,
+        acknowledging: usize,
+        vouched: &[bool],
+        own: usize,
+    ) -> Option<Resume> {
         let done = vouched.get(stopped.at).copied().unwrap_or(false);
         (!before.acknowledged && self.acknowledged && !self.completed && stopped.at < acknowledging)
-            .then_some(Resume { at: if done { own.max(stopped.at + 1) } else { stopped.at }, may_have_stacked: false })
+            .then_some(Resume {
+                at: if done { own.max(stopped.at + 1) } else { stopped.at },
+                may_have_stacked: false,
+            })
     }
 
     /// Adds what a retry established, which landed every line or stopped where `next` resumes:
     /// every line before that landed, in it or in an earlier attempt.
     fn retried(&mut self, landed: bool, next: Resume, acknowledging: usize, lines: usize) {
-        let retried = if landed { Made::through(lines, acknowledging, lines) } else { Made::through(next.at, acknowledging, lines) };
+        let retried = if landed {
+            Made::through(lines, acknowledging, lines)
+        } else {
+            Made::through(next.at, acknowledging, lines)
+        };
         self.acknowledged |= retried.acknowledged;
         self.completed |= retried.completed;
     }
@@ -936,8 +1312,14 @@ impl Expected {
 
     fn untransformed(&self, corpus: &Corpus, mark: Mark, acknowledged: bool) -> Expectation {
         match mark {
-            Mark::Position(index) => Expectation::acknowledged(self.positions.get(index).cloned().unwrap_or_default()),
-            mark if mark != self.faulted => Expectation::acknowledged(mark.snapshot(corpus).map(|snapshot| corpus::expected(&snapshot, &corpus.modes)).unwrap_or_default()),
+            Mark::Position(index) => {
+                Expectation::acknowledged(self.positions.get(index).cloned().unwrap_or_default())
+            }
+            mark if mark != self.faulted => Expectation::acknowledged(
+                mark.snapshot(corpus)
+                    .map(|snapshot| corpus::expected(&snapshot, &corpus.modes))
+                    .unwrap_or_default(),
+            ),
             _ if acknowledged => Expectation::acknowledged(self.after.clone()),
             _ => Expectation::faulted(self.before.clone(), self.after.clone()),
         }
@@ -976,9 +1358,19 @@ impl Trail {
     /// `retry` says the latest step re-ran the faulted command: only a retry's answer settles a
     /// served record, since the faulted command's own refusal of a write it committed is graded as
     /// a refusal, and heal is no re-run.
-    fn settle(&mut self, context: &Context, expected: &Expected, made: &mut Made, promoted: Made, retry: bool) -> Result<bool, RunError> {
+    fn settle(
+        &mut self,
+        context: &Context,
+        expected: &Expected,
+        made: &mut Made,
+        promoted: Made,
+        retry: bool,
+    ) -> Result<bool, RunError> {
         let mut readback = self.read_back(context, expected, made.acknowledged)?;
-        if !made.acknowledged && settles(retry, self.steps.last()) && readback.reads(&[expected.faulted]) {
+        if !made.acknowledged
+            && settles(retry, self.steps.last())
+            && readback.reads(&[expected.faulted])
+        {
             // Judged again as acknowledged: the record must now hold exactly its own tree.
             let settled = self.read_back(context, expected, true)?;
             if settled_by(self.steps.last(), &settled, expected.faulted) {
@@ -1003,21 +1395,37 @@ impl Trail {
         Ok(reads)
     }
 
-    fn read_back(&self, context: &Context, expected: &Expected, acknowledged: bool) -> Result<HistoryReadback, RunError> {
+    fn read_back(
+        &self,
+        context: &Context,
+        expected: &Expected,
+        acknowledged: bool,
+    ) -> Result<HistoryReadback, RunError> {
         // A fresh clone owes what the history pushed, not what it kept local, nor its parks.
         let (bay, required) = match &self.recloned {
             Some(clone) => (clone.clone(), expected.pushed.clone()),
             None => (context.scratch.work(), expected.required(acknowledged)),
         };
-        let mut readback = context.read_back(&bay, &expected.marks(), &required, |mark| expected.of(context.corpus, mark, acknowledged))?;
-        readback.parked = context.read_back_parked(&bay, &expected.parked, self.recloned.is_none())?;
+        let mut readback = context.read_back(&bay, &expected.marks(), &required, |mark| {
+            expected.of(context.corpus, mark, acknowledged)
+        })?;
+        readback.parked =
+            context.read_back_parked(&bay, &expected.parked, self.recloned.is_none())?;
         Ok(readback)
     }
 
     /// Records `step`, when there is one, then, when it can change what reads back (`rescue`),
     /// settles; true once every acknowledged record reads back, recording `rescue` as what first
     /// got there.
-    fn rescue(&mut self, context: &Context, expected: &Expected, made: &mut Made, promoted: Made, step: Option<Outcome>, rescue: Option<Rescue>) -> Result<bool, RunError> {
+    fn rescue(
+        &mut self,
+        context: &Context,
+        expected: &Expected,
+        made: &mut Made,
+        promoted: Made,
+        step: Option<Outcome>,
+        rescue: Option<Rescue>,
+    ) -> Result<bool, RunError> {
         self.steps.extend(step);
         let Some(rescue) = rescue else { return Ok(false) };
         self.settle(context, expected, made, promoted, false)?;
@@ -1042,7 +1450,8 @@ fn settles(retry: bool, last: Option<&Outcome>) -> bool {
 /// settles only one already holding its own tree: a damaged file refused for good on every retry
 /// leaves a record still at the tree before it judged as never acknowledged, not as silent.
 fn settled_by(last: Option<&Outcome>, settled: &HistoryReadback, faulted: Mark) -> bool {
-    last.is_some_and(|outcome| outcome.succeeded() || already_stacked(outcome)) || settled.reads(&[faulted])
+    last.is_some_and(|outcome| outcome.succeeded() || already_stacked(outcome))
+        || settled.reads(&[faulted])
 }
 
 /// Whether `last`, the latest command run, answered and asked nothing further: it exited (a kill
@@ -1052,12 +1461,19 @@ fn settled_by(last: Option<&Outcome>, settled: &HistoryReadback, faulted: Mark) 
 /// is listed on its own, by [`crate::report::Completeness::crashes`]), and neither is a refusal because
 /// another process still holds a lock: it says the command did not run, not what it would answer.
 fn answered(last: Option<&Outcome>) -> bool {
-    last.is_some_and(|outcome| outcome.succeeded() || (outcome.exit.is_some() && outcome.failure.as_ref()
-        .is_some_and(|failure| !LOCK_CODES.contains(&failure.code.as_str())) && {
-        // A failure document is forklift's: git writes none, so no git refusal is an answer.
-        let extracted = remedy::extract(Tool::Forklift, &outcome.remedy_texts());
-        extracted.remedies.is_empty() && extracted.unextractable.is_empty()
-    }))
+    last.is_some_and(|outcome| {
+        outcome.succeeded()
+            || (outcome.exit.is_some()
+                && outcome
+                    .failure
+                    .as_ref()
+                    .is_some_and(|failure| !LOCK_CODES.contains(&failure.code.as_str()))
+                && {
+                    // A failure document is forklift's: git writes none, so no git refusal is an answer.
+                    let extracted = remedy::extract(Tool::Forklift, &outcome.remedy_texts());
+                    extracted.remedies.is_empty() && extracted.unextractable.is_empty()
+                })
+    })
 }
 
 /// The codes of a refusal because another forklift process holds one of the locks a command takes.
@@ -1066,7 +1482,11 @@ const LOCK_CODES: [&str; 3] = ["warehouse_locked", "store_locked", "serve_locked
 /// What a refused `outcome` said: its failure's message, else its stderr, cut at 400 characters
 /// with the cut marked.
 fn said(outcome: &Outcome) -> String {
-    let text = outcome.failure.as_ref().map(|failure| failure.message.clone()).unwrap_or_else(|| String::from_utf8_lossy(&outcome.stderr).trim().to_string());
+    let text = outcome
+        .failure
+        .as_ref()
+        .map(|failure| failure.message.clone())
+        .unwrap_or_else(|| String::from_utf8_lossy(&outcome.stderr).trim().to_string());
     match text.char_indices().nth(400) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text,
@@ -1078,8 +1498,16 @@ fn said(outcome: &Outcome) -> String {
 /// said.
 fn unserved(mark: Mark, reached: bool, reads: &[&Outcome]) -> String {
     match reads.iter().find(|outcome| !outcome.succeeded()) {
-        _ if !reached => format!("the unfaulted readback did not serve {:?}: its walk ended short of it", mark),
-        Some(refused) => format!("the unfaulted readback did not serve {:?}: {:?} exited {:?}: {}", mark, refused.arguments, refused.exit, said(refused)),
+        _ if !reached => {
+            format!("the unfaulted readback did not serve {:?}: its walk ended short of it", mark)
+        }
+        Some(refused) => format!(
+            "the unfaulted readback did not serve {:?}: {:?} exited {:?}: {}",
+            mark,
+            refused.arguments,
+            refused.exit,
+            said(refused)
+        ),
         None => format!("the unfaulted readback did not serve {:?}", mark),
     }
 }
@@ -1087,8 +1515,13 @@ fn unserved(mark: Mark, reached: bool, reads: &[&Outcome]) -> String {
 /// Each pallet's head in a `--json pallet list`, by name.
 fn pallet_heads(stdout: &[u8]) -> BTreeMap<String, String> {
     let document = runner::document(stdout);
-    document["data"]["pallets"].as_array().into_iter().flatten()
-        .filter_map(|pallet| Some((pallet["name"].as_str()?.to_string(), pallet["head"].as_str()?.to_string())))
+    document["data"]["pallets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pallet| {
+            Some((pallet["name"].as_str()?.to_string(), pallet["head"].as_str()?.to_string()))
+        })
         .collect()
 }
 
@@ -1131,12 +1564,20 @@ fn rebased(mut outcome: Outcome, from: &Path, to: &Path) -> Outcome {
 fn first_parents(head: Option<&str>, stdout: &[u8], wanted: usize) -> Vec<String> {
     let document = runner::document(stdout);
     let entries = document["data"]["entries"].as_array().cloned().unwrap_or_default();
-    let parents: BTreeMap<String, Option<String>> = entries.iter()
-        .filter_map(|entry| Some((entry["parcel"].as_str()?.to_string(), entry["parents"][0].as_str().map(str::to_string))))
+    let parents: BTreeMap<String, Option<String>> = entries
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                entry["parcel"].as_str()?.to_string(),
+                entry["parents"][0].as_str().map(str::to_string),
+            ))
+        })
         .collect();
     let mut chain = Vec::new();
     let mut walked = std::collections::BTreeSet::new();
-    let mut at = head.map(str::to_string).or_else(|| entries.first().and_then(|entry| entry["parcel"].as_str()).map(str::to_string));
+    let mut at = head
+        .map(str::to_string)
+        .or_else(|| entries.first().and_then(|entry| entry["parcel"].as_str()).map(str::to_string));
     while let Some(parcel) = at {
         let Some(parent) = parents.get(&parcel) else { break };
         // A cycle in what a damaged store lists ends the walk rather than looping.
@@ -1151,25 +1592,53 @@ fn first_parents(head: Option<&str>, stdout: &[u8], wanted: usize) -> Vec<String
 
 /// Each operation's label from its tag: the tag, with its occurrence where the tags repeat it.
 pub(crate) fn op_labels(tags: &[String]) -> Vec<String> {
-    tags.iter().enumerate().map(|(at, tag)| {
-        if tags.iter().filter(|other| *other == tag).count() > 1 {
-            format!("{}#{}", tag, tags[..=at].iter().filter(|other| *other == tag).count())
-        } else {
-            tag.clone()
-        }
-    }).collect()
+    tags.iter()
+        .enumerate()
+        .map(|(at, tag)| {
+            if tags.iter().filter(|other| *other == tag).count() > 1 {
+                format!("{}#{}", tag, tags[..=at].iter().filter(|other| *other == tag).count())
+            } else {
+                tag.clone()
+            }
+        })
+        .collect()
 }
 
 /// What the faulted command of a built scenario must leave readable: the record it writes, and
 /// what every record may then hold. Fails when the corpus has no record after the history's.
-pub(crate) fn expected(scenario: &Scenario, corpus: &Corpus, built: &runner::Built, warehouse: Warehouse) -> Result<(Expected, usize), RunError> {
+pub(crate) fn expected(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    built: &runner::Built,
+    warehouse: Warehouse,
+) -> Result<(Expected, usize), RunError> {
     let faulted = next_record(&built.acknowledged);
-    let snapshot = corpus.records.get(faulted)
-        .ok_or_else(|| RunError::Io(format!("the faulted record {} is past the corpus's {} records", faulted, corpus.records.len())))?;
+    let snapshot = corpus.records.get(faulted).ok_or_else(|| {
+        RunError::Io(format!(
+            "the faulted record {} is past the corpus's {} records",
+            faulted,
+            corpus.records.len()
+        ))
+    })?;
     let before = before_of(&built.acknowledged, corpus);
-    let taken = built.taken.iter().map(|taken| (taken.digest.clone(), admissible(taken, scenario.withhold_reader(warehouse)))).collect();
-    Ok((Expected { before, after: corpus::expected(snapshot, &corpus.modes), acknowledged: built.acknowledged.clone(), faulted: Mark::Record(faulted), taken,
-        parked: built.parked.clone(), pushed: built.pushed.clone(), positions: Vec::new() }, faulted))
+    let taken = built
+        .taken
+        .iter()
+        .map(|taken| (taken.digest.clone(), admissible(taken, scenario.withhold_reader(warehouse))))
+        .collect();
+    Ok((
+        Expected {
+            before,
+            after: corpus::expected(snapshot, &corpus.modes),
+            acknowledged: built.acknowledged.clone(),
+            faulted: Mark::Record(faulted),
+            taken,
+            parked: built.parked.clone(),
+            pushed: built.pushed.clone(),
+            positions: Vec::new(),
+        },
+        faulted,
+    ))
 }
 
 /// What the steps after a fault established, and the grade they earn.
@@ -1226,14 +1695,22 @@ fn resume_after(ran: &[Outcome], lines: usize) -> Resume {
 
 /// Runs `lines` from `from` on through `run` until one does not land: says whether every line
 /// landed, and where the next retry resumes (at the line that did not land, or the start).
-fn resume_lines<L, E>(lines: L, from: Resume, steps: &mut Vec<Outcome>, mut run: impl FnMut(Vec<String>) -> Result<Outcome, E>) -> Result<(bool, Resume), E>
-where L: IntoIterator<Item = Vec<String>> {
+fn resume_lines<L, E>(
+    lines: L,
+    from: Resume,
+    steps: &mut Vec<Outcome>,
+    mut run: impl FnMut(Vec<String>) -> Result<Outcome, E>,
+) -> Result<(bool, Resume), E>
+where
+    L: IntoIterator<Item = Vec<String>>,
+{
     for (at, arguments) in lines.into_iter().enumerate().skip(from.at) {
         let outcome = run(arguments)?;
         // The line the earlier attempt failed may have stacked its parcel before failing; its
         // refusal as nothing to stack then means it landed, and the user goes on to the next line.
         // Not when that earlier failure was the same refusal, and not on a later line, never run.
-        let landed = outcome.succeeded() || (at == from.at && from.may_have_stacked && already_stacked(&outcome));
+        let landed = outcome.succeeded()
+            || (at == from.at && from.may_have_stacked && already_stacked(&outcome));
         if !landed {
             let next = Resume::at_failed(at, &outcome);
             steps.push(outcome);
@@ -1252,10 +1729,15 @@ const REMEDY_ROUNDS: usize = 3;
 /// through `run`, which says whether the history then reads; until it reads, nothing new is named,
 /// or [`REMEDY_ROUNDS`] have run. One remedy can uncover the next: a stale lock removed, the bay is
 /// found behind its pallet.
-fn follow_remedies<S, E>(state: &mut S, named: impl Fn(&mut S) -> Vec<Remedy>, mut run: impl FnMut(&mut S, &[Remedy]) -> Result<bool, E>) -> Result<bool, E> {
+fn follow_remedies<S, E>(
+    state: &mut S,
+    named: impl Fn(&mut S) -> Vec<Remedy>,
+    mut run: impl FnMut(&mut S, &[Remedy]) -> Result<bool, E>,
+) -> Result<bool, E> {
     let mut ran: Vec<Remedy> = Vec::new();
     for _ in 0..REMEDY_ROUNDS {
-        let fresh: Vec<Remedy> = named(state).into_iter().filter(|remedy| !ran.contains(remedy)).collect();
+        let fresh: Vec<Remedy> =
+            named(state).into_iter().filter(|remedy| !ran.contains(remedy)).collect();
         if fresh.is_empty() {
             return Ok(false);
         }
@@ -1273,7 +1755,9 @@ fn follow_remedies<S, E>(state: &mut S, named: impl Fn(&mut S) -> Vec<Remedy>, m
 /// taken from the lane. Then the readback, one plain retry, the remedies every refusal named, and
 /// the subject's own remedy set ([`own_remedies`]).
 pub(crate) fn grade_after(
-    context: &Context, expected: &Expected, faulted: usize,
+    context: &Context,
+    expected: &Expected,
+    faulted: usize,
     first: impl FnOnce(&Context, &mut Vec<Outcome>) -> Result<(), RunError>,
 ) -> Result<Graded, RunError> {
     let mut trail = Trail::default();
@@ -1293,13 +1777,17 @@ pub(crate) fn grade_after(
     // A retry from where the last attempt stopped, then the readback. A retry whose answer settles
     // the record as acknowledged ran none of the lines after the record's own, or none that
     // landed, so they are run once more from the first of them: only landing completes them.
-    let retry = |trail: &mut Trail, resume: &mut Resume, made: &mut Made| -> Result<bool, RunError> {
-        let again = |trail: &mut Trail, resume: &mut Resume, made: &mut Made| -> Result<bool, RunError> {
-            let (landed, next) = context.retry_from(faulted, *resume, &mut trail.steps)?;
-            made.retried(landed, next, acknowledging, lines);
-            *resume = next;
-            trail.settle(context, expected, made, promoted, true)
-        };
+    let retry = |trail: &mut Trail,
+                 resume: &mut Resume,
+                 made: &mut Made|
+     -> Result<bool, RunError> {
+        let again =
+            |trail: &mut Trail, resume: &mut Resume, made: &mut Made| -> Result<bool, RunError> {
+                let (landed, next) = context.retry_from(faulted, *resume, &mut trail.steps)?;
+                made.retried(landed, next, acknowledging, lines);
+                *resume = next;
+                trail.settle(context, expected, made, promoted, true)
+            };
         let before = *made;
         let reads = again(trail, resume, made)?;
         match made.rest(before, *resume, acknowledging, &vouched, own) {
@@ -1322,23 +1810,43 @@ pub(crate) fn grade_after(
     // remedy twice.
     if !reads {
         let named = |(trail, unextractable): &mut (Trail, Vec<String>)| {
-            let texts: Vec<String> = trail.steps.iter().chain(trail.readbacks.iter().flat_map(|readback| std::iter::once(&readback.export).chain(&readback.reads)))
-                .flat_map(|outcome| remedy::texts(context.tool, outcome)).collect();
+            let texts: Vec<String> =
+                trail
+                    .steps
+                    .iter()
+                    .chain(trail.readbacks.iter().flat_map(|readback| {
+                        std::iter::once(&readback.export).chain(&readback.reads)
+                    }))
+                    .flat_map(|outcome| remedy::texts(context.tool, outcome))
+                    .collect();
             named_remedies(context.tool, context.host, &texts, unextractable)
         };
-        let run = |(trail, unextractable): &mut (Trail, Vec<String>), fresh: &[Remedy]| -> Result<bool, RunError> {
+        let run = |(trail, unextractable): &mut (Trail, Vec<String>),
+                   fresh: &[Remedy]|
+         -> Result<bool, RunError> {
             trail.evidence.remedy_named = true;
             for named in fresh {
                 match named {
                     Remedy::Command { arguments } => {
                         let mut arguments = arguments.clone();
-                        if context.tool == Tool::Forklift && arguments.first().map(String::as_str) != Some("--json") {
+                        if context.tool == Tool::Forklift
+                            && arguments.first().map(String::as_str) != Some("--json")
+                        {
                             arguments.insert(0, "--json".into());
                         }
-                        trail.steps.push(context.run(context.program(), context.subject(arguments), context.scratch.work())?);
+                        trail.steps.push(context.run(
+                            context.program(),
+                            context.subject(arguments),
+                            context.scratch.work(),
+                        )?);
                     }
-                    Remedy::Remove { path } => trail.recoverability.outside_knowledge.push(remedy::remove(path, &context.scratch.roots()).0),
-                    Remedy::Operator { arguments } => operate(context, arguments, trail, unextractable)?,
+                    Remedy::Remove { path } => trail
+                        .recoverability
+                        .outside_knowledge
+                        .push(remedy::remove(path, &context.scratch.roots()).0),
+                    Remedy::Operator { arguments } => {
+                        operate(context, arguments, trail, unextractable)?
+                    }
                 }
             }
             let reads = retry(trail, &mut resume, &mut made)?;
@@ -1359,8 +1867,13 @@ pub(crate) fn grade_after(
     }
 
     Ok(Graded {
-        grade: oracle::grade(&trail.evidence), evidence: trail.evidence, recoverability: trail.recoverability,
-        steps: trail.steps, readbacks: trail.readbacks, probes: trail.probes, unextractable,
+        grade: oracle::grade(&trail.evidence),
+        evidence: trail.evidence,
+        recoverability: trail.recoverability,
+        steps: trail.steps,
+        readbacks: trail.readbacks,
+        probes: trail.probes,
+        unextractable,
     })
 }
 
@@ -1368,7 +1881,12 @@ pub(crate) fn grade_after(
 /// `unextractable`, and so is every operator remedy the harness cannot carry out without `host`,
 /// the warehouse it serves: a remedy the harness will not run is never a remedy named, so it
 /// makes no retry and claims no remedy worked.
-fn named_remedies(tool: Tool, host: Option<&Host>, texts: &[String], unextractable: &mut Vec<String>) -> Vec<Remedy> {
+fn named_remedies(
+    tool: Tool,
+    host: Option<&Host>,
+    texts: &[String],
+    unextractable: &mut Vec<String>,
+) -> Vec<Remedy> {
     let extracted = remedy::extract(tool, &texts.iter().map(String::as_str).collect::<Vec<_>>());
     let mut record = |text: String| {
         if !unextractable.contains(&text) {
@@ -1378,7 +1896,9 @@ fn named_remedies(tool: Tool, host: Option<&Host>, texts: &[String], unextractab
     let mut remedies = Vec::new();
     for named in extracted.remedies {
         match &named {
-            Remedy::Operator { arguments } if bound(host, arguments).is_none() => record(format!("forklift-server {}", arguments.join(" "))),
+            Remedy::Operator { arguments } if bound(host, arguments).is_none() => {
+                record(format!("forklift-server {}", arguments.join(" ")))
+            }
             _ => remedies.push(named),
         }
     }
@@ -1408,7 +1928,12 @@ fn bound<'a>(host: Option<&'a Host>, arguments: &[String]) -> Option<(&'a Host, 
 /// repair made of it. The repair leaves such a hash unaccounted, and the server refuses to start
 /// while one is: that refusal is kept as owed (`the restarted server refused: …`), the server left
 /// down, since only an operator holding the lost bytes, or knowing why they are gone, can answer it.
-fn operate(context: &Context, arguments: &[String], trail: &mut Trail, unextractable: &mut Vec<String>) -> Result<(), RunError> {
+fn operate(
+    context: &Context,
+    arguments: &[String],
+    trail: &mut Trail,
+    unextractable: &mut Vec<String>,
+) -> Result<(), RunError> {
     let written = format!("forklift-server {}", arguments.join(" "));
     let Some((host, bound)) = bound(context.host, arguments) else {
         if !unextractable.contains(&written) {
@@ -1419,20 +1944,42 @@ fn operate(context: &Context, arguments: &[String], trail: &mut Trail, unextract
     // The restatements run before the server serves again, as the report asks.
     let (tool, root, takedowns) = (context.tool, host.root().to_path_buf(), host.takedowns());
     let (mut restates, mut planned) = (Vec::new(), Vec::new());
-    let operated = host.operate(bound.clone(), |outcome| {
-        let report = [&outcome.stdout, &outcome.stderr].into_iter().map(|text| String::from_utf8_lossy(text).into_owned()).collect::<Vec<_>>().join("\n");
-        restates = restatements(tool, &report, &root);
-        planned = restating(&restates, &takedowns).into_iter().map(|(hash, statement)| (hash.clone(), restatement(&root, &hash, &statement))).collect::<Vec<_>>();
-        planned.iter().map(|(_, arguments)| arguments.clone()).collect()
-    }, context.scratch, context.environment, context.limit).map_err(RunError::Tool)?;
+    let operated = host
+        .operate(
+            bound.clone(),
+            |outcome| {
+                let report = [&outcome.stdout, &outcome.stderr]
+                    .into_iter()
+                    .map(|text| String::from_utf8_lossy(text).into_owned())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                restates = restatements(tool, &report, &root);
+                planned = restating(&restates, &takedowns)
+                    .into_iter()
+                    .map(|(hash, statement)| (hash.clone(), restatement(&root, &hash, &statement)))
+                    .collect::<Vec<_>>();
+                planned.iter().map(|(_, arguments)| arguments.clone()).collect()
+            },
+            context.scratch,
+            context.environment,
+            context.limit,
+        )
+        .map_err(RunError::Tool)?;
 
     let knowledge = &mut trail.recoverability.outside_knowledge;
     knowledge.push("as the remote's operator, on the host: stop the server".to_string());
     knowledge.push(format!("as the remote's operator, on the host: {}", command_line(&bound)));
-    knowledge.extend(planned.iter().map(|(_, arguments)| format!("as the remote's operator, on the host, from its own record of takedowns: {}", command_line(arguments))));
+    knowledge.extend(planned.iter().map(|(_, arguments)| {
+        format!(
+            "as the remote's operator, on the host, from its own record of takedowns: {}",
+            command_line(arguments)
+        )
+    }));
     knowledge.extend(operated.restarted.outside_knowledge);
     knowledge.push("as the remote's operator, on the host: start the server again".to_string());
-    let restart = operated.restarted.unextractable.into_iter().chain(operated.restarted.refused.map(|said| format!("the restarted server refused: {}", said)));
+    let restart = operated.restarted.unextractable.into_iter().chain(
+        operated.restarted.refused.map(|said| format!("the restarted server refused: {}", said)),
+    );
 
     let mut owed = follow_ups(tool, &written, &operated.outcome);
     trail.steps.push(operated.outcome);
@@ -1455,18 +2002,27 @@ fn operate(context: &Context, arguments: &[String], trail: &mut Trail, unextract
 
 /// The server command that withholds `hash` again over the warehouse at `root`, with `statement`.
 fn restatement(root: &Path, hash: &str, statement: &str) -> Vec<String> {
-    ["withhold", "add", "--root", &root.display().to_string(), "--statement", statement, hash].map(str::to_string).to_vec()
+    ["withhold", "add", "--root", &root.display().to_string(), "--statement", statement, hash]
+        .map(str::to_string)
+        .to_vec()
 }
 
 /// `arguments` of the server's program as one command line, each quoted as the server quotes an
 /// argument for one: in single quotes unless it is plain.
 fn command_line(arguments: &[String]) -> String {
-    let quote = |argument: &String| if !argument.is_empty() && argument.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@%+=,~".contains(c)) {
-        argument.clone()
-    } else {
-        format!("'{}'", argument.replace('\'', "'\\''"))
+    let quote = |argument: &String| {
+        if !argument.is_empty()
+            && argument.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@%+=,~".contains(c))
+        {
+            argument.clone()
+        } else {
+            format!("'{}'", argument.replace('\'', "'\\''"))
+        }
     };
-    std::iter::once("forklift-server".to_string()).chain(arguments.iter().map(quote)).collect::<Vec<_>>().join(" ")
+    std::iter::once("forklift-server".to_string())
+        .chain(arguments.iter().map(quote))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Each takedown to restate, hash and statement, once: a hash `restates` names that `takedowns`,
@@ -1475,7 +2031,11 @@ fn command_line(arguments: &[String]) -> String {
 fn restating(restates: &[Restate], takedowns: &[(String, String)]) -> Vec<(String, String)> {
     let mut restating: Vec<(String, String)> = Vec::new();
     for hash in restates.iter().flat_map(|restate| &restate.hashes) {
-        if let Some(taken) = takedowns.iter().find(|(taken, _)| taken == hash).filter(|_| !restating.iter().any(|(listed, _)| listed == hash)) {
+        if let Some(taken) = takedowns
+            .iter()
+            .find(|(taken, _)| taken == hash)
+            .filter(|_| !restating.iter().any(|(listed, _)| listed == hash))
+        {
             restating.push(taken.clone());
         }
     }
@@ -1486,8 +2046,13 @@ fn restating(restates: &[Restate], takedowns: &[(String, String)]) -> Vec<(Strin
 /// every hash is `restated`: one with a hash left unrestated, or whose list did not read whole,
 /// stays owed, whole.
 fn discharge(owed: &mut Vec<String>, written: &str, restates: &[Restate], restated: &[String]) {
-    let discharged: Vec<String> = restates.iter().filter(|restate| restate.whole && restate.hashes.iter().all(|hash| restated.contains(hash)))
-        .map(|restate| format!("named by {}: {}", written, restate.named)).collect();
+    let discharged: Vec<String> = restates
+        .iter()
+        .filter(|restate| {
+            restate.whole && restate.hashes.iter().all(|hash| restated.contains(hash))
+        })
+        .map(|restate| format!("named by {}: {}", written, restate.named))
+        .collect();
     owed.retain(|text| !discharged.contains(text));
 }
 
@@ -1509,28 +2074,52 @@ struct Restate {
 /// holding a backslash or a space, and as the server resolves it, through a link or to its
 /// canonical form. An indented line of the list that is no hash leaves it not [`Restate::whole`].
 fn restatements(tool: Tool, report: &str, root: &Path) -> Vec<Restate> {
-    let is_hash = |text: &str| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    let unquoted = |written: &str| match written.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\'')) {
-        Some(inner) => inner.replace("'\\''", "'"),
-        None => written.to_string(),
+    let is_hash = |text: &str| {
+        text.len() == 64
+            && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     };
+    let unquoted =
+        |written: &str| match written.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\''))
+        {
+            Some(inner) => inner.replace("'\\''", "'"),
+            None => written.to_string(),
+        };
     let resolved = std::fs::canonicalize(root).ok();
     let same_root = |written: &str| {
         let written = PathBuf::from(unquoted(written));
-        written == root || resolved.as_ref().is_some_and(|resolved| std::fs::canonicalize(&written).ok().as_ref() == Some(resolved))
+        written == root
+            || resolved.as_ref().is_some_and(|resolved| {
+                std::fs::canonicalize(&written).ok().as_ref() == Some(resolved)
+            })
     };
     let lines: Vec<&str> = report.lines().collect();
     let mut found = Vec::new();
     for (at, line) in lines.iter().enumerate() {
         for named in remedy::extract(tool, &[line]).unextractable {
-            let Some((written, hash)) = named.strip_prefix("forklift-server withhold add --root ")
-                .and_then(|rest| rest.strip_suffix(" --statement <statement>")).and_then(|rest| rest.rsplit_once(' ')) else { continue };
+            let Some((written, hash)) = named
+                .strip_prefix("forklift-server withhold add --root ")
+                .and_then(|rest| rest.strip_suffix(" --statement <statement>"))
+                .and_then(|rest| rest.rsplit_once(' '))
+            else {
+                continue;
+            };
             if !same_root(written) {
                 continue;
             }
             let (hashes, whole) = if hash == "<hash>" {
-                let listed: Vec<&str> = lines[at + 1..].iter().take_while(|listed| listed.starts_with(char::is_whitespace)).map(|listed| listed.trim()).collect();
-                (listed.iter().filter(|listed| is_hash(listed)).map(|listed| listed.to_string()).collect::<Vec<_>>(), listed.iter().all(|listed| is_hash(listed)))
+                let listed: Vec<&str> = lines[at + 1..]
+                    .iter()
+                    .take_while(|listed| listed.starts_with(char::is_whitespace))
+                    .map(|listed| listed.trim())
+                    .collect();
+                (
+                    listed
+                        .iter()
+                        .filter(|listed| is_hash(listed))
+                        .map(|listed| listed.to_string())
+                        .collect::<Vec<_>>(),
+                    listed.iter().all(|listed| is_hash(listed)),
+                )
             } else if is_hash(hash) {
                 (vec![hash.to_string()], true)
             } else {
@@ -1549,17 +2138,28 @@ fn restatements(tool: Tool, report: &str, root: &Path) -> Vec<Restate> {
 /// so nothing here runs what its report names. It is the operator's own follow-up, kept so the
 /// trail says what the remedy left owed; [`operate`] takes off the takedowns it restated.
 fn follow_ups(tool: Tool, written: &str, outcome: &Outcome) -> Vec<String> {
-    [&outcome.stdout, &outcome.stderr].into_iter()
-        .flat_map(|text| String::from_utf8_lossy(text).lines().map(str::to_string).collect::<Vec<_>>())
+    [&outcome.stdout, &outcome.stderr]
+        .into_iter()
+        .flat_map(|text| {
+            String::from_utf8_lossy(text).lines().map(str::to_string).collect::<Vec<_>>()
+        })
         .flat_map(|line| {
             let named = remedy::extract(tool, &[line.as_str()]);
-            named.remedies.iter().map(|named| match named {
-                Remedy::Command { arguments } => format!("forklift {}", arguments.join(" ")),
-                Remedy::Operator { arguments } => format!("forklift-server {}", arguments.join(" ")),
-                Remedy::Remove { path } => format!("remove {}", path.display()),
-            }).chain(named.unextractable).collect::<Vec<_>>()
+            named
+                .remedies
+                .iter()
+                .map(|named| match named {
+                    Remedy::Command { arguments } => format!("forklift {}", arguments.join(" ")),
+                    Remedy::Operator { arguments } => {
+                        format!("forklift-server {}", arguments.join(" "))
+                    }
+                    Remedy::Remove { path } => format!("remove {}", path.display()),
+                })
+                .chain(named.unextractable)
+                .collect::<Vec<_>>()
         })
-        .map(|text| format!("named by {}: {}", written, text)).collect()
+        .map(|text| format!("named by {}: {}", written, text))
+        .collect()
 }
 
 /// The subject's own remedy set, run in order until one rescues: for forklift `heal`, then
@@ -1573,23 +2173,58 @@ fn follow_ups(tool: Tool, written: &str, outcome: &Outcome) -> Vec<String> {
 /// the work tree sits on a volume the clone would leave, or over parked work, which no clone holds.
 /// What decides a restore (`rev-parse`, `merge-base`, `rev-list`) is the harness's reading, like a
 /// readback, and is no step the subject was run for.
-fn own_remedies(context: &Context, expected: &Expected, trail: &mut Trail, made: &mut Made, promoted: Made) -> Result<(), RunError> {
+fn own_remedies(
+    context: &Context,
+    expected: &Expected,
+    trail: &mut Trail,
+    made: &mut Made,
+    promoted: Made,
+) -> Result<(), RunError> {
     let work = context.scratch.work();
-    let run = |arguments: &[&str], directory: PathBuf| context.run(context.program(), context.subject(arguments.iter().map(|argument| argument.to_string()).collect()), directory);
+    let run = |arguments: &[&str], directory: PathBuf| {
+        context.run(
+            context.program(),
+            context.subject(arguments.iter().map(|argument| argument.to_string()).collect()),
+            directory,
+        )
+    };
     match context.tool {
         Tool::Forklift => {
-            if trail.rescue(context, expected, made, promoted, Some(run(&["--json", "heal"], work.clone())?), Some(Rescue::LocalRepair))? {
+            if trail.rescue(
+                context,
+                expected,
+                made,
+                promoted,
+                Some(run(&["--json", "heal"], work.clone())?),
+                Some(Rescue::LocalRepair),
+            )? {
                 return Ok(());
             }
-            trail.rescue(context, expected, made, promoted, Some(run(&["--json", "audit"], work.clone())?), None)?;
+            trail.rescue(
+                context,
+                expected,
+                made,
+                promoted,
+                Some(run(&["--json", "audit"], work.clone())?),
+                None,
+            )?;
         }
         Tool::Git | Tool::GitTuned => {
-            trail.rescue(context, expected, made, promoted, Some(run(&["fsck", "--full", "--no-progress"], work.clone())?), None)?;
+            trail.rescue(
+                context,
+                expected,
+                made,
+                promoted,
+                Some(run(&["fsck", "--full", "--no-progress"], work.clone())?),
+                None,
+            )?;
             let mut restored = false;
             let state = work.join(runner::state_folder(context.tool));
             for (reference, hash) in reflog_tips(&state) {
                 let resolved = run(&["rev-parse", "--verify", "-q", &reference], work.clone())?;
-                let value = resolved.succeeded().then(|| String::from_utf8_lossy(&resolved.stdout).trim().to_string());
+                let value = resolved
+                    .succeeded()
+                    .then(|| String::from_utf8_lossy(&resolved.stdout).trim().to_string());
                 trail.probes.push(resolved);
                 if let Some(value) = value {
                     // A ref that resolves is moved only forward: when it names a strict ancestor of
@@ -1602,7 +2237,8 @@ fn own_remedies(context: &Context, expected: &Expected, trail: &mut Trail, made:
                     if value == hash {
                         continue;
                     }
-                    let behind = run(&["merge-base", "--is-ancestor", &value, &hash], work.clone())?;
+                    let behind =
+                        run(&["merge-base", "--is-ancestor", &value, &hash], work.clone())?;
                     let lost = behind.succeeded();
                     trail.probes.push(behind);
                     if !lost {
@@ -1618,11 +2254,23 @@ fn own_remedies(context: &Context, expected: &Expected, trail: &mut Trail, made:
                 if !present {
                     continue;
                 }
-                trail.recoverability.outside_knowledge.push(format!("read the newest entry of .git/logs/{}", reference));
+                trail
+                    .recoverability
+                    .outside_knowledge
+                    .push(format!("read the newest entry of .git/logs/{}", reference));
                 trail.steps.push(run(&["update-ref", &reference, &hash], work.clone())?);
                 restored = true;
             }
-            if restored && trail.rescue(context, expected, made, promoted, None, Some(Rescue::LocalRepair))? {
+            if restored
+                && trail.rescue(
+                    context,
+                    expected,
+                    made,
+                    promoted,
+                    None,
+                    Some(Rescue::LocalRepair),
+                )?
+            {
                 return Ok(());
             }
         }
@@ -1634,11 +2282,18 @@ fn own_remedies(context: &Context, expected: &Expected, trail: &mut Trail, made:
     let clone = context.fresh("reclone");
     let target = clone.display().to_string();
     let cloned = match (context.tool, context.scope) {
-        (Tool::Forklift, Some(scope)) => run(&["--json", "clone", "--only", scope, url, &target], context.scratch.root().to_path_buf())?,
-        (Tool::Forklift, None) => run(&["--json", "clone", url, &target], context.scratch.root().to_path_buf())?,
+        (Tool::Forklift, Some(scope)) => run(
+            &["--json", "clone", "--only", scope, url, &target],
+            context.scratch.root().to_path_buf(),
+        )?,
+        (Tool::Forklift, None) => {
+            run(&["--json", "clone", url, &target], context.scratch.root().to_path_buf())?
+        }
         // Through git's transport, as the build's clone is: a local clone would share the host's
         // object files.
-        (Tool::Git | Tool::GitTuned, _) => run(&["clone", "-q", "--no-local", url, &target], context.scratch.root().to_path_buf())?,
+        (Tool::Git | Tool::GitTuned, _) => {
+            run(&["clone", "-q", "--no-local", url, &target], context.scratch.root().to_path_buf())?
+        }
     };
     if !cloned.succeeded() {
         trail.steps.push(cloned);
@@ -1655,13 +2310,23 @@ fn own_remedies(context: &Context, expected: &Expected, trail: &mut Trail, made:
 fn reflog_tips(git: &Path) -> Vec<(String, String)> {
     let logs = git.join("logs");
     let Ok(walked) = crate::census::walk(&logs.join("refs")) else { return Vec::new() };
-    let mut tips: Vec<(String, String)> = walked.iter().filter(|path| !path.ends_with('/')).filter_map(|path| {
-        let log = std::fs::read(logs.join("refs").join(path)).ok()?;
-        let line = String::from_utf8_lossy(&log).lines().rev().find(|line| !line.trim().is_empty())?.to_string();
-        let hash = line.split_whitespace().nth(1)?;
-        (hash.len() >= 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && hash.bytes().any(|byte| byte != b'0'))
+    let mut tips: Vec<(String, String)> = walked
+        .iter()
+        .filter(|path| !path.ends_with('/'))
+        .filter_map(|path| {
+            let log = std::fs::read(logs.join("refs").join(path)).ok()?;
+            let line = String::from_utf8_lossy(&log)
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())?
+                .to_string();
+            let hash = line.split_whitespace().nth(1)?;
+            (hash.len() >= 40
+                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && hash.bytes().any(|byte| byte != b'0'))
             .then(|| (format!("refs/{}", path), hash.to_string()))
-    }).collect();
+        })
+        .collect();
     tips.sort();
     tips
 }
@@ -1670,16 +2335,47 @@ fn reflog_tips(git: &Path) -> Vec<(String, String)> {
 /// after the build (a census name for forklift, a git layout row for git), then the faulted
 /// command, readback, a plain retry, the named remedies, and the subject's own remedy set.
 #[allow(clippy::too_many_arguments)]
-pub fn run(scenario: &Scenario, name: &str, warehouse: Warehouse, kind: Kind, tool: Tool, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration, seed: u64) -> Result<Faulted, RunError> {
-    let built = runner::build(scenario, corpus, tool, programs.of(tool), programs.server.as_deref(), scratch, environment, limit, None)?;
+pub fn run(
+    scenario: &Scenario,
+    name: &str,
+    warehouse: Warehouse,
+    kind: Kind,
+    tool: Tool,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+    seed: u64,
+) -> Result<Faulted, RunError> {
+    let built = runner::build(
+        scenario,
+        corpus,
+        tool,
+        programs.of(tool),
+        programs.server.as_deref(),
+        scratch,
+        environment,
+        limit,
+        None,
+    )?;
     // What the build recorded: the corpus rooted under the scenario's scope, when it has one.
     let corpus = &scenario.corpus(corpus);
     let (walked, state) = match warehouse {
         Warehouse::Client => (&built.walked, scratch.work().join(runner::state_folder(tool))),
-        Warehouse::Host if tool == Tool::Forklift && built.host.is_some() => (&built.host_walked, runner::host_root(scratch).join(".forklift")),
+        Warehouse::Host if tool == Tool::Forklift && built.host.is_some() => {
+            (&built.host_walked, runner::host_root(scratch).join(".forklift"))
+        }
         // A bare repository is its own state folder.
-        Warehouse::Host if tool != Tool::Forklift && built.bare.is_some() => (&built.host_walked, runner::host_root(scratch)),
-        Warehouse::Host => return Err(RunError::Io(format!("{} damages a host, and {} hosts none for {:?}", name, scenario.id, tool))),
+        Warehouse::Host if tool != Tool::Forklift && built.bare.is_some() => {
+            (&built.host_walked, runner::host_root(scratch))
+        }
+        Warehouse::Host => {
+            return Err(RunError::Io(format!(
+                "{} damages a host, and {} hosts none for {:?}",
+                name, scenario.id, tool
+            )));
+        }
     };
     // A planted path is absent by definition, so it is named, not resolved against the walk.
     let resolved = match tool {
@@ -1689,20 +2385,45 @@ pub fn run(scenario: &Scenario, name: &str, warehouse: Warehouse, kind: Kind, to
     let target = if kind.plants() {
         damage::planted(name)
     } else {
-        resolved.ok_or_else(|| RunError::Io(format!("{} resolves to nothing {} built", name, scenario.id)))?
+        resolved.ok_or_else(|| {
+            RunError::Io(format!("{} resolves to nothing {} built", name, scenario.id))
+        })?
     };
-    damage::apply(&state.join(&target), kind, seed).map_err(|error| RunError::Io(format!("{:?}", error)))?;
+    damage::apply(&state.join(&target), kind, seed)
+        .map_err(|error| RunError::Io(format!("{:?}", error)))?;
 
     let (expected, faulted) = expected(scenario, corpus, &built, warehouse)?;
     let context = Context {
-        tool, corpus, programs, scratch, environment, limit, then: &scenario.then, url: built.url(), host: built.host.as_ref(),
-        scope: scenario.scope(), via_host: warehouse == Warehouse::Host, history: None,
+        tool,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        then: &scenario.then,
+        url: built.url(),
+        host: built.host.as_ref(),
+        scope: scenario.scope(),
+        via_host: warehouse == Warehouse::Host,
+        history: None,
     };
-    let graded = grade_after(&context, &expected, faulted, |context, steps| context.record(faulted, steps).map(drop))?;
+    let graded = grade_after(&context, &expected, faulted, |context, steps| {
+        context.record(faulted, steps).map(drop)
+    })?;
     Ok(Faulted {
-        scenario: scenario.id.clone(), name: name.to_string(), warehouse, kind, target,
-        grade: graded.grade, evidence: graded.evidence, recoverability: graded.recoverability,
-        steps: graded.steps, readbacks: graded.readbacks, probes: graded.probes, unextractable: graded.unextractable, unreached: None,
+        scenario: scenario.id.clone(),
+        name: name.to_string(),
+        warehouse,
+        kind,
+        target,
+        grade: graded.grade,
+        evidence: graded.evidence,
+        recoverability: graded.recoverability,
+        steps: graded.steps,
+        readbacks: graded.readbacks,
+        probes: graded.probes,
+        unextractable: graded.unextractable,
+        unreached: None,
     })
 }
 
@@ -1729,10 +2450,13 @@ pub struct HistorySubject<'a> {
 /// The corpus a history's faulted command records: the probe file alone, its modes judged where
 /// the platform keeps them, so a mode a fault changes reads back changed.
 fn probe_corpus() -> Corpus {
-    let record: corpus::Snapshot = [(PROBE_FILE.to_string(), PROBE_BYTES.to_vec())].into_iter().collect();
+    let record: corpus::Snapshot =
+        [(PROBE_FILE.to_string(), PROBE_BYTES.to_vec())].into_iter().collect();
     Corpus {
-        seed: 0, shape: corpus::Shape { records: 1, initial_files: 1, max_bytes: PROBE_BYTES.len() },
-        records: vec![record], modes: corpus::Modes::Judged(Default::default()),
+        seed: 0,
+        shape: corpus::Shape { records: 1, initial_files: 1, max_bytes: PROBE_BYTES.len() },
+        records: vec![record],
+        modes: corpus::Modes::Judged(Default::default()),
     }
 }
 
@@ -1740,19 +2464,47 @@ fn probe_corpus() -> Corpus {
 /// row never touches the pristine copy.
 fn lay_out_subject(pristine: &Path, scratch: &Scratch) -> Result<(), RunError> {
     let work = scratch.work();
-    let io = |path: &Path| { let path = path.to_path_buf(); move |error: std::io::Error| RunError::Io(format!("{}: {}", path.display(), error)) };
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |error: std::io::Error| RunError::Io(format!("{}: {}", path.display(), error))
+    };
     std::fs::create_dir_all(&work).map_err(io(&work))?;
-    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(pristine).map_err(io(pristine))?.collect::<Result<_, _>>().map_err(io(pristine))?;
+    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(pristine)
+        .map_err(io(pristine))?
+        .collect::<Result<_, _>>()
+        .map_err(io(pristine))?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
-        crate::scrub::copy_tree(&entry.path(), &work.join(entry.file_name())).map_err(|error| RunError::Io(format!("{:?}", error)))?;
+        crate::scrub::copy_tree(&entry.path(), &work.join(entry.file_name()))
+            .map_err(|error| RunError::Io(format!("{:?}", error)))?;
     }
     Ok(())
 }
 
 /// The context of a faulted run over a history subject in `scratch`.
-fn history_context<'a>(tool: Tool, corpus: &'a Corpus, programs: &'a Programs, scratch: &'a Scratch, environment: &'a Environment, limit: Duration, positions: &'a [Position]) -> Context<'a> {
-    Context { tool, corpus, programs, scratch, environment, limit, then: &[], url: None, host: None, scope: None, via_host: false, history: Some(positions) }
+fn history_context<'a>(
+    tool: Tool,
+    corpus: &'a Corpus,
+    programs: &'a Programs,
+    scratch: &'a Scratch,
+    environment: &'a Environment,
+    limit: Duration,
+    positions: &'a [Position],
+) -> Context<'a> {
+    Context {
+        tool,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        then: &[],
+        url: None,
+        host: None,
+        scope: None,
+        via_host: false,
+        history: Some(positions),
+    }
 }
 
 /// The unfaulted readback of `tool`'s pristine subject, copied into `scratch`: every position and
@@ -1764,15 +2516,29 @@ fn history_context<'a>(tool: Tool, corpus: &'a Corpus, programs: &'a Programs, s
 /// since a check reporting the pristine subject would report it on every row. The outer `Err` is
 /// the harness's own failure to take the readback.
 #[allow(clippy::too_many_arguments)]
-pub fn baseline(tool: Tool, pristine: &Path, positions: &[Position], programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Result<Baseline, String>, RunError> {
+pub fn baseline(
+    tool: Tool,
+    pristine: &Path,
+    positions: &[Position],
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Result<Result<Baseline, String>, RunError> {
     lay_out_subject(pristine, scratch)?;
     let corpus = probe_corpus();
     let context = history_context(tool, &corpus, programs, scratch, environment, limit, positions);
-    let marks: Vec<Mark> = (0..positions.len()).map(Mark::Position).chain([Mark::Record(0)]).collect();
+    let marks: Vec<Mark> =
+        (0..positions.len()).map(Mark::Position).chain([Mark::Record(0)]).collect();
     let trees = |marks: &[Mark]| -> Result<Result<Vec<oracle::Tree>, String>, RunError> {
         let (export, served, reads) = context.serve_history(&scratch.work(), positions, marks)?;
         if !export.succeeded() {
-            return Ok(Err(format!("the unfaulted readback refused: {:?} exited {:?}: {}", export.arguments, export.exit, said(&export))));
+            return Ok(Err(format!(
+                "the unfaulted readback refused: {:?} exited {:?}: {}",
+                export.arguments,
+                export.exit,
+                said(&export)
+            )));
         }
         let total = served.len();
         let mut trees = Vec::new();
@@ -1780,23 +2546,45 @@ pub fn baseline(tool: Tool, pristine: &Path, positions: &[Position], programs: &
         for (mark, readback, reached, evidence) in served {
             match readback {
                 Readback::Served { tree, .. } if reached => trees.push(tree),
-                _ => refused.push(unserved(mark, reached, &evidence.iter().filter_map(|&index| reads.get(index)).collect::<Vec<_>>())),
+                _ => refused.push(unserved(
+                    mark,
+                    reached,
+                    &evidence.iter().filter_map(|&index| reads.get(index)).collect::<Vec<_>>(),
+                )),
             }
         }
-        Ok(if refused.is_empty() { Ok(trees) } else { Err(format!("{} of {} records: {}", refused.len(), total, refused.join("; "))) })
+        Ok(if refused.is_empty() {
+            Ok(trees)
+        } else {
+            Err(format!("{} of {} records: {}", refused.len(), total, refused.join("; ")))
+        })
     };
-    let mut read = match trees(&marks)? { Ok(read) => read, Err(refused) => return Ok(Err(refused)) };
+    let mut read = match trees(&marks)? {
+        Ok(read) => read,
+        Err(refused) => return Ok(Err(refused)),
+    };
     let before = read.pop().unwrap_or_default();
     let mut steps = Vec::new();
     if !context.record(0, &mut steps)? {
-        let refused = steps.last().map(|step| format!("{:?} exited {:?}", step.arguments, step.exit)).unwrap_or_default();
+        let refused = steps
+            .last()
+            .map(|step| format!("{:?} exited {:?}", step.arguments, step.exit))
+            .unwrap_or_default();
         return Ok(Err(format!("the unfaulted probe record did not land: {}", refused)));
     }
-    let after = match trees(&[Mark::Record(0)])? { Ok(mut after) => after.pop().unwrap_or_default(), Err(refused) => return Ok(Err(refused)) };
+    let after = match trees(&[Mark::Record(0)])? {
+        Ok(mut after) => after.pop().unwrap_or_default(),
+        Err(refused) => return Ok(Err(refused)),
+    };
     let checked = store_check(&context)?;
     if !checked.succeeded() || (tool == Tool::Forklift && heal_repaired(&checked.stdout)) {
-        return Ok(Err(format!("the unfaulted store check reports the pristine subject: {:?} exited {:?}: {}{}", checked.arguments, checked.exit,
-            String::from_utf8_lossy(&checked.stdout).trim(), String::from_utf8_lossy(&checked.stderr).trim())));
+        return Ok(Err(format!(
+            "the unfaulted store check reports the pristine subject: {:?} exited {:?}: {}{}",
+            checked.arguments,
+            checked.exit,
+            String::from_utf8_lossy(&checked.stdout).trim(),
+            String::from_utf8_lossy(&checked.stderr).trim()
+        )));
     }
     Ok(Ok(Baseline { positions: read, before, after }))
 }
@@ -1807,10 +2595,20 @@ pub fn baseline(tool: Tool, pristine: &Path, positions: &[Position], programs: &
 /// positions. A row graded healed then runs the subject's own whole-store check
 /// ([`whole_store_check`]); damage only that check sees is [`Faulted::unreached`].
 #[allow(clippy::too_many_arguments)]
-pub fn run_history(subject: &HistorySubject, name: &str, kind: Kind, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration, seed: u64) -> Result<Faulted, RunError> {
+pub fn run_history(
+    subject: &HistorySubject,
+    name: &str,
+    kind: Kind,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+    seed: u64,
+) -> Result<Faulted, RunError> {
     lay_out_subject(subject.pristine, scratch)?;
     let state = scratch.work().join(runner::state_folder(subject.tool));
-    let walked = crate::census::walk(&state).map_err(|error| RunError::Io(format!("{}: {}", state.display(), error)))?;
+    let walked = crate::census::walk(&state)
+        .map_err(|error| RunError::Io(format!("{}: {}", state.display(), error)))?;
     let resolved = match subject.tool {
         Tool::Forklift => resolve(name, &walked, seed),
         Tool::Git | Tool::GitTuned => crate::git_layout::resolve(name, &walked, seed),
@@ -1818,24 +2616,48 @@ pub fn run_history(subject: &HistorySubject, name: &str, kind: Kind, programs: &
     let target = if kind.plants() {
         damage::planted(name)
     } else {
-        resolved.ok_or_else(|| RunError::Io(format!("{} resolves to nothing in the history subject", name)))?
+        resolved.ok_or_else(|| {
+            RunError::Io(format!("{} resolves to nothing in the history subject", name))
+        })?
     };
-    damage::apply(&state.join(&target), kind, seed).map_err(|error| RunError::Io(format!("{:?}", error)))?;
+    damage::apply(&state.join(&target), kind, seed)
+        .map_err(|error| RunError::Io(format!("{:?}", error)))?;
 
     let corpus = probe_corpus();
     let positions = subject.positions;
     let expected = Expected {
-        acknowledged: (0..positions.len()).map(Mark::Position).collect(), faulted: Mark::Record(0),
-        before: subject.baseline.before.clone(), after: subject.baseline.after.clone(),
-        taken: Vec::new(), parked: Vec::new(), pushed: Vec::new(), positions: subject.baseline.positions.clone(),
+        acknowledged: (0..positions.len()).map(Mark::Position).collect(),
+        faulted: Mark::Record(0),
+        before: subject.baseline.before.clone(),
+        after: subject.baseline.after.clone(),
+        taken: Vec::new(),
+        parked: Vec::new(),
+        pushed: Vec::new(),
+        positions: subject.baseline.positions.clone(),
     };
-    let context = history_context(subject.tool, &corpus, programs, scratch, environment, limit, positions);
-    let mut graded = grade_after(&context, &expected, 0, |context, steps| context.record(0, steps).map(drop))?;
-    let unreached = if graded.grade == Grade::Healed { whole_store_check(&context, &mut graded)? } else { None };
+    let context =
+        history_context(subject.tool, &corpus, programs, scratch, environment, limit, positions);
+    let mut graded =
+        grade_after(&context, &expected, 0, |context, steps| context.record(0, steps).map(drop))?;
+    let unreached = if graded.grade == Grade::Healed {
+        whole_store_check(&context, &mut graded)?
+    } else {
+        None
+    };
     Ok(Faulted {
-        scenario: HISTORY_SCENARIO.to_string(), name: name.to_string(), warehouse: Warehouse::Client, kind, target,
-        grade: graded.grade, evidence: graded.evidence, recoverability: graded.recoverability,
-        steps: graded.steps, readbacks: graded.readbacks, probes: graded.probes, unextractable: graded.unextractable, unreached,
+        scenario: HISTORY_SCENARIO.to_string(),
+        name: name.to_string(),
+        warehouse: Warehouse::Client,
+        kind,
+        target,
+        grade: graded.grade,
+        evidence: graded.evidence,
+        recoverability: graded.recoverability,
+        steps: graded.steps,
+        readbacks: graded.readbacks,
+        probes: graded.probes,
+        unextractable: graded.unextractable,
+        unreached,
     })
 }
 
@@ -1847,7 +2669,8 @@ pub fn run_history(subject: &HistorySubject, name: &str, kind: Kind, programs: &
 fn whole_store_check(context: &Context, graded: &mut Graded) -> Result<Option<Outcome>, RunError> {
     let checked = store_check(context)?;
     graded.steps.push(checked.clone());
-    let found = !checked.succeeded() || (context.tool == Tool::Forklift && heal_repaired(&checked.stdout));
+    let found =
+        !checked.succeeded() || (context.tool == Tool::Forklift && heal_repaired(&checked.stdout));
     Ok(found.then_some(checked))
 }
 
@@ -1857,14 +2680,19 @@ fn store_check(context: &Context) -> Result<Outcome, RunError> {
         Tool::Forklift => &["--json", "heal"],
         Tool::Git | Tool::GitTuned => &["fsck", "--full", "--no-progress"],
     };
-    context.run(context.program(), context.subject(arguments.iter().map(|argument| argument.to_string()).collect()), context.scratch.work())
+    context.run(
+        context.program(),
+        context.subject(arguments.iter().map(|argument| argument.to_string()).collect()),
+        context.scratch.work(),
+    )
 }
 
 /// Whether a `--json heal` that exited 0 repaired anything: it restaged a path, or found the
 /// warehouse tainted.
 fn heal_repaired(stdout: &[u8]) -> bool {
     let document = runner::document(stdout);
-    document["data"]["restaged"].as_array().is_some_and(|restaged| !restaged.is_empty()) || document["data"]["was_tainted"].as_bool() == Some(true)
+    document["data"]["restaged"].as_array().is_some_and(|restaged| !restaged.is_empty())
+        || document["data"]["was_tainted"].as_bool() == Some(true)
 }
 
 #[cfg(test)]
@@ -1890,17 +2718,27 @@ mod tests {
     /// the bounded walk runs to the root; drop the cycle stop → the cyclic walk never ends.
     #[test]
     fn the_forklift_walk_follows_first_parents() {
-        let listing = |entries: &[(&str, &[&str])]| serde_json::json!({ "data": { "entries": entries.iter()
-            .map(|(parcel, parents)| serde_json::json!({ "parcel": parcel, "parents": parents })).collect::<Vec<_>>() } }).to_string().into_bytes();
+        let listing = |entries: &[(&str, &[&str])]| {
+            serde_json::json!({ "data": { "entries": entries.iter()
+            .map(|(parcel, parents)| serde_json::json!({ "parcel": parcel, "parents": parents })).collect::<Vec<_>>() } }).to_string().into_bytes()
+        };
         let merged = listing(&[("m", &["b", "s"]), ("s", &["a"]), ("b", &["a"]), ("a", &[])]);
         assert_eq!(first_parents(Some("m"), &merged, 10), ["m", "b", "a"]);
         assert_eq!(first_parents(None, &merged, 10), ["m", "b", "a"]);
         assert_eq!(first_parents(Some("m"), &merged, 2), ["m", "b"]);
         assert_eq!(first_parents(Some("s"), &merged, 10), ["s", "a"]);
         assert_eq!(first_parents(Some("m"), &listing(&[("m", &["gone"])]), 10), ["m"]);
-        assert_eq!(first_parents(Some("x"), &listing(&[("x", &["y"]), ("y", &["x"])]), 10), ["x", "y"]);
+        assert_eq!(
+            first_parents(Some("x"), &listing(&[("x", &["y"]), ("y", &["x"])]), 10),
+            ["x", "y"]
+        );
         let pallets = serde_json::json!({ "data": { "pallets": [{ "name": "main", "head": "h1" }, { "name": "side", "head": "h2" }] } }).to_string().into_bytes();
-        assert_eq!(pallet_heads(&pallets), [("main".to_string(), "h1".to_string()), ("side".to_string(), "h2".to_string())].into_iter().collect());
+        assert_eq!(
+            pallet_heads(&pallets),
+            [("main".to_string(), "h1".to_string()), ("side".to_string(), "h2".to_string())]
+                .into_iter()
+                .collect()
+        );
     }
 
     /// What forklift printed in a readback copy names the graded warehouse instead, so a remedy
@@ -1909,11 +2747,27 @@ mod tests {
     /// Revert: leave the parsed failure as it was → the remedy texts still name the copy.
     #[test]
     fn a_copy_path_is_written_back_as_the_graded_one() {
-        let failure = crate::tool::Failure { code: "locked".into(), message: "held at /s/readback-0/.forklift/lock".into(), next_step: Some("remove /s/readback-0/.forklift/lock".into()) };
-        let outcome = Outcome { arguments: vec![], exit: Some(1), stdout: b"remove /s/readback-0/.forklift/lock".to_vec(), stderr: b"at /s/readback-0".to_vec(), failure: Some(failure) };
+        let failure = crate::tool::Failure {
+            code: "locked".into(),
+            message: "held at /s/readback-0/.forklift/lock".into(),
+            next_step: Some("remove /s/readback-0/.forklift/lock".into()),
+        };
+        let outcome = Outcome {
+            arguments: vec![],
+            exit: Some(1),
+            stdout: b"remove /s/readback-0/.forklift/lock".to_vec(),
+            stderr: b"at /s/readback-0".to_vec(),
+            failure: Some(failure),
+        };
         let rebased = rebased(outcome, Path::new("/s/readback-0"), Path::new("/s/work"));
-        assert_eq!((rebased.stdout.as_slice(), rebased.stderr.as_slice()), (&b"remove /s/work/.forklift/lock"[..], &b"at /s/work"[..]));
-        assert_eq!(rebased.remedy_texts(), ["held at /s/work/.forklift/lock", "remove /s/work/.forklift/lock"]);
+        assert_eq!(
+            (rebased.stdout.as_slice(), rebased.stderr.as_slice()),
+            (&b"remove /s/work/.forklift/lock"[..], &b"at /s/work"[..])
+        );
+        assert_eq!(
+            rebased.remedy_texts(),
+            ["held at /s/work/.forklift/lock", "remove /s/work/.forklift/lock"]
+        );
     }
 
     /// A record a forklift walk ended short of is silently lost even where the baseline expects an
@@ -1942,20 +2796,65 @@ mod tests {
         let git = path_git();
         let daemon = runner::has_fsmonitor_daemon(&git);
         let corpus = corpus::generate(7, corpus::Shape::SMALL);
-        for (id, tool) in [("history", Tool::GitTuned), ("lifted", Tool::GitTuned), ("history", Tool::Git)] {
-            let scenario = crate::scenario::catalog().into_iter().find(|scenario| scenario.id == id).unwrap();
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir().join(format!("proof-load-git-daemon-{}-{}", std::process::id(), nanos));
+        for (id, tool) in
+            [("history", Tool::GitTuned), ("lifted", Tool::GitTuned), ("history", Tool::Git)]
+        {
+            let scenario =
+                crate::scenario::catalog().into_iter().find(|scenario| scenario.id == id).unwrap();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "proof-load-git-daemon-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             let scratch = Scratch::create(&root).unwrap();
             let search = crate::scrub::search_path(Some(&git), std::env::var_os("PATH"));
             let environment = Environment::scrubbed(&scratch, search, &BTreeMap::new()).unwrap();
-            let built = runner::build(&scenario, &corpus, tool, &git, None, &scratch, &environment, Duration::from_secs(60), None).unwrap();
-            assert_eq!(crate::git_layout::unclassified(&built.walked), Vec::<&str>::new(), "{} {:?}", id, tool);
+            let built = runner::build(
+                &scenario,
+                &corpus,
+                tool,
+                &git,
+                None,
+                &scratch,
+                &environment,
+                Duration::from_secs(60),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                crate::git_layout::unclassified(&built.walked),
+                Vec::<&str>::new(),
+                "{} {:?}",
+                id,
+                tool
+            );
             let watched = daemon && tool == Tool::GitTuned;
-            assert_eq!(built.walked.iter().any(|path| path == "fsmonitor--daemon/cookies/"), watched, "{} {:?}: {:?}", id, tool, built.walked);
-            let status = || crate::tool::run(&crate::tool::Invocation {
-                program: git.clone(), arguments: vec!["fsmonitor--daemon".into(), "status".into()], directory: scratch.work(), limit: Duration::from_secs(30),
-            }, &scratch, &environment).unwrap().succeeded();
+            assert_eq!(
+                built.walked.iter().any(|path| path == "fsmonitor--daemon/cookies/"),
+                watched,
+                "{} {:?}: {:?}",
+                id,
+                tool,
+                built.walked
+            );
+            let status = || {
+                crate::tool::run(
+                    &crate::tool::Invocation {
+                        program: git.clone(),
+                        arguments: vec!["fsmonitor--daemon".into(), "status".into()],
+                        directory: scratch.work(),
+                        limit: Duration::from_secs(30),
+                    },
+                    &scratch,
+                    &environment,
+                )
+                .unwrap()
+                .succeeded()
+            };
             assert_eq!(status(), watched, "{} {:?}", id, tool);
             drop(built);
             assert!(!status(), "{} {:?}: the daemon outlived its build", id, tool);
@@ -1972,18 +2871,51 @@ mod tests {
     #[test]
     fn git_reads_back_from_history_and_leaves_the_index_alone() {
         let git = path_git();
-        let scenario = crate::scenario::catalog().into_iter().find(|scenario| scenario.id == "history").unwrap();
-        let corpus = corpus::generate(7, corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL });
-        let programs = Programs { forklift: PathBuf::from("forklift-not-used"), git: git.clone(), server: None };
+        let scenario = crate::scenario::catalog()
+            .into_iter()
+            .find(|scenario| scenario.id == "history")
+            .unwrap();
+        let corpus = corpus::generate(
+            7,
+            corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL },
+        );
+        let programs = Programs {
+            forklift: PathBuf::from("forklift-not-used"),
+            git: git.clone(),
+            server: None,
+        };
         for damaged in [false, true] {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir().join(format!("proof-load-git-readback-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "proof-load-git-readback-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             let scratch = Scratch::create(&root).unwrap();
             let search = crate::scrub::search_path(Some(&git), std::env::var_os("PATH"));
             let environment = Environment::scrubbed(&scratch, search, &BTreeMap::new()).unwrap();
-            let built = runner::build(&scenario, &corpus, Tool::Git, &git, None, &scratch, &environment, Duration::from_secs(60), None).unwrap();
+            let built = runner::build(
+                &scenario,
+                &corpus,
+                Tool::Git,
+                &git,
+                None,
+                &scratch,
+                &environment,
+                Duration::from_secs(60),
+                None,
+            )
+            .unwrap();
             let config = std::fs::read_to_string(scratch.work().join(".git/config")).unwrap();
-            assert!(config.contains("[gc]\n\tautoDetach = false") && config.contains("[maintenance]\n\tautoDetach = false"), "{}", config);
+            assert!(
+                config.contains("[gc]\n\tautoDetach = false")
+                    && config.contains("[maintenance]\n\tautoDetach = false"),
+                "{}",
+                config
+            );
             let index = scratch.work().join(".git/index");
             if damaged {
                 damage::apply(&index, Kind::FlipByte, 3).unwrap();
@@ -1992,16 +2924,43 @@ mod tests {
 
             let (expected, _) = expected(&scenario, &corpus, &built, Warehouse::Client).unwrap();
             let context = Context {
-                tool: Tool::Git, corpus: &corpus, programs: &programs, scratch: &scratch, environment: &environment,
-                limit: Duration::from_secs(60), then: &[], url: None, host: None, scope: None, via_host: false, history: None,
+                tool: Tool::Git,
+                corpus: &corpus,
+                programs: &programs,
+                scratch: &scratch,
+                environment: &environment,
+                limit: Duration::from_secs(60),
+                then: &[],
+                url: None,
+                host: None,
+                scope: None,
+                via_host: false,
+                history: None,
             };
-            let readback = context.read_back(&scratch.work(), &expected.acknowledged, &expected.acknowledged, |mark| expected.of(&corpus, mark, false)).unwrap();
+            let readback = context
+                .read_back(
+                    &scratch.work(),
+                    &expected.acknowledged,
+                    &expected.acknowledged,
+                    |mark| expected.of(&corpus, mark, false),
+                )
+                .unwrap();
             assert!(readback.export.succeeded(), "damaged {}: the log ran", damaged);
             assert_eq!(readback.records.len(), 3);
             for record in &readback.records {
-                assert_eq!(record.verdicts, [Verdict::Expected], "damaged {}: {:?}", damaged, record.mark);
+                assert_eq!(
+                    record.verdicts,
+                    [Verdict::Expected],
+                    "damaged {}: {:?}",
+                    damaged,
+                    record.mark
+                );
             }
-            assert!(std::fs::read(&index).unwrap() == before, "damaged {}: the index is left as it was", damaged);
+            assert!(
+                std::fs::read(&index).unwrap() == before,
+                "damaged {}: the index is left as it was",
+                damaged
+            );
         }
     }
 
@@ -2015,22 +2974,70 @@ mod tests {
     #[test]
     fn git_restores_a_lost_ref_from_its_reflog_and_only_with_its_own_command() {
         let git = path_git();
-        let scenario = crate::scenario::catalog().into_iter().find(|scenario| scenario.id == "parked").unwrap();
-        let corpus = corpus::generate(7, corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL });
-        let programs = Programs { forklift: PathBuf::from("forklift-not-used"), git: git.clone(), server: None };
+        let scenario = crate::scenario::catalog()
+            .into_iter()
+            .find(|scenario| scenario.id == "parked")
+            .unwrap();
+        let corpus = corpus::generate(
+            7,
+            corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL },
+        );
+        let programs = Programs {
+            forklift: PathBuf::from("forklift-not-used"),
+            git: git.clone(),
+            server: None,
+        };
         for (kind, rescued) in [(Kind::Delete, Some(Rescue::LocalRepair)), (Kind::Zero, None)] {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir().join(format!("proof-load-git-restore-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "proof-load-git-restore-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             let scratch = Scratch::create(&root).unwrap();
             let search = crate::scrub::search_path(Some(&git), std::env::var_os("PATH"));
             let environment = Environment::scrubbed(&scratch, search, &BTreeMap::new()).unwrap();
-            let faulted = run(&scenario, "refs/stash", Warehouse::Client, kind, Tool::Git, &corpus, &programs, &scratch, &environment, Duration::from_secs(60), 0).unwrap();
-            let restores: Vec<&Outcome> = faulted.steps.iter().filter(|step| step.arguments.first().map(String::as_str) == Some("update-ref")).collect();
-            assert_eq!(restores.len(), 1, "{:?}: the stash restored, the intact branch left alone", kind);
+            let faulted = run(
+                &scenario,
+                "refs/stash",
+                Warehouse::Client,
+                kind,
+                Tool::Git,
+                &corpus,
+                &programs,
+                &scratch,
+                &environment,
+                Duration::from_secs(60),
+                0,
+            )
+            .unwrap();
+            let restores: Vec<&Outcome> = faulted
+                .steps
+                .iter()
+                .filter(|step| step.arguments.first().map(String::as_str) == Some("update-ref"))
+                .collect();
+            assert_eq!(
+                restores.len(),
+                1,
+                "{:?}: the stash restored, the intact branch left alone",
+                kind
+            );
             assert_eq!(restores[0].arguments[1], "refs/stash");
             assert_eq!(restores[0].succeeded(), rescued.is_some(), "{:?}", kind);
-            assert_eq!(faulted.recoverability.outside_knowledge, ["read the newest entry of .git/logs/refs/stash"], "{:?}", kind);
-            assert_eq!(faulted.recoverability.rescued_by, rescued, "{:?}: {:?}", kind, faulted.recoverability);
+            assert_eq!(
+                faulted.recoverability.outside_knowledge,
+                ["read the newest entry of .git/logs/refs/stash"],
+                "{:?}",
+                kind
+            );
+            assert_eq!(
+                faulted.recoverability.rescued_by, rescued,
+                "{:?}: {:?}",
+                kind, faulted.recoverability
+            );
             assert_eq!(faulted.evidence.acknowledged_readable, rescued.is_some(), "{:?}", kind);
             assert_eq!(faulted.grade, Grade::Silent, "{:?}", kind);
         }
@@ -2049,27 +3056,83 @@ mod tests {
     #[test]
     fn git_hosts_a_bare_repository_and_clones_it_again() {
         let git = path_git();
-        let scenario = crate::scenario::catalog().into_iter().find(|scenario| scenario.id == "lifted").unwrap();
+        let scenario = crate::scenario::catalog()
+            .into_iter()
+            .find(|scenario| scenario.id == "lifted")
+            .unwrap();
         assert!(scenario.tools().contains(&Tool::Git));
-        let corpus = corpus::generate(7, corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL });
-        let programs = Programs { forklift: PathBuf::from("forklift-not-used"), git: git.clone(), server: None };
+        let corpus = corpus::generate(
+            7,
+            corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL },
+        );
+        let programs = Programs {
+            forklift: PathBuf::from("forklift-not-used"),
+            git: git.clone(),
+            server: None,
+        };
         let area = |label: &str| {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let scratch = Scratch::create(&std::env::temp_dir().join(format!("proof-load-git-{}-{}-{}", label, std::process::id(), nanos))).unwrap();
-            let environment = Environment::scrubbed(&scratch, crate::scrub::search_path(Some(&git), std::env::var_os("PATH")), &BTreeMap::new()).unwrap();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let scratch = Scratch::create(&std::env::temp_dir().join(format!(
+                "proof-load-git-{}-{}-{}",
+                label,
+                std::process::id(),
+                nanos
+            )))
+            .unwrap();
+            let environment = Environment::scrubbed(
+                &scratch,
+                crate::scrub::search_path(Some(&git), std::env::var_os("PATH")),
+                &BTreeMap::new(),
+            )
+            .unwrap();
             (scratch, environment)
         };
 
         let (scratch, environment) = area("built");
-        let built = runner::build(&scenario, &corpus, Tool::Git, &git, None, &scratch, &environment, Duration::from_secs(60), None).unwrap();
+        let built = runner::build(
+            &scenario,
+            &corpus,
+            Tool::Git,
+            &git,
+            None,
+            &scratch,
+            &environment,
+            Duration::from_secs(60),
+            None,
+        )
+        .unwrap();
         assert_eq!(built.url(), Some(runner::host_root(&scratch).display().to_string().as_str()));
         assert_eq!(built.pushed, built.acknowledged);
         assert_eq!(crate::git_layout::unclassified(&built.host_walked), Vec::<&str>::new());
-        assert!(!crate::git_layout::reached("refs/heads/**", &built.host_walked).is_empty(), "{:?}", built.host_walked);
-        assert!(!crate::git_layout::reached("refs/remotes/**", &built.walked).is_empty(), "{:?}", built.walked);
+        assert!(
+            !crate::git_layout::reached("refs/heads/**", &built.host_walked).is_empty(),
+            "{:?}",
+            built.host_walked
+        );
+        assert!(
+            !crate::git_layout::reached("refs/remotes/**", &built.walked).is_empty(),
+            "{:?}",
+            built.walked
+        );
 
         let (scratch, environment) = area("host");
-        let faulted = run(&scenario, "objects/<xx>/<hash>", Warehouse::Host, Kind::Delete, Tool::Git, &corpus, &programs, &scratch, &environment, Duration::from_secs(60), 0).unwrap();
+        let faulted = run(
+            &scenario,
+            "objects/<xx>/<hash>",
+            Warehouse::Host,
+            Kind::Delete,
+            Tool::Git,
+            &corpus,
+            &programs,
+            &scratch,
+            &environment,
+            Duration::from_secs(60),
+            0,
+        )
+        .unwrap();
         // Which object is lost follows the commits' hashes, so it differs from run to run, and so
         // does whether the push is refused. Every host object is reachable from its branch, so
         // the clone of the host refuses: the records it acknowledged are lost.
@@ -2077,18 +3140,58 @@ mod tests {
         assert_eq!(faulted.recoverability.rescued_by, None);
 
         let (scratch, environment) = area("client");
-        let faulted = run(&scenario, "refs/heads/**", Warehouse::Client, Kind::Zero, Tool::Git, &corpus, &programs, &scratch, &environment, Duration::from_secs(60), 0).unwrap();
-        assert_eq!(faulted.recoverability.rescued_by, Some(Rescue::Reclone), "{:?}", faulted.recoverability);
-        assert!(faulted.steps.iter().any(|step| step.arguments.first().map(String::as_str) == Some("clone") && step.succeeded()), "{:?}", faulted.steps);
+        let faulted = run(
+            &scenario,
+            "refs/heads/**",
+            Warehouse::Client,
+            Kind::Zero,
+            Tool::Git,
+            &corpus,
+            &programs,
+            &scratch,
+            &environment,
+            Duration::from_secs(60),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            faulted.recoverability.rescued_by,
+            Some(Rescue::Reclone),
+            "{:?}",
+            faulted.recoverability
+        );
+        assert!(
+            faulted
+                .steps
+                .iter()
+                .any(|step| step.arguments.first().map(String::as_str) == Some("clone")
+                    && step.succeeded()),
+            "{:?}",
+            faulted.steps
+        );
         assert_owns_its_objects(&scratch.root().join("reclone-0"));
 
         // A host the readback can clone: the clone came through git's transport, so it shares
         // no object file with the host, and holds no work tree.
         let (scratch, environment) = area("readback");
-        run(&scenario, "config", Warehouse::Host, Kind::Delete, Tool::Git, &corpus, &programs, &scratch, &environment, Duration::from_secs(60), 0).unwrap();
+        run(
+            &scenario,
+            "config",
+            Warehouse::Host,
+            Kind::Delete,
+            Tool::Git,
+            &corpus,
+            &programs,
+            &scratch,
+            &environment,
+            Duration::from_secs(60),
+            0,
+        )
+        .unwrap();
         let clone = scratch.root().join("clone-0");
         assert_owns_its_objects(&clone);
-        let entries: Vec<_> = std::fs::read_dir(&clone).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        let entries: Vec<_> =
+            std::fs::read_dir(&clone).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(entries, vec![std::ffi::OsString::from(".git")]);
     }
 
@@ -2107,7 +3210,12 @@ mod tests {
                 } else {
                     files += 1;
                     #[cfg(unix)]
-                    assert_eq!(std::os::unix::fs::MetadataExt::nlink(&metadata), 1, "{}", entry.path().display());
+                    assert_eq!(
+                        std::os::unix::fs::MetadataExt::nlink(&metadata),
+                        1,
+                        "{}",
+                        entry.path().display()
+                    );
                 }
             }
         }
@@ -2120,15 +3228,39 @@ mod tests {
     /// Revert: run git tuned's own remedies bare → its restores and checks are plain git's.
     #[test]
     fn git_tuned_runs_its_own_remedies_tuned() {
-        let (corpus, programs) = (corpus::generate(7, corpus::Shape::SMALL), Programs { forklift: PathBuf::new(), git: PathBuf::new(), server: None });
-        let scratch = Scratch::create(&std::env::temp_dir().join(format!("proof-load-subject-{}", std::process::id()))).unwrap();
+        let (corpus, programs) = (
+            corpus::generate(7, corpus::Shape::SMALL),
+            Programs { forklift: PathBuf::new(), git: PathBuf::new(), server: None },
+        );
+        let scratch = Scratch::create(
+            &std::env::temp_dir().join(format!("proof-load-subject-{}", std::process::id())),
+        )
+        .unwrap();
         let environment = Environment::scrubbed(&scratch, None, &BTreeMap::new()).unwrap();
-        for (tool, prefix) in [(Tool::GitTuned, crate::scenario::GIT_TUNED), (Tool::Git, &[][..]), (Tool::Forklift, &[][..])] {
+        for (tool, prefix) in [
+            (Tool::GitTuned, crate::scenario::GIT_TUNED),
+            (Tool::Git, &[][..]),
+            (Tool::Forklift, &[][..]),
+        ] {
             let context = Context {
-                tool, corpus: &corpus, programs: &programs, scratch: &scratch, environment: &environment,
-                limit: Duration::from_secs(1), then: &[], url: None, host: None, scope: None, via_host: false, history: None,
+                tool,
+                corpus: &corpus,
+                programs: &programs,
+                scratch: &scratch,
+                environment: &environment,
+                limit: Duration::from_secs(1),
+                then: &[],
+                url: None,
+                host: None,
+                scope: None,
+                via_host: false,
+                history: None,
             };
-            let expected: Vec<String> = prefix.iter().map(|argument| argument.to_string()).chain(["fsck".to_string()]).collect();
+            let expected: Vec<String> = prefix
+                .iter()
+                .map(|argument| argument.to_string())
+                .chain(["fsck".to_string()])
+                .collect();
             assert_eq!(context.subject(vec!["fsck".to_string()]), expected, "{:?}", tool);
         }
     }
@@ -2149,19 +3281,65 @@ mod tests {
 
     fn resolving_ref_as(tool: Tool) {
         let git = path_git();
-        let scenario = crate::scenario::catalog().into_iter().find(|scenario| scenario.id == "parked").unwrap();
-        let corpus = corpus::generate(7, corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL });
-        let programs = Programs { forklift: PathBuf::from("forklift-not-used"), git: git.clone(), server: None };
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let scratch = Scratch::create(&std::env::temp_dir().join(format!("proof-load-git-rewind-{}-{}", std::process::id(), nanos))).unwrap();
+        let scenario = crate::scenario::catalog()
+            .into_iter()
+            .find(|scenario| scenario.id == "parked")
+            .unwrap();
+        let corpus = corpus::generate(
+            7,
+            corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL },
+        );
+        let programs = Programs {
+            forklift: PathBuf::from("forklift-not-used"),
+            git: git.clone(),
+            server: None,
+        };
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let scratch = Scratch::create(&std::env::temp_dir().join(format!(
+            "proof-load-git-rewind-{}-{}",
+            std::process::id(),
+            nanos
+        )))
+        .unwrap();
         let search = crate::scrub::search_path(Some(&git), std::env::var_os("PATH"));
         let environment = Environment::scrubbed(&scratch, search, &BTreeMap::new()).unwrap();
-        let built = runner::build(&scenario, &corpus, tool, &git, None, &scratch, &environment, Duration::from_secs(60), None).unwrap();
+        let built = runner::build(
+            &scenario,
+            &corpus,
+            tool,
+            &git,
+            None,
+            &scratch,
+            &environment,
+            Duration::from_secs(60),
+            None,
+        )
+        .unwrap();
         let context = Context {
-            tool, corpus: &corpus, programs: &programs, scratch: &scratch, environment: &environment,
-            limit: Duration::from_secs(60), then: &[], url: None, host: None, scope: None, via_host: false, history: None,
+            tool,
+            corpus: &corpus,
+            programs: &programs,
+            scratch: &scratch,
+            environment: &environment,
+            limit: Duration::from_secs(60),
+            then: &[],
+            url: None,
+            host: None,
+            scope: None,
+            via_host: false,
+            history: None,
         };
-        let head = |reference: &str| String::from_utf8_lossy(&context.run(&git, vec!["rev-parse".into(), reference.into()], scratch.work()).unwrap().stdout).trim().to_string();
+        let head = |reference: &str| {
+            String::from_utf8_lossy(
+                &context
+                    .run(&git, vec!["rev-parse".into(), reference.into()], scratch.work())
+                    .unwrap()
+                    .stdout,
+            )
+            .trim()
+            .to_string()
+        };
         let (main, first) = (head("refs/heads/main"), head("refs/heads/main~1"));
         let log = scratch.work().join(".git/logs/refs/heads/main");
         let mut lines = std::fs::read_to_string(&log).unwrap();
@@ -2177,14 +3355,29 @@ mod tests {
         // Git tuned runs each of its own remedies with its configuration first.
         let prefix = if tool == Tool::GitTuned { crate::scenario::GIT_TUNED.len() } else { 0 };
         for step in &trail.steps {
-            assert_eq!(&step.arguments[..prefix], crate::scenario::GIT_TUNED[..prefix].iter().map(|a| a.to_string()).collect::<Vec<_>>(), "{:?}", tool);
+            assert_eq!(
+                &step.arguments[..prefix],
+                crate::scenario::GIT_TUNED[..prefix]
+                    .iter()
+                    .map(|a| a.to_string())
+                    .collect::<Vec<_>>(),
+                "{:?}",
+                tool
+            );
         }
-        let ran: Vec<&str> = trail.steps.iter().map(|step| step.arguments[prefix].as_str()).collect();
+        let ran: Vec<&str> =
+            trail.steps.iter().map(|step| step.arguments[prefix].as_str()).collect();
         assert_eq!(ran, ["fsck", "update-ref"], "{:?}", tool);
         assert_eq!(trail.steps[1].arguments[prefix + 1], "refs/stash");
         // The probes are kept, apart from the steps: each ref's rev-parse, the stash's rev-list.
-        let probed: Vec<&str> = trail.probes.iter().map(|probe| probe.arguments[prefix].as_str()).collect();
-        assert!(probed.contains(&"rev-parse") && probed.contains(&"rev-list"), "{:?}: {:?}", tool, probed);
+        let probed: Vec<&str> =
+            trail.probes.iter().map(|probe| probe.arguments[prefix].as_str()).collect();
+        assert!(
+            probed.contains(&"rev-parse") && probed.contains(&"rev-list"),
+            "{:?}: {:?}",
+            tool,
+            probed
+        );
         assert_eq!(trail.recoverability.rescued_by, Some(Rescue::LocalRepair));
     }
 
@@ -2195,20 +3388,67 @@ mod tests {
     #[test]
     fn a_loose_ref_lost_over_an_older_packed_one_is_restored() {
         let git = path_git();
-        let scenario = crate::scenario::catalog().into_iter().find(|scenario| scenario.id == "parked").unwrap();
-        let corpus = corpus::generate(7, corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL });
-        let programs = Programs { forklift: PathBuf::from("forklift-not-used"), git: git.clone(), server: None };
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let scratch = Scratch::create(&std::env::temp_dir().join(format!("proof-load-git-packed-{}-{}", std::process::id(), nanos))).unwrap();
+        let scenario = crate::scenario::catalog()
+            .into_iter()
+            .find(|scenario| scenario.id == "parked")
+            .unwrap();
+        let corpus = corpus::generate(
+            7,
+            corpus::Shape { records: corpus::Shape::SMALL.records + 1, ..corpus::Shape::SMALL },
+        );
+        let programs = Programs {
+            forklift: PathBuf::from("forklift-not-used"),
+            git: git.clone(),
+            server: None,
+        };
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let scratch = Scratch::create(&std::env::temp_dir().join(format!(
+            "proof-load-git-packed-{}-{}",
+            std::process::id(),
+            nanos
+        )))
+        .unwrap();
         let search = crate::scrub::search_path(Some(&git), std::env::var_os("PATH"));
         let environment = Environment::scrubbed(&scratch, search, &BTreeMap::new()).unwrap();
-        let built = runner::build(&scenario, &corpus, Tool::Git, &git, None, &scratch, &environment, Duration::from_secs(60), None).unwrap();
+        let built = runner::build(
+            &scenario,
+            &corpus,
+            Tool::Git,
+            &git,
+            None,
+            &scratch,
+            &environment,
+            Duration::from_secs(60),
+            None,
+        )
+        .unwrap();
         let context = Context {
-            tool: Tool::Git, corpus: &corpus, programs: &programs, scratch: &scratch, environment: &environment,
-            limit: Duration::from_secs(60), then: &[], url: None, host: None, scope: None, via_host: false, history: None,
+            tool: Tool::Git,
+            corpus: &corpus,
+            programs: &programs,
+            scratch: &scratch,
+            environment: &environment,
+            limit: Duration::from_secs(60),
+            then: &[],
+            url: None,
+            host: None,
+            scope: None,
+            via_host: false,
+            history: None,
         };
-        let git_run = |arguments: &[&str]| context.run(&git, arguments.iter().map(|argument| argument.to_string()).collect(), scratch.work()).unwrap();
-        let head = |reference: &str| String::from_utf8_lossy(&git_run(&["rev-parse", reference]).stdout).trim().to_string();
+        let git_run = |arguments: &[&str]| {
+            context
+                .run(
+                    &git,
+                    arguments.iter().map(|argument| argument.to_string()).collect(),
+                    scratch.work(),
+                )
+                .unwrap()
+        };
+        let head = |reference: &str| {
+            String::from_utf8_lossy(&git_run(&["rev-parse", reference]).stdout).trim().to_string()
+        };
         let (main, first) = (head("refs/heads/main"), head("refs/heads/main~1"));
         assert!(git_run(&["update-ref", "refs/heads/main", &first]).succeeded());
         assert!(git_run(&["pack-refs", "--all"]).succeeded());
@@ -2220,7 +3460,10 @@ mod tests {
         let (mut trail, mut made) = (Trail::default(), Made::default());
         own_remedies(&context, &expected, &mut trail, &mut made, Made::default()).unwrap();
         assert_eq!(head("refs/heads/main"), main, "the lost update is restored");
-        assert!(trail.steps.iter().any(|step| step.arguments[..2] == ["update-ref".to_string(), "refs/heads/main".to_string()]));
+        assert!(
+            trail.steps.iter().any(|step| step.arguments[..2]
+                == ["update-ref".to_string(), "refs/heads/main".to_string()])
+        );
     }
 
     /// The newest entry of each ref's reflog, in path order; a log whose last line names no commit
@@ -2230,23 +3473,47 @@ mod tests {
     /// "restored" to nothing.
     #[test]
     fn a_reflog_tip_is_its_newest_entry() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let git = std::env::temp_dir().join(format!("proof-load-reflog-tips-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let git = std::env::temp_dir().join(format!(
+            "proof-load-reflog-tips-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         let (a, b, zero) = ("a".repeat(40), "b".repeat(40), "0".repeat(40));
         let line = |old: &str, new: &str| format!("{} {} A <a@b> 1 +0000\tcommit\n", old, new);
         std::fs::create_dir_all(git.join("logs/refs/heads/topic")).unwrap();
         std::fs::write(git.join("logs/HEAD"), line(&zero, &a)).unwrap();
-        std::fs::write(git.join("logs/refs/heads/main"), line(&zero, &a) + &line(&a, &b) + "\n").unwrap();
+        std::fs::write(git.join("logs/refs/heads/main"), line(&zero, &a) + &line(&a, &b) + "\n")
+            .unwrap();
         std::fs::write(git.join("logs/refs/heads/topic/x"), line(&zero, &a)).unwrap();
-        std::fs::write(git.join("logs/refs/heads/gone"), line(&zero, &a) + &line(&a, &zero)).unwrap();
+        std::fs::write(git.join("logs/refs/heads/gone"), line(&zero, &a) + &line(&a, &zero))
+            .unwrap();
         std::fs::write(git.join("logs/refs/stash"), "not a log line\n").unwrap();
-        assert_eq!(reflog_tips(&git), [("refs/heads/main".to_string(), b.clone()), ("refs/heads/topic/x".to_string(), a.clone())]);
+        assert_eq!(
+            reflog_tips(&git),
+            [
+                ("refs/heads/main".to_string(), b.clone()),
+                ("refs/heads/topic/x".to_string(), a.clone())
+            ]
+        );
         assert!(reflog_tips(&git.join("absent")).is_empty());
     }
 
     fn walked() -> Vec<String> {
-        ["objects/", "objects/ab/", "objects/ab/11", "objects/cd/", "objects/cd/22", "pallets/", "pallets/main", "warehouse"]
-            .iter().map(|path| path.to_string()).collect()
+        [
+            "objects/",
+            "objects/ab/",
+            "objects/ab/11",
+            "objects/cd/",
+            "objects/cd/22",
+            "pallets/",
+            "pallets/main",
+            "warehouse",
+        ]
+        .iter()
+        .map(|path| path.to_string())
+        .collect()
     }
 
     /// An unserved record names its own evidence: a walk that ended short of it, whatever else
@@ -2257,16 +3524,40 @@ mod tests {
     /// walk last → a short walk is blamed on a read that refused.
     #[test]
     fn an_unserved_record_names_the_read_that_refused() {
-        let ran = |arguments: &[&str], exit: Option<i32>, stderr: &str, message: Option<&str>| Outcome {
-            arguments: arguments.iter().map(|argument| argument.to_string()).collect(), exit, stdout: vec![], stderr: stderr.as_bytes().to_vec(),
-            failure: message.map(|message| crate::tool::Failure { code: "x".into(), message: message.into(), next_step: None }),
-        };
-        let reads = [ran(&["walk"], Some(0), "", None), ran(&["lay", "out"], Some(2), "noise", Some("no parcel abc")), ran(&["open"], Some(1), "later", None)];
+        let ran =
+            |arguments: &[&str], exit: Option<i32>, stderr: &str, message: Option<&str>| Outcome {
+                arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
+                exit,
+                stdout: vec![],
+                stderr: stderr.as_bytes().to_vec(),
+                failure: message.map(|message| crate::tool::Failure {
+                    code: "x".into(),
+                    message: message.into(),
+                    next_step: None,
+                }),
+            };
+        let reads = [
+            ran(&["walk"], Some(0), "", None),
+            ran(&["lay", "out"], Some(2), "noise", Some("no parcel abc")),
+            ran(&["open"], Some(1), "later", None),
+        ];
         let reads: Vec<&Outcome> = reads.iter().collect();
-        assert_eq!(unserved(Mark::Position(0), true, &reads), r#"the unfaulted readback did not serve Position(0): ["lay", "out"] exited Some(2): no parcel abc"#);
-        assert_eq!(unserved(Mark::Position(1), true, &reads[2..]), r#"the unfaulted readback did not serve Position(1): ["open"] exited Some(1): later"#);
-        assert_eq!(unserved(Mark::Position(2), false, &reads[..1]), "the unfaulted readback did not serve Position(2): its walk ended short of it");
-        assert_eq!(unserved(Mark::Position(3), false, &reads), "the unfaulted readback did not serve Position(3): its walk ended short of it");
+        assert_eq!(
+            unserved(Mark::Position(0), true, &reads),
+            r#"the unfaulted readback did not serve Position(0): ["lay", "out"] exited Some(2): no parcel abc"#
+        );
+        assert_eq!(
+            unserved(Mark::Position(1), true, &reads[2..]),
+            r#"the unfaulted readback did not serve Position(1): ["open"] exited Some(1): later"#
+        );
+        assert_eq!(
+            unserved(Mark::Position(2), false, &reads[..1]),
+            "the unfaulted readback did not serve Position(2): its walk ended short of it"
+        );
+        assert_eq!(
+            unserved(Mark::Position(3), false, &reads),
+            "the unfaulted readback did not serve Position(3): its walk ended short of it"
+        );
         let long = ran(&["open"], Some(1), &"é".repeat(500), None);
         assert_eq!(said(&long), format!("{}…", "é".repeat(400)));
         assert_eq!(said(reads[1]), "no parcel abc");
@@ -2292,11 +3583,20 @@ mod tests {
     /// as a re-stack, which refuses as nothing to stack, and the repack never runs again.
     #[test]
     fn a_retry_resumes_at_the_line_that_did_not_land() {
-        let exited = |exit: Option<i32>| Outcome { arguments: vec![], exit, stdout: vec![], stderr: vec![], failure: None };
+        let exited = |exit: Option<i32>| Outcome {
+            arguments: vec![],
+            exit,
+            stdout: vec![],
+            stderr: vec![],
+            failure: None,
+        };
         assert_eq!(resume_after(&[exited(Some(0)), exited(Some(0)), exited(Some(1))], 3).at, 2);
         assert_eq!(resume_after(&[exited(Some(0)), exited(None)], 3).at, 1);
         assert_eq!(resume_after(&[exited(Some(0))], 3).at, 1);
-        assert_eq!(resume_after(&[exited(Some(0)), exited(Some(0)), exited(Some(0))], 3), Resume::START);
+        assert_eq!(
+            resume_after(&[exited(Some(0)), exited(Some(0)), exited(Some(0))], 3),
+            Resume::START
+        );
     }
 
     /// A stack refused as nothing to stack is a record that already stands; any other refusal, or
@@ -2306,11 +3606,24 @@ mod tests {
     #[test]
     fn only_nothing_to_stack_is_already_stacked() {
         let refused = |arguments: &[&str], message: &str| Outcome {
-            arguments: arguments.iter().map(|argument| argument.to_string()).collect(), exit: Some(1), stdout: vec![], stderr: vec![],
-            failure: Some(tool::Failure { code: "error".into(), message: message.into(), next_step: None }),
+            arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
+            exit: Some(1),
+            stdout: vec![],
+            stderr: vec![],
+            failure: Some(tool::Failure {
+                code: "error".into(),
+                message: message.into(),
+                next_step: None,
+            }),
         };
-        assert!(already_stacked(&refused(&["--json", "stack", "-m", "r"], "Nothing to stack: the inventory matches the head of pallet \"main\".")));
-        assert!(!already_stacked(&refused(&["--json", "stack", "-m", "r"], "Error while writing file: No space left on device (os error 28)")));
+        assert!(already_stacked(&refused(
+            &["--json", "stack", "-m", "r"],
+            "Nothing to stack: the inventory matches the head of pallet \"main\"."
+        )));
+        assert!(!already_stacked(&refused(
+            &["--json", "stack", "-m", "r"],
+            "Error while writing file: No space left on device (os error 28)"
+        )));
         assert!(!already_stacked(&refused(&["--json", "load", "."], "Nothing to stack")));
     }
 
@@ -2324,17 +3637,38 @@ mod tests {
     fn a_retry_takes_nothing_to_stack_as_landed_only_where_it_resumes() {
         let stack = || vec!["--json".to_string(), "stack".into(), "-m".into(), "r".into()];
         let refused = |arguments: Vec<String>, message: &str| Outcome {
-            arguments, exit: Some(1), stdout: vec![], stderr: vec![],
-            failure: Some(tool::Failure { code: "error".into(), message: message.into(), next_step: None }),
+            arguments,
+            exit: Some(1),
+            stdout: vec![],
+            stderr: vec![],
+            failure: Some(tool::Failure {
+                code: "error".into(),
+                message: message.into(),
+                next_step: None,
+            }),
         };
-        let landed = |arguments: Vec<String>| Outcome { arguments, exit: Some(0), stdout: vec![], stderr: vec![], failure: None };
-        let lines = vec![vec!["--json".to_string(), "load".into(), ".".into()], stack(), stack(), vec!["--json".to_string(), "store".into(), "repack".into()]];
+        let landed = |arguments: Vec<String>| Outcome {
+            arguments,
+            exit: Some(0),
+            stdout: vec![],
+            stderr: vec![],
+            failure: None,
+        };
+        let lines = vec![
+            vec!["--json".to_string(), "load".into(), ".".into()],
+            stack(),
+            stack(),
+            vec!["--json".to_string(), "store".into(), "repack".into()],
+        ];
         let nothing = |arguments| Ok::<_, ()>(refused(arguments, "Nothing to stack"));
 
         // The first stack failed for a full disk, possibly after its parcel landed: resumed there,
         // nothing to stack means it did, and the retry goes on, until the second stack, run for the
         // first time, is refused the same way and stops it.
-        let full = resume_after(&[landed(lines[0].clone()), refused(stack(), "No space left on device (os error 28)")], 4);
+        let full = resume_after(
+            &[landed(lines[0].clone()), refused(stack(), "No space left on device (os error 28)")],
+            4,
+        );
         assert_eq!(full, Resume { at: 1, may_have_stacked: true });
         let mut steps = Vec::new();
         let ran = resume_lines(lines.clone(), full, &mut steps, nothing).unwrap();
@@ -2343,7 +3677,8 @@ mod tests {
 
         // The first stack was itself refused as nothing to stack: nothing landed, and the same
         // refusal on the retry stops it at once.
-        let empty = resume_after(&[landed(lines[0].clone()), refused(stack(), "Nothing to stack")], 4);
+        let empty =
+            resume_after(&[landed(lines[0].clone()), refused(stack(), "Nothing to stack")], 4);
         assert_eq!(empty, Resume { at: 1, may_have_stacked: false });
         let mut steps = Vec::new();
         let ran = resume_lines(lines.clone(), empty, &mut steps, nothing).unwrap();
@@ -2352,18 +3687,38 @@ mod tests {
 
         // Every line from the resume point landed: the next retry starts over.
         let mut steps = Vec::new();
-        let ran = resume_lines(lines, Resume { at: 3, may_have_stacked: true }, &mut steps, |arguments| Ok::<_, ()>(landed(arguments))).unwrap();
+        let ran = resume_lines(
+            lines,
+            Resume { at: 3, may_have_stacked: true },
+            &mut steps,
+            |arguments| Ok::<_, ()>(landed(arguments)),
+        )
+        .unwrap();
         assert_eq!(ran, (true, Resume::START));
         assert_eq!(steps.len(), 1);
     }
 
     fn served(subjects: &[(usize, Verdict)]) -> HistoryReadback {
-        let export = Outcome { arguments: vec![], exit: Some(0), stdout: vec![], stderr: vec![], failure: None };
+        let export = Outcome {
+            arguments: vec![],
+            exit: Some(0),
+            stdout: vec![],
+            stderr: vec![],
+            failure: None,
+        };
         let mut records: BTreeMap<Mark, Vec<Verdict>> = BTreeMap::new();
         for (index, verdict) in subjects {
             records.entry(Mark::Record(*index)).or_default().push(*verdict);
         }
-        HistoryReadback { export, records: records.into_iter().map(|(mark, verdicts)| RecordReadback { mark, verdicts }).collect(), parked: None, reads: Vec::new() }
+        HistoryReadback {
+            export,
+            records: records
+                .into_iter()
+                .map(|(mark, verdicts)| RecordReadback { mark, verdicts })
+                .collect(),
+            parked: None,
+            reads: Vec::new(),
+        }
     }
 
     /// A readback's details keep a refused read whole, and a successful one without its stdout,
@@ -2374,8 +3729,17 @@ mod tests {
     /// served bytes are written.
     #[test]
     fn a_readback_writes_what_its_reads_refused_not_what_they_served() {
-        let read = |exit, stdout: &[u8]| Outcome { arguments: vec!["show".into()], exit: Some(exit), stdout: stdout.to_vec(), stderr: b"said".to_vec(), failure: None };
-        let readback = HistoryReadback { reads: vec![read(0, b"served-bytes"), read(1, b"refused-words")], ..served(&[(0, Verdict::Expected)]) };
+        let read = |exit, stdout: &[u8]| Outcome {
+            arguments: vec!["show".into()],
+            exit: Some(exit),
+            stdout: stdout.to_vec(),
+            stderr: b"said".to_vec(),
+            failure: None,
+        };
+        let readback = HistoryReadback {
+            reads: vec![read(0, b"served-bytes"), read(1, b"refused-words")],
+            ..served(&[(0, Verdict::Expected)])
+        };
         let written = serde_json::to_value(&readback).unwrap();
         let reads = written["reads"].as_array().unwrap();
         assert_eq!(reads[0].get("stdout"), None, "{}", written);
@@ -2384,7 +3748,10 @@ mod tests {
         assert_eq!(reads[1]["stdout"], serde_json::json!(b"refused-words".to_vec()));
         assert_eq!(reads[1].get("stdout_bytes"), None);
         assert_eq!(reads[1]["exit"], 1);
-        let silent = HistoryReadback { reads: vec![read(0, b"wrong-tree")], ..served(&[(0, Verdict::Silent)]) };
+        let silent = HistoryReadback {
+            reads: vec![read(0, b"wrong-tree")],
+            ..served(&[(0, Verdict::Silent)])
+        };
         let written = serde_json::to_value(&silent).unwrap();
         assert_eq!(written["reads"][0].get("stdout"), None, "{}", written);
         assert_eq!(written["reads"][0]["stdout_bytes"], 10);
@@ -2399,13 +3766,20 @@ mod tests {
     fn a_record_left_out_of_the_export_does_not_read() {
         let full = served(&[(0, Verdict::Expected), (1, Verdict::Expected)]);
         assert!(full.reads(&[Mark::Record(0), Mark::Record(1)]));
-        let missing = HistoryReadback { records: vec![RecordReadback { mark: Mark::Record(0), verdicts: vec![Verdict::Expected] }, RecordReadback { mark: Mark::Record(1), verdicts: vec![] }], ..full.clone() };
+        let missing = HistoryReadback {
+            records: vec![
+                RecordReadback { mark: Mark::Record(0), verdicts: vec![Verdict::Expected] },
+                RecordReadback { mark: Mark::Record(1), verdicts: vec![] },
+            ],
+            ..full.clone()
+        };
         assert!(!missing.reads(&[Mark::Record(0), Mark::Record(1)]));
         assert!(missing.reads(&[Mark::Record(0)]));
         let doubled = served(&[(0, Verdict::Expected), (0, Verdict::Silent)]);
         assert!(!doubled.reads(&[Mark::Record(0)]));
         assert!(doubled.silent());
-        let refused = HistoryReadback { export: Outcome { exit: Some(1), ..full.export.clone() }, ..full };
+        let refused =
+            HistoryReadback { export: Outcome { exit: Some(1), ..full.export.clone() }, ..full };
         assert!(!refused.reads(&[Mark::Record(0), Mark::Record(1)]));
     }
 
@@ -2418,9 +3792,14 @@ mod tests {
     #[test]
     fn parked_work_reads_only_while_it_is_listed() {
         let full = served(&[(0, Verdict::Expected)]);
-        let listed = |exit: i32, missing: &[&str], owed: bool| HistoryReadback { parked: Some(ParkedReadback {
-            listing: Outcome { exit: Some(exit), ..full.export.clone() }, missing: missing.iter().map(|parcel| parcel.to_string()).collect(), owed,
-        }), ..full.clone() };
+        let listed = |exit: i32, missing: &[&str], owed: bool| HistoryReadback {
+            parked: Some(ParkedReadback {
+                listing: Outcome { exit: Some(exit), ..full.export.clone() },
+                missing: missing.iter().map(|parcel| parcel.to_string()).collect(),
+                owed,
+            }),
+            ..full.clone()
+        };
         let parked = |exit: i32, missing: &[&str]| listed(exit, missing, true);
         assert!(parked(0, &[]).reads(&[Mark::Record(0)]));
         let dropped = parked(0, &["p"]);
@@ -2433,7 +3812,10 @@ mod tests {
         assert!(!recloned.reads(&[Mark::Record(0)]) && !recloned.silent() && !recloned.refused());
 
         // A listing that names no parked list, or an entry without a parcel, is not read as none.
-        assert_eq!(runner::parked_parcels(br#"{"data":{"parked":[{"parcel":"p"}]}}"#), Some(vec!["p".to_string()]));
+        assert_eq!(
+            runner::parked_parcels(br#"{"data":{"parked":[{"parcel":"p"}]}}"#),
+            Some(vec!["p".to_string()])
+        );
         assert_eq!(runner::parked_parcels(br#"{"data":{}}"#), None);
         assert_eq!(runner::parked_parcels(br#"{"data":{"parked":[{"name":"n"}]}}"#), None);
     }
@@ -2454,12 +3836,23 @@ mod tests {
             "withheld": [{ "hash": "h1", "parcels": ["p1", "p2"], "path": "src/a", "statement": "s" }],
             "redacted": [{ "hash": "h2", "parcels": ["p2"], "path": "b" }],
         }});
-        let described = vec![("r2".to_string(), "p2".to_string()), ("r1".to_string(), "p1".to_string()), ("r0".to_string(), "p0".to_string())];
+        let described = vec![
+            ("r2".to_string(), "p2".to_string()),
+            ("r1".to_string(), "p1".to_string()),
+            ("r0".to_string(), "p0".to_string()),
+        ];
         let left_out = left_out(&export, &described);
-        assert_eq!(left_out.get("r1"), Some(&BTreeMap::from([("src/a".to_string(), "content_withheld".to_string())])));
-        assert_eq!(left_out.get("r2"), Some(&BTreeMap::from([
-            ("b".to_string(), "content_redacted".to_string()), ("src/a".to_string(), "content_withheld".to_string()),
-        ])));
+        assert_eq!(
+            left_out.get("r1"),
+            Some(&BTreeMap::from([("src/a".to_string(), "content_withheld".to_string())]))
+        );
+        assert_eq!(
+            left_out.get("r2"),
+            Some(&BTreeMap::from([
+                ("b".to_string(), "content_redacted".to_string()),
+                ("src/a".to_string(), "content_withheld".to_string()),
+            ]))
+        );
         assert_eq!(left_out.get("r0"), None);
         assert!(super::left_out(&serde_json::json!({ "data": {} }), &described).is_empty());
         assert!(leaves_out(&export));
@@ -2468,21 +3861,44 @@ mod tests {
         let marks = [Mark::Record(0), Mark::Record(1)];
         let everywhere = super::left_out(&export, &in_every_record(&export, &marks));
         for mark in marks {
-            assert_eq!(everywhere.get(&mark.message()).map(|paths| paths.keys().cloned().collect::<Vec<_>>()), Some(vec!["b".to_string(), "src/a".to_string()]));
+            assert_eq!(
+                everywhere
+                    .get(&mark.message())
+                    .map(|paths| paths.keys().cloned().collect::<Vec<_>>()),
+                Some(vec!["b".to_string(), "src/a".to_string()])
+            );
         }
         // Record 0 held the withheld bytes at src/a; record 1 holds nothing taken.
         let opened = |mark: Mark| Expectation {
-            transformed: if mark == Mark::Record(0) { BTreeMap::from([("src/a".to_string(), vec![])]) } else { BTreeMap::new() },
+            transformed: if mark == Mark::Record(0) {
+                BTreeMap::from([("src/a".to_string(), vec![])])
+            } else {
+                BTreeMap::new()
+            },
             ..Expectation::acknowledged(BTreeMap::new())
         };
         // Judged: record 1 read back correctly (empty, as recorded) under the documented map it gets.
-        let judged = |left_out: &BTreeMap<String, BTreeMap<String, String>>| oracle::judge(
-            &Readback::Served { tree: BTreeMap::new(), documented: left_out.get(&Mark::Record(1).message()).cloned().unwrap_or_default() },
-            &opened(Mark::Record(1)),
-        );
+        let judged = |left_out: &BTreeMap<String, BTreeMap<String, String>>| {
+            oracle::judge(
+                &Readback::Served {
+                    tree: BTreeMap::new(),
+                    documented: left_out
+                        .get(&Mark::Record(1).message())
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+                &opened(Mark::Record(1)),
+            )
+        };
         assert_eq!(judged(&everywhere), Verdict::Silent);
         let kept = where_transformed(everywhere, &marks, opened);
-        assert_eq!(kept, BTreeMap::from([(Mark::Record(0).message(), BTreeMap::from([("src/a".to_string(), "content_withheld".to_string())]))]));
+        assert_eq!(
+            kept,
+            BTreeMap::from([(
+                Mark::Record(0).message(),
+                BTreeMap::from([("src/a".to_string(), "content_withheld".to_string())])
+            )])
+        );
         assert_eq!(judged(&kept), Verdict::Expected);
     }
 
@@ -2493,24 +3909,54 @@ mod tests {
     /// earlier record, expect them served though the warehouse reports them taken away.
     #[test]
     fn taken_content_opens_every_path_holding_its_bytes() {
-        let snapshot = |files: &[(&str, &str)]| -> crate::corpus::Snapshot { files.iter().map(|(path, bytes)| (path.to_string(), bytes.as_bytes().to_vec())).collect() };
-        let corpus = Corpus { seed: 0, shape: crate::corpus::Shape::SMALL, records: vec![
-            snapshot(&[("a", "x"), ("b", "y")]), snapshot(&[("a", "x"), ("c", "x"), ("b", "z")]), snapshot(&[("b", "w")]),
-        ], modes: Default::default() };
+        let snapshot = |files: &[(&str, &str)]| -> crate::corpus::Snapshot {
+            files
+                .iter()
+                .map(|(path, bytes)| (path.to_string(), bytes.as_bytes().to_vec()))
+                .collect()
+        };
+        let corpus = Corpus {
+            seed: 0,
+            shape: crate::corpus::Shape::SMALL,
+            records: vec![
+                snapshot(&[("a", "x"), ("b", "y")]),
+                snapshot(&[("a", "x"), ("c", "x"), ("b", "z")]),
+                snapshot(&[("b", "w")]),
+            ],
+            modes: Default::default(),
+        };
         let documented = vec![Admissible::Documented { code: "content_withheld".into() }];
         let expected = Expected {
-            acknowledged: vec![Mark::Record(0), Mark::Record(1)], faulted: Mark::Record(2),
-            before: corpus::expected(&corpus.records[1], &corpus.modes), after: corpus::expected(&corpus.records[2], &corpus.modes),
-            taken: vec![(oracle::digest(b"x"), documented.clone())], parked: Vec::new(), pushed: Vec::new(), positions: Vec::new(),
+            acknowledged: vec![Mark::Record(0), Mark::Record(1)],
+            faulted: Mark::Record(2),
+            before: corpus::expected(&corpus.records[1], &corpus.modes),
+            after: corpus::expected(&corpus.records[2], &corpus.modes),
+            taken: vec![(oracle::digest(b"x"), documented.clone())],
+            parked: Vec::new(),
+            pushed: Vec::new(),
+            positions: Vec::new(),
         };
         let first = expected.of(&corpus, Mark::Record(0), false);
         assert_eq!(first.transformed, BTreeMap::from([("a".to_string(), documented.clone())]));
         let second = expected.of(&corpus, Mark::Record(1), false);
-        assert_eq!(second.transformed, BTreeMap::from([("a".to_string(), documented.clone()), ("c".to_string(), documented.clone())]));
+        assert_eq!(
+            second.transformed,
+            BTreeMap::from([
+                ("a".to_string(), documented.clone()),
+                ("c".to_string(), documented.clone())
+            ])
+        );
         let faulted = expected.of(&corpus, Mark::Record(2), false);
         assert_eq!(faulted.trees.len(), 2);
-        assert_eq!(faulted.transformed.keys().collect::<Vec<_>>(), ["a", "c"], "the before tree holds the bytes");
-        assert!(expected.of(&corpus, Mark::Record(2), true).transformed.is_empty(), "the acknowledged record holds none of them");
+        assert_eq!(
+            faulted.transformed.keys().collect::<Vec<_>>(),
+            ["a", "c"],
+            "the before tree holds the bytes"
+        );
+        assert!(
+            expected.of(&corpus, Mark::Record(2), true).transformed.is_empty(),
+            "the acknowledged record holds none of them"
+        );
     }
 
     /// The faulted command writes the record after the last corpus record, whatever variants the
@@ -2534,9 +3980,16 @@ mod tests {
     fn the_tree_before_the_fault_is_the_last_records() {
         let corpus = crate::corpus::generate(1, crate::corpus::Shape::SMALL);
         let record = corpus::expected(&corpus.records[0], &corpus.modes);
-        assert_ne!(record, corpus::expected(&crate::corpus::variant(&corpus.records[0]), &corpus.modes), "the variant differs");
+        assert_ne!(
+            record,
+            corpus::expected(&crate::corpus::variant(&corpus.records[0]), &corpus.modes),
+            "the variant differs"
+        );
         assert_eq!(before_of(&[Mark::Record(0), Mark::Variant(0)], &corpus), record);
-        assert_eq!(before_of(&[Mark::Record(0), Mark::Variant(0), Mark::Record(1)], &corpus), corpus::expected(&corpus.records[1], &corpus.modes));
+        assert_eq!(
+            before_of(&[Mark::Record(0), Mark::Variant(0), Mark::Record(1)], &corpus),
+            corpus::expected(&corpus.records[1], &corpus.modes)
+        );
         assert!(before_of(&[], &corpus).is_empty());
     }
 
@@ -2552,30 +4005,33 @@ mod tests {
         // The state: what the refusals so far name, and every remedy run, in order.
         let mut state = (vec![lock.clone()], Vec::<Remedy>::new());
         let named = |(named, _): &mut (Vec<Remedy>, Vec<Remedy>)| named.clone();
-        let run = |(named, ran): &mut (Vec<Remedy>, Vec<Remedy>), fresh: &[Remedy]| -> Result<bool, ()> {
-            ran.extend(fresh.iter().cloned());
-            // The lock gone, the retry finds the bay behind; once shifted, the history reads.
-            if fresh.contains(&lock) {
-                named.push(shift.clone());
-            }
-            Ok(ran.contains(&shift))
-        };
+        let run =
+            |(named, ran): &mut (Vec<Remedy>, Vec<Remedy>), fresh: &[Remedy]| -> Result<bool, ()> {
+                ran.extend(fresh.iter().cloned());
+                // The lock gone, the retry finds the bay behind; once shifted, the history reads.
+                if fresh.contains(&lock) {
+                    named.push(shift.clone());
+                }
+                Ok(ran.contains(&shift))
+            };
         assert_eq!(follow_remedies(&mut state, named, run), Ok(true));
         assert_eq!(state.1, vec![lock.clone(), shift.clone()]);
 
         let mut stuck = (vec![lock.clone()], Vec::<Remedy>::new());
-        let never = |(_, ran): &mut (Vec<Remedy>, Vec<Remedy>), fresh: &[Remedy]| -> Result<bool, ()> {
-            ran.extend(fresh.iter().cloned());
-            Ok(false)
-        };
+        let never =
+            |(_, ran): &mut (Vec<Remedy>, Vec<Remedy>), fresh: &[Remedy]| -> Result<bool, ()> {
+                ran.extend(fresh.iter().cloned());
+                Ok(false)
+            };
         assert_eq!(follow_remedies(&mut stuck, named, never), Ok(false));
         assert_eq!(stuck.1, vec![lock], "a remedy that did not help is not run again");
     }
 
-
     fn answer(exit: Option<i32>, message: &str, next_step: Option<&str>) -> Outcome {
         let failure = (exit != Some(0) && exit.is_some()).then(|| tool::Failure {
-            code: "error".into(), message: message.into(), next_step: next_step.map(str::to_string),
+            code: "error".into(),
+            message: message.into(),
+            next_step: next_step.map(str::to_string),
         });
         Outcome { arguments: vec![], exit, stdout: vec![], stderr: vec![], failure }
     }
@@ -2589,7 +4045,10 @@ mod tests {
     fn an_operator_remedy_without_its_host_is_not_named() {
         let texts = ["Ask the remote's operator to repair it where the warehouse is served from (\"forklift-server tombstone repair --root <warehouse>\"); nothing here can.".to_string(), "forklift heal".to_string()];
         let mut unextractable = Vec::new();
-        assert_eq!(named_remedies(Tool::Forklift, None, &texts, &mut unextractable), [Remedy::Command { arguments: vec!["heal".into()] }]);
+        assert_eq!(
+            named_remedies(Tool::Forklift, None, &texts, &mut unextractable),
+            [Remedy::Command { arguments: vec!["heal".into()] }]
+        );
         assert_eq!(unextractable, ["forklift-server tombstone repair --root <warehouse>"]);
     }
 
@@ -2601,12 +4060,28 @@ mod tests {
     #[test]
     fn what_an_operator_report_names_next_is_recorded_not_run() {
         let stdout = b"Kept 0 entries of the old record.\n1 file is absent. Withhold each one that was with \"forklift-server withhold add --root /s/host <hash> --statement <statement>\":\n  699c\nThen run \"forklift heal\" in each clone.\n".to_vec();
-        let outcome = Outcome { arguments: vec![], exit: Some(0), stdout, stderr: vec![], failure: None };
-        assert_eq!(follow_ups(Tool::Forklift, "forklift-server withhold repair --root <warehouse>", &outcome), [
-            "named by forklift-server withhold repair --root <warehouse>: forklift-server withhold add --root /s/host <hash> --statement <statement>",
-            "named by forklift-server withhold repair --root <warehouse>: forklift heal",
-        ], "in the order the report names them");
-        assert!(follow_ups(Tool::Forklift, "x", &Outcome { stdout: b"Repaired.\n".to_vec(), ..outcome }).is_empty());
+        let outcome =
+            Outcome { arguments: vec![], exit: Some(0), stdout, stderr: vec![], failure: None };
+        assert_eq!(
+            follow_ups(
+                Tool::Forklift,
+                "forklift-server withhold repair --root <warehouse>",
+                &outcome
+            ),
+            [
+                "named by forklift-server withhold repair --root <warehouse>: forklift-server withhold add --root /s/host <hash> --statement <statement>",
+                "named by forklift-server withhold repair --root <warehouse>: forklift heal",
+            ],
+            "in the order the report names them"
+        );
+        assert!(
+            follow_ups(
+                Tool::Forklift,
+                "x",
+                &Outcome { stdout: b"Repaired.\n".to_vec(), ..outcome }
+            )
+            .is_empty()
+        );
     }
 
     /// A takedown is restated only where an operator report asks for exactly that: `withhold add`
@@ -2628,30 +4103,70 @@ mod tests {
             1 chunk the history here names is absent too, which no takedown withholds: that is damage to the store, not a lost entry. Restore it from a copy of this warehouse:\n  {d}\n\
             Elsewhere \"forklift-server withhold add --root /s/other {d} --statement <statement>\", \"forklift-server withhold add --root /s/host {d} --statement <reason>\", \"forklift-server withhold add --root /s/host {d} --statement because\" and \"forklift-server withhold add --root /s/host <hash> --statement <statement>\" over nothing.\n"
         );
-        let template = "forklift-server withhold add --root /s/host <hash> --statement <statement>".to_string();
-        assert_eq!(restatements(Tool::Forklift, &report, Path::new("/s/host")), [
-            Restate { named: format!("forklift-server withhold add --root /s/host {} --statement <statement>", a), hashes: vec![a.clone()], whole: true },
-            Restate { named: template, hashes: vec![b.clone(), c.clone()], whole: true },
-        ]);
-        assert_eq!(restatements(Tool::Forklift, &report, Path::new("/s/other")), [
-            Restate { named: format!("forklift-server withhold add --root /s/other {} --statement <statement>", d), hashes: vec![d.clone()], whole: true },
-        ], "the root decides which lines ask");
+        let template = "forklift-server withhold add --root /s/host <hash> --statement <statement>"
+            .to_string();
+        assert_eq!(
+            restatements(Tool::Forklift, &report, Path::new("/s/host")),
+            [
+                Restate {
+                    named: format!(
+                        "forklift-server withhold add --root /s/host {} --statement <statement>",
+                        a
+                    ),
+                    hashes: vec![a.clone()],
+                    whole: true
+                },
+                Restate { named: template, hashes: vec![b.clone(), c.clone()], whole: true },
+            ]
+        );
+        assert_eq!(
+            restatements(Tool::Forklift, &report, Path::new("/s/other")),
+            [Restate {
+                named: format!(
+                    "forklift-server withhold add --root /s/other {} --statement <statement>",
+                    d
+                ),
+                hashes: vec![d.clone()],
+                whole: true
+            },],
+            "the root decides which lines ask"
+        );
         assert!(restatements(Tool::Forklift, &report, Path::new("/s/third")).is_empty());
         // A root the server quotes, as it does one holding a backslash: `'C:\s\it'\''s'`.
-        let quoted = format!("Withhold it with \"forklift-server withhold add --root 'C:\\s\\it'\\''s' {} --statement <statement>\".\n", a);
-        assert_eq!(restatements(Tool::Forklift, &quoted, Path::new("C:\\s\\it's")).len(), 1, "{}", quoted);
+        let quoted = format!(
+            "Withhold it with \"forklift-server withhold add --root 'C:\\s\\it'\\''s' {} --statement <statement>\".\n",
+            a
+        );
+        assert_eq!(
+            restatements(Tool::Forklift, &quoted, Path::new("C:\\s\\it's")).len(),
+            1,
+            "{}",
+            quoted
+        );
 
         // A list with a line that is no hash is not whole: what it lists past that line is unread.
-        let broken = format!("Withhold each with \"forklift-server withhold add --root /s/host <hash> --statement <statement>\":\n  {a}\n  not-a-hash\n  {b}\n");
-        assert_eq!(restatements(Tool::Forklift, &broken, Path::new("/s/host")), [
-            Restate { named: "forklift-server withhold add --root /s/host <hash> --statement <statement>".into(), hashes: vec![a.clone(), b.clone()], whole: false },
-        ]);
+        let broken = format!(
+            "Withhold each with \"forklift-server withhold add --root /s/host <hash> --statement <statement>\":\n  {a}\n  not-a-hash\n  {b}\n"
+        );
+        assert_eq!(
+            restatements(Tool::Forklift, &broken, Path::new("/s/host")),
+            [Restate {
+                named: "forklift-server withhold add --root /s/host <hash> --statement <statement>"
+                    .into(),
+                hashes: vec![a.clone(), b.clone()],
+                whole: false
+            },]
+        );
 
         // The server names the root it resolved; the harness serves it by the path it was given.
         let given = std::env::temp_dir().join(format!("proof-load-restate-{}", std::process::id()));
         std::fs::create_dir_all(&given).unwrap();
         let resolved = std::fs::canonicalize(&given).unwrap();
-        let named = format!("Withhold it with \"forklift-server withhold add --root {} {} --statement <statement>\".\n", resolved.display(), a);
+        let named = format!(
+            "Withhold it with \"forklift-server withhold add --root {} {} --statement <statement>\".\n",
+            resolved.display(),
+            a
+        );
         let found = restatements(Tool::Forklift, &named, &given).len();
         #[allow(clippy::disallowed_methods)] // a test's own temporary folder
         std::fs::remove_dir(&given).unwrap();
@@ -2668,20 +4183,44 @@ mod tests {
     /// was not, is no longer owed.
     #[test]
     fn a_takedown_is_restated_only_from_the_operators_own_record() {
-        let restate = |hashes: &[&str]| Restate { named: String::new(), hashes: hashes.iter().map(|hash| hash.to_string()).collect(), whole: true };
-        let takedowns = [("z".to_string(), "zs".to_string()), ("c".to_string(), "cs".to_string()), ("a".to_string(), "as".to_string())];
-        assert_eq!(restating(&[restate(&["a"]), restate(&["b", "c", "a"])], &takedowns), [("a".to_string(), "as".to_string()), ("c".to_string(), "cs".to_string())]);
+        let restate = |hashes: &[&str]| Restate {
+            named: String::new(),
+            hashes: hashes.iter().map(|hash| hash.to_string()).collect(),
+            whole: true,
+        };
+        let takedowns = [
+            ("z".to_string(), "zs".to_string()),
+            ("c".to_string(), "cs".to_string()),
+            ("a".to_string(), "as".to_string()),
+        ];
+        assert_eq!(
+            restating(&[restate(&["a"]), restate(&["b", "c", "a"])], &takedowns),
+            [("a".to_string(), "as".to_string()), ("c".to_string(), "cs".to_string())]
+        );
         assert!(restating(&[restate(&["b"])], &takedowns).is_empty());
         // Recorded as a command line the operator can run as written.
-        assert_eq!(command_line(&restatement(Path::new("/s/a b"), "a", "it's")), "forklift-server withhold add --root '/s/a b' --statement 'it'\\''s' a");
+        assert_eq!(
+            command_line(&restatement(Path::new("/s/a b"), "a", "it's")),
+            "forklift-server withhold add --root '/s/a b' --statement 'it'\\''s' a"
+        );
 
         // What was asked stays owed until every hash it named is restated.
-        let asked = |named: &str, hashes: &[&str]| Restate { named: named.to_string(), ..restate(hashes) };
-        let mut owed = vec!["named by R: one".to_string(), "named by R: both".to_string(), "named by R: heal".to_string()];
+        let asked =
+            |named: &str, hashes: &[&str]| Restate { named: named.to_string(), ..restate(hashes) };
+        let mut owed = vec![
+            "named by R: one".to_string(),
+            "named by R: both".to_string(),
+            "named by R: heal".to_string(),
+        ];
         let mut torn = asked("torn", &["a"]);
         torn.whole = false;
         owed.push("named by R: torn".to_string());
-        discharge(&mut owed, "R", &[asked("one", &["a"]), asked("both", &["a", "b"]), torn], &["a".to_string()]);
+        discharge(
+            &mut owed,
+            "R",
+            &[asked("one", &["a"]), asked("both", &["a", "b"]), torn],
+            &["a".to_string()],
+        );
         assert_eq!(owed, ["named by R: both", "named by R: heal", "named by R: torn"]);
     }
 
@@ -2698,22 +4237,52 @@ mod tests {
     #[test]
     fn only_an_answer_asking_nothing_further_settles_a_served_record() {
         assert!(answered(Some(&answer(Some(0), "", None))));
-        assert!(answered(Some(&answer(Some(1), "Nothing to stack: the inventory matches the head of pallet \"main\".", None))));
+        assert!(answered(Some(&answer(
+            Some(1),
+            "Nothing to stack: the inventory matches the head of pallet \"main\".",
+            None
+        ))));
         assert!(!answered(Some(&answer(None, "", None))), "a kill is no answer");
-        assert!(!answered(Some(&answer(Some(26), "This bay is behind pallet \"main\".", Some("forklift shift main")))));
-        assert!(!answered(Some(&answer(Some(6), "If that process is no longer running, remove \"/s/work/.forklift/lock\" and try again.", None))));
+        assert!(!answered(Some(&answer(
+            Some(26),
+            "This bay is behind pallet \"main\".",
+            Some("forklift shift main")
+        ))));
+        assert!(!answered(Some(&answer(
+            Some(6),
+            "If that process is no longer running, remove \"/s/work/.forklift/lock\" and try again.",
+            None
+        ))));
         // A lock refusal names no remedy, and is no answer either: the command never ran.
         for code in ["warehouse_locked", "store_locked", "serve_locked"] {
-            let mut busy = answer(Some(6), "Another forklift process that is still running holds the lock.", Some("Wait for it to finish, then run the command again."));
+            let mut busy = answer(
+                Some(6),
+                "Another forklift process that is still running holds the lock.",
+                Some("Wait for it to finish, then run the command again."),
+            );
             busy.failure.as_mut().unwrap().code = code.into();
             assert!(!answered(Some(&busy)), "{} is no answer", code);
         }
-        assert!(answered(Some(&answer(Some(6), "Another forklift process that is still running holds the lock.", Some("Wait for it to finish, then run the command again.")))),
-            "the same refusal under another code answers, so the code is what is read");
+        assert!(
+            answered(Some(&answer(
+                Some(6),
+                "Another forklift process that is still running holds the lock.",
+                Some("Wait for it to finish, then run the command again.")
+            ))),
+            "the same refusal under another code answers, so the code is what is read"
+        );
         // The codes read are every code Forklift refuses on its lock exit, as its error table lists them.
-        let table = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/generated/errors.md")).unwrap();
-        let mut on_lock_exit: Vec<&str> = table.lines().filter_map(|line| line.strip_prefix("| `"))
-            .filter_map(|row| row.split_once("` | ")).filter(|(_, rest)| rest.starts_with("6 |")).map(|(code, _)| code).collect();
+        let table = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/generated/errors.md"),
+        )
+        .unwrap();
+        let mut on_lock_exit: Vec<&str> = table
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `"))
+            .filter_map(|row| row.split_once("` | "))
+            .filter(|(_, rest)| rest.starts_with("6 |"))
+            .map(|(code, _)| code)
+            .collect();
         on_lock_exit.sort_unstable();
         let mut read = LOCK_CODES.to_vec();
         read.sort_unstable();
@@ -2722,9 +4291,21 @@ mod tests {
         let mut crashed = answer(Some(101), "", None);
         crashed.failure = None;
         assert!(!answered(Some(&crashed)), "a crash with no failure document is no answer");
-        assert!(!answered(Some(&answer(Some(1), "Stuck.", Some("forklift load -- <path>")))), "an unreadable remedy is no answer");
-        let relayed = answer(Some(55), "The remote refused the handshake (503).", Some("Ask the remote's operator to repair it where the warehouse is served from (\"forklift-server tombstone repair --root <warehouse>\"); nothing here can."));
-        assert!(!answered(Some(&relayed)), "the operator's remedy is a remedy, so the refusal is no answer");
+        assert!(
+            !answered(Some(&answer(Some(1), "Stuck.", Some("forklift load -- <path>")))),
+            "an unreadable remedy is no answer"
+        );
+        let relayed = answer(
+            Some(55),
+            "The remote refused the handshake (503).",
+            Some(
+                "Ask the remote's operator to repair it where the warehouse is served from (\"forklift-server tombstone repair --root <warehouse>\"); nothing here can.",
+            ),
+        );
+        assert!(
+            !answered(Some(&relayed)),
+            "the operator's remedy is a remedy, so the refusal is no answer"
+        );
         let nothing = answer(Some(1), "Nothing to stack.", None);
         assert!(settles(true, Some(&nothing)));
         assert!(!settles(false, Some(&nothing)), "the faulted command's own answer is no retry");
@@ -2743,14 +4324,25 @@ mod tests {
     fn a_refusal_for_good_settles_no_record_it_never_made() {
         let missing = served(&[(0, Verdict::Silent)]);
         let standing = served(&[(0, Verdict::Expected)]);
-        let mut refused = answer(Some(1), "Error while reading configuration file \"warehouse.toml\": stream did not contain valid UTF-8", None);
+        let mut refused = answer(
+            Some(1),
+            "Error while reading configuration file \"warehouse.toml\": stream did not contain valid UTF-8",
+            None,
+        );
         refused.arguments = vec!["--json".into(), "stack".into(), "-m".into(), "r".into()];
         assert!(answered(Some(&refused)), "a refusal naming no remedy is an answer");
         assert!(!settled_by(Some(&refused), &missing, Mark::Record(0)));
         assert!(settled_by(Some(&refused), &standing, Mark::Record(0)));
-        let mut nothing = answer(Some(1), "Nothing to stack: the inventory matches the head of pallet \"main\".", None);
+        let mut nothing = answer(
+            Some(1),
+            "Nothing to stack: the inventory matches the head of pallet \"main\".",
+            None,
+        );
         nothing.arguments = refused.arguments.clone();
-        assert!(settled_by(Some(&nothing), &missing, Mark::Record(0)), "told nothing to stack, the record is held to standing");
+        assert!(
+            settled_by(Some(&nothing), &missing, Mark::Record(0)),
+            "told nothing to stack, the record is held to standing"
+        );
         assert!(settled_by(Some(&answer(Some(0), "", None)), &missing, Mark::Record(0)));
         nothing.arguments = vec!["--json".into(), "load".into(), ".".into()];
         assert!(!settled_by(Some(&nothing), &missing, Mark::Record(0)));
@@ -2772,7 +4364,10 @@ mod tests {
         assert_eq!(acknowledging(Tool::Forklift, &[], false), Ok(2));
         assert_eq!(acknowledging(Tool::Forklift, &[Op::Push], true), Ok(3));
         assert_eq!(acknowledging(Tool::Forklift, &[Op::Push, Op::Pack], true), Ok(3));
-        assert_eq!(acknowledging(Tool::Forklift, &[Op::Push, Op::Pack, Op::Push, Op::Pack], true), Ok(5));
+        assert_eq!(
+            acknowledging(Tool::Forklift, &[Op::Push, Op::Pack, Op::Push, Op::Pack], true),
+            Ok(5)
+        );
         assert!(acknowledging(Tool::Forklift, &[], true).unwrap_err().contains("pushes nothing"));
         assert!(acknowledging(Tool::Forklift, &[Op::Pack], true).is_err());
     }
@@ -2786,7 +4381,8 @@ mod tests {
     /// count every success rather than the leading ones → a line after a refused one lands.
     #[test]
     fn an_attempt_acknowledges_through_its_own_lines_and_completes_through_every_line() {
-        let (ok, killed, refused) = (answer(Some(0), "", None), answer(None, "", None), answer(Some(1), "no", None));
+        let (ok, killed, refused) =
+            (answer(Some(0), "", None), answer(None, "", None), answer(Some(1), "no", None));
         let made = |acknowledged, completed| Made { acknowledged, completed };
         assert_eq!(Made::of(&[ok.clone(), ok.clone()], 2, 3), made(true, false));
         assert_eq!(Made::of(&[ok.clone(), ok.clone(), refused.clone()], 2, 3), made(true, false));
@@ -2805,7 +4401,10 @@ mod tests {
     #[test]
     fn a_retry_adds_what_it_landed_and_unmakes_nothing() {
         let at = |at| Resume { at, may_have_stacked: false };
-        let retried = |mut made: Made, landed, next| { made.retried(landed, next, 2, 3); made };
+        let retried = |mut made: Made, landed, next| {
+            made.retried(landed, next, 2, 3);
+            made
+        };
         let made = |acknowledged, completed| Made { acknowledged, completed };
         assert_eq!(retried(Made::default(), false, at(2)), made(true, false));
         assert_eq!(retried(Made::default(), false, at(1)), made(false, false));
@@ -2829,27 +4428,49 @@ mod tests {
     #[test]
     fn a_settled_record_is_owed_and_the_lines_after_it_still_run() {
         let made = |acknowledged, completed| Made { acknowledged, completed };
-        let promoted = |promoted: Made| { let mut made = Made::default(); made.promote(promoted); made };
+        let promoted = |promoted: Made| {
+            let mut made = Made::default();
+            made.promote(promoted);
+            made
+        };
         assert_eq!(promoted(Made::through(2, 2, 3)), made(true, false));
         assert_eq!(promoted(Made::through(2, 2, 2)), made(true, true));
         let at = |at| Resume { at, may_have_stacked: false };
         assert_eq!(own_lines(Tool::Forklift), Ok(2));
         // An operation a subject cannot run refuses to be counted, rather than counting as none.
-        assert_eq!(vouched(Tool::Git, &[Op::Pack, Op::Repair]), Err("git has no binding for Repair".to_string()));
+        assert_eq!(
+            vouched(Tool::Git, &[Op::Pack, Op::Repair]),
+            Err("git has no binding for Repair".to_string())
+        );
         assert!(acknowledging(Tool::Git, &[Op::Repair, Op::Push], true).is_err());
         let local = vouched(Tool::Forklift, &[Op::Pack]).unwrap();
         assert_eq!(local, [true, true, false]);
         assert_eq!(made(true, false).rest(Made::default(), at(1), 2, &local, 2), Some(at(2)));
         assert_eq!(made(true, false).rest(Made::default(), at(0), 2, &local, 2), Some(at(2)));
-        assert_eq!(made(true, false).rest(Made::default(), at(2), 2, &local, 2), None, "acknowledged by landing: the compaction was refused for good");
+        assert_eq!(
+            made(true, false).rest(Made::default(), at(2), 2, &local, 2),
+            None,
+            "acknowledged by landing: the compaction was refused for good"
+        );
         // Read back through the host, then [push, pack, push]: the acknowledging lines run through 5.
         let hosted = vouched(Tool::Forklift, &[Op::Push, Op::Pack, Op::Push]).unwrap();
         assert_eq!(hosted, [true, true, true, false, true]);
-        assert_eq!(made(true, false).rest(Made::default(), at(2), 5, &hosted, 2), Some(at(3)), "the answered push is done, the pack and last push run");
+        assert_eq!(
+            made(true, false).rest(Made::default(), at(2), 5, &hosted, 2),
+            Some(at(3)),
+            "the answered push is done, the pack and last push run"
+        );
         assert_eq!(made(true, false).rest(Made::default(), at(1), 5, &hosted, 2), Some(at(2)));
-        assert_eq!(made(true, false).rest(Made::default(), at(3), 5, &hosted, 2), Some(at(3)), "a compaction refused for good runs again");
-        assert_eq!(made(true, false).rest(made(true, false), at(1), 2, &local, 2), None, "owed before this settle");
+        assert_eq!(
+            made(true, false).rest(Made::default(), at(3), 5, &hosted, 2),
+            Some(at(3)),
+            "a compaction refused for good runs again"
+        );
+        assert_eq!(
+            made(true, false).rest(made(true, false), at(1), 2, &local, 2),
+            None,
+            "owed before this settle"
+        );
         assert_eq!(made(true, true).rest(Made::default(), at(1), 2, &local, 2), None);
     }
-
 }

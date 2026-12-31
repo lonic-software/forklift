@@ -42,7 +42,11 @@ impl Warehouse {
             .env("FORKLIFT_KEYS_DIR", warehouse.home.join("keys"))
             .output()
             .unwrap();
-        assert!(cloned.status.success(), "clone failed: {}", String::from_utf8_lossy(&cloned.stderr));
+        assert!(
+            cloned.status.success(),
+            "clone failed: {}",
+            String::from_utf8_lossy(&cloned.stderr)
+        );
         warehouse.run_ok(&["config", "set", "operator.identifier", "redactor@forklift"]);
 
         warehouse
@@ -50,8 +54,11 @@ impl Warehouse {
 
     /// A fresh scratch directory with nothing in the warehouse root yet.
     fn empty(name: &str) -> Warehouse {
-        let base = std::env::temp_dir()
-            .join(format!("forklift-redaction-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-redaction-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -140,11 +147,15 @@ impl Warehouse {
     /// Remove the loose object `hash` from the store, as no redaction does: damage.
     fn remove_object(&self, hash: &str) {
         let path = self.root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
-        forklift_core::util::file_utils::remove_file(&path).unwrap_or_else(|error| panic!("{}: {}", path.display(), error));
+        forklift_core::util::file_utils::remove_file(&path)
+            .unwrap_or_else(|error| panic!("{}: {}", path.display(), error));
     }
 
     fn head(&self, pallet: &str) -> String {
-        std::fs::read_to_string(self.root.join(".forklift/pallets").join(pallet)).unwrap().trim().to_string()
+        std::fs::read_to_string(self.root.join(".forklift/pallets").join(pallet))
+            .unwrap()
+            .trim()
+            .to_string()
     }
 
     fn redactions(&self) -> Vec<serde_json::Value> {
@@ -155,7 +166,8 @@ impl Warehouse {
 /// The object closure of the directory at `path` in the tree `root`: its tree and every tree and
 /// blob beneath it, each once. Read from the active storage root.
 fn subtree_closure(root: &str, path: &str) -> Vec<String> {
-    let top = forklift_core::util::tree_utils::resolve_subtree_hash(root, path).unwrap()
+    let top = forklift_core::util::tree_utils::resolve_subtree_hash(root, path)
+        .unwrap()
         .unwrap_or_else(|| panic!("{} is not a directory", path));
     let mut seen = std::collections::HashSet::new();
     let mut closure = Vec::new();
@@ -245,7 +257,8 @@ fn a_held_hash_is_redacted_by_hash_and_only_file_content_is() {
     assert!(warehouse.redactions().is_empty());
 
     // An empty reason is refused before anything is written.
-    let empty = warehouse.run(&["redact", "record", &format!("{}:dir/secret.env", leak), "-m", " "]);
+    let empty =
+        warehouse.run(&["redact", "record", &format!("{}:dir/secret.env", leak), "-m", " "]);
     assert!(!empty.status.success());
     assert!(String::from_utf8_lossy(&empty.stderr).contains("empty reason"), "{:?}", empty);
 
@@ -283,7 +296,13 @@ fn content_a_meta_pallet_history_names_is_refused_with_its_code() {
 fn head_names_content(warehouse: &Warehouse, target: &str) -> serde_json::Value {
     let refused = warehouse.run(&["--json", "redact", "record", target, "-m", "r"]);
     let stdout = String::from_utf8_lossy(&refused.stdout);
-    assert_eq!(refused.status.code(), Some(50), "{}{}", stdout, String::from_utf8_lossy(&refused.stderr));
+    assert_eq!(
+        refused.status.code(),
+        Some(50),
+        "{}{}",
+        stdout,
+        String::from_utf8_lossy(&refused.stderr)
+    );
     let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(document["error"]["code"], "head_names_content", "{}", document);
     assert!(warehouse.redactions().is_empty(), "nothing was recorded");
@@ -307,10 +326,15 @@ fn content_a_pallet_head_names_is_refused_until_the_file_is_taken_out() {
     let (main, side) = (warehouse.head("main"), warehouse.head("side"));
     let error = head_names_content(&warehouse, &hash);
     assert_eq!(error["details"]["hash"], hash.as_str(), "{}", error);
-    assert_eq!(error["details"]["heads"], serde_json::json!([
-        { "pallet": "main", "head": main, "path": "secret.env" },
-        { "pallet": "side", "head": side, "path": "copy.env" },
-    ]), "{}", error);
+    assert_eq!(
+        error["details"]["heads"],
+        serde_json::json!([
+            { "pallet": "main", "head": main, "path": "secret.env" },
+            { "pallet": "side", "head": side, "path": "copy.env" },
+        ]),
+        "{}",
+        error
+    );
     assert_eq!(
         error["next_step"].as_str().unwrap(),
         format!(
@@ -318,7 +342,8 @@ fn content_a_pallet_head_names_is_refused_until_the_file_is_taken_out() {
             then take it out of the other heads in details.heads the same way, then forklift redact record {}:copy.env -m <reason>",
             side
         ),
-        "{}", error
+        "{}",
+        error
     );
 
     // By path it is the same object.
@@ -336,7 +361,8 @@ fn content_a_pallet_head_names_is_refused_until_the_file_is_taken_out() {
             then forklift redact record {}:secret.env -m <reason>",
             main
         ),
-        "{}", error
+        "{}",
+        error
     );
 
     // From a bay on main, the next step is the commands themselves; followed, the redaction lands.
@@ -349,7 +375,8 @@ fn content_a_pallet_head_names_is_refused_until_the_file_is_taken_out() {
             then forklift redact record {}:secret.env -m <reason>",
             main
         ),
-        "{}", error
+        "{}",
+        error
     );
 
     warehouse.run_ok(&["remove", "secret.env"]);
@@ -377,12 +404,14 @@ fn a_chunked_file_is_redacted_with_its_chunk_list() {
 
     // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content: Vec<u8> = (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
     let leak = warehouse.leaked("big.bin", &content);
 
     let recorded = recorded_hash(&warehouse, &format!("{}:big.bin", leak), "leaked dump");
@@ -400,7 +429,14 @@ fn content_redacted(warehouse: &Warehouse, args: &[&str]) -> serde_json::Value {
     full.extend_from_slice(args);
     let refused = warehouse.run(&full);
     let stdout = String::from_utf8_lossy(&refused.stdout);
-    assert_eq!(refused.status.code(), Some(49), "`{}`: {}{}", args.join(" "), stdout, String::from_utf8_lossy(&refused.stderr));
+    assert_eq!(
+        refused.status.code(),
+        Some(49),
+        "`{}`: {}{}",
+        args.join(" "),
+        stdout,
+        String::from_utf8_lossy(&refused.stderr)
+    );
     let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(document["error"]["code"], "content_redacted", "{}", document);
     document["error"].clone()
@@ -418,7 +454,12 @@ fn a_read_of_content_whose_redaction_is_applied_is_refused_as_redacted() {
     let before = warehouse.head("main");
     let leak = warehouse.leaked("secret.env", b"TOKEN=hunter2\n");
     let recorded = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token");
-    assert_eq!(recorded["data"]["status"], serde_json::json!({ "state": "applied" }), "{}", recorded);
+    assert_eq!(
+        recorded["data"]["status"],
+        serde_json::json!({ "state": "applied" }),
+        "{}",
+        recorded
+    );
     let hash = recorded["data"]["hash"].as_str().unwrap().to_string();
 
     // Applied, and nothing names it, so its copy is deleted as it is recorded.
@@ -429,14 +470,26 @@ fn a_read_of_content_whose_redaction_is_applied_is_refused_as_redacted() {
     assert_eq!(error["details"], serde_json::json!({ "hash": hash }), "{}", error);
     assert_eq!(
         error["message"].as_str().unwrap(),
-        format!("Cannot read object {}: it is redacted in this warehouse, and its content has been \
-                removed for good.", hash)
+        format!(
+            "Cannot read object {}: it is redacted in this warehouse, and its content has been \
+                removed for good.",
+            hash
+        )
     );
-    assert_eq!(error["next_step"], "Run \"forklift redact list\" to see the redaction.", "{}", error);
+    assert_eq!(
+        error["next_step"], "Run \"forklift redact list\" to see the redaction.",
+        "{}",
+        error
+    );
 
     // A diff's report names the file without its lines, so it needs no bytes; its printed lines do.
     let listed = warehouse.json(&["diff", &before, &leak]);
-    assert_eq!(listed["data"]["files"], serde_json::json!([{ "kind": "added", "path": "secret.env" }]), "{}", listed);
+    assert_eq!(
+        listed["data"]["files"],
+        serde_json::json!([{ "kind": "added", "path": "secret.env" }]),
+        "{}",
+        listed
+    );
 
     let reads: [&[&str]; 3] = [
         &["blame", "-r", &leak, "secret.env"],
@@ -447,7 +500,12 @@ fn a_read_of_content_whose_redaction_is_applied_is_refused_as_redacted() {
     for args in reads {
         let human = warehouse.run(args);
         assert_eq!(human.status.code(), Some(49), "{:?}: {:?}", args, human);
-        assert!(String::from_utf8_lossy(&human.stderr).contains("is redacted in this warehouse"), "{:?}: {:?}", args, human);
+        assert!(
+            String::from_utf8_lossy(&human.stderr).contains("is redacted in this warehouse"),
+            "{:?}: {:?}",
+            args,
+            human
+        );
     }
 
     // The parcel's other content is untouched.
@@ -457,11 +515,21 @@ fn a_read_of_content_whose_redaction_is_applied_is_refused_as_redacted() {
     warehouse.remove_object(&hash_of(b"notes\n"));
     let missing = warehouse.json(&["blame", "-r", &leak, "notes.txt"]);
     assert_eq!(missing["error"]["code"], "object_unreadable", "{}", missing);
-    assert!(missing["error"]["message"].as_str().unwrap().contains("entity not found"), "{}", missing);
+    assert!(
+        missing["error"]["message"].as_str().unwrap().contains("entity not found"),
+        "{}",
+        missing
+    );
 
     // An applied record that cannot be read leaves the absence undecided: the read still names
     // the missing object, with the record's own error added rather than in its place.
-    std::fs::write(warehouse.root.join(".forklift/redactions-applied"), forklift_core::util::record_utils::with_digest(b"/forklift-redactions-applied 99\n".to_vec())).unwrap();
+    std::fs::write(
+        warehouse.root.join(".forklift/redactions-applied"),
+        forklift_core::util::record_utils::with_digest(
+            b"/forklift-redactions-applied 99\n".to_vec(),
+        ),
+    )
+    .unwrap();
     let undecided = warehouse.json(&["blame", "-r", &leak, "notes.txt"]);
     let message = undecided["error"]["message"].as_str().unwrap();
     assert!(message.contains("entity not found"), "{}", undecided);
@@ -483,18 +551,32 @@ fn a_full_audit_counts_an_applied_redaction_as_redacted_and_passes() {
     // Held by a parked parcel, the copy is kept and reported with its holder: nothing is absent.
     warehouse.hold_parked(b"TOKEN=hunter2\n");
     let recorded = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token");
-    assert_eq!(recorded["data"]["status"], serde_json::json!({ "state": "applied" }), "{}", recorded);
+    assert_eq!(
+        recorded["data"]["status"],
+        serde_json::json!({ "state": "applied" }),
+        "{}",
+        recorded
+    );
     let hash = recorded["data"]["hash"].as_str().unwrap();
     assert_eq!(recorded["data"]["deletion"]["deleted"], serde_json::json!([]), "{}", recorded);
     // The holder is named by the park's name, which defaults to the pallet and the time.
-    let name = warehouse.json(&["park", "list"])["data"]["parked"][0]["name"].as_str().unwrap().to_string();
+    let name = warehouse.json(&["park", "list"])["data"]["parked"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let holder = format!("the parked work \"{}\"", name);
-    assert_eq!(recorded["data"]["deletion"]["kept"], serde_json::json!([{
-        "hash": hash,
-        "holders": [{ "kind": "parked", "description": holder }],
-    }]), "{}", recorded);
+    assert_eq!(
+        recorded["data"]["deletion"]["kept"],
+        serde_json::json!([{
+            "hash": hash,
+            "holders": [{ "kind": "parked", "description": holder }],
+        }]),
+        "{}",
+        recorded
+    );
     assert!(warehouse.holds_loose(hash));
-    let human = String::from_utf8_lossy(&warehouse.run_ok(&["redact", "apply"]).stdout).into_owned();
+    let human =
+        String::from_utf8_lossy(&warehouse.run_ok(&["redact", "apply"]).stdout).into_owned();
     assert!(human.contains(&format!(
         "Kept {}: named by {}. Take the file out of it, then run \"forklift redact apply\" to delete \
         it.", hash, holder
@@ -508,7 +590,12 @@ fn a_full_audit_counts_an_applied_redaction_as_redacted_and_passes() {
     warehouse.run_ok(&["unload", "held.env"]);
     forklift_core::util::file_utils::remove_file(warehouse.root.join("held.env")).unwrap();
     let applied = warehouse.json(&["redact", "apply"]);
-    assert_eq!(applied["data"]["deletion"]["deleted"], serde_json::json!([recorded["data"]["hash"]]), "{}", applied);
+    assert_eq!(
+        applied["data"]["deletion"]["deleted"],
+        serde_json::json!([recorded["data"]["hash"]]),
+        "{}",
+        applied
+    );
     let audited = warehouse.json(&["audit", "--full"]);
     assert_eq!(audited["ok"], true, "{}", audited);
     assert_eq!(audited["data"]["scope"]["redacted"], 1, "{}", audited);
@@ -517,7 +604,8 @@ fn a_full_audit_counts_an_applied_redaction_as_redacted_and_passes() {
     let human = warehouse.run_ok(&["audit", "--full"]);
     assert!(
         String::from_utf8_lossy(&human.stdout).contains("1 absent object(s) are redacted"),
-        "{}", String::from_utf8_lossy(&human.stdout)
+        "{}",
+        String::from_utf8_lossy(&human.stdout)
     );
 
     // An object absent with no redaction naming it is damage.
@@ -540,7 +628,12 @@ fn a_restore_of_staged_content_whose_redaction_is_applied_is_refused_as_redacted
     warehouse.run_ok(&["load", "secret.env"]);
     let hash = hash_of(b"TOKEN=hunter2\n");
     let recorded = recorded_hash(&warehouse, &hash, "leaked token");
-    assert_eq!(recorded["data"]["status"], serde_json::json!({ "state": "applied" }), "{}", recorded);
+    assert_eq!(
+        recorded["data"]["status"],
+        serde_json::json!({ "state": "applied" }),
+        "{}",
+        recorded
+    );
     warehouse.remove_object(&hash);
 
     std::fs::write(warehouse.root.join("secret.env"), b"TOKEN=rotated\n").unwrap();
@@ -568,7 +661,8 @@ fn a_stack_naming_redacted_content_is_refused_until_the_file_is_gone() {
     assert_eq!(error["details"]["path"], "secret.env", "{}", error);
     assert_eq!(error["details"]["hash"], hash.as_str(), "{}", error);
     assert_eq!(
-        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(), head,
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(),
+        head,
         "nothing was written"
     );
 
@@ -591,16 +685,31 @@ fn a_load_staging_redacted_content_is_refused_and_stages_nothing() {
 
     for target in [".", "dir", "dir/copy.env"] {
         let error = content_redacted(&warehouse, &["load", target]);
-        assert_eq!(error["details"], serde_json::json!({ "path": "dir/copy.env", "hash": hash }), "{}", error);
+        assert_eq!(
+            error["details"],
+            serde_json::json!({ "path": "dir/copy.env", "hash": hash }),
+            "{}",
+            error
+        );
         let message = error["message"].as_str().unwrap();
-        assert!(message.starts_with("Refusing to load: \"dir/copy.env\" holds content"), "{}", error);
+        assert!(
+            message.starts_with("Refusing to load: \"dir/copy.env\" holds content"),
+            "{}",
+            error
+        );
         assert!(message.ends_with("Nothing was staged."), "{}", error);
         assert_eq!(
             error["next_step"],
             "change or delete \"dir/copy.env\" so it no longer holds that content, then load again",
-            "{}", error
+            "{}",
+            error
         );
-        assert_eq!(warehouse.json(&["status"])["data"]["staged_count"], 0, "{}: nothing was staged", target);
+        assert_eq!(
+            warehouse.json(&["status"])["data"]["staged_count"],
+            0,
+            "{}: nothing was staged",
+            target
+        );
     }
 
     // Nothing is left marked as an incomplete load, so a stack of other work goes ahead.
@@ -625,17 +734,31 @@ fn a_park_naming_redacted_content_is_refused_and_parks_nothing() {
     recorded_hash(&warehouse, &hash, "leaked token");
 
     let error = content_redacted(&warehouse, &["park"]);
-    assert_eq!(error["details"], serde_json::json!({ "path": "secret.env", "hash": hash }), "{}", error);
+    assert_eq!(
+        error["details"],
+        serde_json::json!({ "path": "secret.env", "hash": hash }),
+        "{}",
+        error
+    );
     let message = error["message"].as_str().unwrap();
     assert!(message.starts_with("Refusing to park: \"secret.env\" holds content"), "{}", error);
     assert!(message.ends_with("Nothing was parked."), "{}", error);
     assert_eq!(
         error["next_step"],
         "change or delete \"secret.env\" so it no longer holds that content, then park again",
-        "{}", error
+        "{}",
+        error
     );
-    assert_eq!(warehouse.json(&["park", "list"])["data"]["parked"], serde_json::json!([]), "nothing was parked");
-    assert_eq!(std::fs::read(warehouse.root.join("secret.env")).unwrap(), b"TOKEN=hunter2\n", "the bay is as it was");
+    assert_eq!(
+        warehouse.json(&["park", "list"])["data"]["parked"],
+        serde_json::json!([]),
+        "nothing was parked"
+    );
+    assert_eq!(
+        std::fs::read(warehouse.root.join("secret.env")).unwrap(),
+        b"TOKEN=hunter2\n",
+        "the bay is as it was"
+    );
 
     // The next step, as it says.
     std::fs::write(warehouse.root.join("secret.env"), b"TOKEN=rotated\n").unwrap();
@@ -676,12 +799,17 @@ fn a_pick_bringing_back_redacted_content_is_refused_before_it_touches_the_bay() 
     assert_eq!(error["details"]["path"], "secret.env", "{}", error);
     assert_eq!(error["details"]["hash"], recorded["data"]["hash"], "{}", error);
     let message = error["message"].as_str().unwrap();
-    assert!(message.starts_with(&format!("Refusing to pick {}: \"secret.env\"", short)), "{}", error);
+    assert!(
+        message.starts_with(&format!("Refusing to pick {}: \"secret.env\"", short)),
+        "{}",
+        error
+    );
     assert!(message.ends_with("Nothing was changed."), "{}", error);
     assert_eq!(
         error["next_step"].as_str().unwrap(),
         format!("make the change by hand without \"secret.env\" instead of picking {}", short),
-        "{}", error
+        "{}",
+        error
     );
     assert!(!warehouse.root.join("secret.env").exists(), "the content never reached the bay");
     assert_eq!(warehouse.head("side"), head);
@@ -718,7 +846,11 @@ fn a_meta_pallet_may_not_start_naming_redacted_content() {
     let error = content_redacted(&warehouse, &["tag", "create", "v1", "main"]);
     assert_eq!(error["details"]["pallet"], "@tags", "{}", error);
     let listed = warehouse.run_ok(&["tag", "list"]);
-    assert!(!String::from_utf8_lossy(&listed.stdout).contains("v1"), "nothing was written: {:?}", listed);
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout).contains("v1"),
+        "nothing was written: {:?}",
+        listed
+    );
 }
 
 /// A running forklift-server over a bare warehouse at `root`.
@@ -731,8 +863,11 @@ struct Server {
 impl Server {
     fn start(root: &std::path::Path) -> Server {
         let _ = forklift_core::util::file_utils::remove_dir_all(root);
-        let prepared = std::process::Command::new(common::server_binary()).env("FORKLIFT_FSYNC", "0")
-            .args(["prepare", "--root", root.to_str().unwrap()]).output().unwrap();
+        let prepared = std::process::Command::new(common::server_binary())
+            .env("FORKLIFT_FSYNC", "0")
+            .args(["prepare", "--root", root.to_str().unwrap()])
+            .output()
+            .unwrap();
         assert!(prepared.status.success(), "{}", String::from_utf8_lossy(&prepared.stderr));
 
         Server::serve(root)
@@ -748,16 +883,21 @@ impl Server {
         use std::io::BufRead;
 
         let root = root.to_str().unwrap();
-        let mut process = common::ServerProcess::new(std::process::Command::new(common::server_binary())
-            .env("FORKLIFT_FSYNC", "0")
-            .args(["serve", "--root", root, "--addr", "127.0.0.1:0", "--open"]).args(args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .unwrap());
+        let mut process = common::ServerProcess::new(
+            std::process::Command::new(common::server_binary())
+                .env("FORKLIFT_FSYNC", "0")
+                .args(["serve", "--root", root, "--addr", "127.0.0.1:0", "--open"])
+                .args(args)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
 
         let mut line = String::new();
-        std::io::BufReader::new(process.child().stdout.take().unwrap()).read_line(&mut line).unwrap();
+        std::io::BufReader::new(process.child().stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
         let url = line.trim().rsplit(' ').next().unwrap().to_string();
         assert!(url.starts_with("http://"), "unexpected startup line: {}", line);
 
@@ -767,7 +907,10 @@ impl Server {
     /// The head this server serves for `main`, read from its own ref: a fresh clone could not
     /// fetch history naming content whose redaction the server has applied.
     fn main(&self) -> String {
-        std::fs::read_to_string(self.root.join(".forklift/pallets/main")).unwrap().trim().to_string()
+        std::fs::read_to_string(self.root.join(".forklift/pallets/main"))
+            .unwrap()
+            .trim()
+            .to_string()
     }
 }
 
@@ -777,8 +920,10 @@ impl Server {
 /// no longer reaches lift.
 #[test]
 fn a_lift_is_refused_for_a_head_stacked_before_a_redaction_came_down() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-lift-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-lift-server-{}", std::process::id())),
+    );
 
     let first = Warehouse::cloned("lift-first", &server.url);
     first.stack("notes.txt", b"notes\n", "notes");
@@ -817,7 +962,8 @@ fn a_lift_is_refused_for_a_head_stacked_before_a_redaction_came_down() {
     assert_eq!(
         error["next_step"],
         "from the working tree's root, forklift remove secret.env, then forklift stack -m <description>, then forklift lift",
-        "{}", error
+        "{}",
+        error
     );
     assert_eq!(server.main(), served, "nothing was lifted");
 
@@ -829,9 +975,17 @@ fn a_lift_is_refused_for_a_head_stacked_before_a_redaction_came_down() {
     let local = std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap();
 
     let error = content_redacted(&warehouse, &["lift"]);
-    assert!(error["message"].as_str().unwrap().starts_with("Refusing to lift pallet \"main\""), "{}", error);
+    assert!(
+        error["message"].as_str().unwrap().starts_with("Refusing to lift pallet \"main\""),
+        "{}",
+        error
+    );
     assert_eq!(error["details"]["path"], "secret.env", "{}", error);
-    assert_eq!(std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(), local, "no merge was written");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join(".forklift/pallets/main")).unwrap(),
+        local,
+        "no merge was written"
+    );
 
     // The next step, as it says.
     warehouse.run_ok(&["remove", "secret.env"]);
@@ -855,19 +1009,32 @@ fn a_pick_conflicting_with_their_redacted_version_is_refused() {
     warehouse.stack("shared.txt", b"rotated\n", "rotate");
     // A parked parcel holds the copy, so the pick reads their version and refuses it by path.
     warehouse.hold_parked(b"TOKEN=hunter2\n");
-    let hash = recorded_hash(&warehouse, &format!("{}:shared.txt", leak), "leaked token")["data"]["hash"].clone();
+    let hash =
+        recorded_hash(&warehouse, &format!("{}:shared.txt", leak), "leaked token")["data"]["hash"]
+            .clone();
 
     // Picked onto side, the file conflicts, and the markers would carry their version whole.
     warehouse.run_ok(&["shift", "side"]);
     let error = content_redacted(&warehouse, &["pick", &leak]);
-    assert_eq!(error["details"], serde_json::json!({ "path": "shared.txt", "hash": hash }), "{}", error);
-    assert_eq!(std::fs::read(warehouse.root.join("shared.txt")).unwrap(), b"ours\n", "the bay is as it was");
+    assert_eq!(
+        error["details"],
+        serde_json::json!({ "path": "shared.txt", "hash": hash }),
+        "{}",
+        error
+    );
+    assert_eq!(
+        std::fs::read(warehouse.root.join("shared.txt")).unwrap(),
+        b"ours\n",
+        "the bay is as it was"
+    );
 }
 
 #[test]
 fn a_lower_merging_redacted_content_in_is_refused_before_it_touches_the_bay() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-lower-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-lower-server-{}", std::process::id())),
+    );
 
     let first = Warehouse::cloned("lower-first", &server.url);
     first.stack("notes.txt", b"notes\n", "notes");
@@ -885,13 +1052,19 @@ fn a_lower_merging_redacted_content_in_is_refused_before_it_touches_the_bay() {
 
     // With nothing of its own, the lower would fast-forward the bay to the remote's head.
     let error = content_redacted(&warehouse, &["lower", "main"]);
-    assert_eq!(error["details"], serde_json::json!({ "path": "secret.env", "hash": hash }), "{}", error);
+    assert_eq!(
+        error["details"],
+        serde_json::json!({ "path": "secret.env", "hash": hash }),
+        "{}",
+        error
+    );
     let message = error["message"].as_str().unwrap();
     assert!(message.starts_with("Refusing to lower pallet \"main\": \"secret.env\""), "{}", error);
     assert_eq!(
         error["next_step"],
         "change or delete \"secret.env\" on the remote so it no longer holds that content, then lower again",
-        "{}", error
+        "{}",
+        error
     );
     assert!(!warehouse.root.join("secret.env").exists(), "the content never reached the bay");
     assert_eq!(warehouse.head("main"), head, "nothing was lowered");
@@ -900,13 +1073,23 @@ fn a_lower_merging_redacted_content_in_is_refused_before_it_touches_the_bay() {
     let head = warehouse.head("main");
 
     let error = content_redacted(&warehouse, &["lower", "main"]);
-    assert_eq!(error["details"], serde_json::json!({ "path": "secret.env", "hash": hash }), "{}", error);
+    assert_eq!(
+        error["details"],
+        serde_json::json!({ "path": "secret.env", "hash": hash }),
+        "{}",
+        error
+    );
     let message = error["message"].as_str().unwrap();
-    assert!(message.starts_with("Refusing to merge the remote into \"main\": \"secret.env\""), "{}", error);
+    assert!(
+        message.starts_with("Refusing to merge the remote into \"main\": \"secret.env\""),
+        "{}",
+        error
+    );
     assert_eq!(
         error["next_step"],
         "change or delete \"secret.env\" on the remote so it no longer holds that content, then run this again",
-        "{}", error
+        "{}",
+        error
     );
     assert!(!warehouse.root.join("secret.env").exists(), "the content never reached the bay");
     assert_eq!(warehouse.head("main"), head, "no merge was written");
@@ -922,8 +1105,9 @@ fn a_lower_merging_redacted_content_in_is_refused_before_it_touches_the_bay() {
 
 #[test]
 fn a_fast_forward_to_a_head_stacked_before_a_redaction_came_down_is_refused() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-ff-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir().join(format!("forklift-redaction-ff-server-{}", std::process::id())),
+    );
 
     let first = Warehouse::cloned("ff-first", &server.url);
     first.stack("notes.txt", b"notes\n", "notes");
@@ -943,13 +1127,23 @@ fn a_fast_forward_to_a_head_stacked_before_a_redaction_came_down_is_refused() {
     let head = warehouse.head("main");
 
     let error = content_redacted(&warehouse, &["consolidate", "side"]);
-    assert_eq!(error["details"], serde_json::json!({ "path": "secret.env", "hash": hash }), "{}", error);
+    assert_eq!(
+        error["details"],
+        serde_json::json!({ "path": "secret.env", "hash": hash }),
+        "{}",
+        error
+    );
     let message = error["message"].as_str().unwrap();
-    assert!(message.starts_with("Refusing to consolidate \"side\" into \"main\": \"secret.env\""), "{}", error);
+    assert!(
+        message.starts_with("Refusing to consolidate \"side\" into \"main\": \"secret.env\""),
+        "{}",
+        error
+    );
     assert_eq!(
         error["next_step"],
         "shift to \"side\", take \"secret.env\" out of it and stack, then shift back to \"main\" and consolidate again",
-        "{}", error
+        "{}",
+        error
     );
     assert!(!warehouse.root.join("secret.env").exists(), "the content never reached the bay");
     assert_eq!(warehouse.head("main"), head);
@@ -965,8 +1159,10 @@ fn a_fast_forward_to_a_head_stacked_before_a_redaction_came_down_is_refused() {
 
 #[test]
 fn a_lift_refused_for_a_pallet_the_remote_lacks_says_it_was_not_created() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-lift-new-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-lift-new-server-{}", std::process::id())),
+    );
 
     let warehouse = Warehouse::cloned("lift-new", &server.url);
     warehouse.run_ok(&["pallet", "create", "fresh"]);
@@ -988,8 +1184,10 @@ fn a_lift_refused_for_a_pallet_the_remote_lacks_says_it_was_not_created() {
 
 #[test]
 fn a_meta_history_the_remote_serves_is_taken_though_it_names_a_redacted_hash() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-served-meta-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-served-meta-server-{}", std::process::id())),
+    );
 
     let other = Warehouse::cloned("served-meta-other", &server.url);
     other.stack("notes.txt", b"notes\n", "notes");
@@ -1029,8 +1227,10 @@ fn a_meta_history_the_remote_serves_is_taken_though_it_names_a_redacted_hash() {
 
 #[test]
 fn a_head_the_remote_serves_is_adopted_while_the_remote_holds_its_redaction_pending() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-adopt-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-adopt-server-{}", std::process::id())),
+    );
 
     // One warehouse lifts a pallet, which another clones, then a head of it naming the content.
     let owner = Warehouse::cloned("adopt-owner", &server.url);
@@ -1067,14 +1267,21 @@ fn a_head_the_remote_serves_is_adopted_while_the_remote_holds_its_redaction_pend
     // Work of its own is no adoption: it is checked in full.
     std::fs::write(fresh.root.join("mine.txt"), b"mine\n").unwrap();
     let error = content_redacted(&fresh, &["load", "."]);
-    assert_eq!(error["details"], serde_json::json!({ "path": "secret.env", "hash": hash }), "{}", error);
+    assert_eq!(
+        error["details"],
+        serde_json::json!({ "path": "secret.env", "hash": hash }),
+        "{}",
+        error
+    );
 }
 
 /// The record of applied redactions in `warehouse`, as text without its digest line; empty when
 /// there is none.
 fn applied_record(warehouse: &Warehouse) -> String {
-    let bytes = std::fs::read(warehouse.root.join(".forklift/redactions-applied")).unwrap_or_default();
-    String::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes).to_vec()).unwrap()
+    let bytes =
+        std::fs::read(warehouse.root.join(".forklift/redactions-applied")).unwrap_or_default();
+    String::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes).to_vec())
+        .unwrap()
 }
 
 /// In a warehouse with no remote, a redaction that nothing names applies as it is recorded, and is
@@ -1089,7 +1296,12 @@ fn a_redaction_nothing_names_applies_as_it_is_recorded_without_a_remote() {
 
     let recorded = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token");
     let hash = recorded["data"]["hash"].as_str().unwrap().to_string();
-    assert_eq!(recorded["data"]["status"], serde_json::json!({ "state": "applied" }), "{}", recorded);
+    assert_eq!(
+        recorded["data"]["status"],
+        serde_json::json!({ "state": "applied" }),
+        "{}",
+        recorded
+    );
     assert_eq!(applied_record(&warehouse), format!("/forklift-redactions-applied 2\n{}\n", hash));
 
     let listed = warehouse.redactions();
@@ -1112,8 +1324,10 @@ fn a_redaction_nothing_names_applies_as_it_is_recorded_without_a_remote() {
 /// head scan → the holder's redaction applies while its head still names the content.
 #[test]
 fn a_remote_holds_a_redaction_pending_and_a_head_holds_it_until_the_file_is_out() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-apply-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-apply-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("apply-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -1128,13 +1342,22 @@ fn a_remote_holds_a_redaction_pending_and_a_head_holds_it_until_the_file_is_out(
     redactor.run_ok(&["load", "secret.env"]);
     let hash = hash_of(b"TOKEN=hunter2\n");
     let recorded = recorded_hash(&redactor, &hash, "leaked token");
-    assert_eq!(recorded["data"]["status"], serde_json::json!({ "state": "awaiting_remote" }), "{}", recorded);
+    assert_eq!(
+        recorded["data"]["status"],
+        serde_json::json!({ "state": "awaiting_remote" }),
+        "{}",
+        recorded
+    );
     redactor.run_ok(&["unload", "secret.env"]);
     forklift_core::util::file_utils::remove_file(redactor.root.join("secret.env")).unwrap();
 
     // Its main is behind the remote's, which it leaves alone; @redactions goes up.
     let lifted = redactor.run(&["lift"]);
-    assert!(String::from_utf8_lossy(&lifted.stdout).contains("Lifted the @redactions pallet"), "{:?}", lifted);
+    assert!(
+        String::from_utf8_lossy(&lifted.stdout).contains("Lifted the @redactions pallet"),
+        "{:?}",
+        lifted
+    );
 
     let listed = redactor.json(&["redact", "apply"]);
     assert_eq!(listed["data"]["redactions"][0]["status"]["state"], "awaiting_remote", "{}", listed);
@@ -1151,7 +1374,10 @@ fn a_remote_holds_a_redaction_pending_and_a_head_holds_it_until_the_file_is_out(
     // A meta pallet whose history is damaged cannot be judged, but the head that names the content
     // is still reported ahead of that error.
     holder.run_ok(&["tag", "create", "v1", "main"]);
-    let tags = std::fs::read_to_string(holder.root.join(".forklift/meta/tags")).unwrap().trim().to_string();
+    let tags = std::fs::read_to_string(holder.root.join(".forklift/meta/tags"))
+        .unwrap()
+        .trim()
+        .to_string();
     let loose = holder.root.join(".forklift/objects").join(&tags[..2]).join(&tags[2..]);
     let parcel = std::fs::read(&loose).unwrap();
     forklift_core::util::file_utils::remove_file(&loose).unwrap();
@@ -1164,8 +1390,12 @@ fn a_remote_holds_a_redaction_pending_and_a_head_holds_it_until_the_file_is_out(
     assert_eq!(applied_record(&holder), "");
 
     let human = holder.run_ok(&["redact", "list"]);
-    assert!(String::from_utf8_lossy(&human.stdout).contains("pending: named by pallet \"main\" as \"secret.env\""),
-            "{:?}", human);
+    assert!(
+        String::from_utf8_lossy(&human.stdout)
+            .contains("pending: named by pallet \"main\" as \"secret.env\""),
+        "{:?}",
+        human
+    );
 
     holder.run_ok(&["remove", "secret.env"]);
     holder.run_ok(&["stack", "-m", "take the leak out"]);
@@ -1188,17 +1418,27 @@ fn an_applied_record_this_build_cannot_read_is_refused_loudly() {
     let warehouse = Warehouse::new("apply-unknown");
     let leak = warehouse.leaked("secret.env", b"TOKEN=hunter2\n");
     let record = warehouse.root.join(".forklift/redactions-applied");
-    let newer = forklift_core::util::record_utils::with_digest(b"/forklift-redactions-applied 3\n".to_vec());
+    let newer = forklift_core::util::record_utils::with_digest(
+        b"/forklift-redactions-applied 3\n".to_vec(),
+    );
     std::fs::write(&record, &newer).unwrap();
 
     let recorded = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token");
     assert_eq!(recorded["data"]["status"]["state"], "undecided", "{}", recorded);
-    assert!(recorded["data"]["status"]["reason"].as_str().unwrap().contains("does not know"), "{}", recorded);
+    assert!(
+        recorded["data"]["status"]["reason"].as_str().unwrap().contains("does not know"),
+        "{}",
+        recorded
+    );
 
     for args in [["redact", "list"], ["redact", "apply"]] {
         let refused = warehouse.run(&args);
         assert!(!refused.status.success(), "{:?}", args);
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("does not know"), "{:?}", refused);
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("does not know"),
+            "{:?}",
+            refused
+        );
     }
 
     assert_eq!(std::fs::read(&record).unwrap(), newer);
@@ -1211,7 +1451,11 @@ fn an_applied_record_this_build_cannot_read_is_refused_loudly() {
 fn applied_without_remote(warehouse: &Warehouse, url: &str, file: &str, content: &[u8]) -> String {
     let hash = warehouse.redact_loaded(file, content, "applied without the remote");
     let lifted = warehouse.run(&["lift"]);
-    assert!(String::from_utf8_lossy(&lifted.stdout).contains("Lifted the @redactions pallet"), "{:?}", lifted);
+    assert!(
+        String::from_utf8_lossy(&lifted.stdout).contains("Lifted the @redactions pallet"),
+        "{:?}",
+        lifted
+    );
 
     apply_without_remote(warehouse, url);
 
@@ -1223,7 +1467,12 @@ fn applied_without_remote(warehouse: &Warehouse, url: &str, file: &str, content:
 fn apply_without_remote(warehouse: &Warehouse, url: &str) {
     warehouse.run_ok(&["config", "unset", "remote.url"]);
     let applied = warehouse.json(&["redact", "apply"]);
-    assert_eq!(applied["data"]["redactions"][0]["status"], serde_json::json!({ "state": "applied" }), "{}", applied);
+    assert_eq!(
+        applied["data"]["redactions"][0]["status"],
+        serde_json::json!({ "state": "applied" }),
+        "{}",
+        applied
+    );
     warehouse.run_ok(&["config", "set", "remote.url", url]);
 }
 
@@ -1234,8 +1483,10 @@ fn apply_without_remote(warehouse: &Warehouse, url: &str) {
 /// Revert: let the adoption exemption cover an applied hash → both lowers adopt the head.
 #[test]
 fn a_head_naming_a_hash_applied_here_is_never_adopted_from_the_remote() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-applied-adopt-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-applied-adopt-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("applied-adopt-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -1258,7 +1509,11 @@ fn a_head_naming_a_hash_applied_here_is_never_adopted_from_the_remote() {
     let error = content_redacted(&named, &["lower", "side"]);
     assert_eq!(error["details"]["hash"], hash, "{}", error);
     assert_eq!(error["next_step"], fresh_clone, "{}", error);
-    assert!(error["message"].as_str().unwrap().contains("not even one the remote serves"), "{}", error);
+    assert!(
+        error["message"].as_str().unwrap().contains("not even one the remote serves"),
+        "{}",
+        error
+    );
     assert!(!named.root.join(".forklift/pallets/side").exists());
 
     // This one takes the remote's @redactions as it is with a lower of main, which never named
@@ -1267,7 +1522,12 @@ fn a_head_naming_a_hash_applied_here_is_never_adopted_from_the_remote() {
     behind.run_ok(&["lower", "main"]);
     apply_without_remote(&behind, &server.url);
     let error = content_redacted(&behind, &["lower"]);
-    assert_eq!(error["details"], serde_json::json!({ "path": "secret.env", "hash": hash }), "{}", error);
+    assert_eq!(
+        error["details"],
+        serde_json::json!({ "path": "secret.env", "hash": hash }),
+        "{}",
+        error
+    );
     assert_eq!(error["next_step"], fresh_clone, "{}", error);
     assert_eq!(behind.head("side"), before);
     assert!(!behind.root.join("secret.env").exists(), "the content never reached the bay");
@@ -1285,8 +1545,10 @@ fn a_head_naming_a_hash_applied_here_is_never_adopted_from_the_remote() {
 /// applied marker blob.
 #[test]
 fn a_meta_history_naming_a_hash_applied_here_is_never_taken_from_the_remote() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-applied-meta-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-applied-meta-server-{}", std::process::id())),
+    );
 
     let other = Warehouse::cloned("applied-meta-other", &server.url);
     other.stack("notes.txt", b"notes\n", "notes");
@@ -1316,8 +1578,10 @@ fn a_meta_history_naming_a_hash_applied_here_is_never_taken_from_the_remote() {
 /// names a fresh clone.
 #[test]
 fn a_hash_applied_here_that_the_remote_never_redacted_names_no_fresh_clone() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-applied-unshared-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-applied-unshared-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("applied-unshared-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -1338,14 +1602,19 @@ fn a_hash_applied_here_that_the_remote_never_redacted_names_no_fresh_clone() {
     // Recorded and applied with no remote, and never lifted.
     warehouse.run_ok(&["config", "unset", "remote.url"]);
     let hash = warehouse.redact_loaded("secret.env", b"TOKEN=hunter2\n", "applied here only");
-    let status = warehouse.redactions().into_iter().find(|listed| listed["hash"] == hash.as_str()).unwrap();
+    let status =
+        warehouse.redactions().into_iter().find(|listed| listed["hash"] == hash.as_str()).unwrap();
     assert_eq!(status["status"], serde_json::json!({ "state": "applied" }), "{}", status);
     warehouse.run_ok(&["config", "set", "remote.url", &server.url]);
 
     let error = content_redacted(&warehouse, &["lower", "side"]);
     assert_eq!(error["details"]["hash"], hash, "{}", error);
     assert!(!error["next_step"].as_str().unwrap().contains("fresh clone"), "{}", error);
-    assert!(!error["message"].as_str().unwrap().contains("not even one the remote serves"), "{}", error);
+    assert!(
+        !error["message"].as_str().unwrap().contains("not even one the remote serves"),
+        "{}",
+        error
+    );
 }
 
 /// Every file under `dir` named as the loose object `hash` is stored.
@@ -1356,7 +1625,8 @@ fn loose_copies(dir: &std::path::Path, hash: &str) -> Vec<PathBuf> {
         if path.is_dir() {
             found.extend(loose_copies(&path, hash));
         } else if path.file_name().unwrap() == &hash[2..]
-            && path.parent().unwrap().file_name().unwrap() == &hash[..2] {
+            && path.parent().unwrap().file_name().unwrap() == &hash[..2]
+        {
             found.push(path);
         }
     }
@@ -1375,7 +1645,8 @@ fn loose_copies(dir: &std::path::Path, hash: &str) -> Vec<PathBuf> {
 #[test]
 fn a_cache_that_applied_a_redaction_never_fetches_it_nor_asks_a_new_origin_for_it() {
     let temp = std::env::temp_dir();
-    let first_root = temp.join(format!("forklift-redaction-applied-cache-server-{}", std::process::id()));
+    let first_root =
+        temp.join(format!("forklift-redaction-applied-cache-server-{}", std::process::id()));
     let server = Server::start(&first_root);
 
     let owner = Warehouse::cloned("applied-cache-owner", &server.url);
@@ -1396,16 +1667,30 @@ fn a_cache_that_applied_a_redaction_never_fetches_it_nor_asks_a_new_origin_for_i
     cached.run_ok(&["remove", "local.env"]);
     cached.run_ok(&["stack", "-m", "take the local leak out"]);
 
-    let hashes: Vec<String> = [format!("{}:secret.env", leak), format!("{}:local.env", local_leak)].iter()
-        .map(|target| recorded_hash(&cached, target, "leaked token")["data"]["hash"].as_str().unwrap().to_string())
+    let hashes: Vec<String> = [format!("{}:secret.env", leak), format!("{}:local.env", local_leak)]
+        .iter()
+        .map(|target| {
+            recorded_hash(&cached, target, "leaked token")["data"]["hash"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     // A cache applies a redaction only once its remote has, which nothing does yet: the record is
     // written as the apply would write it.
     let mut sorted = hashes.clone();
     sorted.sort();
-    std::fs::write(cached.root.join(".forklift/redactions-applied"),
-                   forklift_core::util::record_utils::to_bytes("redactions-applied", 2, &sorted)).unwrap();
-    assert!(cached.redactions().iter().all(|listed| listed["status"] == serde_json::json!({ "state": "applied" })));
+    std::fs::write(
+        cached.root.join(".forklift/redactions-applied"),
+        forklift_core::util::record_utils::to_bytes("redactions-applied", 2, &sorted),
+    )
+    .unwrap();
+    assert!(
+        cached
+            .redactions()
+            .iter()
+            .all(|listed| listed["status"] == serde_json::json!({ "state": "applied" }))
+    );
     // The deletion that follows an applied redaction, whether or not the clone fetched the bytes.
     for hash in &hashes {
         for copy in loose_copies(&cached.root.join(".forklift/objects"), hash) {
@@ -1415,22 +1700,35 @@ fn a_cache_that_applied_a_redaction_never_fetches_it_nor_asks_a_new_origin_for_i
 
     let read = cached.run(&["show", &format!("{}:secret.env", leak)]);
     assert!(!read.status.success(), "{:?}", read);
-    assert!(loose_copies(&cached.root.join(".forklift/objects"), &hashes[0]).is_empty(), "nothing fetched it back");
+    assert!(
+        loose_copies(&cached.root.join(".forklift/objects"), &hashes[0]).is_empty(),
+        "nothing fetched it back"
+    );
     assert!(!loose_copies(&first_root, &hashes[0]).is_empty(), "the remote still serves the bytes");
 
     // A copy of the server's root, served once the first has stopped. Its history never reaches
     // the local leak.
     drop(server);
-    let second_root = temp.join(format!("forklift-redaction-applied-cache-copy-{}", std::process::id()));
+    let second_root =
+        temp.join(format!("forklift-redaction-applied-cache-copy-{}", std::process::id()));
     let _ = forklift_core::util::file_utils::remove_dir_all(&second_root);
-    let copied = std::process::Command::new("cp").arg("-R").arg(&first_root).arg(&second_root).output().unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .arg(&first_root)
+        .arg(&second_root)
+        .output()
+        .unwrap();
     assert!(copied.status.success(), "{:?}", copied);
     let server = Server::serve(&second_root);
 
     let moved = cached.json(&["remote", "move", &server.url]);
     assert_eq!(moved["ok"], true, "{}", moved);
     assert_eq!(moved["data"]["origin"], server.url.as_str(), "{}", moved);
-    assert!(moved["data"]["absent_objects"].as_u64().unwrap() > 0, "the move checked the new server: {}", moved);
+    assert!(
+        moved["data"]["absent_objects"].as_u64().unwrap() > 0,
+        "the move checked the new server: {}",
+        moved
+    );
 }
 
 /// While another process uses the object store, a redaction's deletion is owed: the record and
@@ -1451,14 +1749,34 @@ fn a_deletion_is_owed_while_another_process_uses_the_store() {
         let _store_access = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
 
         let recorded = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token");
-        assert_eq!(recorded["data"]["status"], serde_json::json!({ "state": "applied" }), "{}", recorded);
+        assert_eq!(
+            recorded["data"]["status"],
+            serde_json::json!({ "state": "applied" }),
+            "{}",
+            recorded
+        );
         let owed = recorded["data"]["deletion"]["owed"].as_str().unwrap();
-        assert!(owed.starts_with("Another forklift process is using the object store"), "{}", recorded);
+        assert!(
+            owed.starts_with("Another forklift process is using the object store"),
+            "{}",
+            recorded
+        );
         assert!(warehouse.holds_loose(&hash));
 
-        let human = String::from_utf8_lossy(&warehouse.run_ok(&["redact", "apply"]).stdout).into_owned();
-        assert!(human.contains("The redacted content was not deleted yet. Another forklift process is using"), "{}", human);
-        assert!(human.contains("Then run \"forklift redact apply\" again to delete it."), "{}", human);
+        let human =
+            String::from_utf8_lossy(&warehouse.run_ok(&["redact", "apply"]).stdout).into_owned();
+        assert!(
+            human.contains(
+                "The redacted content was not deleted yet. Another forklift process is using"
+            ),
+            "{}",
+            human
+        );
+        assert!(
+            human.contains("Then run \"forklift redact apply\" again to delete it."),
+            "{}",
+            human
+        );
         assert!(warehouse.holds_loose(&hash));
     }
 
@@ -1490,14 +1808,31 @@ fn a_lock_file_the_deletion_cannot_open_fails_it_naming_the_file() {
         forklift_core::util::file_utils::remove_file(&store_lock).unwrap();
     }
     std::fs::create_dir(&store_lock).unwrap();
-    let failed = warehouse.run(&["--json", "redact", "record", &format!("{}:secret.env", leak), "-m", "leaked token"]);
+    let failed = warehouse.run(&[
+        "--json",
+        "redact",
+        "record",
+        &format!("{}:secret.env", leak),
+        "-m",
+        "leaked token",
+    ]);
     let stdout = String::from_utf8_lossy(&failed.stdout).into_owned();
-    assert_eq!(failed.status.code(), Some(1), "{}{}", stdout, String::from_utf8_lossy(&failed.stderr));
+    assert_eq!(
+        failed.status.code(),
+        Some(1),
+        "{}{}",
+        stdout,
+        String::from_utf8_lossy(&failed.stderr)
+    );
     let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let message = document["error"]["message"].as_str().unwrap();
     assert!(message.contains("is recorded, but deleting the redacted content failed: Error while opening the lock file"), "{}", message);
     assert!(message.contains("store.lock\": "), "{}", message);
-    assert!(message.contains(". Copies already deleted stay deleted"), "the fault ends its sentence: {}", message);
+    assert!(
+        message.contains(". Copies already deleted stay deleted"),
+        "the fault ends its sentence: {}",
+        message
+    );
     assert_eq!(warehouse.redactions().len(), 1, "the redaction stays recorded");
     assert!(warehouse.holds_loose(&hash));
     forklift_core::util::file_utils::remove_dir(&store_lock).unwrap();
@@ -1511,12 +1846,30 @@ fn a_lock_file_the_deletion_cannot_open_fails_it_naming_the_file() {
 
         let failed = warehouse.run(&["--json", "redact", "apply"]);
         let stdout = String::from_utf8_lossy(&failed.stdout).into_owned();
-        assert_eq!(failed.status.code(), Some(1), "{}: {}{}", name, stdout, String::from_utf8_lossy(&failed.stderr));
+        assert_eq!(
+            failed.status.code(),
+            Some(1),
+            "{}: {}{}",
+            name,
+            stdout,
+            String::from_utf8_lossy(&failed.stderr)
+        );
         let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(document["error"]["code"], "error", "{}", document);
         let message = document["error"]["message"].as_str().unwrap();
-        assert!(message.contains("deleting the redacted content failed: Error while opening the lock file"), "{}", message);
-        assert!(message.contains(&format!("{}\"", name)), "the failure names {}: {}", name, message);
+        assert!(
+            message.contains(
+                "deleting the redacted content failed: Error while opening the lock file"
+            ),
+            "{}",
+            message
+        );
+        assert!(
+            message.contains(&format!("{}\"", name)),
+            "the failure names {}: {}",
+            name,
+            message
+        );
         assert!(warehouse.holds_loose(&hash), "{}", name);
 
         forklift_core::util::file_utils::remove_dir(&lock).unwrap();
@@ -1537,12 +1890,14 @@ fn a_chunk_a_deletion_cut_short_owes_is_deleted_by_the_next_apply() {
 
     // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content: Vec<u8> = (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
     let leak = warehouse.leaked("big.bin", &content);
 
     let recorded = recorded_hash(&warehouse, &format!("{}:big.bin", leak), "leaked dump");
@@ -1557,8 +1912,13 @@ fn a_chunk_a_deletion_cut_short_owes_is_deleted_by_the_next_apply() {
     std::fs::write(&loose, b"bytes the store holds").unwrap();
     std::fs::write(
         warehouse.root.join(".forklift/redactions-chunks-owed"),
-        forklift_core::util::record_utils::to_bytes("redactions-chunks-owed", 2, [format!("{} {}", recipe, chunk)]),
-    ).unwrap();
+        forklift_core::util::record_utils::to_bytes(
+            "redactions-chunks-owed",
+            2,
+            [format!("{} {}", recipe, chunk)],
+        ),
+    )
+    .unwrap();
 
     let applied = warehouse.json(&["redact", "apply"]);
     assert_eq!(applied["data"]["deletion"]["chunks_deleted"], 1, "{}", applied);
@@ -1596,8 +1956,11 @@ fn a_non_admin_is_refused_before_the_target_is_looked_at() {
     let warehouse = Warehouse::new("non-admin");
     warehouse.run_ok(&["office", "enroll"]);
     let leak = warehouse.leaked("secret.env", b"TOKEN=hunter2\n");
-    let hash = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token")["data"]["hash"]
-        .as_str().unwrap().to_string();
+    let hash =
+        recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token")["data"]["hash"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
     warehouse.run_ok(&["config", "set", "operator.identifier", "stranger@forklift"]);
     let refused = warehouse.run(&["redact", "record", &hash, "-m", "again"]);
@@ -1617,8 +1980,12 @@ fn http(url: &str, method: &str, path: &str, body: &[u8]) -> (String, String) {
         stream,
         "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
         Connection: close\r\n\r\n",
-        method, path, address, body.len()
-    ).unwrap();
+        method,
+        path,
+        address,
+        body.len()
+    )
+    .unwrap();
     stream.write_all(body).unwrap();
 
     let mut response = Vec::new();
@@ -1639,8 +2006,10 @@ fn http(url: &str, method: &str, path: &str, body: &[u8]) -> (String, String) {
 /// redaction run applies only what a write could not).
 #[test]
 fn a_server_applies_a_redaction_no_head_names_and_refuses_its_content() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-served-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-served-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("served-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -1656,14 +2025,26 @@ fn a_server_applies_a_redaction_no_head_names_and_refuses_its_content() {
     let (status, info) = http(&server.url, "GET", "/v1/warehouse", b"");
     assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, info);
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
-    assert_eq!(info["redactions"], serde_json::json!([{ "hash": hash, "state": "deleted" }]), "{}", info);
+    assert_eq!(
+        info["redactions"],
+        serde_json::json!([{ "hash": hash, "state": "deleted" }]),
+        "{}",
+        info
+    );
 
     let object = format!("/v1/objects/{}", hash);
     let refusals = [
         ("get", http(&server.url, "GET", &object, b"")),
         ("put", http(&server.url, "PUT", &object, &object_utils::blob_bytes(b"TOKEN=hunter2\n"))),
-        ("upload-targets", http(&server.url, "POST", "/v1/objects/upload-targets",
-                                format!("{{\"session\":\"s\",\"hashes\":[\"{}\"]}}", hash).as_bytes())),
+        (
+            "upload-targets",
+            http(
+                &server.url,
+                "POST",
+                "/v1/objects/upload-targets",
+                format!("{{\"session\":\"s\",\"hashes\":[\"{}\"]}}", hash).as_bytes(),
+            ),
+        ),
     ];
     for (surface, (status, body)) in refusals {
         assert!(status.starts_with("HTTP/1.1 410"), "{}: {} / {}", surface, status, body);
@@ -1684,8 +2065,10 @@ fn a_server_applies_a_redaction_no_head_names_and_refuses_its_content() {
 /// the bytes stay.
 #[test]
 fn a_server_deletes_the_content_of_a_redaction_it_applied() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-deleted-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-deleted-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("deleted-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -1694,7 +2077,12 @@ fn a_server_deletes_the_content_of_a_redaction_it_applied() {
     // The server holds the bytes, and no head names them.
     let content = b"TOKEN=hunter2\n";
     let hash = hash_of(content);
-    let (status, body) = http(&server.url, "PUT", &format!("/v1/objects/{}", hash), &object_utils::blob_bytes(content));
+    let (status, body) = http(
+        &server.url,
+        "PUT",
+        &format!("/v1/objects/{}", hash),
+        &object_utils::blob_bytes(content),
+    );
     assert!(status.starts_with("HTTP/1.1 20"), "{} / {}", status, body);
     let loose = server.root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
     assert!(loose.exists(), "the server holds the content");
@@ -1747,7 +2135,11 @@ fn copy_served_root(from: &std::path::Path, to: &std::path::Path) {
 /// # Returns
 /// The root, the redacted hash, and a kept file's hash.
 fn crashed_before_apply(name: &str) -> (PathBuf, String, String) {
-    let root = std::env::temp_dir().join(format!("forklift-redaction-{}-server-{}", name, std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "forklift-redaction-{}-server-{}",
+        name,
+        std::process::id()
+    ));
     let server = Server::start(&root);
 
     let owner = Warehouse::cloned(&format!("{}-owner", name), &server.url);
@@ -1756,7 +2148,12 @@ fn crashed_before_apply(name: &str) -> (PathBuf, String, String) {
 
     let content = b"TOKEN=hunter2\n";
     let hash = hash_of(content);
-    let (status, body) = http(&server.url, "PUT", &format!("/v1/objects/{}", hash), &object_utils::blob_bytes(content));
+    let (status, body) = http(
+        &server.url,
+        "PUT",
+        &format!("/v1/objects/{}", hash),
+        &object_utils::blob_bytes(content),
+    );
     assert!(status.starts_with("HTTP/1.1 20"), "{} / {}", status, body);
     let loose = root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
     let bytes = std::fs::read(&loose).unwrap();
@@ -1774,7 +2171,8 @@ fn crashed_before_apply(name: &str) -> (PathBuf, String, String) {
     assert!(gone, "the server deleted the content");
     drop(server);
 
-    forklift_core::util::file_utils::remove_file(root.join(".forklift/redactions-applied")).unwrap();
+    forklift_core::util::file_utils::remove_file(root.join(".forklift/redactions-applied"))
+        .unwrap();
     std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
     std::fs::write(&loose, &bytes).unwrap();
 
@@ -1851,7 +2249,8 @@ fn a_server_serves_no_content_while_an_apply_cannot_decide_a_redaction() {
     let object = format!("/v1/objects/{}", hash);
 
     // The head's parcel is gone, so no scan can tell what the head names.
-    let head = std::fs::read_to_string(root.join(".forklift/pallets/main")).unwrap().trim().to_string();
+    let head =
+        std::fs::read_to_string(root.join(".forklift/pallets/main")).unwrap().trim().to_string();
     let parcel = root.join(".forklift/objects").join(&head[..2]).join(&head[2..]);
     let parcel_bytes = std::fs::read(&parcel).unwrap();
     forklift_core::util::file_utils::remove_file(&parcel).unwrap();
@@ -1871,8 +2270,10 @@ fn a_server_serves_no_content_while_an_apply_cannot_decide_a_redaction() {
 /// Revert: leave tombstones out of the apply scan → the handshake reports it applied.
 #[test]
 fn a_server_keeps_a_redaction_pending_while_a_tombstone_names_it() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-tombstone-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-tombstone-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("tombstone-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -1903,13 +2304,16 @@ fn a_server_keeps_a_redaction_pending_while_a_tombstone_names_it() {
 
 /// The bytes of every object file under `dir`.
 fn stored_bytes(dir: &std::path::Path) -> u64 {
-    std::fs::read_dir(dir).unwrap().map(|entry| {
-        let entry = entry.unwrap();
-        match entry.file_type().unwrap().is_dir() {
-            true => stored_bytes(&entry.path()),
-            false => entry.metadata().unwrap().len(),
-        }
-    }).sum()
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            match entry.file_type().unwrap().is_dir() {
+                true => stored_bytes(&entry.path()),
+                false => entry.metadata().unwrap().len(),
+            }
+        })
+        .sum()
 }
 
 /// A lift of history naming a chunked file whose redaction the server applied sends neither the
@@ -1918,8 +2322,10 @@ fn stored_bytes(dir: &std::path::Path) -> u64 {
 /// Revert: offer a redacted recipe's chunks → the server's store grows by the file.
 #[test]
 fn a_lift_sends_no_chunk_of_a_file_the_server_applied_a_redaction_of() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-chunks-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-chunks-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("chunks-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -1928,12 +2334,14 @@ fn a_lift_sends_no_chunk_of_a_file_the_server_applied_a_redaction_of() {
 
     // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content: Vec<u8> = (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
 
     // The owner records the redaction from a pallet it never lifts.
     owner.run_ok(&["pallet", "create", "scratch"]);
@@ -1969,10 +2377,16 @@ fn a_first_lift_that_brings_a_redaction_lands_the_history_naming_its_content() {
         ("secret.env", b"TOKEN=hunter2\n".to_vec()),
         ("big.bin", chunked_content(0x2545_f491_4f6c_dd1d)),
     ] {
-        let source = Server::start(&std::env::temp_dir()
-            .join(format!("forklift-redaction-move-source-{}-{}", name, std::process::id())));
-        let target = Server::start(&std::env::temp_dir()
-            .join(format!("forklift-redaction-move-target-{}-{}", name, std::process::id())));
+        let source = Server::start(&std::env::temp_dir().join(format!(
+            "forklift-redaction-move-source-{}-{}",
+            name,
+            std::process::id()
+        )));
+        let target = Server::start(&std::env::temp_dir().join(format!(
+            "forklift-redaction-move-target-{}-{}",
+            name,
+            std::process::id()
+        )));
 
         let owner = Warehouse::cloned(&format!("move-owner-{}", name), &source.url);
         let leak = owner.leaked(name, &content);
@@ -1987,7 +2401,13 @@ fn a_first_lift_that_brings_a_redaction_lands_the_history_naming_its_content() {
 
         assert_eq!(target.main(), owner.head("main"), "{}", name);
         let (status, body) = http(&target.url, "GET", &format!("/v1/objects/{}", hash), b"");
-        assert!(status.contains("410"), "the target applied the redaction of {}: {} {}", name, status, body);
+        assert!(
+            status.contains("410"),
+            "the target applied the redaction of {}: {} {}",
+            name,
+            status,
+            body
+        );
         let (status, _) = http(&target.url, "GET", &format!("/v1/objects/{}", leak), b"");
         assert!(status.contains("200"), "the parcel that held {} is there: {}", name, status);
     }
@@ -2002,8 +2422,10 @@ fn a_first_lift_that_brings_a_redaction_lands_the_history_naming_its_content() {
 /// present to upload-targets → `direct` is empty.
 #[test]
 fn a_server_owing_a_deletion_serves_the_chunks_only_its_recipe_names_as_absent() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-withheld-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-withheld-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("withheld-owner", &server.url);
 
@@ -2042,11 +2464,15 @@ fn a_server_owing_a_deletion_serves_the_chunks_only_its_recipe_names_as_absent()
         let _scope = forklift_core::globals::StorageRootScope::enter(&owner.root);
         let root = object_utils::load_parcel(&owner.head("main")).unwrap().tree_hash;
         let kept = subtree_closure(&root, "keep");
-        let kept: std::collections::HashSet<String> = kept.iter()
+        let kept: std::collections::HashSet<String> = kept
+            .iter()
             .filter_map(|hash| object_utils::recipe_chunk_hashes(hash).ok())
             .flatten()
             .collect();
-        object_utils::recipe_chunk_hashes(&recipe).unwrap().into_iter().partition(|chunk| !kept.contains(chunk))
+        object_utils::recipe_chunk_hashes(&recipe)
+            .unwrap()
+            .into_iter()
+            .partition(|chunk| !kept.contains(chunk))
     };
     assert!(!own.is_empty() && !shared.is_empty(), "own {:?}, shared {:?}", own, shared);
 
@@ -2079,15 +2505,21 @@ fn a_server_owing_a_deletion_serves_the_chunks_only_its_recipe_names_as_absent()
 
         let (status, body) = served("GET", &format!("/v1/objects/{}", own[0]), b"");
         assert!(status.starts_with("HTTP/1.1 404"), "{}, {} bytes", status, body.len());
-        assert!(objects.join(&own[0][..2]).join(&own[0][2..]).exists(), "the server still holds the chunk");
+        assert!(
+            objects.join(&own[0][..2]).join(&own[0][2..]).exists(),
+            "the server still holds the chunk"
+        );
 
         let (status, _) = served("GET", &format!("/v1/objects/{}", shared[0]), b"");
         assert!(status.starts_with("HTTP/1.1 200"), "{}", status);
 
         // A bundle of the leak's own chunks holds none of them; one of the shared chunks holds them.
         let batch = |hashes: &[String]| {
-            let (status, body) = served("POST", "/v1/objects/batch",
-                                      serde_json::json!({ "hashes": hashes }).to_string().as_bytes());
+            let (status, body) = served(
+                "POST",
+                "/v1/objects/batch",
+                serde_json::json!({ "hashes": hashes }).to_string().as_bytes(),
+            );
             assert!(status.starts_with("HTTP/1.1 200"), "{}", status);
             body.len()
         };
@@ -2096,19 +2528,29 @@ fn a_server_owing_a_deletion_serves_the_chunks_only_its_recipe_names_as_absent()
 
         // And missing, so a lift naming one uploads it.
         let asked = [own[0].clone(), shared[0].clone()];
-        let (status, body) = served("POST", "/v1/objects/missing",
-                                  serde_json::json!({ "hashes": asked }).to_string().as_bytes());
+        let (status, body) = served(
+            "POST",
+            "/v1/objects/missing",
+            serde_json::json!({ "hashes": asked }).to_string().as_bytes(),
+        );
         assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
         let missing: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(missing["missing"], serde_json::json!([own[0]]), "{}", body);
 
         // And upload-targets answers it to be uploaded, as missing does.
-        let (status, body) = served("POST", "/v1/objects/upload-targets",
-                                  serde_json::json!({ "session": "s", "hashes": asked }).to_string().as_bytes());
+        let (status, body) = served(
+            "POST",
+            "/v1/objects/upload-targets",
+            serde_json::json!({ "session": "s", "hashes": asked }).to_string().as_bytes(),
+        );
         assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
         let targets: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((&targets["direct"], &targets["present"]), (&serde_json::json!([own[0]]), &serde_json::json!([shared[0]])),
-            "{}", body);
+        assert_eq!(
+            (&targets["direct"], &targets["present"]),
+            (&serde_json::json!([own[0]]), &serde_json::json!([shared[0]])),
+            "{}",
+            body
+        );
     }
 
     // A ref write asks for a round, which deletes the content now the store is free.
@@ -2142,8 +2584,10 @@ fn a_server_owing_a_deletion_serves_the_chunks_only_its_recipe_names_as_absent()
 /// the copy stays. Revert: re-apply with no report → heal leaves the redaction awaiting the remote.
 #[test]
 fn a_lower_applies_what_the_remote_reports_applied_and_deletes_the_copy_here() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-settle-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-settle-server-{}", std::process::id())),
+    );
     let content = b"TOKEN=hunter2\n";
     let hash = hash_of(content);
 
@@ -2170,7 +2614,11 @@ fn a_lower_applies_what_the_remote_reports_applied_and_deletes_the_copy_here() {
     redactor.run_ok(&["unload", "secret.env"]);
     forklift_core::util::file_utils::remove_file(redactor.root.join("secret.env")).unwrap();
     let lifted = redactor.run(&["lift"]);
-    assert!(String::from_utf8_lossy(&lifted.stdout).contains("Lifted the @redactions pallet"), "{:?}", lifted);
+    assert!(
+        String::from_utf8_lossy(&lifted.stdout).contains("Lifted the @redactions pallet"),
+        "{:?}",
+        lifted
+    );
 
     let pending = holder.json(&["lower"]);
     assert_eq!(pending["ok"], true, "{}", pending);
@@ -2210,7 +2658,11 @@ fn a_lower_applies_what_the_remote_reports_applied_and_deletes_the_copy_here() {
     assert_eq!(unanswered["error"]["code"], "objects_lost", "{}", unanswered);
     assert_eq!(unanswered["error"]["next_step"], "forklift heal", "{}", unanswered);
     let notes = unanswered["error"]["details"]["notes"].to_string();
-    assert!(notes.contains("no redaction whose content is lost was applied again"), "{}", unanswered);
+    assert!(
+        notes.contains("no redaction whose content is lost was applied again"),
+        "{}",
+        unanswered
+    );
     assert!(!record.exists());
 
     holder.run_ok(&["config", "set", "remote.url", &server.url]);
@@ -2229,8 +2681,10 @@ fn a_lower_applies_what_the_remote_reports_applied_and_deletes_the_copy_here() {
 /// nothing left to apply → the unreachable remote is reported.
 #[test]
 fn redact_apply_reads_the_remote_s_report_and_says_when_it_cannot() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-report-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-report-server-{}", std::process::id())),
+    );
     let content = b"TOKEN=hunter2\n";
 
     let owner = Warehouse::cloned("report-owner", &server.url);
@@ -2248,7 +2702,11 @@ fn redact_apply_reads_the_remote_s_report_and_says_when_it_cannot() {
     assert!(unread["data"]["remote_unread"].is_string(), "{}", unread);
     assert_eq!(unread["data"]["redactions"][0]["status"]["state"], "awaiting_remote", "{}", unread);
     let human = String::from_utf8_lossy(&owner.run_ok(&["redact", "apply"]).stdout).into_owned();
-    assert!(human.contains("The remote's report of what it has applied could not be read"), "{}", human);
+    assert!(
+        human.contains("The remote's report of what it has applied could not be read"),
+        "{}",
+        human
+    );
     assert_eq!(applied_record(&owner), "");
 
     owner.run_ok(&["config", "set", "remote.url", &server.url]);
@@ -2287,8 +2745,10 @@ fn redact_apply_reads_the_remote_s_report_and_says_when_it_cannot() {
 /// landed → the head write finds the history incomplete.
 #[test]
 fn a_lower_and_a_clone_take_history_naming_applied_content_without_it() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-absent-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-absent-server-{}", std::process::id())),
+    );
     let content = b"TOKEN=hunter2\n";
 
     let owner = Warehouse::cloned("absent-owner", &server.url);
@@ -2308,7 +2768,12 @@ fn a_lower_and_a_clone_take_history_naming_applied_content_without_it() {
     behind.run_ok(&["lift"]);
     let (_, info) = http(&server.url, "GET", "/v1/warehouse", b"");
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
-    assert_eq!(info["redactions"], serde_json::json!([{ "hash": hash, "state": "deleted" }]), "{}", info);
+    assert_eq!(
+        info["redactions"],
+        serde_json::json!([{ "hash": hash, "state": "deleted" }]),
+        "{}",
+        info
+    );
 
     let lowered = late.json(&["lower"]);
     assert_eq!(lowered["ok"], true, "{}", lowered);
@@ -2340,8 +2805,10 @@ fn a_lower_and_a_clone_take_history_naming_applied_content_without_it() {
 /// `non_origin_remote`; note the refusal whole → its frame is in the note.
 #[test]
 fn a_sparse_clone_and_lower_take_in_scope_history_naming_applied_content_without_it() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-sparse-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-sparse-server-{}", std::process::id())),
+    );
     let content = b"TOKEN=hunter2\n";
 
     let owner = Warehouse::cloned("sparse-owner", &server.url);
@@ -2369,7 +2836,8 @@ fn a_sparse_clone_and_lower_take_in_scope_history_naming_applied_content_without
 
     // With the applied record and the origin record both lost, only heal's re-apply would ask the
     // remote, which the lost origin record refuses: a note, in prose, not the run's own refusal.
-    forklift_core::util::file_utils::remove_file(fresh.root.join(".forklift/redactions-applied")).unwrap();
+    forklift_core::util::file_utils::remove_file(fresh.root.join(".forklift/redactions-applied"))
+        .unwrap();
     forklift_core::util::file_utils::remove_file(fresh.root.join(".forklift/origin")).unwrap();
     fresh.run_ok(&["config", "set", "remote.url", "http://127.0.0.1:9"]);
     let healed = fresh.json(&["heal"]);
@@ -2377,7 +2845,10 @@ fn a_sparse_clone_and_lower_take_in_scope_history_naming_applied_content_without
     assert_ne!(healed["error"]["next_step"], "forklift heal", "{}", healed);
     let notes = healed["error"]["details"]["notes"].to_string();
     assert!(notes.contains("The handshake with the remote failed, so no redaction whose content is lost was applied again"), "{}", healed);
-    let framed = healed["error"]["details"]["notes"].as_array().unwrap().iter()
+    let framed = healed["error"]["details"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
         .any(|note| note.as_str().unwrap().contains('\u{1f}'));
     assert!(!framed, "no refusal frame in a note: {}", healed);
 }
@@ -2387,8 +2858,10 @@ fn a_sparse_clone_and_lower_take_in_scope_history_naming_applied_content_without
 /// lower goes through. Revert: dropping the warning on the refused path leaves its stderr silent.
 #[test]
 fn a_lower_refused_after_applying_a_redaction_warns_it_unsettled() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-refused-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-refused-server-{}", std::process::id())),
+    );
     let content = b"TOKEN=hunter2\n";
 
     let owner = Warehouse::cloned("refused-owner", &server.url);
@@ -2427,8 +2900,10 @@ fn a_lower_refused_after_applying_a_redaction_warns_it_unsettled() {
 /// head. Revert: fetching every file at first contact, and the lower is refused as redacted.
 #[test]
 fn a_first_contact_lower_takes_history_naming_applied_content_without_it() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-first-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-first-server-{}", std::process::id())),
+    );
     let content = b"TOKEN=hunter2\n";
 
     // An enrolled office, so a warehouse new to this remote takes its anchor at first contact.
@@ -2436,15 +2911,23 @@ fn a_first_contact_lower_takes_history_naming_applied_content_without_it() {
     owner.run_ok(&["office", "enroll"]);
     owner.stack("notes.txt", b"notes\n", "notes");
     let leak = owner.leaked("secret.env", content);
-    let hash = recorded_hash(&owner, &format!("{}:secret.env", leak), "leaked token")["data"]["hash"]
-        .as_str().unwrap().to_string();
+    let hash =
+        recorded_hash(&owner, &format!("{}:secret.env", leak), "leaked token")["data"]["hash"]
+            .as_str()
+            .unwrap()
+            .to_string();
     // The server applies the redaction once `@redactions` lands, refusing the rest of this lift;
     // the next one leaves the content out.
     owner.run(&["lift"]);
     owner.run_ok(&["lift"]);
     let (_, info) = http(&server.url, "GET", "/v1/warehouse", b"");
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
-    assert_eq!(info["redactions"], serde_json::json!([{ "hash": hash, "state": "deleted" }]), "{}", info);
+    assert_eq!(
+        info["redactions"],
+        serde_json::json!([{ "hash": hash, "state": "deleted" }]),
+        "{}",
+        info
+    );
 
     let fresh = Warehouse::new("first-fresh");
     fresh.run_ok(&["config", "set", "remote.url", &server.url]);
@@ -2469,8 +2952,11 @@ struct Behind {
 }
 
 fn behind_an_applied_redaction(name: &str) -> Behind {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-{}-server-{}", name, std::process::id())));
+    let server = Server::start(&std::env::temp_dir().join(format!(
+        "forklift-redaction-{}-server-{}",
+        name,
+        std::process::id()
+    )));
     let content = b"TOKEN=hunter2\n";
 
     let owner = Warehouse::cloned(&format!("{}-owner", name), &server.url);
@@ -2481,7 +2967,8 @@ fn behind_an_applied_redaction(name: &str) -> Behind {
     owner.run_ok(&["lift"]);
 
     // Neither holds the content: it is out of the sparse scope, and a cache fetches no content.
-    let sparse = Warehouse::cloned_with(&format!("{}-sparse", name), &server.url, &["--only", "src"]);
+    let sparse =
+        Warehouse::cloned_with(&format!("{}-sparse", name), &server.url, &["--only", "src"]);
     let cache = Warehouse::cloned_with(&format!("{}-cache", name), &server.url, &["--cache"]);
 
     // No head names it, so the server applies the redaction at once and deletes its copy.
@@ -2518,12 +3005,21 @@ fn a_scope_fetch_widens_over_history_naming_content_applied_here() {
     let sparse = &behind.sparse;
 
     let refused = content_redacted(sparse, &["scope", "fetch", "other"]);
-    assert!(refused["message"].as_str().unwrap().contains("cannot be fetched at the widened scope"), "{}", refused);
+    assert!(
+        refused["message"].as_str().unwrap().contains("cannot be fetched at the widened scope"),
+        "{}",
+        refused
+    );
     assert_eq!(sparse.json(&["scope"])["data"]["fetch_scope"], serde_json::json!(["src"]));
 
     let lowered = sparse.json(&["lower"]);
     assert_eq!(lowered["ok"], true, "{}", lowered);
-    assert_eq!(lowered["data"]["redactions"]["applied"], serde_json::json!([behind.hash]), "{}", lowered);
+    assert_eq!(
+        lowered["data"]["redactions"]["applied"],
+        serde_json::json!([behind.hash]),
+        "{}",
+        lowered
+    );
 
     let widened = sparse.json(&["scope", "fetch", "other"]);
     assert_eq!(widened["ok"], true, "{}", widened);
@@ -2549,14 +3045,30 @@ fn a_cache_reads_content_its_remote_applied_a_redaction_of_as_redacted() {
 
     let lowered = cache.json(&["lower"]);
     assert_eq!(lowered["ok"], true, "{}", lowered);
-    assert_eq!(lowered["data"]["redactions"]["applied"], serde_json::json!([behind.hash]), "{}", lowered);
+    assert_eq!(
+        lowered["data"]["redactions"]["applied"],
+        serde_json::json!([behind.hash]),
+        "{}",
+        lowered
+    );
     let refused = content_redacted(cache, &["show", &target]);
-    assert!(refused["message"].as_str().unwrap().contains("its content has been removed for good"), "{}", refused);
+    assert!(
+        refused["message"].as_str().unwrap().contains("its content has been removed for good"),
+        "{}",
+        refused
+    );
 
     let fresh = Warehouse::cloned_with("cache-read-fresh", &behind.server.url, &["--cache"]);
-    assert_eq!(applied_record(&fresh), format!("/forklift-redactions-applied 2\n{}\n", behind.hash));
+    assert_eq!(
+        applied_record(&fresh),
+        format!("/forklift-redactions-applied 2\n{}\n", behind.hash)
+    );
     let refused = content_redacted(&fresh, &["show", &target]);
-    assert!(refused["message"].as_str().unwrap().contains("its content has been removed for good"), "{}", refused);
+    assert!(
+        refused["message"].as_str().unwrap().contains("its content has been removed for good"),
+        "{}",
+        refused
+    );
     assert!(!fresh.holds_loose(&behind.hash));
 }
 
@@ -2566,8 +3078,10 @@ fn a_cache_reads_content_its_remote_applied_a_redaction_of_as_redacted() {
 /// the walk's spine regardless → the remote refuses it and the clone fails as redacted.
 #[test]
 fn a_sparse_clone_takes_history_naming_an_applied_ignore_file_above_its_scope() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-spine-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-spine-server-{}", std::process::id())),
+    );
     let content = b"TOKEN=hunter2\n";
 
     let owner = Warehouse::cloned("spine-owner", &server.url);
@@ -2604,8 +3118,10 @@ fn a_sparse_clone_takes_history_naming_an_applied_ignore_file_above_its_scope() 
 /// Revert: let the walk fall back to skipping nothing → the widening succeeds, taking the content.
 #[test]
 fn a_walk_over_an_unreadable_applied_record_takes_nothing_back() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-applied-unreadable-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-applied-unreadable-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("applied-unreadable-owner", &server.url);
     owner.stack("src/keep.txt", b"keep\n", "src");
@@ -2613,13 +3129,18 @@ fn a_walk_over_an_unreadable_applied_record_takes_nothing_back() {
     owner.run_ok(&["lift"]);
     let hash = hash_of(b"TOKEN=unreadable\n");
 
-    let sparse = Warehouse::cloned_with("applied-unreadable-sparse", &server.url, &["--only", "src"]);
+    let sparse =
+        Warehouse::cloned_with("applied-unreadable-sparse", &server.url, &["--only", "src"]);
     assert!(!sparse.holds_loose(&hash));
     std::fs::write(sparse.root.join(".forklift/redactions-applied"), b"not a record\n").unwrap();
 
     let widened = sparse.json(&["scope", "fetch", "other"]);
     assert_eq!(widened["ok"], false, "{}", widened);
-    assert!(widened["error"]["message"].as_str().unwrap().contains("record of applied redactions"), "{}", widened);
+    assert!(
+        widened["error"]["message"].as_str().unwrap().contains("record of applied redactions"),
+        "{}",
+        widened
+    );
     assert!(!sparse.holds_loose(&hash), "the walk fetched content past an unreadable record");
 }
 
@@ -2664,21 +3185,33 @@ fn git_export_leaves_out_a_file_whose_redaction_is_applied_and_names_it() {
     let exported = warehouse.json(&["git", "export", target.to_str().unwrap()]);
     assert_eq!(exported["ok"], true, "{}", exported);
     assert_eq!(exported["data"]["commits"], 4, "{}", exported);
-    assert_eq!(exported["data"]["redacted"], serde_json::json!([
-        { "path": "other/secret.env", "hash": hash, "parcels": [leak, change] }
-    ]), "{}", exported);
+    assert_eq!(
+        exported["data"]["redacted"],
+        serde_json::json!([
+            { "path": "other/secret.env", "hash": hash, "parcels": [leak, change] }
+        ]),
+        "{}",
+        exported
+    );
 
-    let commits = std::process::Command::new("git").args(["rev-list", "--all"]).current_dir(&target)
-        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-        .output().unwrap();
-    let commits = String::from_utf8_lossy(&commits.stdout).lines().map(str::to_string).collect::<Vec<_>>();
+    let commits = std::process::Command::new("git")
+        .args(["rev-list", "--all"])
+        .current_dir(&target)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .output()
+        .unwrap();
+    let commits =
+        String::from_utf8_lossy(&commits.stdout).lines().map(str::to_string).collect::<Vec<_>>();
     assert_eq!(commits.len(), 4, "{:?}", commits);
     for commit in &commits {
         assert_eq!(git_paths(&target, commit), vec!["keep.txt".to_string()], "commit {}", commit);
     }
 
-    let human = String::from_utf8_lossy(&warehouse.run_ok(&["git", "export", target.with_extension("2").to_str().unwrap()]).stdout)
-        .into_owned();
+    let human = String::from_utf8_lossy(
+        &warehouse.run_ok(&["git", "export", target.with_extension("2").to_str().unwrap()]).stdout,
+    )
+    .into_owned();
     assert!(human.contains("Left out \"other/secret.env\""), "{}", human);
     assert!(human.contains("of 2 commit(s)"), "{}", human);
 }
@@ -2700,11 +3233,15 @@ fn heal_never_stores_redacted_content_again_from_the_working_tree() {
     // The copy gone, as after a redaction's deletion, while the staged entry and its file stay.
     if warehouse.holds_loose(&hash) {
         let (folder, file) = forklift_core::util::file_utils::get_path_for_object(&hash).unwrap();
-        forklift_core::util::file_utils::remove_file(warehouse.root.join(folder).join(file)).unwrap();
+        forklift_core::util::file_utils::remove_file(warehouse.root.join(folder).join(file))
+            .unwrap();
     }
     assert!(warehouse.root.join("secret.env").is_file(), "the working file still holds the secret");
 
-    forklift_core::util::file_utils::remove_file(warehouse.root.join(".forklift/redactions-applied")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        warehouse.root.join(".forklift/redactions-applied"),
+    )
+    .unwrap();
     let healed = warehouse.json(&["heal"]);
     let data = match healed["ok"] == true {
         true => &healed["data"],
@@ -2742,10 +3279,18 @@ fn heal_applies_again_a_redaction_a_lost_or_damaged_applied_record_held() {
         match damage {
             "deleted" => forklift_core::util::file_utils::remove_file(&record).unwrap(),
             "truncated" => std::fs::write(&record, &whole[..whole.len() / 2]).unwrap(),
-            "flipped" => std::fs::write(&record, whole.iter().enumerate().map(|(at, byte)| match at == body - 10 {
-                true => !byte,
-                false => *byte,
-            }).collect::<Vec<_>>()).unwrap(),
+            "flipped" => std::fs::write(
+                &record,
+                whole
+                    .iter()
+                    .enumerate()
+                    .map(|(at, byte)| match at == body - 10 {
+                        true => !byte,
+                        false => *byte,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
             "zeroed" => std::fs::write(&record, vec![0u8; whole.len()]).unwrap(),
             _ => {
                 let mut phantom = whole[..body].to_vec();
@@ -2761,41 +3306,92 @@ fn heal_applies_again_a_redaction_a_lost_or_damaged_applied_record_held() {
         if damage != "deleted" {
             let refused = warehouse.run(&["git", "export", out.to_str().unwrap()]);
             assert!(!refused.status.success(), "{}", damage);
-            assert!(String::from_utf8_lossy(&refused.stderr).contains("\"forklift heal\" rebuilds it"), "{}: {:?}", damage, refused);
+            assert!(
+                String::from_utf8_lossy(&refused.stderr).contains("\"forklift heal\" rebuilds it"),
+                "{}: {:?}",
+                damage,
+                refused
+            );
         }
 
         let healed = warehouse.json(&["heal"]);
         assert_eq!(healed["ok"], true, "{}: {}", damage, healed);
-        assert_eq!(healed["data"]["redactions_reapplied"], serde_json::json!([hash]), "{}: {}", damage, healed);
+        assert_eq!(
+            healed["data"]["redactions_reapplied"],
+            serde_json::json!([hash]),
+            "{}: {}",
+            damage,
+            healed
+        );
         let rebuilt = &healed["data"]["redactions_applied_rebuilt"];
         match damage {
             "deleted" => assert!(rebuilt.is_null(), "{}", healed),
             _ => {
                 let dropped = if damage == "phantom" { 2 } else { 1 };
-                assert_eq!((&rebuilt["kept"], &rebuilt["dropped"]), (&0.into(), &dropped.into()), "{}: {}", damage, healed);
+                assert_eq!(
+                    (&rebuilt["kept"], &rebuilt["dropped"]),
+                    (&0.into(), &dropped.into()),
+                    "{}: {}",
+                    damage,
+                    healed
+                );
                 let copy = warehouse.root.join(rebuilt["set_aside"].as_str().unwrap());
                 assert_ne!(std::fs::read(&copy).unwrap(), whole, "the damaged record is kept");
                 forklift_core::util::file_utils::remove_file(&copy).unwrap();
             }
         }
-        assert_eq!(std::fs::read(&record).unwrap(), whole, "{}: the record holds the hash again", damage);
+        assert_eq!(
+            std::fs::read(&record).unwrap(),
+            whole,
+            "{}: the record holds the hash again",
+            damage
+        );
         assert_eq!(warehouse.redactions()[0]["status"]["state"], "applied", "{}", damage);
 
         let exported = warehouse.json(&["git", "export", out.to_str().unwrap()]);
         assert_eq!(exported["ok"], true, "{}: {}", damage, exported);
-        assert_eq!(exported["data"]["redacted"][0]["hash"], hash.as_str(), "{}: {}", damage, exported);
+        assert_eq!(
+            exported["data"]["redacted"][0]["hash"],
+            hash.as_str(),
+            "{}: {}",
+            damage,
+            exported
+        );
     }
 
     // A newer Forklift's record is not damage: heal leaves it, and export names no rebuild.
-    let newer = forklift_core::util::record_utils::with_digest(b"/forklift-redactions-applied 3\nanything\n".to_vec());
+    let newer = forklift_core::util::record_utils::with_digest(
+        b"/forklift-redactions-applied 3\nanything\n".to_vec(),
+    );
     std::fs::write(&record, &newer).unwrap();
     let healed = warehouse.json(&["heal"]);
-    assert_eq!(healed["ok"], false, "the redacted content cannot be told from a lost one: {}", healed);
-    assert!(healed["error"]["details"].is_object() && healed["error"]["details"]["redactions_applied_rebuilt"].is_null(), "{}", healed);
-    assert!(healed["error"]["message"].as_str().unwrap().contains("never writes over it"), "{}", healed);
+    assert_eq!(
+        healed["ok"], false,
+        "the redacted content cannot be told from a lost one: {}",
+        healed
+    );
+    assert!(
+        healed["error"]["details"].is_object()
+            && healed["error"]["details"]["redactions_applied_rebuilt"].is_null(),
+        "{}",
+        healed
+    );
+    assert!(
+        healed["error"]["message"].as_str().unwrap().contains("never writes over it"),
+        "{}",
+        healed
+    );
     assert_eq!(std::fs::read(&record).unwrap(), newer);
-    let refused = warehouse.run(&["git", "export", warehouse.root.with_file_name("applied-newer.git").to_str().unwrap()]);
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("never writes over it"), "{:?}", refused);
+    let refused = warehouse.run(&[
+        "git",
+        "export",
+        warehouse.root.with_file_name("applied-newer.git").to_str().unwrap(),
+    ]);
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("never writes over it"),
+        "{:?}",
+        refused
+    );
 }
 
 /// A lift may name content the server's host withholds and the server never held: nothing asks
@@ -2808,8 +3404,10 @@ fn heal_applies_again_a_redaction_a_lost_or_damaged_applied_record_held() {
 /// withheld hash as missing → `missing` names it.
 #[test]
 fn a_lift_naming_withheld_content_lands_without_its_bytes() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-unheld-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-unheld-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("takedown-unheld-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -2821,13 +3419,26 @@ fn a_lift_naming_withheld_content_lands_without_its_bytes() {
     let added = withhold(&server.root, &["add", &hash, "--statement", statement]);
     assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
 
-    let (status, body) = http(&server.url, "POST", "/v1/objects/missing",
-                              format!("{{\"hashes\":[\"{}\"]}}", hash).as_bytes());
+    let (status, body) = http(
+        &server.url,
+        "POST",
+        "/v1/objects/missing",
+        format!("{{\"hashes\":[\"{}\"]}}", hash).as_bytes(),
+    );
     assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["missing"], serde_json::json!([]), "{}", body);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["missing"],
+        serde_json::json!([]),
+        "{}",
+        body
+    );
 
-    let (status, body) = http(&server.url, "POST", "/v1/objects/upload-targets",
-                              format!("{{\"session\":\"s\",\"hashes\":[\"{}\"]}}", hash).as_bytes());
+    let (status, body) = http(
+        &server.url,
+        "POST",
+        "/v1/objects/upload-targets",
+        format!("{{\"session\":\"s\",\"hashes\":[\"{}\"]}}", hash).as_bytes(),
+    );
     assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
     let negotiated: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(negotiated["withheld"], serde_json::json!([hash]), "{}", body);
@@ -2849,9 +3460,14 @@ fn a_lift_naming_withheld_content_lands_without_its_bytes() {
     // The server never took the bytes, and refuses them.
     let (status, info) = http(&server.url, "GET", "/v1/warehouse", b"");
     assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, info);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&info).unwrap()["withheld"], serde_json::json!([
-        { "hash": hash, "statement": statement, "state": "deleted" }
-    ]), "{}", info);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&info).unwrap()["withheld"],
+        serde_json::json!([
+            { "hash": hash, "statement": statement, "state": "deleted" }
+        ]),
+        "{}",
+        info
+    );
     let (status, body) = http(&server.url, "GET", &format!("/v1/objects/{}", hash), b"");
     assert!(status.starts_with("HTTP/1.1 451"), "{} / {}", status, body);
 }
@@ -2863,8 +3479,9 @@ fn a_lift_naming_withheld_content_lands_without_its_bytes() {
 /// `uploaded_objects` counts them; drop the report → `withheld` is absent.
 #[test]
 fn a_lift_leaves_out_withheld_content_and_its_chunks_and_reports_them() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-lift-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir().join(format!("forklift-takedown-lift-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("takedown-lift-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -2872,12 +3489,14 @@ fn a_lift_leaves_out_withheld_content_and_its_chunks_and_reports_them() {
 
     // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
     let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content: Vec<u8> = (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
     std::fs::write(owner.root.join("big.bin"), &content).unwrap();
     std::fs::write(owner.root.join("film.mkv"), b"a film\n").unwrap();
     owner.run_ok(&["load", "."]);
@@ -2887,7 +3506,8 @@ fn a_lift_leaves_out_withheld_content_and_its_chunks_and_reports_them() {
         let _scope = forklift_core::globals::StorageRootScope::enter(&owner.root);
         let root = object_utils::load_parcel(&owner.head("main")).unwrap().tree_hash;
         let tree = object_utils::load_tree(&root).unwrap();
-        let recipe = tree.get_files().find(|(name, _)| name.as_str() == "big.bin").unwrap().1.hash.clone();
+        let recipe =
+            tree.get_files().find(|(name, _)| name.as_str() == "big.bin").unwrap().1.hash.clone();
         let chunks = object_utils::recipe_chunk_hashes(&recipe).unwrap();
         (recipe, chunks)
     };
@@ -2939,11 +3559,16 @@ fn withheld_digests(url: &str) -> BTreeMap<String, Option<String>> {
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
     assert_eq!(info["withheld_intake"], "direct", "{}", info);
 
-    info["withheld"].as_array().unwrap().iter()
-        .map(|item| (
-            item["hash"].as_str().unwrap().to_string(),
-            item["chunks"].as_str().map(str::to_string),
-        ))
+    info["withheld"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["hash"].as_str().unwrap().to_string(),
+                item["chunks"].as_str().map(str::to_string),
+            )
+        })
         .collect()
 }
 
@@ -2952,12 +3577,14 @@ fn withheld_digests(url: &str) -> BTreeMap<String, Option<String>> {
 fn chunked_content(seed: u64) -> Vec<u8> {
     let mut state = seed;
 
-    (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect()
+    (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
 }
 
 /// The recipe `name` is at in the head of `warehouse`'s main pallet, and its chunks.
@@ -2981,8 +3608,10 @@ fn recipe_at(warehouse: &Warehouse, name: &str) -> (String, Vec<String>) {
 /// the recipe is in the server's store.
 #[test]
 fn the_digest_intake_records_a_withheld_recipes_digest_and_keeps_nothing() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-intake-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-intake-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("takedown-intake-owner", &server.url);
     std::fs::write(owner.root.join("big.bin"), chunked_content(0x2545_f491_4f6c_dd1d)).unwrap();
@@ -3009,21 +3638,25 @@ fn the_digest_intake_records_a_withheld_recipes_digest_and_keeps_nothing() {
 
     // Another recipe's bytes, and a blob's under its own hash.
     for (hash, body) in [(&recipe, bytes(&other)), (&film, bytes(&film))] {
-        let (status, body) = http(&server.url, "PUT", &format!("/v1/withheld/{}/recipe", hash), &body);
+        let (status, body) =
+            http(&server.url, "PUT", &format!("/v1/withheld/{}/recipe", hash), &body);
         assert!(status.starts_with("HTTP/1.1 422"), "{} / {}", status, body);
     }
     assert_eq!(withheld_digests(&server.url), unknown, "a refused copy changes nothing");
 
     // A recipe not withheld is answered, and nothing is recorded.
-    let (status, body) = http(&server.url, "PUT", &format!("/v1/withheld/{}/recipe", other), &bytes(&other));
+    let (status, body) =
+        http(&server.url, "PUT", &format!("/v1/withheld/{}/recipe", other), &bytes(&other));
     assert!(status.starts_with("HTTP/1.1 204"), "{} / {}", status, body);
     assert_eq!(withheld_digests(&server.url), unknown);
 
-    let (status, body) = http(&server.url, "PUT", &format!("/v1/withheld/{}/recipe", recipe), &bytes(&recipe));
+    let (status, body) =
+        http(&server.url, "PUT", &format!("/v1/withheld/{}/recipe", recipe), &bytes(&recipe));
     assert!(status.starts_with("HTTP/1.1 204"), "{} / {}", status, body);
-    assert_eq!(withheld_digests(&server.url), BTreeMap::from([
-        (film.clone(), None), (recipe.clone(), Some(chunk_list_digest(&chunks))),
-    ]));
+    assert_eq!(
+        withheld_digests(&server.url),
+        BTreeMap::from([(film.clone(), None), (recipe.clone(), Some(chunk_list_digest(&chunks))),])
+    );
 
     let objects = server.root.join(".forklift/objects");
     for hash in [&recipe, &other, &film] {
@@ -3041,8 +3674,10 @@ fn the_digest_intake_records_a_withheld_recipes_digest_and_keeps_nothing() {
 /// Revert: send only the withheld content the lift's walk met → the entry stays without a digest.
 #[test]
 fn a_lift_sends_the_digest_intake_a_withheld_recipe_its_walk_never_meets() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-intake-elsewhere-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-intake-elsewhere-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("takedown-intake-elsewhere-owner", &server.url);
     std::fs::write(owner.root.join("big.bin"), chunked_content(0x2545_f491_4f6c_dd1d)).unwrap();
@@ -3081,8 +3716,10 @@ fn a_lift_sends_the_digest_intake_a_withheld_recipe_its_walk_never_meets() {
 /// Revert: drop either note → the refusal reads as history the client failed to upload.
 #[test]
 fn a_lift_naming_a_withheld_hash_as_history_says_the_host_withholds_it() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-parcel-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-parcel-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("takedown-parcel-owner", &server.url);
     owner.stack("notes.txt", b"notes\n", "notes");
@@ -3103,15 +3740,23 @@ fn a_lift_naming_a_withheld_hash_as_history_says_the_host_withholds_it() {
     owner.stack("final.txt", b"final\n", "final");
     let refused = owner.run(&["lift"]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(!refused.status.success() && stderr.contains(&format!("host withholds {}", draft)), "{}", stderr);
+    assert!(
+        !refused.status.success() && stderr.contains(&format!("host withholds {}", draft)),
+        "{}",
+        stderr
+    );
     assert_eq!(server.main(), lifted);
 }
 
 /// Run `forklift-server withhold` with `args` against the server root at `root`.
 fn withhold(root: &std::path::Path, args: &[&str]) -> Output {
-    std::process::Command::new(common::server_binary()).env("FORKLIFT_FSYNC", "0")
-        .arg("withhold").args(args).args(["--root", root.to_str().unwrap()])
-        .output().unwrap()
+    std::process::Command::new(common::server_binary())
+        .env("FORKLIFT_FSYNC", "0")
+        .arg("withhold")
+        .args(args)
+        .args(["--root", root.to_str().unwrap()])
+        .output()
+        .unwrap()
 }
 
 /// A takedown on forklift-server takes effect while it serves: every surface that reads or takes
@@ -3125,8 +3770,9 @@ fn withhold(root: &std::path::Path, args: &[&str]) -> Output {
 /// read is a `200`; drop the handshake's list → `withheld` is null.
 #[test]
 fn a_server_withholds_content_on_its_hosts_statement_while_it_serves() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir().join(format!("forklift-takedown-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("takedown-owner", &server.url);
     let content = b"leaked film\n";
@@ -3136,11 +3782,18 @@ fn a_server_withholds_content_on_its_hosts_statement_while_it_serves() {
     let head = server.main();
     let hash = hash_of(content);
 
-    let built = std::process::Command::new(common::server_binary()).env("FORKLIFT_FSYNC", "0")
-        .args(["bundle", "--root", server.root.to_str().unwrap()]).output().unwrap();
+    let built = std::process::Command::new(common::server_binary())
+        .env("FORKLIFT_FSYNC", "0")
+        .args(["bundle", "--root", server.root.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let bundle = server.root.join(".forklift/bundles/latest");
-    assert!(bundle.exists(), "a bundle is published: {:?}", std::fs::read_dir(server.root.join(".forklift/bundles")));
+    assert!(
+        bundle.exists(),
+        "a bundle is published: {:?}",
+        std::fs::read_dir(server.root.join(".forklift/bundles"))
+    );
 
     let statement = "DMCA notice 2026-117 from Example Studios";
     let added = withhold(&server.root, &["add", &hash, "--statement", statement]);
@@ -3168,9 +3821,14 @@ fn a_server_withholds_content_on_its_hosts_statement_while_it_serves() {
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
     let state = info["withheld"][0]["state"].as_str().unwrap_or_default().to_string();
     assert!(state == "deletion_owed" || state == "deleted", "{}", info);
-    assert_eq!(info["withheld"], serde_json::json!([
-        { "hash": hash, "statement": statement, "state": state }
-    ]), "{}", info);
+    assert_eq!(
+        info["withheld"],
+        serde_json::json!([
+            { "hash": hash, "statement": statement, "state": state }
+        ]),
+        "{}",
+        info
+    );
 
     let object = format!("/v1/objects/{}", hash);
     let refusals = [
@@ -3179,7 +3837,12 @@ fn a_server_withholds_content_on_its_hosts_statement_while_it_serves() {
     ];
     for (surface, (status, body)) in refusals {
         assert!(status.starts_with("HTTP/1.1 451"), "{}: {} / {}", surface, status, body);
-        assert!(body.contains("content_withheld") && body.contains(statement), "{}: {}", surface, body);
+        assert!(
+            body.contains("content_withheld") && body.contains(statement),
+            "{}: {}",
+            surface,
+            body
+        );
     }
 
     // History is the warehouse's: the head naming the file stays.
@@ -3197,7 +3860,8 @@ fn http_raw(url: &str, path: &str) -> String {
 
     let address = url.strip_prefix("http://").unwrap();
     let mut stream = std::net::TcpStream::connect(address).unwrap();
-    write!(stream, "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", path, address).unwrap();
+    write!(stream, "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", path, address)
+        .unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
 
@@ -3220,7 +3884,8 @@ fn http_raw(url: &str, path: &str) -> String {
 /// the root is served though a takedown may be among what the repair could not account for.
 #[test]
 fn a_served_root_whose_withheld_record_is_lost_or_damaged_refuses_until_its_operator_repairs_it() {
-    let root = std::env::temp_dir().join(format!("forklift-withheld-damaged-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("forklift-withheld-damaged-{}", std::process::id()));
     // A killed server holds nothing: nothing is removed before the next command.
     let stop = |server: Server| drop(server);
     let record = root.join(".forklift/withheld");
@@ -3241,12 +3906,36 @@ fn a_served_root_whose_withheld_record_is_lost_or_damaged_refuses_until_its_oper
             let response = http_raw(&server.url, &path);
             let (head, body) = response.split_once("\r\n\r\n").unwrap();
             assert!(head.starts_with("HTTP/1.1 503"), "{} {}: {}", what, path, response);
-            assert!(!head.to_ascii_lowercase().contains("retry-after"), "{} {}: {}", what, path, head);
+            assert!(
+                !head.to_ascii_lowercase().contains("retry-after"),
+                "{} {}: {}",
+                what,
+                path,
+                head
+            );
             assert!(body.contains(r#""code":"withheld_damaged""#), "{} {}: {}", what, path, body);
-            assert!(body.contains("forklift-server withhold repair --root <warehouse>"), "{} {}: {}", what, path, body);
-            assert!(!body.contains(&*root.to_string_lossy()) && !body.contains(".forklift"), "{} {}: no server path: {}", what, path, body);
+            assert!(
+                body.contains("forklift-server withhold repair --root <warehouse>"),
+                "{} {}: {}",
+                what,
+                path,
+                body
+            );
+            assert!(
+                !body.contains(&*root.to_string_lossy()) && !body.contains(".forklift"),
+                "{} {}: no server path: {}",
+                what,
+                path,
+                body
+            );
             // Lost or damaged, the record is said to be missing or not to read.
-            assert!(body.contains("record of what its head withholds is missing or does not read"), "{} {}: {}", what, path, body);
+            assert!(
+                body.contains("record of what its head withholds is missing or does not read"),
+                "{} {}: {}",
+                what,
+                path,
+                body
+            );
         }
     };
 
@@ -3263,8 +3952,15 @@ fn a_served_root_whose_withheld_record_is_lost_or_damaged_refuses_until_its_oper
         .args(["--json", "clone", &server.url, clone.root.to_str().unwrap()])
         .env("FORKLIFT_GLOBAL_CONFIG", clone.home.join("global-config.toml"))
         .env("FORKLIFT_KEYS_DIR", clone.home.join("keys"))
-        .output().unwrap();
-    assert_eq!(cloned.status.code(), Some(56), "{}{}", String::from_utf8_lossy(&cloned.stdout), String::from_utf8_lossy(&cloned.stderr));
+        .output()
+        .unwrap();
+    assert_eq!(
+        cloned.status.code(),
+        Some(56),
+        "{}{}",
+        String::from_utf8_lossy(&cloned.stdout),
+        String::from_utf8_lossy(&cloned.stderr)
+    );
     let error = &serde_json::from_slice::<serde_json::Value>(&cloned.stdout).unwrap()["error"];
     assert_eq!(error["code"], "withheld_damaged", "{}", error);
     let next_step = error["next_step"].as_str().unwrap();
@@ -3282,7 +3978,12 @@ fn a_served_root_whose_withheld_record_is_lost_or_damaged_refuses_until_its_oper
     assert!(repaired.status.success(), "{}", String::from_utf8_lossy(&repaired.stderr));
     let report = String::from_utf8_lossy(&repaired.stdout).into_owned();
     // The root as the server opened it, which this side cannot spell on every platform.
-    assert!(report.contains("\"forklift-server withhold add --root ") && report.contains(&format!(" {} --statement <statement>\"", film)), "{}", report);
+    assert!(
+        report.contains("\"forklift-server withhold add --root ")
+            && report.contains(&format!(" {} --statement <statement>\"", film)),
+        "{}",
+        report
+    );
 
     let server = Server::serve(&root);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -3292,12 +3993,22 @@ fn a_served_root_whose_withheld_record_is_lost_or_damaged_refuses_until_its_oper
         if status.starts_with("HTTP/1.1 200") {
             let info: serde_json::Value = serde_json::from_str(&info).unwrap();
             assert_eq!(info["withheld"][0]["hash"], film.as_str(), "{}", info);
-            assert_eq!(info["withheld"][0]["statement"], forklift_core::util::withheld_repair::PLACEHOLDER_STATEMENT, "{}", info);
+            assert_eq!(
+                info["withheld"][0]["statement"],
+                forklift_core::util::withheld_repair::PLACEHOLDER_STATEMENT,
+                "{}",
+                info
+            );
             if info["withheld"][0]["state"] == "deleted" {
                 break info;
             }
         }
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for the deletion: {} / {}", status, info);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the deletion: {} / {}",
+            status,
+            info
+        );
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
     let (status, body) = http(&server.url, "GET", &format!("/v1/objects/{}", film), b"");
@@ -3310,8 +4021,20 @@ fn a_served_root_whose_withheld_record_is_lost_or_damaged_refuses_until_its_oper
     assert!(repaired.status.success(), "{}", String::from_utf8_lossy(&repaired.stderr));
     let report = String::from_utf8_lossy(&repaired.stdout).into_owned();
     assert!(report.contains(&format!("  {}", film)), "{}", report);
-    assert!(report.contains("1 file the history here names is absent") && !report.contains("which no takedown withholds") && !report.contains("undescended"), "only the file is listed: {}", report);
-    assert!(report.contains("It is recorded as unaccounted, and this warehouse is not served while one is."), "{}", report);
+    assert!(
+        report.contains("1 file the history here names is absent")
+            && !report.contains("which no takedown withholds")
+            && !report.contains("undescended"),
+        "only the file is listed: {}",
+        report
+    );
+    assert!(
+        report.contains(
+            "It is recorded as unaccounted, and this warehouse is not served while one is."
+        ),
+        "{}",
+        report
+    );
 
     // Recorded as unaccounted, the film keeps the root from being served, until it is withheld.
     let listed = withhold(&root, &["list"]);
@@ -3331,10 +4054,13 @@ fn a_served_root_whose_withheld_record_is_lost_or_damaged_refuses_until_its_oper
 /// What `forklift-server serve` over `root` says when it refuses to serve it; a server that
 /// starts instead is a failure.
 fn serve_refused(root: &std::path::Path) -> String {
-    let mut child = std::process::Command::new(common::server_binary()).env("FORKLIFT_FSYNC", "0")
+    let mut child = std::process::Command::new(common::server_binary())
+        .env("FORKLIFT_FSYNC", "0")
         .args(["serve", "--root", root.to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-        .spawn().unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() > deadline {
@@ -3359,7 +4085,8 @@ fn serve_refused(root: &std::path::Path) -> String {
 /// → no bundle is published after the restart.
 #[test]
 fn a_served_root_deletes_a_withheld_copy_and_rebuilds_its_bundle() {
-    let root = std::env::temp_dir().join(format!("forklift-takedown-deletion-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("forklift-takedown-deletion-{}", std::process::id()));
     let serve = ["--rebuild-after-lifts", "1000"];
     // A killed server holds nothing: nothing is removed before the next command.
     let stop = |server: Server| drop(server);
@@ -3383,8 +4110,12 @@ fn a_served_root_deletes_a_withheld_copy_and_rebuilds_its_bundle() {
         }
         assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, info);
         let info: serde_json::Value = serde_json::from_str(&info).unwrap();
-        info["withheld"].as_array().unwrap().iter()
-            .find(|entry| entry["hash"] == hash).map(|entry| entry["state"].as_str().unwrap().to_string())
+        info["withheld"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["hash"] == hash)
+            .map(|entry| entry["state"].as_str().unwrap().to_string())
     };
     let wait_for = |what: &str, done: &dyn Fn() -> bool| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -3396,24 +4127,34 @@ fn a_served_root_deletes_a_withheld_copy_and_rebuilds_its_bundle() {
 
     // Withheld while nothing serves the root: its first round deletes the copy and rebuilds.
     stop(server);
-    let built = std::process::Command::new(common::server_binary()).env("FORKLIFT_FSYNC", "0")
-        .args(["bundle", "--root", root.to_str().unwrap()]).output().unwrap();
+    let built = std::process::Command::new(common::server_binary())
+        .env("FORKLIFT_FSYNC", "0")
+        .args(["bundle", "--root", root.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let added = withhold(&root, &["add", &trailer, "--statement", "court order 11"]);
     assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
     assert!(!bundle.exists(), "the takedown withdraws the bundle");
 
     let server = Server::serve_with(&root, &serve);
-    wait_for("the unserved takedown's deletion", &|| state(&server, &trailer).as_deref() == Some("deleted"));
+    wait_for("the unserved takedown's deletion", &|| {
+        state(&server, &trailer).as_deref() == Some("deleted")
+    });
     wait_for("the rebuild after it", &|| bundle.exists());
 
     // Withheld while served: the watch notices, deletes the copy and rebuilds again.
     let rebuilt = std::fs::metadata(&bundle).unwrap().modified().unwrap();
     let added = withhold(&root, &["add", &film, "--statement", "DMCA notice 2026-118"]);
     assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
-    wait_for("the served takedown's deletion", &|| state(&server, &film).as_deref() == Some("deleted"));
+    wait_for("the served takedown's deletion", &|| {
+        state(&server, &film).as_deref() == Some("deleted")
+    });
     wait_for("the rebuild after it", &|| {
-        std::fs::metadata(&bundle).ok().and_then(|meta| meta.modified().ok()).is_some_and(|at| at != rebuilt)
+        std::fs::metadata(&bundle)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .is_some_and(|at| at != rebuilt)
     });
 
     // History is the warehouse's: the head naming both files stays, and both are still refused.
@@ -3434,8 +4175,10 @@ fn a_served_root_deletes_a_withheld_copy_and_rebuilds_its_bundle() {
 /// on upload-targets → the own chunk is answered present.
 #[test]
 fn a_served_root_withholds_a_chunked_file_and_the_chunks_only_it_names() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-chunked-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-chunked-server-{}", std::process::id())),
+    );
 
     let owner = Warehouse::cloned("takedown-chunked-owner", &server.url);
 
@@ -3463,13 +4206,19 @@ fn a_served_root_withholds_a_chunked_file_and_the_chunks_only_it_names() {
         let _scope = forklift_core::globals::StorageRootScope::enter(&owner.root);
         let root = object_utils::load_parcel(&owner.head("main")).unwrap().tree_hash;
         let recipes = |path: &str| -> Vec<String> {
-            subtree_closure(&root, path).into_iter().filter(|hash| object_utils::recipe_chunk_hashes(hash).is_ok()).collect()
+            subtree_closure(&root, path)
+                .into_iter()
+                .filter(|hash| object_utils::recipe_chunk_hashes(hash).is_ok())
+                .collect()
         };
         let recipe = recipes("film").pop().unwrap();
-        let kept: std::collections::HashSet<String> = recipes("keep").iter()
+        let kept: std::collections::HashSet<String> = recipes("keep")
+            .iter()
             .flat_map(|hash| object_utils::recipe_chunk_hashes(hash).unwrap())
             .collect();
-        let (own, shared) = object_utils::recipe_chunk_hashes(&recipe).unwrap().into_iter()
+        let (own, shared) = object_utils::recipe_chunk_hashes(&recipe)
+            .unwrap()
+            .into_iter()
             .partition(|chunk| !kept.contains(chunk));
         (recipe, own, shared)
     };
@@ -3501,7 +4250,8 @@ fn a_served_root_withholds_a_chunked_file_and_the_chunks_only_it_names() {
         let _scope = forklift_core::globals::StorageRootScope::enter(&server.root);
         let _store_access = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
 
-        let added = withhold(&server.root, &["add", &recipe, "--statement", "DMCA notice 2026-119"]);
+        let added =
+            withhold(&server.root, &["add", &recipe, "--statement", "DMCA notice 2026-119"]);
         assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
         assert_eq!(withheld_state(), "deletion_owed");
 
@@ -3517,7 +4267,11 @@ fn a_served_root_withholds_a_chunked_file_and_the_chunks_only_it_names() {
 
         // A bundle of the film's own chunks holds none of them; one of the shared chunks holds them.
         let batch = |hashes: &[String]| {
-            let (status, body) = ask("POST", "/v1/objects/batch", serde_json::json!({ "hashes": hashes }).to_string().as_bytes());
+            let (status, body) = ask(
+                "POST",
+                "/v1/objects/batch",
+                serde_json::json!({ "hashes": hashes }).to_string().as_bytes(),
+            );
             assert!(status.starts_with("HTTP/1.1 200"), "{}", status);
             body.len()
         };
@@ -3526,18 +4280,34 @@ fn a_served_root_withholds_a_chunked_file_and_the_chunks_only_it_names() {
 
         // Missing lists the own chunk, never the withheld recipe.
         let asked = [own[0].clone(), shared[0].clone(), recipe.clone()];
-        let (status, body) = ask("POST", "/v1/objects/missing", serde_json::json!({ "hashes": asked }).to_string().as_bytes());
+        let (status, body) = ask(
+            "POST",
+            "/v1/objects/missing",
+            serde_json::json!({ "hashes": asked }).to_string().as_bytes(),
+        );
         assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
         let missing: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(missing["missing"], serde_json::json!([own[0]]), "{}", body);
 
         // Upload-targets answers the own chunk to be uploaded, as missing does, and the recipe
         // as withheld.
-        let (status, body) = ask("POST", "/v1/objects/upload-targets", serde_json::json!({ "session": "s", "hashes": asked }).to_string().as_bytes());
+        let (status, body) = ask(
+            "POST",
+            "/v1/objects/upload-targets",
+            serde_json::json!({ "session": "s", "hashes": asked }).to_string().as_bytes(),
+        );
         assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
         let targets: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((&targets["direct"], &targets["present"], &targets["withheld"]),
-                   (&serde_json::json!([own[0]]), &serde_json::json!([shared[0]]), &serde_json::json!([recipe])), "{}", body);
+        assert_eq!(
+            (&targets["direct"], &targets["present"], &targets["withheld"]),
+            (
+                &serde_json::json!([own[0]]),
+                &serde_json::json!([shared[0]]),
+                &serde_json::json!([recipe])
+            ),
+            "{}",
+            body
+        );
     }
 
     // A ref write asks for a round, which deletes the content now the store is free.
@@ -3578,7 +4348,8 @@ fn a_move_to_an_origin_withholding_leaned_on_content_reads_the_previous_origin()
     let statement = "court order 2026-77";
 
     let refused_cache = Warehouse::cloned_with("takedown-move-cache", &server.url, &["--cache"]);
-    let unanswered_cache = Warehouse::cloned_with("takedown-move-cache-2", &server.url, &["--cache"]);
+    let unanswered_cache =
+        Warehouse::cloned_with("takedown-move-cache-2", &server.url, &["--cache"]);
 
     // A copy of the server's root whose host withholds the draft.
     let second_root = temp.join(format!("forklift-takedown-move-copy-{}", std::process::id()));
@@ -3591,8 +4362,20 @@ fn a_move_to_an_origin_withholding_leaned_on_content_reads_the_previous_origin()
     let refused = refused_cache.json(&["remote", "move", &second.url]);
     assert_eq!(refused["ok"], false, "{}", refused);
     assert_eq!(refused["error"]["code"], "origin_move_incomplete", "{}", refused);
-    assert!(refused["error"]["message"].as_str().unwrap().contains(&format!("current origin \"{}\" does not withhold", server.url)), "{}", refused);
-    assert_eq!(refused["error"]["details"]["withheld"], serde_json::json!([{ "hash": draft, "statement": statement }]), "{}", refused);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("current origin \"{}\" does not withhold", server.url)),
+        "{}",
+        refused
+    );
+    assert_eq!(
+        refused["error"]["details"]["withheld"],
+        serde_json::json!([{ "hash": draft, "statement": statement }]),
+        "{}",
+        refused
+    );
     assert_eq!(refused_cache.json(&["remote"])["data"]["origin"], server.url.as_str());
 
     // The previous origin's host withholds it too.
@@ -3601,14 +4384,24 @@ fn a_move_to_an_origin_withholding_leaned_on_content_reads_the_previous_origin()
     let moved = refused_cache.json(&["remote", "move", &second.url]);
     assert_eq!(moved["ok"], true, "{}", moved);
     assert_eq!(moved["data"]["origin"], second.url.as_str(), "{}", moved);
-    assert_eq!(moved["data"]["withheld"], serde_json::json!([{ "hash": draft, "statement": statement }]), "{}", moved);
+    assert_eq!(
+        moved["data"]["withheld"],
+        serde_json::json!([{ "hash": draft, "statement": statement }]),
+        "{}",
+        moved
+    );
     assert_eq!(moved["data"]["previous_origin_withheld"], "withholds", "{}", moved);
 
     // The previous origin no longer answers.
     drop(server);
     let moved = unanswered_cache.json(&["remote", "move", &second.url]);
     assert_eq!(moved["ok"], true, "{}", moved);
-    assert_eq!(moved["data"]["withheld"], serde_json::json!([{ "hash": draft, "statement": statement }]), "{}", moved);
+    assert_eq!(
+        moved["data"]["withheld"],
+        serde_json::json!([{ "hash": draft, "statement": statement }]),
+        "{}",
+        moved
+    );
     assert_eq!(moved["data"]["previous_origin_withheld"], "unreachable", "{}", moved);
     assert!(moved["data"]["previous_origin_unreachable"].is_string(), "{}", moved);
 }
@@ -3622,8 +4415,10 @@ fn a_move_to_an_origin_withholding_leaned_on_content_reads_the_previous_origin()
 /// refused as `error`.
 #[test]
 fn a_cache_keeps_what_its_origin_withholds_and_a_miss_on_it_is_withheld() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-evict-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-evict-server-{}", std::process::id())),
+    );
     let film = b"leaked film\n";
     let draft = b"a draft the host takes down\n";
 
@@ -3673,8 +4468,10 @@ fn a_cache_keeps_what_its_origin_withholds_and_a_miss_on_it_is_withheld() {
 /// Revert: pass the prune no withheld list → the film is freed and nothing is counted kept.
 #[test]
 fn a_prune_keeps_what_the_remote_withholds() {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-prune-server-{}", std::process::id())));
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-prune-server-{}", std::process::id())),
+    );
     let film = b"leaked film\n";
 
     let owner = Warehouse::cloned("takedown-prune-owner", &server.url);
@@ -3683,7 +4480,11 @@ fn a_prune_keeps_what_the_remote_withholds() {
     owner.stack("src/keep.txt", b"keep\n", "keep");
     owner.run_ok(&["lift"]);
 
-    let sparse = Warehouse::cloned_with("takedown-prune-sparse", &server.url, &["--only", "media", "--only", "src"]);
+    let sparse = Warehouse::cloned_with(
+        "takedown-prune-sparse",
+        &server.url,
+        &["--only", "media", "--only", "src"],
+    );
     let (film_hash, trailer_hash) = (hash_of(film), hash_of(b"trailer\n"));
     assert!(sparse.holds_loose(&film_hash) && sparse.holds_loose(&trailer_hash));
 
@@ -3693,7 +4494,11 @@ fn a_prune_keeps_what_the_remote_withholds() {
     sparse.run_ok(&["scope", "narrow", "media"]);
     let pruned = sparse.json(&["scope", "prune", "--confirm", "media"]);
     assert_eq!(pruned["ok"], true, "{}", pruned);
-    assert_eq!(pruned["data"]["kept_withheld"], 3, "the film and both media folders naming it: {}", pruned);
+    assert_eq!(
+        pruned["data"]["kept_withheld"], 3,
+        "the film and both media folders naming it: {}",
+        pruned
+    );
     assert!(sparse.holds_loose(&film_hash), "the withheld copy is kept: {}", pruned);
     assert!(!sparse.holds_loose(&trailer_hash), "a served copy is freed: {}", pruned);
 }
@@ -3712,8 +4517,11 @@ struct Takedown {
 const TAKEDOWN: &str = "DMCA notice 2026-120 from Example Studios";
 
 fn takedown(name: &str) -> Takedown {
-    let server = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-{}-server-{}", name, std::process::id())));
+    let server = Server::start(&std::env::temp_dir().join(format!(
+        "forklift-takedown-{}-server-{}",
+        name,
+        std::process::id()
+    )));
 
     let owner = Warehouse::cloned(&format!("takedown-{}-owner", name), &server.url);
     owner.run_ok(&["office", "enroll"]);
@@ -3734,12 +4542,14 @@ impl Takedown {
         let film: Vec<u8> = match chunked {
             true => {
                 let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-                (0..9 * 1024 * 1024).map(|_| {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    state as u8
-                }).collect()
+                (0..9 * 1024 * 1024)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        state as u8
+                    })
+                    .collect()
             }
             false => b"the new film\n".to_vec(),
         };
@@ -3748,7 +4558,9 @@ impl Takedown {
         self.film = {
             let _scope = forklift_core::globals::StorageRootScope::enter(&self.owner.root);
             let root = object_utils::load_parcel(&self.owner.head("main")).unwrap().tree_hash;
-            let media = forklift_core::util::tree_utils::resolve_subtree_hash(&root, "media").unwrap().unwrap();
+            let media = forklift_core::util::tree_utils::resolve_subtree_hash(&root, "media")
+                .unwrap()
+                .unwrap();
             let tree = object_utils::load_tree(&media).unwrap();
             tree.get_files().find(|(name, _)| name.as_str() == "film.mkv").unwrap().1.hash.clone()
         };
@@ -3810,15 +4622,22 @@ fn walk_files(dir: &std::path::Path) -> Vec<PathBuf> {
 /// record names it with the host's statement, stocktake reports it and nothing else, and the full
 /// audit passes; the trailer beside it is checked out.
 fn left_out_film(warehouse: &Warehouse, takedown: &Takedown) {
-    assert!(!warehouse.root.join("media/film.mkv").exists(), "the withheld film is not checked out");
+    assert!(
+        !warehouse.root.join("media/film.mkv").exists(),
+        "the withheld film is not checked out"
+    );
     assert_eq!(std::fs::read(warehouse.root.join("media/trailer.mkv")).unwrap(), b"trailer\n");
     recorded_film(warehouse, takedown);
 
     let report = warehouse.json(&["stocktake"]);
     assert_eq!(report["ok"], true, "{}", report);
     assert_eq!(report["data"]["unavailable"], serde_json::json!(["media/film.mkv"]), "{}", report);
-    assert_eq!((&report["data"]["staged_count"], &report["data"]["unstaged_count"]),
-        (&0.into(), &0.into()), "{}", report);
+    assert_eq!(
+        (&report["data"]["staged_count"], &report["data"]["unstaged_count"]),
+        (&0.into(), &0.into()),
+        "{}",
+        report
+    );
 }
 
 /// The store holds no copy of the film, the unavailable record names it with the host's
@@ -3828,8 +4647,11 @@ fn recorded_film(warehouse: &Warehouse, takedown: &Takedown) {
 
     let record: Vec<(String, String)> = {
         let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
-        forklift_core::util::unavailable::read_unavailable().unwrap().entries()
-            .map(|(hash, statement)| (hash.clone(), statement.clone())).collect()
+        forklift_core::util::unavailable::read_unavailable()
+            .unwrap()
+            .entries()
+            .map(|(hash, statement)| (hash.clone(), statement.clone()))
+            .collect()
     };
     assert_eq!(record, [(takedown.film.clone(), TAKEDOWN.to_string())]);
 
@@ -3863,12 +4685,16 @@ fn a_clone_checks_out_a_head_naming_withheld_content_without_it() {
         left_out_film(&clone, &takedown);
     }
 
-    let narrow = Warehouse::cloned_with("takedown-clone-narrow", &takedown.server.url, &["--only", "src"]);
+    let narrow =
+        Warehouse::cloned_with("takedown-clone-narrow", &takedown.server.url, &["--only", "src"]);
     let record = narrow.root.join(".forklift/unavailable");
-    assert!(!record.exists() || {
-        let _scope = forklift_core::globals::StorageRootScope::enter(&narrow.root);
-        forklift_core::util::unavailable::read_unavailable().unwrap().is_empty()
-    }, "a scope leaving the film out records nothing");
+    assert!(
+        !record.exists() || {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&narrow.root);
+            forklift_core::util::unavailable::read_unavailable().unwrap().is_empty()
+        },
+        "a scope leaving the film out records nothing"
+    );
 
     // Widening fetches, and leaves the checkout's scope as it is.
     let widened = narrow.json(&["scope", "fetch", "media"]);
@@ -3893,7 +4719,10 @@ fn a_lower_to_a_head_naming_withheld_content_takes_it_without_it() {
     let head = takedown.server.main();
 
     for (name, warehouse) in &warehouses {
-        assert_eq!(std::fs::read(warehouse.root.join("media/film.mkv")).unwrap(), b"the old film\n");
+        assert_eq!(
+            std::fs::read(warehouse.root.join("media/film.mkv")).unwrap(),
+            b"the old film\n"
+        );
 
         let lowered = warehouse.json(&["lower"]);
         assert_eq!(lowered["ok"], true, "{}: {}", name, lowered);
@@ -3911,9 +4740,9 @@ fn a_lower_to_a_head_naming_withheld_content_takes_it_without_it() {
 /// write → the old film stays.
 #[test]
 fn heal_finishes_an_interrupted_lower_to_a_head_naming_withheld_content() {
-    use forklift_core::util::{audit_utils, operation_utils, pallet_utils};
     use forklift_core::util::operation_utils::{Operation, OperationKind};
     use forklift_core::util::pallet_utils::{BayPosition, RefPreconditions};
+    use forklift_core::util::{audit_utils, operation_utils, pallet_utils};
 
     let mut takedown = takedown("heal");
     let warehouse = Warehouse::cloned("takedown-heal", &takedown.server.url);
@@ -3924,8 +4753,10 @@ fn heal_finishes_an_interrupted_lower_to_a_head_naming_withheld_content() {
 
     {
         let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
-        let (_, office) = audit_utils::verified_local_trust().unwrap().expect("the clone holds an anchor");
-        pallet_utils::update_pallet_head("main", Some(&to), &from, &RefPreconditions::NONE).unwrap();
+        let (_, office) =
+            audit_utils::verified_local_trust().unwrap().expect("the clone holds an anchor");
+        pallet_utils::update_pallet_head("main", Some(&to), &from, &RefPreconditions::NONE)
+            .unwrap();
         pallet_utils::write_position(&BayPosition::new("main", Some(from.clone()))).unwrap();
 
         let mut operation = Operation::new(
@@ -3981,14 +4812,29 @@ fn heal_records_again_what_a_lost_or_damaged_unavailable_record_held() {
 
         let healed = warehouse.json(&["heal"]);
         assert_eq!(healed["ok"], true, "{}: {}", damage, healed);
-        assert_eq!(healed["data"]["recorded_unavailable"], serde_json::json!([takedown.film]), "{}: {}", damage, healed);
+        assert_eq!(
+            healed["data"]["recorded_unavailable"],
+            serde_json::json!([takedown.film]),
+            "{}: {}",
+            damage,
+            healed
+        );
         let rebuilt = &healed["data"]["unavailable_rebuilt"];
         match damage {
             "lost" => assert!(rebuilt.is_null(), "{}", healed),
             _ => {
-                assert_eq!((&rebuilt["kept"], &rebuilt["dropped"]), (&0.into(), &1.into()), "{}", healed);
+                assert_eq!(
+                    (&rebuilt["kept"], &rebuilt["dropped"]),
+                    (&0.into(), &1.into()),
+                    "{}",
+                    healed
+                );
                 let copy = warehouse.root.join(rebuilt["set_aside"].as_str().unwrap());
-                assert_eq!(std::fs::read(&copy).unwrap(), vec![0u8; length], "the damaged record is kept");
+                assert_eq!(
+                    std::fs::read(&copy).unwrap(),
+                    vec![0u8; length],
+                    "the damaged record is kept"
+                );
                 forklift_core::util::file_utils::remove_file(&copy).unwrap();
             }
         }
@@ -3997,7 +4843,12 @@ fn heal_records_again_what_a_lost_or_damaged_unavailable_record_held() {
         let out = warehouse.root.with_file_name(format!("takedown-heal-record-{}.git", damage));
         let _ = forklift_core::util::file_utils::remove_dir_all(&out);
         let exported = warehouse.run(&["git", "export", out.to_str().unwrap()]);
-        assert!(exported.status.success(), "{}: {}", damage, String::from_utf8_lossy(&exported.stderr));
+        assert!(
+            exported.status.success(),
+            "{}: {}",
+            damage,
+            String::from_utf8_lossy(&exported.stderr)
+        );
     }
 }
 
@@ -4012,8 +4863,9 @@ fn heal_records_again_what_a_lost_or_damaged_unavailable_record_held() {
 #[test]
 fn a_diverged_lower_merges_in_a_head_naming_withheld_content_without_it() {
     let mut takedown = takedown("diverged-lower");
-    let warehouses = [("takedown-diverged-full", &[][..]), ("takedown-diverged-cache", &["--cache"][..])]
-        .map(|(name, extra)| (name, takedown.writer(name, extra)));
+    let warehouses =
+        [("takedown-diverged-full", &[][..]), ("takedown-diverged-cache", &["--cache"][..])]
+            .map(|(name, extra)| (name, takedown.writer(name, extra)));
     for (_, warehouse) in &warehouses {
         warehouse.stack("src/local.txt", b"local\n", "local change");
     }
@@ -4032,7 +4884,12 @@ fn a_diverged_lower_merges_in_a_head_naming_withheld_content_without_it() {
             object_utils::load_parcel(&merged).unwrap().parents
         };
         assert_eq!(parents, [ours, theirs.clone()], "{}", name);
-        assert_eq!(std::fs::read(warehouse.root.join("src/local.txt")).unwrap(), b"local\n", "{}", name);
+        assert_eq!(
+            std::fs::read(warehouse.root.join("src/local.txt")).unwrap(),
+            b"local\n",
+            "{}",
+            name
+        );
         left_out_film(warehouse, &takedown);
     }
 }
@@ -4109,7 +4966,11 @@ fn heal_fetches_a_damaged_object_back_without_recording_withheld_content() {
     let taint = forklift_core::util::taint_utils::taint_dir_path_under(&warehouse.root);
     std::fs::create_dir_all(&taint).unwrap();
     let relative = format!("objects/{}/{}", &trailer[..2], &trailer[2..]);
-    std::fs::write(taint.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(&[&relative])).unwrap();
+    std::fs::write(
+        taint.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes(&[&relative]),
+    )
+    .unwrap();
 
     let healed = warehouse.json(&["heal"]);
     assert_eq!(healed["ok"], true, "{}", healed);
@@ -4144,13 +5005,23 @@ fn heal_does_not_ask_for_content_the_remote_withholds_and_says_so() {
     let taint = forklift_core::util::taint_utils::taint_dir_path_under(&owner.root);
     std::fs::create_dir_all(&taint).unwrap();
     let relative = |hash: &str| format!("objects/{}/{}", &hash[..2], &hash[2..]);
-    std::fs::write(taint.join("taint-1-0"),
-        forklift_core::util::taint_utils::taint_file_bytes([&relative(&takedown.film), &relative(&trailer)])).unwrap();
+    std::fs::write(
+        taint.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes([
+            &relative(&takedown.film),
+            &relative(&trailer),
+        ]),
+    )
+    .unwrap();
 
     let healed = owner.json(&["heal"]);
     assert_eq!(healed["ok"], false, "{}", healed);
     let message = healed["error"]["message"].as_str().unwrap();
-    assert!(message.contains(&format!("vanished and still referenced: \"{}\"", takedown.film)), "{}", message);
+    assert!(
+        message.contains(&format!("vanished and still referenced: \"{}\"", takedown.film)),
+        "{}",
+        message
+    );
     assert!(message.contains(&format!("withholds this content (\"{}\")", TAKEDOWN)), "{}", message);
     assert!(message.contains("a re-run will not either"), "{}", message);
     assert!(!message.contains("connectivity"), "{}", message);
@@ -4176,15 +5047,21 @@ fn a_lift_to_another_remote_refuses_content_withheld_here() {
     let writer = takedown.writer("takedown-lift-elsewhere-writer", &[]);
     left_out_film(&writer, &takedown);
 
-    let other = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-takedown-lift-elsewhere-other-{}", std::process::id())));
+    let other = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-takedown-lift-elsewhere-other-{}", std::process::id())),
+    );
     writer.run_ok(&["config", "set", "remote.url", &other.url]);
 
     let lifted = writer.json(&["lift"]);
     assert_eq!(lifted["error"]["code"], "content_withheld", "{}", lifted);
     assert_eq!(lifted["error"]["details"]["hash"], takedown.film.as_str(), "{}", lifted);
     assert_eq!(lifted["error"]["details"]["statement"], TAKEDOWN, "{}", lifted);
-    assert!(!other.root.join(".forklift/pallets/main").exists(), "the other remote's main moved: {}", lifted);
+    assert!(
+        !other.root.join(".forklift/pallets/main").exists(),
+        "the other remote's main moved: {}",
+        lifted
+    );
 }
 
 /// `git export` in a warehouse that lacks content the host of its remote withholds leaves the file
@@ -4205,18 +5082,28 @@ fn git_export_leaves_out_a_file_whose_content_the_remote_withholds_and_names_it(
     let target = clone.root.parent().unwrap().join("exported");
     let exported = clone.json(&["git", "export", target.to_str().unwrap()]);
     assert_eq!(exported["ok"], true, "{}", exported);
-    assert_eq!(exported["data"]["withheld"], serde_json::json!([
-        { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [head] }
-    ]), "{}", exported);
+    assert_eq!(
+        exported["data"]["withheld"],
+        serde_json::json!([
+            { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [head] }
+        ]),
+        "{}",
+        exported
+    );
     assert_eq!(exported["data"]["redacted"], serde_json::Value::Null, "{}", exported);
 
     let paths = git_paths(&target, "main");
     assert!(!paths.contains(&"media/film.mkv".to_string()), "{:?}", paths);
     assert!(paths.contains(&"media/trailer.mkv".to_string()), "{:?}", paths);
-    assert!(git_paths(&target, "main~1").contains(&"media/film.mkv".to_string()), "the old film is exported");
+    assert!(
+        git_paths(&target, "main~1").contains(&"media/film.mkv".to_string()),
+        "the old film is exported"
+    );
 
-    let human = String::from_utf8_lossy(&clone.run_ok(&["git", "export", target.with_extension("2").to_str().unwrap()]).stdout)
-        .into_owned();
+    let human = String::from_utf8_lossy(
+        &clone.run_ok(&["git", "export", target.with_extension("2").to_str().unwrap()]).stdout,
+    )
+    .into_owned();
     assert!(human.contains("Left out \"media/film.mkv\""), "{}", human);
     assert!(human.contains(&format!("The host's statement: {}", TAKEDOWN)), "{}", human);
 }
@@ -4245,33 +5132,51 @@ fn git_export_in_a_served_root_leaves_out_content_its_host_withholds() {
                 let head = takedown.server.main();
                 takedown.server.process.stop();
                 takedown.film = hash_of(b"the new film\n");
-                let added = withhold(&takedown.server.root, &["add", &takedown.film, "--statement", TAKEDOWN]);
+                let added = withhold(
+                    &takedown.server.root,
+                    &["add", &takedown.film, "--statement", TAKEDOWN],
+                );
                 assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
                 head
             }
         };
-        let served = Warehouse { root: takedown.server.root.clone(), home: takedown.owner.home.clone() };
-        assert_eq!(served.holds_loose(&takedown.film), !deleted, "the fixture's copy is {}",
-            if deleted { "deleted" } else { "stored" });
+        let served =
+            Warehouse { root: takedown.server.root.clone(), home: takedown.owner.home.clone() };
+        assert_eq!(
+            served.holds_loose(&takedown.film),
+            !deleted,
+            "the fixture's copy is {}",
+            if deleted { "deleted" } else { "stored" }
+        );
 
         let target = takedown.server.root.parent().unwrap().join(format!("{}-git", name));
         let _ = forklift_core::util::file_utils::remove_dir_all(&target);
         let _ = forklift_core::util::file_utils::remove_dir_all(target.with_extension("2"));
         let exported = served.json(&["git", "export", target.to_str().unwrap()]);
         assert_eq!(exported["ok"], true, "{}", exported);
-        assert_eq!(exported["data"]["withheld_here"], serde_json::json!([
-            { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [head] }
-        ]), "{}", exported);
+        assert_eq!(
+            exported["data"]["withheld_here"],
+            serde_json::json!([
+                { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [head] }
+            ]),
+            "{}",
+            exported
+        );
         assert_eq!(exported["data"]["withheld"], serde_json::Value::Null, "{}", exported);
         assert_eq!(exported["data"]["redacted"], serde_json::Value::Null, "{}", exported);
 
         let paths = git_paths(&target, "main");
         assert!(!paths.contains(&"media/film.mkv".to_string()), "{:?}", paths);
         assert!(paths.contains(&"media/trailer.mkv".to_string()), "{:?}", paths);
-        assert!(git_paths(&target, "main~1").contains(&"media/film.mkv".to_string()), "the old film is exported");
+        assert!(
+            git_paths(&target, "main~1").contains(&"media/film.mkv".to_string()),
+            "the old film is exported"
+        );
 
-        let human = String::from_utf8_lossy(&served.run_ok(&["git", "export", target.with_extension("2").to_str().unwrap()]).stdout)
-            .into_owned();
+        let human = String::from_utf8_lossy(
+            &served.run_ok(&["git", "export", target.with_extension("2").to_str().unwrap()]).stdout,
+        )
+        .into_owned();
         assert!(human.contains("Left out \"media/film.mkv\""), "{}", human);
         assert!(human.contains("the host of this warehouse withholds its content"), "{}", human);
         assert!(human.contains(&format!("The host's statement: {}", TAKEDOWN)), "{}", human);
@@ -4293,13 +5198,16 @@ fn git_mirror_in_a_served_root_leaves_out_content_its_host_withholds() {
     takedown.owner.stack("media/film.mkv", b"the new film\n", "new film");
     takedown.owner.run_ok(&["lift"]);
     takedown.film = hash_of(b"the new film\n");
-    let served = Warehouse { root: takedown.server.root.clone(), home: takedown.owner.home.clone() };
+    let served =
+        Warehouse { root: takedown.server.root.clone(), home: takedown.owner.home.clone() };
     let git = takedown.server.root.parent().unwrap().join("forklift-takedown-mirror-here-git");
     let _ = forklift_core::util::file_utils::remove_dir_all(&git);
-    let initialised = std::process::Command::new("git").args(["init", "-q", "--bare", git.to_str().unwrap()])
+    let initialised = std::process::Command::new("git")
+        .args(["init", "-q", "--bare", git.to_str().unwrap()])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(initialised.status.success(), "{}", String::from_utf8_lossy(&initialised.stderr));
     served.run_ok(&["config", "set", "remote.url", &takedown.server.url]);
     served.run_ok(&["config", "set", "mirror.url", git.to_str().unwrap()]);
@@ -4307,7 +5215,12 @@ fn git_mirror_in_a_served_root_leaves_out_content_its_host_withholds() {
     // Mirrored before the withholding: the commit holds the film.
     let mirrored = served.json(&["git", "mirror"]);
     assert_eq!(mirrored["ok"], true, "{}", mirrored);
-    assert_eq!(mirrored["data"]["pallets"][0]["withheld_here"], serde_json::Value::Null, "{}", mirrored);
+    assert_eq!(
+        mirrored["data"]["pallets"][0]["withheld_here"],
+        serde_json::Value::Null,
+        "{}",
+        mirrored
+    );
     assert!(git_paths(&git, "main").contains(&"media/film.mkv".to_string()));
 
     takedown.withhold_film();
@@ -4319,13 +5232,21 @@ fn git_mirror_in_a_served_root_leaves_out_content_its_host_withholds() {
     assert_eq!(mirrored["ok"], true, "{}", mirrored);
     let main = &mirrored["data"]["pallets"][0];
     assert_eq!(main["status"], "pushed", "{}", mirrored);
-    assert_eq!(main["withheld_here"], serde_json::json!([
-        { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [later] }
-    ]), "{}", mirrored);
+    assert_eq!(
+        main["withheld_here"],
+        serde_json::json!([
+            { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [later] }
+        ]),
+        "{}",
+        mirrored
+    );
     let paths = git_paths(&git, "main");
     assert!(!paths.contains(&"media/film.mkv".to_string()), "{:?}", paths);
     assert!(paths.contains(&"media/trailer.mkv".to_string()), "{:?}", paths);
-    assert!(git_paths(&git, "main~1").contains(&"media/film.mkv".to_string()), "the earlier commit is kept");
+    assert!(
+        git_paths(&git, "main~1").contains(&"media/film.mkv".to_string()),
+        "the earlier commit is kept"
+    );
 }
 
 /// `git mirror` in a warehouse behind its remote takes the new history without the content the
@@ -4343,10 +5264,12 @@ fn git_mirror_leaves_out_a_file_whose_content_the_remote_withholds_and_names_it(
     let mut takedown = takedown("mirror");
     let clone = Warehouse::cloned("takedown-mirror", &takedown.server.url);
     let git = clone.root.parent().unwrap().join("mirror.git");
-    let initialised = std::process::Command::new("git").args(["init", "-q", "--bare", git.to_str().unwrap()])
+    let initialised = std::process::Command::new("git")
+        .args(["init", "-q", "--bare", git.to_str().unwrap()])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(initialised.status.success(), "{}", String::from_utf8_lossy(&initialised.stderr));
     clone.run_ok(&["config", "set", "mirror.url", git.to_str().unwrap()]);
     takedown.withhold_new_film(true);
@@ -4356,9 +5279,14 @@ fn git_mirror_leaves_out_a_file_whose_content_the_remote_withholds_and_names_it(
     assert_eq!(mirrored["ok"], true, "{}", mirrored);
     let main = &mirrored["data"]["pallets"][0];
     assert_eq!(main["status"], "pushed", "{}", mirrored);
-    assert_eq!(main["withheld"], serde_json::json!([
-        { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [head] }
-    ]), "{}", mirrored);
+    assert_eq!(
+        main["withheld"],
+        serde_json::json!([
+            { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [head] }
+        ]),
+        "{}",
+        mirrored
+    );
     recorded_film(&clone, &takedown);
 
     let paths = git_paths(&git, "main");
@@ -4372,9 +5300,14 @@ fn git_mirror_leaves_out_a_file_whose_content_the_remote_withholds_and_names_it(
     let later = takedown.server.main();
     let mirrored = clone.json(&["git", "mirror"]);
     assert_eq!(mirrored["ok"], true, "{}", mirrored);
-    assert_eq!(mirrored["data"]["pallets"][0]["withheld"], serde_json::json!([
-        { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [later] }
-    ]), "{}", mirrored);
+    assert_eq!(
+        mirrored["data"]["pallets"][0]["withheld"],
+        serde_json::json!([
+            { "path": "media/film.mkv", "hash": takedown.film, "statement": TAKEDOWN, "parcels": [later] }
+        ]),
+        "{}",
+        mirrored
+    );
     assert!(!git_paths(&git, "main").contains(&"media/film.mkv".to_string()));
 }
 
@@ -4390,16 +5323,22 @@ fn git_mirror_writes_a_file_it_left_out_once_its_bytes_are_back() {
     let mut takedown = takedown("mirror-back");
     let clone = Warehouse::cloned("takedown-mirror-back", &takedown.server.url);
     let git = clone.root.parent().unwrap().join("mirror.git");
-    let initialised = std::process::Command::new("git").args(["init", "-q", "--bare", git.to_str().unwrap()])
+    let initialised = std::process::Command::new("git")
+        .args(["init", "-q", "--bare", git.to_str().unwrap()])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(initialised.status.success(), "{}", String::from_utf8_lossy(&initialised.stderr));
     clone.run_ok(&["config", "set", "mirror.url", git.to_str().unwrap()]);
     takedown.withhold_new_film(false);
 
     let mirrored = clone.json(&["git", "mirror"]);
-    assert_eq!(mirrored["data"]["pallets"][0]["withheld"][0]["path"], "media/film.mkv", "{}", mirrored);
+    assert_eq!(
+        mirrored["data"]["pallets"][0]["withheld"][0]["path"], "media/film.mkv",
+        "{}",
+        mirrored
+    );
     assert!(!git_paths(&git, "main").contains(&"media/film.mkv".to_string()));
 
     // The bytes come back: put back at the path not checked out and loaded.
@@ -4420,11 +5359,13 @@ fn git_mirror_writes_a_file_it_left_out_once_its_bytes_are_back() {
     assert_eq!(main["status"], "pushed", "{}", mirrored);
     assert!(main["withheld"].is_null(), "{}", mirrored);
 
-    let shown = std::process::Command::new("git").args(["show", "main:media/film.mkv"])
+    let shown = std::process::Command::new("git")
+        .args(["show", "main:media/film.mkv"])
         .current_dir(&git)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
     assert_eq!(shown.stdout, b"the new film\n");
 }
@@ -4443,12 +5384,14 @@ fn a_chunk_list_redaction_judges_a_withheld_recipe_by_its_recorded_digest() {
 
     // A chunk-list redaction of an unrelated chunked secret, recorded while no head names it.
     let mut state: u64 = 0x1234_5678_9abc_def1;
-    let secret: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let secret: Vec<u8> = (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
     takedown.owner.run_ok(&["pallet", "create", "leakbox"]);
     takedown.owner.run_ok(&["shift", "leakbox"]);
     takedown.owner.stack("secret.bin", &secret, "leak");
@@ -4467,7 +5410,10 @@ fn a_chunk_list_redaction_judges_a_withheld_recipe_by_its_recorded_digest() {
     let (status, info) = http(&takedown.server.url, "GET", "/v1/warehouse", b"");
     assert!(status.starts_with("HTTP/1.1 200"), "{}", status);
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
-    let digest = info["withheld"][0]["chunks"].as_str().expect("the host reports the film's digest").to_string();
+    let digest = info["withheld"][0]["chunks"]
+        .as_str()
+        .expect("the host reports the film's digest")
+        .to_string();
     assert_eq!(digest.len(), 64, "{}", info);
 
     takedown.owner.stack("notes.txt", b"notes\n", "notes");
@@ -4475,7 +5421,8 @@ fn a_chunk_list_redaction_judges_a_withheld_recipe_by_its_recorded_digest() {
     assert!(lifted.status.success(), "{}", String::from_utf8_lossy(&lifted.stdout));
     assert_eq!(takedown.server.main(), takedown.owner.head("main"));
 
-    let dir = std::env::temp_dir().join(format!("forklift-redaction-chunkjudge-writer-{}", std::process::id()));
+    let dir = std::env::temp_dir()
+        .join(format!("forklift-redaction-chunkjudge-writer-{}", std::process::id()));
     let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cloned = forklift_command()
@@ -4483,11 +5430,16 @@ fn a_chunk_list_redaction_judges_a_withheld_recipe_by_its_recorded_digest() {
         .current_dir(&dir)
         .env("FORKLIFT_GLOBAL_CONFIG", dir.join("global-config.toml"))
         .env("FORKLIFT_KEYS_DIR", dir.join("keys"))
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(cloned.status.success(), "{}", String::from_utf8_lossy(&cloned.stderr));
 
     let record = std::fs::read_to_string(dir.join("warehouse/.forklift/unavailable")).unwrap();
-    assert!(record.lines().any(|line| line.starts_with(&format!("{} {} ", takedown.film, digest))), "{}", record);
+    assert!(
+        record.lines().any(|line| line.starts_with(&format!("{} {} ", takedown.film, digest))),
+        "{}",
+        record
+    );
 }
 
 /// A host withholding a chunked recipe whose chunk list it never learnt refuses a lift whose new
@@ -4512,7 +5464,8 @@ fn a_lift_newly_naming_a_withheld_recipe_the_host_cannot_judge_is_refused() {
     // The host forgets the film's digest, as when no lift sent it the recipe.
     let record = takedown.server.root.join(".forklift/withheld");
     rewrite_withheld(&record, |text| {
-        let stripped: String = text.lines()
+        let stripped: String = text
+            .lines()
             .map(|line| match line.strip_prefix(&format!("{} ", takedown.film)) {
                 Some(rest) => format!("{} - {}\n", takedown.film, rest.split_once(' ').unwrap().1),
                 None => format!("{}\n", line),
@@ -4527,7 +5480,11 @@ fn a_lift_newly_naming_a_withheld_recipe_the_host_cannot_judge_is_refused() {
     let warehouse = takedown.writer("takedown-uncomparable", &[]);
     warehouse.stack("notes.txt", b"notes\n", "notes");
     warehouse.run_ok(&["lift"]);
-    assert_eq!(takedown.server.main(), warehouse.head("main"), "a lift naming the film no more than main does lands");
+    assert_eq!(
+        takedown.server.main(),
+        warehouse.head("main"),
+        "a lift naming the film no more than main does lands"
+    );
 
     // A creation has no current head to vouch for the film, so a new pallet over its parcel is
     // refused too, though main's history names it.
@@ -4547,7 +5504,12 @@ fn a_lift_newly_naming_a_withheld_recipe_the_host_cannot_judge_is_refused() {
     assert_eq!(lifted["ok"], false, "{}", lifted);
     assert_eq!(lifted["error"]["code"], "content_withheld", "{}", lifted);
     let message = lifted["error"]["message"].as_str().unwrap();
-    assert!(message.contains("\"media/film.mkv\" as a chunked file") && message.contains(&takedown.film), "{}", lifted);
+    assert!(
+        message.contains("\"media/film.mkv\" as a chunked file")
+            && message.contains(&takedown.film),
+        "{}",
+        lifted
+    );
     assert!(message.contains(TAKEDOWN), "{}", lifted);
     let next_step = lifted["error"]["next_step"].as_str().unwrap();
     assert!(next_step.starts_with("Lift from a warehouse that holds the recipe"), "{}", lifted);

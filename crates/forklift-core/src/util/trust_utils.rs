@@ -11,10 +11,10 @@
 //! `office accept-regenesis --confirm <value>`, succeeds only when its value still equals
 //! `current` — so what is accepted is exactly what a human or agent was shown.
 
-use serde::Serialize;
 use crate::error::{CoreError, RefusalCode};
 use crate::model::remote::{TrustAnchorDto, WarehouseInfo};
 use crate::util::office_utils;
+use serde::Serialize;
 
 /// The `--json` warning code for a trust anchor adopted on first contact.
 pub const WARNING_TRUST_ADOPTED: &str = "trust_adopted";
@@ -117,7 +117,12 @@ pub fn trust_in_a_new_clone(subject: &str) -> String {
 /// * `local`    - The anchor this warehouse holds.
 /// * `remote`   - The remote's anchor, already known to differ from `local`'s genesis.
 /// * `refusing` - The closing sentence naming what is refused (e.g. "Refusing to sync.").
-pub fn anchor_changed(subject: &str, local: &office_utils::TrustAnchor, remote: &TrustAnchorDto, refusing: &str) -> CoreError {
+pub fn anchor_changed(
+    subject: &str,
+    local: &office_utils::TrustAnchor,
+    remote: &TrustAnchorDto,
+    refusing: &str,
+) -> CoreError {
     let local_genesis = local.genesis.as_str();
     let names_prior = remote.prior_genesis.as_deref() == Some(local_genesis);
     let what_changed = if names_prior { TrustChange::Regenesis } else { TrustChange::Unrelated };
@@ -175,7 +180,12 @@ pub fn anchor_changed(subject: &str, local: &office_utils::TrustAnchor, remote: 
 /// * `local_genesis` - The genesis this warehouse holds.
 /// * `remote`        - The remote's anchor now (a re-genesis of `local_genesis`).
 /// * `confirmed`     - The value the caller confirmed.
-pub fn confirm_mismatch(subject: &str, local_genesis: &str, remote: &TrustAnchorDto, confirmed: &str) -> CoreError {
+pub fn confirm_mismatch(
+    subject: &str,
+    local_genesis: &str,
+    remote: &TrustAnchorDto,
+    confirmed: &str,
+) -> CoreError {
     refusal(
         format!(
             "The confirmed genesis {} is not the remote's current re-genesis {}: it changed \
@@ -225,7 +235,10 @@ pub fn confirm_not_pending(subject: &str, held: &str, confirmed: &str) -> CoreEr
 /// * `problem` - What is malformed.
 pub fn malformed(subject: &str, problem: &str) -> CoreError {
     refusal(
-        format!("{} declares an unusable trust anchor. {} Refusing to talk to it.", subject, problem),
+        format!(
+            "{} declares an unusable trust anchor. {} Refusing to talk to it.",
+            subject, problem
+        ),
         "Report it to whoever runs the remote. No override accepts a malformed anchor.",
         TrustDetails {
             subject: subject.to_string(),
@@ -272,10 +285,12 @@ pub fn removed(subject: &str, local_genesis: Option<&str>) -> CoreError {
 /// # Returns
 /// * `Ok(())`         - Nothing to refuse.
 /// * `Err(CoreError)` - A `trust_changed` refusal: `removed` or `unexpected`.
-pub fn check_handshake_trust(subject: &str,
-                             info: &WarehouseInfo,
-                             local_genesis: Option<&str>,
-                             expected: Option<&str>) -> Result<(), CoreError> {
+pub fn check_handshake_trust(
+    subject: &str,
+    info: &WarehouseInfo,
+    local_genesis: Option<&str>,
+    expected: Option<&str>,
+) -> Result<(), CoreError> {
     // A remote with neither an anchor nor an office is one trust was never established on (or not
     // yet lifted to); that stays allowed, and only a pin can require an anchor there.
     if info.trust.is_none() && info.pallets.contains_key(&office_utils::office_wire_key()) {
@@ -300,10 +315,12 @@ pub fn check_handshake_trust(subject: &str,
 /// # Returns
 /// * `Ok(())`         - The remote's genesis is the pinned one.
 /// * `Err(CoreError)` - A `trust_changed` refusal, `what_changed: "unexpected"`.
-fn check_expected(subject: &str,
-                  remote: Option<&TrustAnchorDto>,
-                  local_genesis: Option<&str>,
-                  expected: &str) -> Result<(), CoreError> {
+fn check_expected(
+    subject: &str,
+    remote: Option<&TrustAnchorDto>,
+    local_genesis: Option<&str>,
+    expected: &str,
+) -> Result<(), CoreError> {
     let current = remote.map(|anchor| anchor.genesis.as_str());
 
     if current == Some(expected) {
@@ -338,7 +355,12 @@ fn check_expected(subject: &str,
 /// A `trust_changed` refusal.
 #[track_caller]
 fn refusal(message: String, next_step: impl Into<String>, details: TrustDetails) -> CoreError {
-    CoreError::refusal_with_details(RefusalCode::TrustChanged, message, next_step, details.to_value())
+    CoreError::refusal_with_details(
+        RefusalCode::TrustChanged,
+        message,
+        next_step,
+        details.to_value(),
+    )
 }
 
 /// The next step of a re-genesis refusal: the one override, bound to the value shown.
@@ -376,16 +398,21 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: prior.map(str::to_string),
             adopts: prior.map(|_| "adopted".to_string()),
-            replaced: passed_over.iter()
-                .map(|genesis| office_utils::ReplacedAnchor { genesis: genesis.to_string(), adopted: "older".to_string() })
+            replaced: passed_over
+                .iter()
+                .map(|genesis| office_utils::ReplacedAnchor {
+                    genesis: genesis.to_string(),
+                    adopted: "older".to_string(),
+                })
                 .collect(),
         }
     }
 
     fn refusal_parts(error: CoreError) -> (RefusalCode, String, String, serde_json::Value) {
         match error {
-            CoreError::Refusal { code, message, next_step, details } =>
-                (code, message, next_step, details.expect("a trust refusal carries details")),
+            CoreError::Refusal { code, message, next_step, details } => {
+                (code, message, next_step, details.expect("a trust refusal carries details"))
+            }
             CoreError::Other(other) => panic!("expected a refusal, got Other({:?})", other),
         }
     }
@@ -394,17 +421,25 @@ mod tests {
     /// output for a sibling, so a renamed key or a changed enum spelling goes red.
     #[test]
     fn a_regenesis_names_the_remote_value_now_and_the_held_one() {
-        let error = anchor_changed("http://remote", &held("held", None, &[]), &anchor("fresh", Some("held")), "Refusing to sync.");
+        let error = anchor_changed(
+            "http://remote",
+            &held("held", None, &[]),
+            &anchor("fresh", Some("held")),
+            "Refusing to sync.",
+        );
         let (code, message, next_step, details) = refusal_parts(error);
 
         assert_eq!(code, RefusalCode::TrustChanged);
         assert_eq!(code.as_str(), "trust_changed");
-        assert_eq!(details, serde_json::json!({
-            "subject": "http://remote",
-            "current": "fresh",
-            "previous": "held",
-            "what_changed": "regenesis",
-        }));
+        assert_eq!(
+            details,
+            serde_json::json!({
+                "subject": "http://remote",
+                "current": "fresh",
+                "previous": "held",
+                "what_changed": "regenesis",
+            })
+        );
         assert!(message.contains("CHANGED"), "{}", message);
         assert!(next_step.contains("accept-regenesis --confirm fresh"), "{}", next_step);
     }
@@ -413,13 +448,21 @@ mod tests {
     fn an_anchor_that_does_not_name_the_held_one_is_unrelated_and_offers_no_override() {
         // A held anchor with a record of resets, none of them of the remote's genesis.
         let local = held("held", Some("before"), &["oldest"]);
-        let error = anchor_changed("http://remote", &local, &anchor("other", Some("someone-else")), "Refusing to lift.");
+        let error = anchor_changed(
+            "http://remote",
+            &local,
+            &anchor("other", Some("someone-else")),
+            "Refusing to lift.",
+        );
         let (_, message, next_step, details) = refusal_parts(error);
 
         assert_eq!(details["what_changed"], "unrelated");
         assert_eq!(details["current"], "other");
         assert!(message.contains("another warehouse, tampering"), "{}", message);
-        assert_eq!(next_step, "Check that the remote is the warehouse you meant. No override accepts an unrelated anchor.");
+        assert_eq!(
+            next_step,
+            "Check that the remote is the warehouse you meant. No override accepts an unrelated anchor."
+        );
     }
 
     /// A remote still at an anchor that a reset held here replaced, directly or several resets back,
@@ -430,28 +473,42 @@ mod tests {
     fn an_anchor_a_reset_held_here_replaced_is_said_to_be_behind() {
         for remote in ["before", "oldest"] {
             let local = held("held", Some("before"), &["oldest"]);
-            let error = anchor_changed("http://remote", &local, &anchor(remote, None), "Refusing to sync.");
+            let error =
+                anchor_changed("http://remote", &local, &anchor(remote, None), "Refusing to sync.");
             let (code, message, next_step, details) = refusal_parts(error);
 
             assert_eq!(code, RefusalCode::TrustChanged, "{}", remote);
-            assert_eq!(details, serde_json::json!({
-                "subject": "http://remote",
-                "current": remote,
-                "previous": "held",
-                "what_changed": "unrelated",
-            }), "{}", remote);
+            assert_eq!(
+                details,
+                serde_json::json!({
+                    "subject": "http://remote",
+                    "current": remote,
+                    "previous": "held",
+                    "what_changed": "unrelated",
+                }),
+                "{}",
+                remote
+            );
             assert!(message.contains("BEHIND this warehouse's"), "{}: {}", remote, message);
             assert!(!message.contains("another warehouse"), "{}: {}", remote, message);
             assert!(message.contains("either it has not taken it yet, or it took it and was rolled back or tampered with since"), "{}: {}", remote, message);
             assert!(message.contains("\"forklift lift\" is what sends a reset to the remote this warehouse is configured for"), "{}: {}", remote, message);
-            assert!(message.contains("only from its operator's static token, or when it asks for no token"), "{}: {}", remote, message);
+            assert!(
+                message.contains(
+                    "only from its operator's static token, or when it asks for no token"
+                ),
+                "{}: {}",
+                remote,
+                message
+            );
             assert_eq!(next_step, "", "{}", remote);
         }
     }
 
     #[test]
     fn a_confirm_mismatch_carries_the_current_value_not_the_confirmed_one() {
-        let error = confirm_mismatch("http://remote", "held", &anchor("fresh", Some("held")), "stale");
+        let error =
+            confirm_mismatch("http://remote", "held", &anchor("fresh", Some("held")), "stale");
         let (_, message, _, details) = refusal_parts(error);
 
         assert_eq!(details["current"], "fresh");
@@ -464,20 +521,33 @@ mod tests {
         let remote = anchor("abcdef", None);
         assert_eq!(check_expected("u", Some(&remote), None, "abcdef"), Ok(()));
 
-        let (_, _, _, details) = refusal_parts(check_expected("u", Some(&remote), None, "abc").unwrap_err());
-        assert_eq!(details, serde_json::json!({
-            "subject": "u", "current": "abcdef", "what_changed": "unexpected",
-        }));
+        let (_, _, _, details) =
+            refusal_parts(check_expected("u", Some(&remote), None, "abc").unwrap_err());
+        assert_eq!(
+            details,
+            serde_json::json!({
+                "subject": "u", "current": "abcdef", "what_changed": "unexpected",
+            })
+        );
 
-        let (_, _, _, details) = refusal_parts(check_expected("u", None, Some("held"), "abcdef").unwrap_err());
-        assert_eq!(details, serde_json::json!({
-            "subject": "u", "current": null, "previous": "held", "what_changed": "unexpected",
-        }));
+        let (_, _, _, details) =
+            refusal_parts(check_expected("u", None, Some("held"), "abcdef").unwrap_err());
+        assert_eq!(
+            details,
+            serde_json::json!({
+                "subject": "u", "current": null, "previous": "held", "what_changed": "unexpected",
+            })
+        );
     }
 
     #[test]
     fn trust_details_survive_the_string_bridge() {
-        let original = anchor_changed("http://remote", &held("held", None, &[]), &anchor("fresh", Some("held")), "Refusing.");
+        let original = anchor_changed(
+            "http://remote",
+            &held("held", None, &[]),
+            &anchor("fresh", Some("held")),
+            "Refusing.",
+        );
         let framed: String = original.clone().into();
         assert_eq!(CoreError::from(framed), original);
     }
@@ -486,9 +556,12 @@ mod tests {
     fn a_confirm_the_remote_no_longer_declares_names_the_held_value() {
         let (_, message, _, details) = refusal_parts(confirm_not_pending("u", "held", "stale"));
 
-        assert_eq!(details, serde_json::json!({
-            "subject": "u", "current": "held", "previous": "held", "what_changed": "unexpected",
-        }));
+        assert_eq!(
+            details,
+            serde_json::json!({
+                "subject": "u", "current": "held", "previous": "held", "what_changed": "unexpected",
+            })
+        );
         assert!(message.contains("stale is not trusted"), "{}", message);
     }
 
@@ -497,9 +570,12 @@ mod tests {
         let (code, _, next_step, details) = refusal_parts(removed("u", Some("held")));
 
         assert_eq!(code, RefusalCode::TrustChanged);
-        assert_eq!(details, serde_json::json!({
-            "subject": "u", "current": null, "previous": "held", "what_changed": "removed",
-        }));
+        assert_eq!(
+            details,
+            serde_json::json!({
+                "subject": "u", "current": null, "previous": "held", "what_changed": "removed",
+            })
+        );
         assert!(!next_step.contains("--confirm"), "{}", next_step);
     }
 
@@ -508,9 +584,12 @@ mod tests {
         let (code, _, next_step, details) = refusal_parts(malformed("u", "bad hash"));
 
         assert_eq!(code, RefusalCode::TrustChanged);
-        assert_eq!(details, serde_json::json!({
-            "subject": "u", "current": null, "what_changed": "malformed",
-        }));
+        assert_eq!(
+            details,
+            serde_json::json!({
+                "subject": "u", "current": null, "what_changed": "malformed",
+            })
+        );
         assert!(!next_step.contains("--confirm"), "{}", next_step);
     }
 }

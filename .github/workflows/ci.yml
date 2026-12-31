@@ -2,7 +2,7 @@
 # OS; doc-tests, Clippy and the guards once per OS; and a check that docs/generated matches what the
 # code generates. `ci passed` sums them up into one check.
 # Every share installs clippy and rustfmt, though only one per OS runs Clippy and only the Linux one
-# the formatting guard; they are small components.
+# the formatting check; they are small components.
 #
 # All dependencies come from crates.io (the private CodeArtifact registry became
 # unnecessary when the CLI moved from `rust-cli-core` to clap), so no credentials or
@@ -148,12 +148,11 @@ jobs:
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
 
-      # The tree is formatted by hand and rustfmt.toml switches rustfmt off; bin/fmt-guard fails if
-      # that guard is missing, or if a second rustfmt config would override it. It needs no build,
-      # so it runs first, and its answer does not depend on the OS, so one leg runs it.
-      - name: Formatting guard
+      # It needs no build, so it runs first, and its answer does not depend on the OS, so one leg
+      # runs it.
+      - name: Formatting check
         if: ${{ matrix.os == 'ubuntu-latest' }}
-        run: ./bin/fmt-guard
+        run: ./bin/fmt --check
 
       # One OS's shares build under the same cache key, and a key is saved once. The last share
       # saves it: it is the one that also builds for the doc-tests and Clippy, so the cache holds

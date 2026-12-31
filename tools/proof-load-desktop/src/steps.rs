@@ -29,16 +29,22 @@ pub fn lines(steps: &[Outcome]) -> Vec<ScreenLine> {
             Some(failure) => {
                 lines.push(ScreenLine::new(Ink::Red, format!("error: {}", failure.message)));
                 if let Some(next) = &failure.next_step {
-                    lines.push(ScreenLine::new(Ink::Dim, "  next step:").then(Ink::Plain, format!(" {next}")));
+                    lines.push(
+                        ScreenLine::new(Ink::Dim, "  next step:")
+                            .then(Ink::Plain, format!(" {next}")),
+                    );
                 }
             }
             None => stream(&mut lines, &step.stdout, Ink::Plain),
         }
         stream(&mut lines, &step.stderr, Ink::Amber);
-        lines.push(ScreenLine::new(Ink::Dim, match step.exit {
-            Some(code) => format!("  exit {code}"),
-            None => "  ended on a signal".to_string(),
-        }));
+        lines.push(ScreenLine::new(
+            Ink::Dim,
+            match step.exit {
+                Some(code) => format!("  exit {code}"),
+                None => "  ended on a signal".to_string(),
+            },
+        ));
     }
     lines
 }
@@ -68,10 +74,19 @@ mod tests {
     use super::*;
     use proof_load::tool::Failure;
 
-    fn step(arguments: &[&str], exit: Option<i32>, stdout: &str, stderr: &str, failure: Option<Failure>) -> Outcome {
+    fn step(
+        arguments: &[&str],
+        exit: Option<i32>,
+        stdout: &str,
+        stderr: &str,
+        failure: Option<Failure>,
+    ) -> Outcome {
         Outcome {
             arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
-            exit, stdout: stdout.as_bytes().to_vec(), stderr: stderr.as_bytes().to_vec(), failure,
+            exit,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+            failure,
         }
     }
 
@@ -84,23 +99,39 @@ mod tests {
     /// Revert: print stdout for a refusal too → the JSON document shows under the command.
     #[test]
     fn a_refusal_prints_its_message_and_next_step() {
-        let failure = Failure { code: "damaged".into(), message: "The trust file is damaged.".into(), next_step: Some("forklift heal".into()) };
+        let failure = Failure {
+            code: "damaged".into(),
+            message: "The trust file is damaged.".into(),
+            next_step: Some("forklift heal".into()),
+        };
         let lines = lines(&[
-            step(&["--json", "stack", "-m", "a message"], Some(1), "{\"error\": {}}", "", Some(failure)),
+            step(
+                &["--json", "stack", "-m", "a message"],
+                Some(1),
+                "{\"error\": {}}",
+                "",
+                Some(failure),
+            ),
             step(&["heal"], Some(0), "rebuilt the trust file\n", "warning: one kept\n", None),
         ]);
-        assert_eq!(texts(&lines), [
-            "$ forklift --json stack -m 'a message'",
-            "error: The trust file is damaged.",
-            "  next step: forklift heal",
-            "  exit 1",
-            "$ forklift heal",
-            "rebuilt the trust file",
-            "warning: one kept",
-            "  exit 0",
-        ]);
+        assert_eq!(
+            texts(&lines),
+            [
+                "$ forklift --json stack -m 'a message'",
+                "error: The trust file is damaged.",
+                "  next step: forklift heal",
+                "  exit 1",
+                "$ forklift heal",
+                "rebuilt the trust file",
+                "warning: one kept",
+                "  exit 0",
+            ]
+        );
         assert_eq!(lines[1].0[0].0, Ink::Red);
-        assert_eq!(lines[2].0.iter().map(|(ink, _)| *ink).collect::<Vec<_>>(), [Ink::Dim, Ink::Plain]);
+        assert_eq!(
+            lines[2].0.iter().map(|(ink, _)| *ink).collect::<Vec<_>>(),
+            [Ink::Dim, Ink::Plain]
+        );
         assert_eq!(lines[5].0[0].0, Ink::Plain);
         assert_eq!(lines[6].0[0].0, Ink::Amber);
     }

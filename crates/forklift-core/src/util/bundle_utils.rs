@@ -3,19 +3,19 @@
 //! truth: every packed object is reconstructed and hash-verified in quarantine before any pack
 //! is published, and anything a bundle lacks is fetched through the incremental object path.
 
+use crate::error::CoreError;
+use crate::globals::forklift_root;
+use crate::model::tree_item::TreeItem;
+use crate::util::applied_redactions::AppliedSet;
+use crate::util::lock_utils::RefLock;
+use crate::util::{
+    audit_utils, delta_utils, fanout_utils, file_utils, object_utils, pack_utils, pallet_utils,
+    scope_utils, sign_utils, withholding,
+};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::error::CoreError;
-use crate::globals::forklift_root;
-use crate::model::tree_item::TreeItem;
-use crate::util::{
-    audit_utils, withholding, delta_utils, fanout_utils, file_utils, object_utils, pack_utils,
-    pallet_utils, scope_utils, sign_utils,
-};
-use crate::util::applied_redactions::AppliedSet;
-use crate::util::lock_utils::RefLock;
 
 /// The uncompressed ASCII header line (without the newline) that opens every whole-warehouse
 /// bundle this build writes. Version 4 made the object payload one or more native `.pack`/`.idx`
@@ -123,17 +123,13 @@ pub struct ImportStats {
 
 /// The path of the latest bundle of the current warehouse.
 pub fn get_latest_bundle_path() -> PathBuf {
-    forklift_root()
-        .join(FOLDER_NAME_BUNDLES)
-        .join(FILE_NAME_LATEST)
+    forklift_root().join(FOLDER_NAME_BUNDLES).join(FILE_NAME_LATEST)
 }
 
 /// The path a remote's bundle is downloaded to in the current warehouse (see
 /// [`publish_bundle_download`]).
 pub fn get_bundle_download_path() -> PathBuf {
-    forklift_root()
-        .join(FOLDER_NAME_BUNDLES)
-        .join(FILE_NAME_DOWNLOAD)
+    forklift_root().join(FOLDER_NAME_BUNDLES).join(FILE_NAME_DOWNLOAD)
 }
 
 /// Remove the current warehouse's bundle download, if there is one, without following it.
@@ -151,9 +147,13 @@ pub fn publish_bundle_download() -> Result<(), String> {
     let download = get_bundle_download_path();
     let latest = get_latest_bundle_path();
 
-    file_utils::rename(&download, &latest).map_err(|e| format!(
-        "Error while moving the bundle into place at \"{}\": {}", latest.to_string_lossy(), e
-    ))?;
+    file_utils::rename(&download, &latest).map_err(|e| {
+        format!(
+            "Error while moving the bundle into place at \"{}\": {}",
+            latest.to_string_lossy(),
+            e
+        )
+    })?;
 
     match latest.parent() {
         Some(parent) => file_utils::sync_dir(parent),
@@ -186,8 +186,7 @@ pub fn is_bundle_digest_error(error: &str) -> bool {
 /// Whether `prefix`, the first bytes of a file, opens a bundle in the version this build writes
 /// and reads. A shorter prefix than the header line and its newline is not.
 pub fn is_current_bundle_prefix(prefix: &[u8]) -> bool {
-    prefix.strip_prefix(BUNDLE_HEADER.as_bytes())
-        .is_some_and(|rest| rest.first() == Some(&b'\n'))
+    prefix.strip_prefix(BUNDLE_HEADER.as_bytes()).is_some_and(|rest| rest.first() == Some(&b'\n'))
 }
 
 /// Build a bundle of the whole warehouse: every parcel reachable from any pallet head,
@@ -257,13 +256,21 @@ pub fn build_bundle() -> Result<BuildStats, String> {
         |_, loaded| {
             let index = next;
             next += 1;
-            write_emission(&mut pack_builder, &mut signature_writer, &plan, index, loaded?,
-                           &mut depths, &mut stats)
+            write_emission(
+                &mut pack_builder,
+                &mut signature_writer,
+                &plan,
+                index,
+                loaded?,
+                &mut depths,
+                &mut stats,
+            )
         },
     )?;
 
     let artifacts = pack_builder.finish()?;
-    signature_writer.flush()
+    signature_writer
+        .flush()
         .map_err(|e| format!("Error while flushing bundle signature staging: {}", e))?;
     drop(signature_writer);
     write_native_bundle(&bundle_path, &artifacts, &signature_path, stats.signatures, &redacted)?;
@@ -276,21 +283,29 @@ pub fn build_bundle() -> Result<BuildStats, String> {
 /// any section to quarantine, and the digest of everything written ends the file. Pack data is
 /// already internally compressed; wrapping it in another zstd stream would only prevent direct
 /// installation and add CPU for no gain.
-fn write_native_bundle(bundle_path: &Path,
-                       artifacts: &[pack_utils::TransportPackArtifact],
-                       signature_path: &Path,
-                       signature_count: usize,
-                       redacted: &AppliedSet) -> Result<(), String> {
+fn write_native_bundle(
+    bundle_path: &Path,
+    artifacts: &[pack_utils::TransportPackArtifact],
+    signature_path: &Path,
+    signature_count: usize,
+    redacted: &AppliedSet,
+) -> Result<(), String> {
     if artifacts.len() > pack_utils::MAX_TRANSPORT_PACKS {
         return Err(format!(
             "Cannot bundle {} native packs: the format limit is {}.",
-            artifacts.len(), pack_utils::MAX_TRANSPORT_PACKS
+            artifacts.len(),
+            pack_utils::MAX_TRANSPORT_PACKS
         ));
     }
 
     let temporary_path = unique_sibling_temp(bundle_path, "latest.bundle");
     let result = write_envelope_and_publish(
-        &temporary_path, bundle_path, artifacts, signature_path, signature_count, redacted
+        &temporary_path,
+        bundle_path,
+        artifacts,
+        signature_path,
+        signature_count,
+        redacted,
     );
     if result.is_err() {
         // A failed write or rename must not strand a store-sized temp envelope until the stale
@@ -303,30 +318,38 @@ fn write_native_bundle(bundle_path: &Path,
 /// Write the envelope to `temporary_path`, then atomically publish it at `bundle_path`, under the
 /// ref lock and only while the applied redactions and withheld content are still `redacted`, the
 /// ones the build left out.
-fn write_envelope_and_publish(temporary_path: &Path,
-                              bundle_path: &Path,
-                              artifacts: &[pack_utils::TransportPackArtifact],
-                              signature_path: &Path,
-                              signature_count: usize,
-                              redacted: &AppliedSet) -> Result<(), String> {
+fn write_envelope_and_publish(
+    temporary_path: &Path,
+    bundle_path: &Path,
+    artifacts: &[pack_utils::TransportPackArtifact],
+    signature_path: &Path,
+    signature_count: usize,
+    redacted: &AppliedSet,
+) -> Result<(), String> {
     let file = std::fs::File::create(temporary_path)
         .map_err(|e| format!("Error while creating the bundle file: {}", e))?;
-    let mut writer = DigestingWriter {
-        inner: std::io::BufWriter::new(file),
-        hasher: blake3::Hasher::new(),
-    };
+    let mut writer =
+        DigestingWriter { inner: std::io::BufWriter::new(file), hasher: blake3::Hasher::new() };
 
-    writer.write_all(BUNDLE_HEADER.as_bytes())
+    writer
+        .write_all(BUNDLE_HEADER.as_bytes())
         .and_then(|_| writer.write_all(b"\n"))
         .and_then(|_| writer.write_all(&(artifacts.len() as u32).to_be_bytes()))
         .map_err(|e| format!("Error while writing the bundle header: {}", e))?;
 
     for artifact in artifacts {
-        let data_len = artifact.data_path.metadata()
-            .map_err(|e| format!("Error while sizing native pack data: {}", e))?.len();
-        let index_len = artifact.index_path.metadata()
-            .map_err(|e| format!("Error while sizing native pack index: {}", e))?.len();
-        writer.write_all(&data_len.to_be_bytes())
+        let data_len = artifact
+            .data_path
+            .metadata()
+            .map_err(|e| format!("Error while sizing native pack data: {}", e))?
+            .len();
+        let index_len = artifact
+            .index_path
+            .metadata()
+            .map_err(|e| format!("Error while sizing native pack index: {}", e))?
+            .len();
+        writer
+            .write_all(&data_len.to_be_bytes())
             .and_then(|_| writer.write_all(&index_len.to_be_bytes()))
             .map_err(|e| format!("Error while writing the bundle pack table: {}", e))?;
     }
@@ -336,22 +359,30 @@ fn write_envelope_and_publish(temporary_path: &Path,
         copy_file_into(&artifact.index_path, &mut writer, "native pack index")?;
     }
 
-    writer.write_all(&(signature_count as u64).to_be_bytes())
+    writer
+        .write_all(&(signature_count as u64).to_be_bytes())
         .map_err(|e| format!("Error while writing the bundle signature count: {}", e))?;
     copy_file_into(signature_path, &mut writer, "signature section")?;
 
     let DigestingWriter { inner: mut writer, hasher } = writer;
-    writer.write_all(hasher.finalize().as_bytes())
+    writer
+        .write_all(hasher.finalize().as_bytes())
         .map_err(|e| format!("Error while writing the bundle digest: {}", e))?;
     writer.flush().map_err(|e| format!("Error while flushing the bundle file: {}", e))?;
     if file_utils::fsync_enabled() {
-        writer.get_ref().sync_all()
+        writer
+            .get_ref()
+            .sync_all()
             .map_err(|e| format!("Error while syncing the bundle file: {}", e))?;
     }
     drop(writer);
 
     #[cfg(test)]
-    tests::BEFORE_PUBLISH.with(|hook| if let Some(hook) = hook.borrow_mut().take() { hook() });
+    tests::BEFORE_PUBLISH.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook()
+        }
+    });
 
     // An apply or a withholding withdraws the bundle under this lock after its mark, so a bundle
     // published here either lands before the mark, and is withdrawn, or is judged against it.
@@ -376,17 +407,21 @@ fn write_envelope_and_publish(temporary_path: &Path,
 /// Append one signature entry to the bounded-memory staging stream that follows the native packs
 /// in the finished envelope. Signatures are small, but their count is not intrinsically bounded;
 /// spooling preserves the builder's memory bound instead of retaining every sidecar in a `Vec`.
-fn write_signature_record(writer: &mut impl Write,
-                          hash: &str,
-                          sidecar: &[u8]) -> Result<(), String> {
+fn write_signature_record(
+    writer: &mut impl Write,
+    hash: &str,
+    sidecar: &[u8],
+) -> Result<(), String> {
     if !crate::util::object_utils::is_object_hash(hash) {
         // The hash names a sidecar in this warehouse's own store, so it is shown (escaped) to say
         // which file to look at.
         return Err(format!(
-            "Cannot bundle signature for {:?}: not an object hash (64 lowercase hex characters).", hash
+            "Cannot bundle signature for {:?}: not an object hash (64 lowercase hex characters).",
+            hash
         ));
     }
-    writer.write_all(hash.as_bytes())
+    writer
+        .write_all(hash.as_bytes())
         .and_then(|_| writer.write_all(&(sidecar.len() as u64).to_be_bytes()))
         .and_then(|_| writer.write_all(sidecar))
         .map_err(|e| format!("Error while staging a bundle signature: {}", e))
@@ -410,11 +445,9 @@ impl<W: Write> Write for DigestingWriter<W> {
     }
 }
 
-fn copy_file_into(path: &Path,
-                  writer: &mut impl Write,
-                  what: &str) -> Result<(), String> {
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("Error while opening {}: {}", what, e))?;
+fn copy_file_into(path: &Path, writer: &mut impl Write, what: &str) -> Result<(), String> {
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("Error while opening {}: {}", what, e))?;
     std::io::copy(&mut file, writer)
         .map(|_| ())
         .map_err(|e| format!("Error while copying {} into the bundle: {}", what, e))
@@ -475,7 +508,8 @@ fn remove_stale_staging(parent: &Path) {
                 || name.starts_with("latest.bundle-")
                 || name.starts_with("latest.tmp") // the pre-native-envelope writer's staging name
         });
-        let is_stale = entry.metadata()
+        let is_stale = entry
+            .metadata()
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
@@ -483,7 +517,8 @@ fn remove_stale_staging(parent: &Path) {
 
         if is_staging && is_stale {
             let path = entry.path();
-            let _ = entry.file_type()
+            let _ = entry
+                .file_type()
                 .or_else(|_| std::fs::symlink_metadata(&path).map(|metadata| metadata.file_type()))
                 .and_then(|kind| crate::util::file_utils::remove_entry_unfollowed(&path, kind));
         }
@@ -524,7 +559,10 @@ pub fn build_partial_bundle(hashes: &[String], byte_budget: u64) -> Result<Parti
     let mut looked: HashSet<&str> = HashSet::new();
 
     for hash in hashes {
-        if !looked.insert(hash.as_str()) || redacted.contains(hash) || !file_utils::does_object_exist(hash)? {
+        if !looked.insert(hash.as_str())
+            || redacted.contains(hash)
+            || !file_utils::does_object_exist(hash)?
+        {
             continue;
         }
 
@@ -611,8 +649,7 @@ impl BundleWriter {
 
     /// The finished bundle bytes.
     pub fn finish(self) -> Result<Vec<u8>, String> {
-        self.encoder.finish()
-            .map_err(|e| format!("Error while finishing the bundle stream: {}", e))
+        self.encoder.finish().map_err(|e| format!("Error while finishing the bundle stream: {}", e))
     }
 }
 
@@ -637,7 +674,9 @@ enum Emission {
 impl Emission {
     fn hash(&self) -> &PlanHash {
         match self {
-            Emission::Parcel { hash } | Emission::Tree { hash, .. } | Emission::Blob { hash, .. } => hash,
+            Emission::Parcel { hash }
+            | Emission::Tree { hash, .. }
+            | Emission::Blob { hash, .. } => hash,
         }
     }
 }
@@ -677,13 +716,18 @@ struct PlanWalk {
 ///
 /// A chunked file anywhere in the closure, or a tree that cannot be read, refuses the build here,
 /// before any record is written.
-fn plan_emission(order: &[String], parcel_trees: usize, redacted: &AppliedSet) -> Result<Vec<Emission>, String> {
+fn plan_emission(
+    order: &[String],
+    parcel_trees: usize,
+    redacted: &AppliedSet,
+) -> Result<Vec<Emission>, String> {
     let mut tree_of: HashMap<&str, String> = HashMap::new();
     let mut walks: Vec<(&str, String, Option<String>)> = Vec::new();
 
     for parcel_hash in order {
         let parcel = object_utils::load_parcel(parcel_hash)?;
-        let parent_tree = parcel.parents.first().and_then(|parent| tree_of.get(parent.as_str())).cloned();
+        let parent_tree =
+            parcel.parents.first().and_then(|parent| tree_of.get(parent.as_str())).cloned();
         tree_of.insert(parcel_hash, parcel.tree_hash.clone());
         walks.push((parcel_hash, parcel.tree_hash, parent_tree));
     }
@@ -699,7 +743,9 @@ fn plan_emission(order: &[String], parcel_trees: usize, redacted: &AppliedSet) -
             load_changed_trees(tree_hash, parent_tree.as_deref(), parcel_trees, &mut changed);
             changed
         },
-        |changed| changed.values().map(|tree| tree.get_files().len() + tree.get_subtrees().len()).sum(),
+        |changed| {
+            changed.values().map(|tree| tree.get_files().len() + tree.get_subtrees().len()).sum()
+        },
         |(parcel_hash, tree_hash, _), mut prefetched| {
             walk.plan.push(Emission::Parcel { hash: plan_hash(parcel_hash)? });
 
@@ -715,13 +761,13 @@ fn plan_emission(order: &[String], parcel_trees: usize, redacted: &AppliedSet) -
 /// `limit` trees. Best-effort: a tree that cannot be read is left out, for the walk to
 /// read and refuse in order. Trees are parsed without the shared parsed-tree cache, as other
 /// one-shot walks do.
-fn load_changed_trees(tree_hash: &str,
-                      parent_hash: Option<&str>,
-                      limit: usize,
-                      changed: &mut HashMap<String, TreeItem>) {
-    if parent_hash == Some(tree_hash)
-        || changed.contains_key(tree_hash)
-        || changed.len() >= limit {
+fn load_changed_trees(
+    tree_hash: &str,
+    parent_hash: Option<&str>,
+    limit: usize,
+    changed: &mut HashMap<String, TreeItem>,
+) {
+    if parent_hash == Some(tree_hash) || changed.contains_key(tree_hash) || changed.len() >= limit {
         return;
     }
 
@@ -729,7 +775,8 @@ fn load_changed_trees(tree_hash: &str,
     let parent = parent_hash.and_then(|parent| object_utils::load_tree(parent).ok());
 
     for (name, subtree) in tree.get_subtrees() {
-        let parent_subtree = parent.as_ref()
+        let parent_subtree = parent
+            .as_ref()
             .and_then(|parent| parent.get_subtree(name))
             .map(|parent_subtree| parent_subtree.hash.as_str());
         load_changed_trees(&subtree.hash, parent_subtree, limit, changed);
@@ -738,10 +785,12 @@ fn load_changed_trees(tree_hash: &str,
     changed.insert(tree_hash.to_string(), tree);
 }
 
-fn plan_tree_closure(walk: &mut PlanWalk,
-                     tree_hash: &str,
-                     path_prefix: &str,
-                     prefetched: &mut HashMap<String, TreeItem>) -> Result<(), String> {
+fn plan_tree_closure(
+    walk: &mut PlanWalk,
+    tree_hash: &str,
+    path_prefix: &str,
+    prefetched: &mut HashMap<String, TreeItem>,
+) -> Result<(), String> {
     if !walk.seen_trees.insert(plan_hash(tree_hash)?) {
         return Ok(());
     }
@@ -823,8 +872,13 @@ fn plan_tree_closure(walk: &mut PlanWalk,
 /// One record, read, verified and compressed — everything a record needs that does not depend on
 /// the records before it.
 enum Loaded {
-    Parcel { compressed: Vec<u8>, sidecar: Option<Vec<u8>> },
-    Tree { compressed: Vec<u8> },
+    Parcel {
+        compressed: Vec<u8>,
+        sidecar: Option<Vec<u8>>,
+    },
+    Tree {
+        compressed: Vec<u8>,
+    },
     Blob {
         target_len: usize,
 
@@ -870,7 +924,8 @@ fn load_emission(plan: &[Emission], item: &Emission) -> Result<Loaded, String> {
             let sidecar = sign_utils::load_raw_parcel_signature(hash)?;
             if let Some(sidecar) = &sidecar {
                 refuse_if_transporting_over_ceiling(
-                    &format!("signature for parcel {}", hash), sidecar.len()
+                    &format!("signature for parcel {}", hash),
+                    sidecar.len(),
                 )?;
             }
 
@@ -879,14 +934,20 @@ fn load_emission(plan: &[Emission], item: &Emission) -> Result<Loaded, String> {
         Emission::Tree { directory, .. } => {
             let bytes = file_utils::retrieve_object_by_hash_shared(hash)?;
             refuse_if_transporting_over_ceiling(
-                &format!("the directory \"{}\" (object {})", directory, hash), bytes.len()
+                &format!("the directory \"{}\" (object {})", directory, hash),
+                bytes.len(),
             )?;
 
-            Ok(Loaded::Tree { compressed: pack_utils::TransportPackBuilder::compress_full(hash, &bytes)? })
+            Ok(Loaded::Tree {
+                compressed: pack_utils::TransportPackBuilder::compress_full(hash, &bytes)?,
+            })
         }
         Emission::Blob { path, base, .. } => {
             let target = file_utils::retrieve_object_by_hash_shared(hash)?;
-            refuse_if_transporting_over_ceiling(&format!("\"{}\" (object {})", path, hash), target.len())?;
+            refuse_if_transporting_over_ceiling(
+                &format!("\"{}\" (object {})", path, hash),
+                target.len(),
+            )?;
 
             // An over-large object is stored full, never delta'd — the same rule `pack_utils`
             // applies, and the one that lets `decompress_delta` enforce a real bomb ceiling on
@@ -914,13 +975,15 @@ fn load_emission(plan: &[Emission], item: &Emission) -> Result<Loaded, String> {
 /// Append the loaded record `plan[index]`, in plan order. A blob becomes a delta only while its
 /// base's chain is shorter than [`MAX_DELTA_CHAIN`]; its own depth is recorded in `depths` (0 =
 /// stored in full) so a later version at its path chains from it correctly.
-fn write_emission(pack: &mut pack_utils::TransportPackBuilder,
-                  signature_writer: &mut impl Write,
-                  plan: &[Emission],
-                  index: usize,
-                  loaded: Loaded,
-                  depths: &mut [u32],
-                  stats: &mut BuildStats) -> Result<(), String> {
+fn write_emission(
+    pack: &mut pack_utils::TransportPackBuilder,
+    signature_writer: &mut impl Write,
+    plan: &[Emission],
+    index: usize,
+    loaded: Loaded,
+    depths: &mut [u32],
+    stats: &mut BuildStats,
+) -> Result<(), String> {
     let hash = &sign_utils::to_hex(plan[index].hash());
 
     match (&plan[index], loaded) {
@@ -966,9 +1029,11 @@ fn write_emission(pack: &mut pack_utils::TransportPackBuilder,
 
 /// Append a blob in full: its loaded full record, or — when the worker kept only the smaller
 /// delta and the chain was too deep for it — one compressed now.
-fn append_full_blob(pack: &mut pack_utils::TransportPackBuilder,
-                    hash: &str,
-                    full: Option<Vec<u8>>) -> Result<(), String> {
+fn append_full_blob(
+    pack: &mut pack_utils::TransportPackBuilder,
+    hash: &str,
+    full: Option<Vec<u8>>,
+) -> Result<(), String> {
     let compressed = match full {
         Some(compressed) => compressed,
         None => {
@@ -994,11 +1059,7 @@ fn refuse_if_transporting_over_ceiling(what: &str, len: usize) -> Result<(), Cor
 
 /// Join a path prefix and an entry name (`""` prefix yields the bare name).
 fn join_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", prefix, name)
-    }
+    if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
 }
 
 /// Order a set of reachable parcels oldest first — every parcel after all of its parents
@@ -1021,10 +1082,8 @@ pub(crate) fn topo_order_oldest_first(reachable: &HashSet<String>) -> Result<Vec
     }
 
     // A sorted ready set makes the order deterministic → reproducible bundles.
-    let mut ready: BTreeSet<String> = indegree.iter()
-        .filter(|(_, &degree)| degree == 0)
-        .map(|(hash, _)| hash.clone())
-        .collect();
+    let mut ready: BTreeSet<String> =
+        indegree.iter().filter(|(_, &degree)| degree == 0).map(|(hash, _)| hash.clone()).collect();
 
     let mut order: Vec<String> = Vec::with_capacity(reachable.len());
 
@@ -1052,15 +1111,18 @@ pub(crate) fn topo_order_oldest_first(reachable: &HashSet<String>) -> Result<Vec
 }
 
 /// Write one record: kind byte, 64 hex hash bytes, big-endian u64 length, payload.
-fn write_record<W: Write>(encoder: &mut zstd::stream::Encoder<'_, W>,
-                          kind: u8,
-                          hash: &str,
-                          payload: &[u8]) -> Result<(), String> {
+fn write_record<W: Write>(
+    encoder: &mut zstd::stream::Encoder<'_, W>,
+    kind: u8,
+    hash: &str,
+    payload: &[u8],
+) -> Result<(), String> {
     if hash.len() != 64 {
         return Err(format!("Cannot bundle \"{}\": not a 64-character hash.", hash));
     }
 
-    encoder.write_all(&[kind])
+    encoder
+        .write_all(&[kind])
         .and_then(|_| encoder.write_all(hash.as_bytes()))
         .and_then(|_| encoder.write_all(&(payload.len() as u64).to_be_bytes()))
         .and_then(|_| encoder.write_all(payload))
@@ -1108,12 +1170,16 @@ impl Admitter {
     /// Admit a record naming `hash`, or refuse it.
     fn admit(&mut self, hash: &str) -> Result<(), String> {
         if self.admitted.contains(hash) {
-            return Err(format!("The remote sent object {} twice in one response; refusing it.", hash));
+            return Err(format!(
+                "The remote sent object {} twice in one response; refusing it.",
+                hash
+            ));
         }
 
         if !self.requested.contains(hash) {
             return Err(format!(
-                "The remote sent object {}, which this request did not ask for; refusing it.", hash
+                "The remote sent object {}, which this request did not ask for; refusing it.",
+                hash
             ));
         }
 
@@ -1140,14 +1206,17 @@ impl Admitter {
 /// * `Err(String)`     - On any header but version 3, a record naming a hash not requested or one
 ///   already admitted, a corrupt or
 ///   truncated record, or an I/O error (including the transfer ending before the bundle did).
-pub fn import_streamed_bundle<R: std::io::BufRead>(mut reader: R,
-                                                   requested: HashSet<String>) -> Result<ImportStats, String> {
+pub fn import_streamed_bundle<R: std::io::BufRead>(
+    mut reader: R,
+    requested: HashSet<String>,
+) -> Result<ImportStats, String> {
     let header = read_bundle_header(&mut reader)?;
 
     if header != BUNDLE_HEADER_V3.as_bytes() {
         return Err(format!(
             "The remote sent a \"{}\" bundle where only a \"{}\" one belongs; refusing to import it.",
-            String::from_utf8_lossy(&header), BUNDLE_HEADER_V3
+            String::from_utf8_lossy(&header),
+            BUNDLE_HEADER_V3
         ));
     }
 
@@ -1162,23 +1231,26 @@ pub fn import_streamed_bundle<R: std::io::BufRead>(mut reader: R,
 /// # Returns
 /// * `Ok(usize)`   - How many records were delivered.
 /// * `Err(String)` - As [`import_streamed_bundle`], or `deliver`'s error, which stops the read.
-pub fn read_streamed_bundle<R: std::io::BufRead>(mut reader: R,
-                                                 requested: HashSet<String>,
-                                                 mut deliver: impl FnMut(String, Vec<u8>) -> Result<(), String>)
-                                                 -> Result<usize, String> {
+pub fn read_streamed_bundle<R: std::io::BufRead>(
+    mut reader: R,
+    requested: HashSet<String>,
+    mut deliver: impl FnMut(String, Vec<u8>) -> Result<(), String>,
+) -> Result<usize, String> {
     let header = read_bundle_header(&mut reader)?;
 
     if header != BUNDLE_HEADER_V3.as_bytes() {
         return Err(format!(
             "The remote sent a \"{}\" bundle where only a \"{}\" one belongs; refusing to read it.",
-            String::from_utf8_lossy(&header), BUNDLE_HEADER_V3
+            String::from_utf8_lossy(&header),
+            BUNDLE_HEADER_V3
         ));
     }
 
-    let stats = read_record_stream(reader, Admitter::new(requested), |hash, mut payload, length| {
-        deliver(hash.to_string(), read_exact_payload(&mut payload, length)?)?;
-        Ok(true)
-    })?;
+    let stats =
+        read_record_stream(reader, Admitter::new(requested), |hash, mut payload, length| {
+            deliver(hash.to_string(), read_exact_payload(&mut payload, length)?)?;
+            Ok(true)
+        })?;
 
     Ok(stats.stored_objects)
 }
@@ -1224,7 +1296,9 @@ where
     if header != BUNDLE_HEADER.as_bytes() {
         return Err(format!(
             "{}\"{}\" (this build reads \"{}\").",
-            UNKNOWN_BUNDLE_HEADER_PREFIX, String::from_utf8_lossy(&header), BUNDLE_HEADER
+            UNKNOWN_BUNDLE_HEADER_PREFIX,
+            String::from_utf8_lossy(&header),
+            BUNDLE_HEADER
         ));
     }
 
@@ -1241,12 +1315,12 @@ where
 fn verify_bundle_digest<R: Read + std::io::Seek>(reader: &mut R) -> Result<u64, String> {
     use std::io::SeekFrom;
 
-    let seek_error = |e: std::io::Error| {
-        format!("Error while reading the bundle for its digest: {}", e)
-    };
+    let seek_error =
+        |e: std::io::Error| format!("Error while reading the bundle for its digest: {}", e);
     let body_start = reader.stream_position().map_err(seek_error)?;
     let total = reader.seek(SeekFrom::End(0)).map_err(seek_error)?;
-    let digested = total.checked_sub(BUNDLE_DIGEST_BYTES as u64)
+    let digested = total
+        .checked_sub(BUNDLE_DIGEST_BYTES as u64)
         .filter(|digested| *digested >= body_start)
         .ok_or_else(|| {
             format!("{}: it ends before its digest ({} bytes).", BUNDLE_DIGEST_PREFIX, total)
@@ -1280,7 +1354,10 @@ fn verify_bundle_digest<R: Read + std::io::Seek>(reader: &mut R) -> Result<u64, 
 
 /// Import the zstd record stream that follows a version-3 header, storing only the records
 /// `admitter` admits.
-fn import_record_stream<R: std::io::BufRead>(reader: R, admitter: Admitter) -> Result<ImportStats, String> {
+fn import_record_stream<R: std::io::BufRead>(
+    reader: R,
+    admitter: Admitter,
+) -> Result<ImportStats, String> {
     read_record_stream(reader, admitter, |hash, mut payload, length| {
         // A small object is buffered whole and stored in one shot; a large one streams through an
         // incremental Blake3 to a temp file, bounding memory regardless of the declared length.
@@ -1298,10 +1375,11 @@ fn import_record_stream<R: std::io::BufRead>(reader: R, admitter: Admitter) -> R
 /// Read the zstd record stream that follows a version-3 header, handing each record `admitter`
 /// admits to `take` with its payload, which `take` must read to exactly its declared length.
 /// `take` returns whether it kept the record, counted as stored or skipped.
-fn read_record_stream<R: std::io::BufRead>(reader: R,
-                                           mut admitter: Admitter,
-                                           mut take: impl FnMut(&str, &mut dyn Read, u64) -> Result<bool, String>)
-                                           -> Result<ImportStats, String> {
+fn read_record_stream<R: std::io::BufRead>(
+    reader: R,
+    mut admitter: Admitter,
+    mut take: impl FnMut(&str, &mut dyn Read, u64) -> Result<bool, String>,
+) -> Result<ImportStats, String> {
     let mut decoder = object_utils::bounded_zstd_decoder(reader)
         .map_err(|e| format!("Error while opening the bundle stream: {}", e))?;
 
@@ -1330,7 +1408,8 @@ fn read_record_stream<R: std::io::BufRead>(reader: R,
         let mut hash_bytes = [0u8; 64];
         let mut length_bytes = [0u8; 8];
 
-        decoder.read_exact(&mut hash_bytes)
+        decoder
+            .read_exact(&mut hash_bytes)
             .and_then(|_| decoder.read_exact(&mut length_bytes))
             .map_err(|e| format!("The bundle is truncated: {}", e))?;
 
@@ -1355,7 +1434,11 @@ fn read_record_stream<R: std::io::BufRead>(reader: R,
 
         let stored = take(&hash, &mut decoder, length)?;
 
-        if stored { stats.stored_objects += 1; } else { stats.skipped_records += 1; }
+        if stored {
+            stats.stored_objects += 1;
+        } else {
+            stats.skipped_records += 1;
+        }
     }
 
     Ok(stats)
@@ -1371,7 +1454,8 @@ fn import_native_bundle_reader(reader: &mut impl Read) -> Result<ImportStats, St
     if pack_count > pack_utils::MAX_TRANSPORT_PACKS {
         return Err(format!(
             "The bundle declares {} native packs, above the {}-pack limit.",
-            pack_count, pack_utils::MAX_TRANSPORT_PACKS
+            pack_count,
+            pack_utils::MAX_TRANSPORT_PACKS
         ));
     }
 
@@ -1384,13 +1468,15 @@ fn import_native_bundle_reader(reader: &mut impl Read) -> Result<ImportStats, St
         if data_len > pack_utils::MAX_TRANSPORT_PACK_BYTES {
             return Err(format!(
                 "A bundle pack section declares {} bytes, above the {}-byte limit.",
-                data_len, pack_utils::MAX_TRANSPORT_PACK_BYTES
+                data_len,
+                pack_utils::MAX_TRANSPORT_PACK_BYTES
             ));
         }
         if index_len > pack_utils::MAX_TRANSPORT_INDEX_BYTES {
             return Err(format!(
                 "A bundle pack index declares {} bytes, above the {}-byte limit.",
-                index_len, pack_utils::MAX_TRANSPORT_INDEX_BYTES
+                index_len,
+                pack_utils::MAX_TRANSPORT_INDEX_BYTES
             ));
         }
         sections.push((data_len, index_len));
@@ -1400,9 +1486,10 @@ fn import_native_bundle_reader(reader: &mut impl Read) -> Result<ImportStats, St
     // rather than in memory: a signature has no size bound of its own short of the object
     // ceiling, so admission holds one payload at a time, and storing holds one table's batch.
     let staging = SignatureStaging::new()?;
-    let (imported, signature_count) = pack_utils::import_transport_packs(reader, &sections, |reader, imported| {
-        admit_signature_section(reader, imported, &staging)
-    })?;
+    let (imported, signature_count) =
+        pack_utils::import_transport_packs(reader, &sections, |reader, imported| {
+            admit_signature_section(reader, imported, &staging)
+        })?;
 
     let mut stats = ImportStats {
         stored_objects: imported.stored_objects,
@@ -1417,9 +1504,12 @@ fn import_native_bundle_reader(reader: &mut impl Read) -> Result<ImportStats, St
     // stored in either layer wins and the bundle's copy is skipped, even a conflicting one, whose
     // refusal would otherwise fail the import after its packs were already published.
     let mut signatures = sign_utils::SignatureBatch::new(sign_utils::OnConflict::Skip);
-    let mut staged = std::io::BufReader::new(std::fs::File::open(&staging.path)
-        .map_err(|e| format!("Error while reopening the staged bundle signatures: {}", e))?);
-    let restage_error = |e: String| format!("Error while reading back the staged bundle signatures: {}", e);
+    let mut staged = std::io::BufReader::new(
+        std::fs::File::open(&staging.path)
+            .map_err(|e| format!("Error while reopening the staged bundle signatures: {}", e))?,
+    );
+    let restage_error =
+        |e: String| format!("Error while reading back the staged bundle signatures: {}", e);
     for _ in 0..signature_count {
         let (hash, length) = read_signature_header(&mut staged).map_err(restage_error)?;
         signatures.add(hash, read_exact_payload(&mut staged, length).map_err(restage_error)?)?;
@@ -1457,19 +1547,24 @@ impl Drop for SignatureStaging {
 /// # Returns
 /// * `Ok(u64)`     - How many entries were admitted and staged.
 /// * `Err(String)` - If any entry, or anything after the section, is refused.
-fn admit_signature_section(reader: &mut impl Read,
-                           imported: &pack_utils::TransportImportStats,
-                           staging: &SignatureStaging) -> Result<u64, String> {
+fn admit_signature_section(
+    reader: &mut impl Read,
+    imported: &pack_utils::TransportImportStats,
+    staging: &SignatureStaging,
+) -> Result<u64, String> {
     let signature_count = read_u64_be(reader, "signature count")?;
     if signature_count > imported.parcels.len() as u64 {
         return Err(format!(
             "The bundle declares {} signatures but its native packs carry only {} parcels.",
-            signature_count, imported.parcels.len()
+            signature_count,
+            imported.parcels.len()
         ));
     }
 
-    let mut staged = std::io::BufWriter::new(std::fs::File::create(&staging.path)
-        .map_err(|e| format!("Error while creating the bundle signature staging file: {}", e))?);
+    let mut staged =
+        std::io::BufWriter::new(std::fs::File::create(&staging.path).map_err(|e| {
+            format!("Error while creating the bundle signature staging file: {}", e)
+        })?);
     // An entry is admitted only for a parcel the packs carry, once: a signature naming anything
     // else would store bytes for a parcel the bundle never carried.
     let mut signed: HashSet<String> = HashSet::new();
@@ -1479,7 +1574,8 @@ fn admit_signature_section(reader: &mut impl Read,
         if !imported.parcels.contains(&hash) {
             return Err(format!(
                 "The bundle carries a signature for {}, which is not a parcel it carries; \
-                refusing it.", hash
+                refusing it.",
+                hash
             ));
         }
         if !signed.insert(hash.clone()) {
@@ -1504,9 +1600,11 @@ fn admit_signature_section(reader: &mut impl Read,
 /// refused above the object ceiling before a byte of the payload is read.
 fn read_signature_header(reader: &mut impl Read) -> Result<(String, u64), String> {
     let mut hash_bytes = [0u8; 64];
-    reader.read_exact(&mut hash_bytes)
+    reader
+        .read_exact(&mut hash_bytes)
         .map_err(|e| format!("The bundle is truncated while reading a signature hash: {}", e))?;
-    let hash = std::str::from_utf8(&hash_bytes).ok()
+    let hash = std::str::from_utf8(&hash_bytes)
+        .ok()
         .filter(|text| object_utils::is_object_hash(text))
         .ok_or_else(|| "A bundle signature hash is not lowercase hexadecimal ASCII.".to_string())?
         .to_string();
@@ -1519,14 +1617,16 @@ fn read_signature_header(reader: &mut impl Read) -> Result<(String, u64), String
 
 fn read_u32_be(reader: &mut impl Read, what: &str) -> Result<u32, String> {
     let mut bytes = [0u8; 4];
-    reader.read_exact(&mut bytes)
+    reader
+        .read_exact(&mut bytes)
         .map_err(|e| format!("The bundle is truncated while reading its {}: {}", what, e))?;
     Ok(u32::from_be_bytes(bytes))
 }
 
 fn read_u64_be(reader: &mut impl Read, what: &str) -> Result<u64, String> {
     let mut bytes = [0u8; 8];
-    reader.read_exact(&mut bytes)
+    reader
+        .read_exact(&mut bytes)
         .map_err(|e| format!("The bundle is truncated while reading its {}: {}", what, e))?;
     Ok(u64::from_be_bytes(bytes))
 }
@@ -1538,7 +1638,10 @@ fn read_u64_be(reader: &mut impl Read, what: &str) -> Result<u64, String> {
 /// in-memory read.
 fn read_exact_payload<R: Read>(reader: &mut R, length: u64) -> Result<Vec<u8>, String> {
     let mut payload = Vec::new();
-    let read = reader.by_ref().take(length).read_to_end(&mut payload)
+    let read = reader
+        .by_ref()
+        .take(length)
+        .read_to_end(&mut payload)
         .map_err(|e| format!("The bundle is truncated: {}", e))?;
 
     if read as u64 != length {
@@ -1557,7 +1660,9 @@ fn read_exact_payload<R: Read>(reader: &mut R, length: u64) -> Result<Vec<u8>, S
 fn oversized_record_refusal(kind_name: &str, length: u64) -> String {
     format!(
         "A bundle {} record declares {} bytes, above the {}-byte object ceiling; refusing the bundle.",
-        kind_name, length, object_utils::MAX_OBJECT_BYTES
+        kind_name,
+        length,
+        object_utils::MAX_OBJECT_BYTES
     )
 }
 
@@ -1592,7 +1697,9 @@ mod tests {
         use crate::util::file_utils::SyncDirFaultGuard;
         use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
         let _scratch = Scratch::new("publish-no-taint");
         let latest = get_latest_bundle_path();
@@ -1606,7 +1713,11 @@ mod tests {
         }
         assert_eq!(std::fs::read(&latest).unwrap(), b"bundle", "the bundle was renamed into place");
         let taints = taint_utils::read_taints(&crate::globals::forklift_root()).unwrap();
-        assert!(taints.recorded.is_empty() && !taints.torn, "no taint is recorded: {:?}", taints.recorded);
+        assert!(
+            taints.recorded.is_empty() && !taints.torn,
+            "no taint is recorded: {:?}",
+            taints.recorded
+        );
     }
 
     // Revert: drop the plan's redacted skip → the bundle carries the redacted blob; drop the
@@ -1617,8 +1728,14 @@ mod tests {
         let secret = store_blob(b"TOKEN=hunter2");
         let later = store_blob(b"TOKEN=rotated");
         let kept = store_blob(b"notes");
-        let first = store_head_parcel(&store_tree(&[("secret.env", &secret), ("notes.txt", &kept)], &[]), &[]);
-        store_head_parcel(&store_tree(&[("secret.env", &later), ("notes.txt", &kept)], &[]), &[&first]);
+        let first = store_head_parcel(
+            &store_tree(&[("secret.env", &secret), ("notes.txt", &kept)], &[]),
+            &[],
+        );
+        store_head_parcel(
+            &store_tree(&[("secret.env", &later), ("notes.txt", &kept)], &[]),
+            &[&first],
+        );
         crate::util::applied_redactions::apply_for_test(&[&secret]);
 
         build_bundle().unwrap();
@@ -1627,18 +1744,29 @@ mod tests {
         // A redaction applied while the build runs keeps the build from publishing.
         crate::util::file_utils::remove_file(get_latest_bundle_path()).unwrap();
         let applied_meanwhile = later.clone();
-        BEFORE_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-            crate::util::applied_redactions::apply_for_test(&[&applied_meanwhile]);
-        })));
-        let refused = build_bundle().err().expect("a redaction applied during the build refuses it");
-        assert!(refused.contains("A redaction was applied or content withheld while the bundle was built"), "{}", refused);
+        BEFORE_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                crate::util::applied_redactions::apply_for_test(&[&applied_meanwhile]);
+            }))
+        });
+        let refused =
+            build_bundle().err().expect("a redaction applied during the build refuses it");
+        assert!(
+            refused
+                .contains("A redaction was applied or content withheld while the bundle was built"),
+            "{}",
+            refused
+        );
         assert!(!get_latest_bundle_path().exists(), "nothing was published");
         drop(source);
 
         let _destination = Scratch::new("bundle-redacted-dst");
         import_bundle_bytes(&bundle).unwrap();
         assert!(!file_utils::does_object_exist(&secret).unwrap(), "the redacted blob is left out");
-        assert!(file_utils::does_object_exist(&later).unwrap() && file_utils::does_object_exist(&kept).unwrap());
+        assert!(
+            file_utils::does_object_exist(&later).unwrap()
+                && file_utils::does_object_exist(&kept).unwrap()
+        );
     }
 
     // Revert: read only the applied redactions in the plan → the bundle carries the withheld blob;
@@ -1649,8 +1777,14 @@ mod tests {
         let secret = store_blob(b"leaked film");
         let later = store_blob(b"another film");
         let kept = store_blob(b"notes");
-        let first = store_head_parcel(&store_tree(&[("film.mkv", &secret), ("notes.txt", &kept)], &[]), &[]);
-        store_head_parcel(&store_tree(&[("film.mkv", &later), ("notes.txt", &kept)], &[]), &[&first]);
+        let first = store_head_parcel(
+            &store_tree(&[("film.mkv", &secret), ("notes.txt", &kept)], &[]),
+            &[],
+        );
+        store_head_parcel(
+            &store_tree(&[("film.mkv", &later), ("notes.txt", &kept)], &[]),
+            &[&first],
+        );
         crate::util::withholding::withhold(&secret, "DMCA notice").unwrap();
 
         build_bundle().unwrap();
@@ -1658,9 +1792,11 @@ mod tests {
 
         crate::util::file_utils::remove_file(get_latest_bundle_path()).unwrap();
         let withheld_meanwhile = later.clone();
-        BEFORE_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
-            crate::util::withholding::withhold(&withheld_meanwhile, "DMCA notice").unwrap();
-        })));
+        BEFORE_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                crate::util::withholding::withhold(&withheld_meanwhile, "DMCA notice").unwrap();
+            }))
+        });
         let refused = build_bundle().err().expect("content withheld during the build refuses it");
         assert!(refused.contains("content withheld while the bundle was built"), "{}", refused);
         assert!(!get_latest_bundle_path().exists(), "nothing was published");
@@ -1669,7 +1805,10 @@ mod tests {
         let _destination = Scratch::new("bundle-withheld-dst");
         import_bundle_bytes(&bundle).unwrap();
         assert!(!file_utils::does_object_exist(&secret).unwrap(), "the withheld blob is left out");
-        assert!(file_utils::does_object_exist(&later).unwrap() && file_utils::does_object_exist(&kept).unwrap());
+        assert!(
+            file_utils::does_object_exist(&later).unwrap()
+                && file_utils::does_object_exist(&kept).unwrap()
+        );
     }
 
     // Revert: drop the partial bundle's redacted skip → the batch carries the redacted blob.
@@ -1716,12 +1855,17 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-bundle-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-bundle-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
 
             Scratch { root, _scope: scope }
         }
@@ -1792,7 +1936,10 @@ mod tests {
 
         let error = import_batch_bytes(&bytes, &[&wrong_hash]).err().unwrap();
         assert!(error.contains("does not match its claimed hash"), "{}", error);
-        assert!(!file_utils::does_object_exist(&wrong_hash).unwrap(), "nothing unverified may land");
+        assert!(
+            !file_utils::does_object_exist(&wrong_hash).unwrap(),
+            "nothing unverified may land"
+        );
     }
 
     #[test]
@@ -1827,7 +1974,11 @@ mod tests {
 
             let error = import_batch_bytes(&bytes, &[&parcel_hash]).err().unwrap();
             assert!(error.contains("Unknown bundle record kind"), "'{}': {}", kind as char, error);
-            assert_eq!(sign_utils::load_raw_parcel_signature(&parcel_hash).unwrap(), None, "no sidecar may land");
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(&parcel_hash).unwrap(),
+                None,
+                "no sidecar may land"
+            );
         }
     }
 
@@ -1879,12 +2030,17 @@ mod tests {
         let content: &[u8] = &object_utils::blob_bytes(b"record-stream content");
         let hash = object_utils::hash_object_bytes(content);
 
-        for header in [BUNDLE_HEADER_V3, "forklift-bundle 2026-07-06", "forklift-bundle 2026-07-03"] {
+        for header in [BUNDLE_HEADER_V3, "forklift-bundle 2026-07-06", "forklift-bundle 2026-07-03"]
+        {
             let bytes = raw_bundle(header, &record(b'O', &hash, content));
-            let error = import_bundle_bytes(&bytes).err()
+            let error = import_bundle_bytes(&bytes)
+                .err()
                 .unwrap_or_else(|| panic!("a \"{}\" bundle file must be refused", header));
             assert!(is_unsupported_bundle_error(&error), "{}", error);
-            assert!(!file_utils::does_object_exist(&hash).unwrap(), "nothing past the header is read");
+            assert!(
+                !file_utils::does_object_exist(&hash).unwrap(),
+                "nothing past the header is read"
+            );
         }
     }
 
@@ -1902,11 +2058,19 @@ mod tests {
         let bytes = raw_bundle(BUNDLE_HEADER_V3, &record(b'O', &other, content));
         let error = import_batch_bytes(&bytes, &[&asked]).err().unwrap();
         assert!(error.contains("did not ask for"), "{}", error);
-        assert!(!file_utils::does_object_exist(&other).unwrap(), "an unrequested object never lands");
+        assert!(
+            !file_utils::does_object_exist(&other).unwrap(),
+            "an unrequested object never lands"
+        );
 
         let huge = record_with_declared_len(b'O', &other, u64::MAX, b"a few bytes");
-        let error = import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &huge), &[&asked]).err().unwrap();
-        assert!(error.contains("did not ask for"), "refused on its hash, before its length: {}", error);
+        let error =
+            import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &huge), &[&asked]).err().unwrap();
+        assert!(
+            error.contains("did not ask for"),
+            "refused on its hash, before its length: {}",
+            error
+        );
     }
 
     /// A requested object sent twice is refused on the repeat, so a remote cannot make the client
@@ -1920,7 +2084,8 @@ mod tests {
         let mut records = record(b'O', &hash, content);
         records.extend(record(b'O', &hash, content));
 
-        let error = import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &records), &[&hash]).err().unwrap();
+        let error =
+            import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &records), &[&hash]).err().unwrap();
         assert!(error.contains("twice"), "{}", error);
     }
 
@@ -1952,8 +2117,10 @@ mod tests {
     /// budget" row carries nothing.
     #[test]
     fn build_partial_bundle_stops_at_its_byte_budget() {
-        let contents: Vec<Vec<u8>> = (b'a'..=b'c').map(|byte| object_utils::blob_bytes(&[byte; 1000])).collect();
-        let hashes: Vec<String> = contents.iter().map(|content| object_utils::hash_object_bytes(content)).collect();
+        let contents: Vec<Vec<u8>> =
+            (b'a'..=b'c').map(|byte| object_utils::blob_bytes(&[byte; 1000])).collect();
+        let hashes: Vec<String> =
+            contents.iter().map(|content| object_utils::hash_object_bytes(content)).collect();
         let size = contents[0].len() as u64;
         let absent = "0".repeat(64);
         let (a, b, c) = (&hashes[0], &hashes[1], &hashes[2]);
@@ -1982,7 +2149,8 @@ mod tests {
 
             let _destination = Scratch::new("partial-bundle-budget-dst");
             import_batch_bytes(&bundle.bytes, &[a, b, c]).unwrap();
-            let landed: Vec<bool> = hashes.iter().map(|hash| file_utils::does_object_exist(hash).unwrap()).collect();
+            let landed: Vec<bool> =
+                hashes.iter().map(|hash| file_utils::does_object_exist(hash).unwrap()).collect();
             assert_eq!(landed, [carried > 0, carried > 1, carried > 2], "{}", what);
         }
     }
@@ -2002,7 +2170,11 @@ mod tests {
     fn a_full_rollover_pack_round_trips_through_a_native_bundle() {
         let count = pack_utils::PACK_ROLLOVER_OBJECTS;
         let hashes: Vec<String> = (0..count)
-            .map(|index| object_utils::hash_object_bytes(&object_utils::blob_bytes(format!("rollover {}", index).as_bytes())))
+            .map(|index| {
+                object_utils::hash_object_bytes(&object_utils::blob_bytes(
+                    format!("rollover {}", index).as_bytes(),
+                ))
+            })
             .collect();
 
         let bundle = {
@@ -2011,17 +2183,26 @@ mod tests {
             std::fs::create_dir_all(&staging).unwrap();
             let mut builder = pack_utils::TransportPackBuilder::new(&staging).unwrap();
             for (index, hash) in hashes.iter().enumerate() {
-                builder.append_full(hash, &object_utils::blob_bytes(format!("rollover {}", index).as_bytes())).unwrap();
+                builder
+                    .append_full(
+                        hash,
+                        &object_utils::blob_bytes(format!("rollover {}", index).as_bytes()),
+                    )
+                    .unwrap();
             }
             let artifacts = builder.finish().unwrap();
             assert_eq!(artifacts.len(), 1, "exactly the rollover count fits one pack");
-            assert_eq!(artifacts[0].index_path.metadata().unwrap().len(), pack_utils::MAX_TRANSPORT_INDEX_BYTES,
-                "a full pack's index is exactly the transport cap");
+            assert_eq!(
+                artifacts[0].index_path.metadata().unwrap().len(),
+                pack_utils::MAX_TRANSPORT_INDEX_BYTES,
+                "a full pack's index is exactly the transport cap"
+            );
 
             let signatures = staging.join("signatures");
             std::fs::write(&signatures, b"").unwrap();
             let bundle_path = source.root.join("rollover.bundle");
-            write_native_bundle(&bundle_path, &artifacts, &signatures, 0, &AppliedSet::default()).unwrap();
+            write_native_bundle(&bundle_path, &artifacts, &signatures, 0, &AppliedSet::default())
+                .unwrap();
             std::fs::read(&bundle_path).unwrap()
         };
 
@@ -2043,7 +2224,9 @@ mod tests {
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root_tree.add_child(TreeItem::new(
-            "a.txt".to_string(), blob_object.hash.clone(), DirEntryType::Normal
+            "a.txt".to_string(),
+            blob_object.hash.clone(),
+            DirEntryType::Normal,
         ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
@@ -2064,7 +2247,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let stats = build_bundle().unwrap();
         assert_eq!(stats.objects, 3, "the parcel, its tree and its one blob");
@@ -2098,11 +2282,19 @@ mod tests {
 
     /// `bundle` with its signature section, which holds one entry for each of `original`, replaced
     /// by `entries`, re-sealed.
-    fn with_signature_section_replacing(bundle: &[u8], original: &[Vec<u8>], entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn with_signature_section_replacing(
+        bundle: &[u8],
+        original: &[Vec<u8>],
+        entries: &[(&str, &[u8])],
+    ) -> Vec<u8> {
         let body = unsealed(bundle);
-        let start = body.len() - 8 - original.iter().map(|sidecar| 64 + 8 + sidecar.len()).sum::<usize>();
-        assert_eq!(u64::from_be_bytes(body[start..start + 8].try_into().unwrap()), original.len() as u64,
-            "the bundle's signature section holds the entries named");
+        let start =
+            body.len() - 8 - original.iter().map(|sidecar| 64 + 8 + sidecar.len()).sum::<usize>();
+        assert_eq!(
+            u64::from_be_bytes(body[start..start + 8].try_into().unwrap()),
+            original.len() as u64,
+            "the bundle's signature section holds the entries named"
+        );
 
         let mut bytes = body[..start].to_vec();
         bytes.extend((entries.len() as u64).to_be_bytes());
@@ -2126,16 +2318,25 @@ mod tests {
         {
             // The section rewrite itself is faithful: the bundle's own entry imports.
             let _destination = Scratch::new("bundle-sig-admission-control");
-            let stats = import_bundle_bytes(&with_signature_section(&bundle, &[(&parcel_hash, &sidecar)])).unwrap();
+            let stats =
+                import_bundle_bytes(&with_signature_section(&bundle, &[(&parcel_hash, &sidecar)]))
+                    .unwrap();
             assert_eq!(stats.stored_signatures, 1);
         }
 
         for (name, signed) in [("blob", &blob_hash), ("absent", &absent)] {
             let _destination = Scratch::new("bundle-sig-admission-foreign");
-            let error = import_bundle_bytes(&with_signature_section(&bundle, &[(signed, &sidecar)])).err()
-                .unwrap_or_else(|| panic!("a signature for the {} must be refused", name));
+            let error =
+                import_bundle_bytes(&with_signature_section(&bundle, &[(signed, &sidecar)]))
+                    .err()
+                    .unwrap_or_else(|| panic!("a signature for the {} must be refused", name));
             assert!(error.contains("not a parcel it carries"), "{}: {}", name, error);
-            assert_eq!(sign_utils::load_raw_parcel_signature(signed).unwrap(), None, "{}: no sidecar lands", name);
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(signed).unwrap(),
+                None,
+                "{}: no sidecar lands",
+                name
+            );
         }
 
         let repeated = repeated_signature_bundle("bundle-sig-admission-repeat-src");
@@ -2148,9 +2349,14 @@ mod tests {
     /// entries as parcels, so only the repeat refuses it.
     fn repeated_signature_bundle(name: &str) -> Vec<u8> {
         let (bundle, signed) = build_signed_line_bundle(name, 2);
-        let original: Vec<Vec<u8>> = signed.iter().map(|(_, signature)| signature.clone()).collect();
+        let original: Vec<Vec<u8>> =
+            signed.iter().map(|(_, signature)| signature.clone()).collect();
         let (first, signature) = &signed[0];
-        with_signature_section_replacing(&bundle, &original, &[(first, signature), (first, signature)])
+        with_signature_section_replacing(
+            &bundle,
+            &original,
+            &[(first, signature), (first, signature)],
+        )
     }
 
     /// Every file under the active store's objects folder: packs, loose objects, signatures and
@@ -2182,7 +2388,7 @@ mod tests {
     /// it says is checked against the signer's key when the parcel is verified, not here.
     #[test]
     fn a_mutated_native_bundle_imports_its_objects_exactly_or_nothing() {
-        use crate::util::fuzz_bytes::{mutate, Rng};
+        use crate::util::fuzz_bytes::{Rng, mutate};
 
         let (bundle, signed) = build_signed_line_bundle("bundle-fuzz-src", 3);
         let parcels: Vec<&str> = signed.iter().map(|(hash, _)| hash.as_str()).collect();
@@ -2205,25 +2411,46 @@ mod tests {
             let mutated = sealed(mutated);
 
             let _destination = Scratch::new("bundle-fuzz-case");
-            let (result, peak) = std::panic::catch_unwind(|| crate::util::peak_alloc::measure(|| import_bundle_bytes(&mutated)))
-                .unwrap_or_else(|_| panic!("case {} panicked", case));
+            let (result, peak) = std::panic::catch_unwind(|| {
+                crate::util::peak_alloc::measure(|| import_bundle_bytes(&mutated))
+            })
+            .unwrap_or_else(|_| panic!("case {} panicked", case));
             // Measured at about 133 KiB on these inputs: a bundle is decoded as it is read, never
             // sized from a length it declares. zstd's own allocations are C-side and not counted;
             // its window is bounded by the decoders' window limit, tested on its own.
-            crate::util::peak_alloc::assert_within("import_bundle_bytes", &format!("mutated case {}", case),
-                mutated.len(), peak, 16, 512 * 1024);
+            crate::util::peak_alloc::assert_within(
+                "import_bundle_bytes",
+                &format!("mutated case {}", case),
+                mutated.len(),
+                peak,
+                16,
+                512 * 1024,
+            );
             let held = held_hashes();
             match result {
                 Ok(_) => {
                     accepted += 1;
-                    assert_eq!(held, reference, "case {}: an accepted bundle imports exactly its objects", case);
+                    assert_eq!(
+                        held, reference,
+                        "case {}: an accepted bundle imports exactly its objects",
+                        case
+                    );
                     for hash in held.iter().filter(|hash| !parcels.contains(&hash.as_str())) {
-                        assert_eq!(sign_utils::load_raw_parcel_signature(hash).unwrap(), None,
-                            "case {}: no signature lands for {}, which is not a parcel", case, hash);
+                        assert_eq!(
+                            sign_utils::load_raw_parcel_signature(hash).unwrap(),
+                            None,
+                            "case {}: no signature lands for {}, which is not a parcel",
+                            case,
+                            hash
+                        );
                     }
                 }
-                Err(_) => assert_eq!(files_under_objects(), Vec::<PathBuf>::new(),
-                    "case {}: a refused bundle leaves nothing in the store", case),
+                Err(_) => assert_eq!(
+                    files_under_objects(),
+                    Vec::<PathBuf>::new(),
+                    "case {}: a refused bundle leaves nothing in the store",
+                    case
+                ),
             }
         }
         assert!(accepted < 400, "every mutation was accepted");
@@ -2236,19 +2463,30 @@ mod tests {
     /// bytes themselves.
     #[test]
     fn a_mutated_record_stream_stores_only_requested_verified_objects() {
-        use crate::util::fuzz_bytes::{mutate, Rng};
+        use crate::util::fuzz_bytes::{Rng, mutate};
 
-        let contents: Vec<Vec<u8>> = ["one", "two", "three"].iter()
-            .map(|text| object_utils::blob_bytes(format!("record stream object {}", text).as_bytes()))
+        let contents: Vec<Vec<u8>> = ["one", "two", "three"]
+            .iter()
+            .map(|text| {
+                object_utils::blob_bytes(format!("record stream object {}", text).as_bytes())
+            })
             .collect();
-        let hashes: Vec<String> = contents.iter().map(|content| object_utils::hash_object_bytes(content)).collect();
+        let hashes: Vec<String> =
+            contents.iter().map(|content| object_utils::hash_object_bytes(content)).collect();
         let requested: Vec<&str> = hashes.iter().map(String::as_str).collect();
-        let records: Vec<u8> = contents.iter().zip(&hashes)
+        let records: Vec<u8> = contents
+            .iter()
+            .zip(&hashes)
             .flat_map(|(content, hash)| record(b'O', hash, content))
             .collect();
         {
             let _destination = Scratch::new("stream-fuzz-reference");
-            assert_eq!(import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &records), &requested).unwrap().stored_objects, 3);
+            assert_eq!(
+                import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &records), &requested)
+                    .unwrap()
+                    .stored_objects,
+                3
+            );
         }
 
         let mut rng = Rng::new(0x57EA_0423);
@@ -2267,19 +2505,39 @@ mod tests {
             };
 
             let _destination = Scratch::new("stream-fuzz-case");
-            let ((), peak) = std::panic::catch_unwind(|| crate::util::peak_alloc::measure(|| { let _ = import_batch_bytes(&bytes, &requested); }))
-                .unwrap_or_else(|_| panic!("case {} panicked", case));
+            let ((), peak) = std::panic::catch_unwind(|| {
+                crate::util::peak_alloc::measure(|| {
+                    let _ = import_batch_bytes(&bytes, &requested);
+                })
+            })
+            .unwrap_or_else(|_| panic!("case {} panicked", case));
             // Measured at about 37 KiB on these inputs: records are read one at a time.
-            crate::util::peak_alloc::assert_within("import_batch_bytes", &format!("case {}", case),
-                bytes.len(), peak, 16, 256 * 1024);
+            crate::util::peak_alloc::assert_within(
+                "import_batch_bytes",
+                &format!("case {}", case),
+                bytes.len(),
+                peak,
+                16,
+                256 * 1024,
+            );
             for (hash, content) in hashes.iter().zip(&contents) {
                 if file_utils::does_object_exist(hash).unwrap() {
-                    assert_eq!(&file_utils::retrieve_object_by_hash(hash).unwrap(), content, "case {}", case);
+                    assert_eq!(
+                        &file_utils::retrieve_object_by_hash(hash).unwrap(),
+                        content,
+                        "case {}",
+                        case
+                    );
                 }
             }
             let stored = files_under_objects().len();
-            let requested_stored = hashes.iter().filter(|hash| file_utils::does_object_exist(hash).unwrap()).count();
-            assert_eq!(stored, requested_stored, "case {}: nothing but requested objects is stored", case);
+            let requested_stored =
+                hashes.iter().filter(|hash| file_utils::does_object_exist(hash).unwrap()).count();
+            assert_eq!(
+                stored, requested_stored,
+                "case {}: nothing but requested objects is stored",
+                case
+            );
         }
     }
 
@@ -2300,20 +2558,37 @@ mod tests {
         let trailing = sealed(trailing);
 
         let cases: [(&str, Vec<u8>, &str); 5] = [
-            ("foreign", with_signature_section(&bundle, &[(&blob_hash, &sidecar)]), "not a parcel it carries"),
+            (
+                "foreign",
+                with_signature_section(&bundle, &[(&blob_hash, &sidecar)]),
+                "not a parcel it carries",
+            ),
             ("repeat", repeated_signature_bundle("bundle-whole-repeat-src"), "two signatures"),
-            ("malformed", with_signature_section(&bundle, &[(parcel_hash.as_str(), &b"\x01\x05ab"[..])]), "is malformed"),
-            ("overcount", with_signature_section(&bundle, &[(parcel_hash.as_str(), sidecar.as_slice()); 2]), "carry only"),
+            (
+                "malformed",
+                with_signature_section(&bundle, &[(parcel_hash.as_str(), &b"\x01\x05ab"[..])]),
+                "is malformed",
+            ),
+            (
+                "overcount",
+                with_signature_section(&bundle, &[(parcel_hash.as_str(), sidecar.as_slice()); 2]),
+                "carry only",
+            ),
             ("trailing", trailing, "between its signature section and its digest"),
         ];
         for (name, bytes, expected) in cases {
             let _destination = Scratch::new(&format!("bundle-whole-{}", name));
-            let error = import_bundle_bytes(&bytes).err()
+            let error = import_bundle_bytes(&bytes)
+                .err()
                 .unwrap_or_else(|| panic!("{}: the bundle must be refused", name));
             assert!(error.contains(expected), "{}: {}", name, error);
 
-            assert_eq!(files_under_objects(), Vec::<PathBuf>::new(),
-                "{}: a refused bundle leaves no pack, object, signature or staging file", name);
+            assert_eq!(
+                files_under_objects(),
+                Vec::<PathBuf>::new(),
+                "{}: a refused bundle leaves no pack, object, signature or staging file",
+                name
+            );
         }
     }
 
@@ -2357,16 +2632,16 @@ mod tests {
         let pack_count = u32::from_be_bytes(bundle_bytes[table..table + 4].try_into().unwrap());
         assert_eq!(pack_count, 1);
 
-        let data_len = u64::from_be_bytes(
-            bundle_bytes[table + 4..table + 12].try_into().unwrap()
-        ) as usize;
+        let data_len =
+            u64::from_be_bytes(bundle_bytes[table + 4..table + 12].try_into().unwrap()) as usize;
         let data_start = table + 4 + pack_count as usize * 16;
         assert!(data_len > 12, "the native pack must contain at least one record");
         bundle_bytes[data_start + 12] = 0xff; // first record's kind byte
         let bundle_bytes = sealed(unsealed(&bundle_bytes).to_vec());
 
         let _destination = Scratch::new("bundle-corrupt-dst");
-        let error = import_bundle_bytes(&bundle_bytes).err()
+        let error = import_bundle_bytes(&bundle_bytes)
+            .err()
             .expect("a changed native record must fail verification");
         assert!(error.contains("unknown record kind"), "{}", error);
 
@@ -2391,7 +2666,11 @@ mod tests {
         {
             let _destination = Scratch::new("bundle-digest-control");
             let stats = import_bundle_bytes(&bundle).unwrap();
-            assert_eq!((stats.stored_objects, stats.stored_signatures), (3, 1), "the untouched bundle imports");
+            assert_eq!(
+                (stats.stored_objects, stats.stored_signatures),
+                (3, 1),
+                "the untouched bundle imports"
+            );
         }
 
         let mut spliced_signature = bundle.clone();
@@ -2401,20 +2680,31 @@ mod tests {
         *wrong_digest.last_mut().unwrap() ^= 0x01;
         let cut_short = bundle[..BUNDLE_HEADER.len() + 1 + BUNDLE_DIGEST_BYTES - 1].to_vec();
 
-        for (name, bytes) in [("spliced signature", spliced_signature), ("wrong digest", wrong_digest),
-                              ("cut before its digest", cut_short)] {
+        for (name, bytes) in [
+            ("spliced signature", spliced_signature),
+            ("wrong digest", wrong_digest),
+            ("cut before its digest", cut_short),
+        ] {
             let _destination = Scratch::new("bundle-digest-refused");
-            let error = import_bundle_bytes(&bytes).err()
-                .unwrap_or_else(|| panic!("{}: a bundle that does not match its digest must be refused", name));
+            let error = import_bundle_bytes(&bytes).err().unwrap_or_else(|| {
+                panic!("{}: a bundle that does not match its digest must be refused", name)
+            });
             assert!(is_bundle_digest_error(&error), "{}: {}", name, error);
             assert!(!is_unsupported_bundle_error(&error), "{}: {}", name, error);
 
             // The fresh destination has no objects folder, and import creates one for its first
             // quarantine temp: its absence shows nothing at all was written.
-            assert!(!Path::new(&file_utils::get_path_objects_root()).exists(),
-                "{}: nothing is written, not even a quarantine temp", name);
-            assert_eq!(sign_utils::load_raw_parcel_signature(&parcel_hash).unwrap(), None,
-                "{}: no sidecar is stored", name);
+            assert!(
+                !Path::new(&file_utils::get_path_objects_root()).exists(),
+                "{}: nothing is written, not even a quarantine temp",
+                name
+            );
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(&parcel_hash).unwrap(),
+                None,
+                "{}: no sidecar is stored",
+                name
+            );
         }
     }
 
@@ -2432,7 +2722,9 @@ mod tests {
         previous.extend(body);
 
         let _destination = Scratch::new("bundle-previous-version-dst");
-        let error = import_bundle_bytes(&previous).err().expect("a previous-version bundle must be refused");
+        let error = import_bundle_bytes(&previous)
+            .err()
+            .expect("a previous-version bundle must be refused");
         assert!(is_unsupported_bundle_error(&error), "{}", error);
         assert!(!is_bundle_digest_error(&error), "{}", error);
         assert!(!Path::new(&file_utils::get_path_objects_root()).exists(), "nothing is written");
@@ -2444,8 +2736,12 @@ mod tests {
         assert!(is_current_bundle_prefix(&bundle));
         assert!(is_current_bundle_prefix(format!("{}\n", BUNDLE_HEADER).as_bytes()));
 
-        for prefix in [BUNDLE_HEADER.to_string(), format!("{}0\n", BUNDLE_HEADER),
-                       "forklift-bundle 2026-07-13\n".to_string(), String::new()] {
+        for prefix in [
+            BUNDLE_HEADER.to_string(),
+            format!("{}0\n", BUNDLE_HEADER),
+            "forklift-bundle 2026-07-13\n".to_string(),
+            String::new(),
+        ] {
             assert!(!is_current_bundle_prefix(prefix.as_bytes()), "{:?}", prefix);
         }
     }
@@ -2477,10 +2773,13 @@ mod tests {
         let mut signed: Vec<(String, Vec<u8>)> = Vec::new();
 
         for n in 0..count {
-            let tree = store_tree(&[("a.txt", &store_blob(format!("version {}", n).as_bytes()))], &[]);
-            let parent: Vec<&str> = signed.last().map(|(hash, _)| hash.as_str()).into_iter().collect();
+            let tree =
+                store_tree(&[("a.txt", &store_blob(format!("version {}", n).as_bytes()))], &[]);
+            let parent: Vec<&str> =
+                signed.last().map(|(hash, _)| hash.as_str()).into_iter().collect();
             let parcel = store_head_parcel(&tree, &parent);
-            let signature = raw_signature_sidecar("test-key", format!("signature {}", n).as_bytes());
+            let signature =
+                raw_signature_sidecar("test-key", format!("signature {}", n).as_bytes());
             sign_utils::store_raw_parcel_signature(&parcel, &signature).unwrap();
             signed.push((parcel, signature));
         }
@@ -2577,7 +2876,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         parcel_object.hash
     }
@@ -2592,8 +2892,10 @@ mod tests {
     fn a_bundle_deltas_each_version_against_the_last_at_its_path_and_caps_the_chain() {
         let source = Scratch::new("bundle-delta-chain");
 
-        let shared: Vec<u8> = (0..4096u32).map(|i| b'a' + (i.wrapping_mul(2654435761) >> 27) as u8).collect();
-        let version = |k: usize| [shared.as_slice(), format!("\nversion {}\n", k).as_bytes()].concat();
+        let shared: Vec<u8> =
+            (0..4096u32).map(|i| b'a' + (i.wrapping_mul(2654435761) >> 27) as u8).collect();
+        let version =
+            |k: usize| [shared.as_slice(), format!("\nversion {}\n", k).as_bytes()].concat();
 
         let unchanged = store_blob(b"never changes");
         let dir = store_tree(&[("g.txt", &unchanged)], &[]);
@@ -2662,15 +2964,17 @@ mod tests {
                 (format!("d{}", i), store_tree(&[("f.txt", &blob)], &[]), blob)
             })
             .collect();
-        let subtrees: Vec<(&str, &str)> = directories.iter()
-            .map(|(name, hash, _)| (name.as_str(), hash.as_str()))
-            .collect();
+        let subtrees: Vec<(&str, &str)> =
+            directories.iter().map(|(name, hash, _)| (name.as_str(), hash.as_str())).collect();
         let root = store_tree(&[], &subtrees);
         let parcel = store_head_parcel(&root, &[]);
 
         PLAN_WALK_READS.with(|reads| reads.set(0));
         let plan = plan_emission(&[parcel.clone()], CAP, &AppliedSet::default()).unwrap();
-        assert!(PLAN_WALK_READS.with(|reads| reads.get()) > 0, "the walk read the trees past the cap");
+        assert!(
+            PLAN_WALK_READS.with(|reads| reads.get()) > 0,
+            "the walk read the trees past the cap"
+        );
 
         let planned = |kind: fn(&Emission) -> bool| -> HashSet<PlanHash> {
             plan.iter().filter(|item| kind(item)).map(|item| *item.hash()).collect()
@@ -2678,12 +2982,23 @@ mod tests {
         let hashes = |hashes: &mut dyn Iterator<Item = &String>| -> HashSet<PlanHash> {
             hashes.map(|hash| plan_hash(hash).unwrap()).collect()
         };
-        assert_eq!(plan.len(), 2 + 2 * directories.len(), "the parcel, its root, each tree and file");
-        assert_eq!(planned(|item| matches!(item, Emission::Parcel { .. })), hashes(&mut std::iter::once(&parcel)));
-        assert_eq!(planned(|item| matches!(item, Emission::Tree { .. })),
-                   hashes(&mut std::iter::once(&root).chain(directories.iter().map(|(_, tree, _)| tree))));
-        assert_eq!(planned(|item| matches!(item, Emission::Blob { .. })),
-                   hashes(&mut directories.iter().map(|(_, _, blob)| blob)));
+        assert_eq!(
+            plan.len(),
+            2 + 2 * directories.len(),
+            "the parcel, its root, each tree and file"
+        );
+        assert_eq!(
+            planned(|item| matches!(item, Emission::Parcel { .. })),
+            hashes(&mut std::iter::once(&parcel))
+        );
+        assert_eq!(
+            planned(|item| matches!(item, Emission::Tree { .. })),
+            hashes(&mut std::iter::once(&root).chain(directories.iter().map(|(_, tree, _)| tree)))
+        );
+        assert_eq!(
+            planned(|item| matches!(item, Emission::Blob { .. })),
+            hashes(&mut directories.iter().map(|(_, _, blob)| blob))
+        );
 
         let stats = build_bundle().unwrap();
         assert_eq!(stats.objects, plan.len());
@@ -2705,14 +3020,19 @@ mod tests {
         let recipe = Recipe {
             content_hash: object_utils::hash_object_bytes(&chunk.content),
             total_size: chunk.content.len() as u64,
-            chunks: vec![RecipeChunk { hash: chunk_object.hash.clone(), size: chunk.content.len() as u64 }],
+            chunks: vec![RecipeChunk {
+                hash: chunk_object.hash.clone(),
+                size: chunk.content.len() as u64,
+            }],
         };
         let mut recipe_object = LooseObjectBuilder::build_recipe(&recipe);
         recipe_object.store().unwrap();
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root_tree.add_child(TreeItem::new(
-            "big.bin".to_string(), recipe_object.hash.clone(), DirEntryType::NormalChunked
+            "big.bin".to_string(),
+            recipe_object.hash.clone(),
+            DirEntryType::NormalChunked,
         ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
@@ -2731,7 +3051,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let error = build_bundle().err().expect("a chunked file must refuse the bundle");
         let (code, message, _) = scope_utils::decode_refusal(&error)
@@ -2753,8 +3074,12 @@ mod tests {
             content: vec![0u8; object_utils::MAX_OBJECT_BYTES + 1],
         });
         let bytes = &giant_object.content;
-        object_utils::store_object_stream(&giant_object.hash, &mut std::io::Cursor::new(bytes), bytes.len() as u64)
-            .expect("the giant stores through the unchecked stream path");
+        object_utils::store_object_stream(
+            &giant_object.hash,
+            &mut std::io::Cursor::new(bytes),
+            bytes.len() as u64,
+        )
+        .expect("the giant stores through the unchecked stream path");
         giant_object
     }
 
@@ -2773,7 +3098,9 @@ mod tests {
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root_tree.add_child(TreeItem::new(
-            "big.bin".to_string(), giant_object.hash.clone(), DirEntryType::Normal
+            "big.bin".to_string(),
+            giant_object.hash.clone(),
+            DirEntryType::Normal,
         ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
@@ -2792,7 +3119,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let error = build_bundle().err().expect("a grandfathered giant must refuse the bundle");
         let (code, message, next_step) = scope_utils::decode_refusal(&error)
@@ -2802,7 +3130,11 @@ mod tests {
         assert!(message.contains("big.bin"), "the refusal names the path: {}", message);
         assert!(message.contains(&giant_object.hash), "the refusal names the object: {}", message);
         assert!(message.contains("signed identity"), "states no migration exists: {}", message);
-        assert!(next_step.is_empty(), "nothing moves the object, so there is no step: {}", next_step);
+        assert!(
+            next_step.is_empty(),
+            "nothing moves the object, so there is no step: {}",
+            next_step
+        );
 
         // Nothing was left behind: the bundle file is never renamed into place on failure.
         assert!(!get_latest_bundle_path().exists(), "a refused bundle must not be written");
@@ -2818,7 +3150,8 @@ mod tests {
 
         let giant_object = store_grandfathered_giant();
 
-        let error = build_partial_bundle(std::slice::from_ref(&giant_object.hash), u64::MAX).err()
+        let error = build_partial_bundle(std::slice::from_ref(&giant_object.hash), u64::MAX)
+            .err()
             .expect("a grandfathered giant must refuse the partial bundle");
         let (code, message, _) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");
@@ -2829,7 +3162,12 @@ mod tests {
 
     /// One record with an explicitly declared (possibly *lying*) length — for the bomb-defense
     /// tests, where the point is a length that disagrees with the bytes that follow.
-    fn record_with_declared_len(kind: u8, hash: &str, declared_len: u64, payload: &[u8]) -> Vec<u8> {
+    fn record_with_declared_len(
+        kind: u8,
+        hash: &str,
+        declared_len: u64,
+        payload: &[u8],
+    ) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.push(kind);
         bytes.extend(hash.as_bytes());
@@ -2869,7 +3207,11 @@ mod tests {
         let bytes = raw_bundle(BUNDLE_HEADER_V3, &record);
 
         let error = import_batch_bytes(&bytes, &[&hash]).err().unwrap();
-        assert!(error.contains("object ceiling"), "the ceiling refusal (not truncation): {}", error);
+        assert!(
+            error.contains("object ceiling"),
+            "the ceiling refusal (not truncation): {}",
+            error
+        );
         assert!(!error.contains("truncated"), "must be refused before reading: {}", error);
     }
 
@@ -2893,7 +3235,10 @@ mod tests {
 
         let error = import_batch_bytes(&bytes, &[&wrong_hash]).err().unwrap();
         assert!(error.contains("does not match its claimed hash"), "{}", error);
-        assert!(!file_utils::does_object_exist(&wrong_hash).unwrap(), "nothing unverified may land");
+        assert!(
+            !file_utils::does_object_exist(&wrong_hash).unwrap(),
+            "nothing unverified may land"
+        );
     }
 
     /// [`raw_bundle`], but with the record stream's frame declaring a `window_log` window — a
@@ -2917,7 +3262,9 @@ mod tests {
         let mut hashes = Vec::new();
 
         for i in 0..3 {
-            let content = object_utils::blob_bytes(format!("streamed object {} {}", i, "x".repeat(200 * i)).as_bytes());
+            let content = object_utils::blob_bytes(
+                format!("streamed object {} {}", i, "x".repeat(200 * i)).as_bytes(),
+            );
             let hash = object_utils::hash_object_bytes(&content);
             records.extend(record(b'O', &hash, &content));
             hashes.push(hash);
@@ -2939,12 +3286,19 @@ mod tests {
 
         for cut in header_len..bytes.len() {
             let _scratch = Scratch::new("streamed-cut");
-            let outcome = import_streamed_bundle(std::io::Cursor::new(&bytes[..cut]), requested(&asked));
-            assert!(outcome.is_err(), "a bundle cut at byte {} of {} must not import", cut, bytes.len());
+            let outcome =
+                import_streamed_bundle(std::io::Cursor::new(&bytes[..cut]), requested(&asked));
+            assert!(
+                outcome.is_err(),
+                "a bundle cut at byte {} of {} must not import",
+                cut,
+                bytes.len()
+            );
         }
 
         let _scratch = Scratch::new("streamed-whole");
-        let stats = import_streamed_bundle(std::io::Cursor::new(&bytes), requested(&asked)).unwrap();
+        let stats =
+            import_streamed_bundle(std::io::Cursor::new(&bytes), requested(&asked)).unwrap();
         assert_eq!(stats.stored_objects, 3);
         assert!(hashes.iter().all(|hash| file_utils::does_object_exist(hash).unwrap()));
     }
@@ -2956,12 +3310,24 @@ mod tests {
         let asked: Vec<&str> = hashes.iter().map(String::as_str).collect();
 
         for header in [BUNDLE_HEADER, "forklift-bundle 2026-07-06", "forklift-bundle 2026-07-03"] {
-            let error = import_streamed_bundle(std::io::Cursor::new(raw_bundle(header, &records)), requested(&asked))
-                .err().unwrap_or_else(|| panic!("a \"{}\" bundle must be refused on the streamed path", header));
+            let error = import_streamed_bundle(
+                std::io::Cursor::new(raw_bundle(header, &records)),
+                requested(&asked),
+            )
+            .err()
+            .unwrap_or_else(|| {
+                panic!("a \"{}\" bundle must be refused on the streamed path", header)
+            });
             assert!(error.contains("refusing to import it"), "{}", error);
         }
 
-        assert!(import_streamed_bundle(std::io::Cursor::new(raw_bundle(BUNDLE_HEADER_V3, &records)), requested(&asked)).is_ok());
+        assert!(
+            import_streamed_bundle(
+                std::io::Cursor::new(raw_bundle(BUNDLE_HEADER_V3, &records)),
+                requested(&asked)
+            )
+            .is_ok()
+        );
     }
 
     /// The streamed path is the one a remote's batch and subtree answers reach, so the hostile
@@ -2975,8 +3341,11 @@ mod tests {
 
         let outcome = import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &hostile), &[&hash]);
         let error = outcome.err().expect("a record of declared length u64::MAX must be refused");
-        assert!(error.contains("declares 18446744073709551615 bytes"),
-            "the record is refused on its declared length before any of it is read: {}", error);
+        assert!(
+            error.contains("declares 18446744073709551615 bytes"),
+            "the record is refused on its declared length before any of it is read: {}",
+            error
+        );
     }
 
     #[test]
@@ -2984,17 +3353,28 @@ mod tests {
         let (records, hashes) = three_objects();
         let asked: Vec<&str> = hashes.iter().map(String::as_str).collect();
 
-        let over = bundle_with_window(BUNDLE_HEADER_V3, &records, object_utils::MAX_DECODE_WINDOW_LOG + 1);
+        let over =
+            bundle_with_window(BUNDLE_HEADER_V3, &records, object_utils::MAX_DECODE_WINDOW_LOG + 1);
         {
             let _scratch = Scratch::new("window-over");
-            assert!(import_streamed_bundle(std::io::Cursor::new(&over), requested(&asked)).is_err(),
-                "a streamed bundle over the window bound is refused");
-            assert!(!hashes.iter().any(|hash| file_utils::does_object_exist(hash).unwrap()),
-                "the refusal comes before the first record");
+            assert!(
+                import_streamed_bundle(std::io::Cursor::new(&over), requested(&asked)).is_err(),
+                "a streamed bundle over the window bound is refused"
+            );
+            assert!(
+                !hashes.iter().any(|hash| file_utils::does_object_exist(hash).unwrap()),
+                "the refusal comes before the first record"
+            );
         }
 
-        let at = bundle_with_window(BUNDLE_HEADER_V3, &records, object_utils::MAX_DECODE_WINDOW_LOG);
+        let at =
+            bundle_with_window(BUNDLE_HEADER_V3, &records, object_utils::MAX_DECODE_WINDOW_LOG);
         let _scratch = Scratch::new("window-at");
-        assert_eq!(import_streamed_bundle(std::io::Cursor::new(&at), requested(&asked)).unwrap().stored_objects, 3);
+        assert_eq!(
+            import_streamed_bundle(std::io::Cursor::new(&at), requested(&asked))
+                .unwrap()
+                .stored_objects,
+            3
+        );
     }
 }

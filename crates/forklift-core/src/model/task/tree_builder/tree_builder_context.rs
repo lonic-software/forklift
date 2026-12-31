@@ -1,11 +1,11 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 use crate::model::task::base_task_context::BaseTaskContext;
 use crate::model::tree_item::TreeItem;
 use crate::traits::task_context::TaskContext;
 use crate::util::file_utils;
 use crate::util::inventory_utils;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 /// The context for the parallel (bottom-up) tree build of a stack: one task per
 /// inventoried directory, scheduled by dependency — a directory's task runs once all of
@@ -52,7 +52,6 @@ pub struct TreeBuilderContext {
     /// of per-directory tasks recording into a map nobody read. Set once at construction, read
     /// (never mutated) by every parallel task, so no lock is needed.
     pub track_tree_hashes: bool,
-
 }
 
 impl TreeBuilderContext {
@@ -66,10 +65,12 @@ impl TreeBuilderContext {
     ///
     /// # Returns
     /// * `TreeBuilderContext` - The new context.
-    pub fn new(pending_children: HashMap<String, usize>,
-              prepared: Arc<inventory_utils::PreparedInventory>,
-              batch: Arc<file_utils::WriteBatch>,
-              track_tree_hashes: bool) -> Self {
+    pub fn new(
+        pending_children: HashMap<String, usize>,
+        prepared: Arc<inventory_utils::PreparedInventory>,
+        batch: Arc<file_utils::WriteBatch>,
+        track_tree_hashes: bool,
+    ) -> Self {
         Self {
             base_context: Arc::new(BaseTaskContext::new()),
             built: Arc::new(Mutex::new(HashMap::new())),

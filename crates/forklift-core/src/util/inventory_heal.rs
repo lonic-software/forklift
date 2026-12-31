@@ -38,8 +38,12 @@ use crate::util::{file_utils, inventory_utils, object_utils, pallet_utils, recor
 pub fn damaged() -> Result<bool, String> {
     match file_utils::retrieve_inventory_metadata_or_none() {
         Ok(_) => Ok(false),
-        Err(error) if std::fs::symlink_metadata(file_utils::get_inventory_metadata_path())
-            .is_ok_and(|meta| !meta.is_file()) => Err(error),
+        Err(error)
+            if std::fs::symlink_metadata(file_utils::get_inventory_metadata_path())
+                .is_ok_and(|meta| !meta.is_file()) =>
+        {
+            Err(error)
+        }
         Err(error) => Ok(matches!(
             CoreError::from(error),
             CoreError::Refusal { code: RefusalCode::InventoryDamaged, .. }
@@ -117,20 +121,26 @@ pub fn plan(marker: Option<&Operation>) -> Result<Rebuild, String> {
     // Each candidate tree, or the parcel that names it when that parcel does not read: an unread
     // parcel is an unread tree, since it is the tree's only name here.
     let mut trees: Vec<Result<(String, &str), TreeUnread>> = Vec::new();
-    let parcel_tree = |parcel: &str, from: &'static str| object_utils::load_parcel(parcel)
-        .map(|parcel| (parcel.tree_hash, from))
-        .map_err(|reason| TreeUnread {
-            tree: parcel.to_string(),
-            from: from.to_string(),
-            reason: format!("the parcel that names it did not read: {}", plain(reason)),
-        });
+    let parcel_tree = |parcel: &str, from: &'static str| {
+        object_utils::load_parcel(parcel).map(|parcel| (parcel.tree_hash, from)).map_err(|reason| {
+            TreeUnread {
+                tree: parcel.to_string(),
+                from: from.to_string(),
+                reason: format!("the parcel that names it did not read: {}", plain(reason)),
+            }
+        })
+    };
 
     // The position heal runs first; a position it left unread names no base.
     if let Ok(pallet_utils::BayPosition { base: Some(base), .. }) = pallet_utils::read_position() {
         trees.push(parcel_tree(&base, "base"));
     }
     if let Some(marker) = marker {
-        for (tree, from) in [(&marker.source_tree, "source"), (&marker.target_tree, "target"), (&marker.their_tree, "their")] {
+        for (tree, from) in [
+            (&marker.source_tree, "source"),
+            (&marker.target_tree, "target"),
+            (&marker.their_tree, "their"),
+        ] {
             if let Some(tree) = tree {
                 trees.push(Ok((tree.clone(), from)));
             }
@@ -162,27 +172,25 @@ pub fn plan(marker: Option<&Operation>) -> Result<Rebuild, String> {
             let held = tolerated.as_ref().and_then(|tolerated| tolerated.held(hash, At::Tree));
             let entry = TreeUnread { tree: hash.to_string(), from: from.to_string(), reason };
             match held {
-                Some(held) => passed_over.push(TreeUnread { reason: held_reason(held, &entry.reason), ..entry }),
+                Some(held) => passed_over
+                    .push(TreeUnread { reason: held_reason(held, &entry.reason), ..entry }),
                 None => unread.push(entry),
             }
         };
         tree_keys(&tree, &scope, &mut candidates, &mut failed);
     }
 
-    let found: BTreeSet<String> = candidates.into_iter()
+    let found: BTreeSet<String> = candidates
+        .into_iter()
         .filter(|key| shards.contains(&file_utils::shard_address(key)))
         .collect();
     // What the write registers, ancestors included: an ancestor no candidate named still keeps its
     // shard once registered, so that shard is matched.
     let keys = inventory_utils::close_under_ancestors(&found);
-    let matched: BTreeSet<(String, String)> = keys.iter().map(|key| file_utils::shard_address(key)).collect();
+    let matched: BTreeSet<(String, String)> =
+        keys.iter().map(|key| file_utils::shard_address(key)).collect();
 
-    Ok(Rebuild {
-        unmatched: shards.difference(&matched).count(),
-        keys,
-        unread,
-        passed_over,
-    })
+    Ok(Rebuild { unmatched: shards.difference(&matched).count(), keys, unread, passed_over })
 }
 
 /// A read's error as the words a report shows, without the step a refusal of it names: the
@@ -211,7 +219,9 @@ fn salvaged_keys() -> BTreeSet<String> {
         return BTreeSet::new();
     };
 
-    let (entries, _) = record_utils::salvage(record_utils::without_digest_line(&bytes), |line| Some(line.to_string()));
+    let (entries, _) = record_utils::salvage(record_utils::without_digest_line(&bytes), |line| {
+        Some(line.to_string())
+    });
     entries.iter().map(|entry| inventory_utils::metadata_entry_to_key(entry).to_string()).collect()
 }
 
@@ -250,7 +260,12 @@ fn working_tree_keys(root: &Path, key: &str, keys: &mut BTreeSet<String>) {
 /// Add the key of every directory of `tree` the bay's scope does not rule out, as the
 /// tree-to-shard builder walks it. A tree that cannot be read is given to `failed` with the reason,
 /// and proposes nothing below it.
-fn tree_keys(root: &str, scope: &PathScope, keys: &mut BTreeSet<String>, failed: &mut impl FnMut(&str, String)) {
+fn tree_keys(
+    root: &str,
+    scope: &PathScope,
+    keys: &mut BTreeSet<String>,
+    failed: &mut impl FnMut(&str, String),
+) {
     let full = scope.is_full();
     let mut level: Vec<(String, String)> = vec![(String::new(), root.to_string())];
 

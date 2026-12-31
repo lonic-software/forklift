@@ -1,15 +1,17 @@
-use serde::Serialize;
-use forklift_core::error::sanitize;
-use forklift_core::util::haul_utils::{self, Haul, HaulStatus, ReviewVerdict, UnreadableCell};
-use forklift_core::util::meta_tree::MetaWriter;
-use forklift_core::util::office_utils::{self, OfficeState};
-use forklift_core::util::{config_utils, file_utils, merge_utils, object_utils, pallet_utils, take_utils};
-use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use crate::cli::HaulAction;
 use crate::color;
 use crate::commands::consolidate::{self, MergeStatus};
 use crate::commands::lower;
 use crate::output::{self, CommandOutput};
+use forklift_core::error::sanitize;
+use forklift_core::util::haul_utils::{self, Haul, HaulStatus, ReviewVerdict, UnreadableCell};
+use forklift_core::util::meta_tree::MetaWriter;
+use forklift_core::util::office_utils::{self, OfficeState};
+use forklift_core::util::take_utils::{FetchAt, TakeTrust};
+use forklift_core::util::{
+    config_utils, file_utils, merge_utils, object_utils, pallet_utils, take_utils,
+};
+use serde::Serialize;
 
 /// Handle the haul command: reviewable merge proposals (pull requests) on the `@haul`
 /// meta pallet. Under trust every mutating action writes signed cells, so authorship — and in
@@ -28,14 +30,16 @@ use crate::output::{self, CommandOutput};
 ///                   object could not be read or signed.
 pub async fn handle_command(action: Option<HaulAction>) -> Result<(), String> {
     match action {
-        Some(HaulAction::Open { target, source, title, message }) =>
-            open(&target, source, &title, message.unwrap_or_default()),
+        Some(HaulAction::Open { target, source, title, message }) => {
+            open(&target, source, &title, message.unwrap_or_default())
+        }
         Some(HaulAction::List { state }) => list(state),
         Some(HaulAction::Show { id }) => show(&id),
         Some(HaulAction::Update { id }) => update(&id),
         Some(HaulAction::Comment { id, message }) => comment(&id, &message),
-        Some(HaulAction::Review { id, approve, request_changes, comment, message }) =>
-            review(&id, verdict(approve, request_changes, comment), message.unwrap_or_default()),
+        Some(HaulAction::Review { id, approve, request_changes, comment, message }) => {
+            review(&id, verdict(approve, request_changes, comment), message.unwrap_or_default())
+        }
         Some(HaulAction::Consolidate { id }) => consolidate(&id).await,
         Some(HaulAction::Close { id }) => set_status(&id, HaulStatus::Closed),
         Some(HaulAction::Reopen { id }) => set_status(&id, HaulStatus::Open),
@@ -51,7 +55,12 @@ fn writing() -> Result<(MetaWriter<'static>, forklift_core::model::operator::Ope
 }
 
 /// Open a haul proposing `source` (default: the current pallet) be merged into `target`.
-fn open(target: &str, source: Option<String>, title: &str, description: String) -> Result<(), String> {
+fn open(
+    target: &str,
+    source: Option<String>,
+    title: &str,
+    description: String,
+) -> Result<(), String> {
     let current = pallet_utils::read_position()?.pallet;
     let source = source.unwrap_or_else(|| current.clone());
 
@@ -62,18 +71,30 @@ fn open(target: &str, source: Option<String>, title: &str, description: String) 
     // Only the current pallet can be unborn: any other without a head has no ref at all.
     let Some(head) = pallet_utils::get_pallet_head(&source)? else {
         if source != current {
-            return Err(pallet_utils::pallet_not_found_refusal(&pallet_utils::PalletRef::user(source.as_str())).into());
+            return Err(pallet_utils::pallet_not_found_refusal(&pallet_utils::PalletRef::user(
+                source.as_str(),
+            ))
+            .into());
         }
 
-        return Err(format!("Pallet \"{}\" has nothing stacked; there is nothing to propose.", source));
+        return Err(format!(
+            "Pallet \"{}\" has nothing stacked; there is nothing to propose.",
+            source
+        ));
     };
 
-    if pallet_utils::get_pallet_head(target)?.is_none() && !pallet_utils::does_pallet_exist(target)? {
+    if pallet_utils::get_pallet_head(target)?.is_none() && !pallet_utils::does_pallet_exist(target)?
+    {
         if target == current {
-            return Err(format!("Pallet \"{}\" has nothing stacked; there is nothing to merge into.", target));
+            return Err(format!(
+                "Pallet \"{}\" has nothing stacked; there is nothing to merge into.",
+                target
+            ));
         }
 
-        return Err(pallet_utils::pallet_not_found_refusal(&pallet_utils::PalletRef::user(target)).into());
+        return Err(
+            pallet_utils::pallet_not_found_refusal(&pallet_utils::PalletRef::user(target)).into()
+        );
     }
 
     let (writer, actor) = writing()?;
@@ -90,12 +111,16 @@ fn list(state: Option<String>) -> Result<(), String> {
     let wanted = state.as_deref().unwrap_or("open");
     let read = haul_utils::read_hauls()?;
 
-    let hauls: Vec<HaulSummary> = read.hauls.iter()
+    let hauls: Vec<HaulSummary> = read
+        .hauls
+        .iter()
         .filter(|haul| wanted == "all" || haul.status.as_str() == wanted)
         .map(HaulSummary::of)
         .collect();
 
-    let unreadable = read.unreadable.into_iter()
+    let unreadable = read
+        .unreadable
+        .into_iter()
         .map(|haul| UnreadableLine { path: haul.id, reason: haul.reason })
         .chain(read.stray.into_iter().map(UnreadableLine::of))
         .collect();
@@ -124,8 +149,12 @@ fn find_open(id: &str, action: &str) -> Result<Haul, String> {
 
     match haul.status {
         HaulStatus::Open => Ok(haul),
-        HaulStatus::Merged(_) => Err(format!("Haul {} is merged; a merged haul cannot be {}.", short(&haul.id), action)),
-        HaulStatus::Closed => Err(format!("Haul {} is closed; reopen it before it is {}.", short(&haul.id), action)),
+        HaulStatus::Merged(_) => {
+            Err(format!("Haul {} is merged; a merged haul cannot be {}.", short(&haul.id), action))
+        }
+        HaulStatus::Closed => {
+            Err(format!("Haul {} is closed; reopen it before it is {}.", short(&haul.id), action))
+        }
     }
 }
 
@@ -142,12 +171,14 @@ fn update(id: &str) -> Result<(), String> {
     if haul.opened.opener != writer.operator(&actor)? {
         return Err(format!(
             "Haul {} was opened by {}; only its opener updates its head.",
-            short(&haul.id), haul.opened.opener
+            short(&haul.id),
+            haul.opened.opener
         ));
     }
 
-    let changed = haul_utils::record_state(&haul.id, &HaulStatus::Open, &head, "Updated", &writer, &actor)?
-        .is_some();
+    let changed =
+        haul_utils::record_state(&haul.id, &HaulStatus::Open, &head, "Updated", &writer, &actor)?
+            .is_some();
 
     output::emit(&Updated { id: haul.id, head, changed });
 
@@ -193,9 +224,15 @@ fn set_status(id: &str, status: HaulStatus) -> Result<(), String> {
     let haul = haul_utils::find_haul(id)?;
 
     match (&haul.status, &status) {
-        (HaulStatus::Merged(_), _) => return Err("A merged haul cannot be closed or reopened.".to_string()),
-        (HaulStatus::Closed, HaulStatus::Closed) => return Err(format!("Haul {} is already closed.", short(&haul.id))),
-        (HaulStatus::Open, HaulStatus::Open) => return Err(format!("Haul {} is already open.", short(&haul.id))),
+        (HaulStatus::Merged(_), _) => {
+            return Err("A merged haul cannot be closed or reopened.".to_string());
+        }
+        (HaulStatus::Closed, HaulStatus::Closed) => {
+            return Err(format!("Haul {} is already closed.", short(&haul.id)));
+        }
+        (HaulStatus::Open, HaulStatus::Open) => {
+            return Err(format!("Haul {} is already open.", short(&haul.id)));
+        }
         _ => {}
     }
 
@@ -205,7 +242,11 @@ fn set_status(id: &str, status: HaulStatus) -> Result<(), String> {
 
     output::emit(&Acted {
         id: haul.id,
-        action: if status == HaulStatus::Closed { "closed".to_string() } else { "reopened".to_string() },
+        action: if status == HaulStatus::Closed {
+            "closed".to_string()
+        } else {
+            "reopened".to_string()
+        },
     });
 
     Ok(())
@@ -224,15 +265,24 @@ async fn consolidate(id: &str) -> Result<(), String> {
         if let Err(refusal) = haul_utils::may_record_merge(office, &operator, &haul.opened.target) {
             return Err(format!(
                 "Operator {} {} \"{}\", and only its writers record a merge into it. Nothing was merged.",
-                operator, refusal.why(), haul.opened.target
+                operator,
+                refusal.why(),
+                haul.opened.target
             ));
         }
     }
 
     // The merge is recorded at the head it merged, in the one cell a concurrent update writes.
-    let record = |parcel: &str| haul_utils::record_state(
-        &haul.id, &HaulStatus::Merged(parcel.to_string()), &haul.head, "Merged", &writer, &actor,
-    );
+    let record = |parcel: &str| {
+        haul_utils::record_state(
+            &haul.id,
+            &HaulStatus::Merged(parcel.to_string()),
+            &haul.head,
+            "Merged",
+            &writer,
+            &actor,
+        )
+    };
 
     // The merge lands on the target pallet, so it must be the current one.
     let position = pallet_utils::read_position()?;
@@ -254,7 +304,10 @@ async fn consolidate(id: &str) -> Result<(), String> {
             "Haul {} proposes parcel {}, which this warehouse does not hold. Lower \"{}\" from the remote the \
              haul came from; if that pallet has moved off the parcel there too, have the haul's opener propose \
              its current head with \"forklift haul update {}\". Nothing was merged.",
-            short(&haul.id), short(&haul.head), haul.opened.source, short(&haul.id)
+            short(&haul.id),
+            short(&haul.head),
+            haul.opened.source,
+            short(&haul.id)
         ));
     }
 
@@ -269,7 +322,8 @@ async fn consolidate(id: &str) -> Result<(), String> {
     // The proposed head becomes a parent of the merge parcel, and nothing vouches for it yet: a
     // haul can propose any parcel. Verified before anything is merged; `stack` judges it again
     // when it finishes a conflicted merge.
-    take_utils::verify_take(None, &TakeTrust::local()?, &haul.head, &current, FetchAt::Warehouse).await?;
+    take_utils::verify_take(None, &TakeTrust::local()?, &haul.head, &current, FetchAt::Warehouse)
+        .await?;
 
     // The merge is built on the tree this bay holds, and moves the pallet from there; the check
     // above only read the pallet's history.
@@ -280,12 +334,27 @@ async fn consolidate(id: &str) -> Result<(), String> {
     // Anchored before the cleanliness check, so a file edited after it is never trusted.
     let anchor = file_utils::take_stat_anchor()?;
 
-    consolidate::ensure_warehouse_is_clean(Some(&target_tree), "merging", &format!("forklift haul consolidate {}", id)).await?;
+    consolidate::ensure_warehouse_is_clean(
+        Some(&target_tree),
+        "merging",
+        &format!("forklift haul consolidate {}", id),
+    )
+    .await?;
 
     // The "already merged" shortcut above only ever touches the `@haul` meta-pallet, never the
     // working inventory, so it needs no exemption. Past this point the incomplete-load guard
     // lives inside `merge_head_into_current` itself.
-    match consolidate::merge_head_into_current(&current, &target_head, &haul.head, &haul.opened.source, None, true, anchor).await? {
+    match consolidate::merge_head_into_current(
+        &current,
+        &target_head,
+        &haul.head,
+        &haul.opened.source,
+        None,
+        true,
+        anchor,
+    )
+    .await?
+    {
         MergeStatus::Merged(parcel) => {
             record(&parcel)?;
             output::emit(&Merged { id: haul.id.clone(), merge_parcel: parcel, already: false });
@@ -364,7 +433,11 @@ impl CommandOutput for Merged {
         if self.already {
             println!("Haul {} was already merged into its target; recorded.", short(&self.id));
         } else {
-            println!("Merged haul {} — merge parcel {}.", short(&self.id), short(&self.merge_parcel));
+            println!(
+                "Merged haul {} — merge parcel {}.",
+                short(&self.id),
+                short(&self.merge_parcel)
+            );
         }
     }
 }
@@ -378,7 +451,11 @@ pub(crate) struct MergeConflicts {
 
 impl CommandOutput for MergeConflicts {
     fn render_human(&self) {
-        println!("Haul {} does not merge cleanly — {} conflict(s):", short(&self.id), self.conflicts.len());
+        println!(
+            "Haul {} does not merge cleanly — {} conflict(s):",
+            short(&self.id),
+            self.conflicts.len()
+        );
         for path in &self.conflicts {
             println!("  {}", path);
         }
@@ -410,7 +487,10 @@ impl HaulSummary {
     fn of(haul: &Haul) -> HaulSummary {
         HaulSummary {
             merge_proof: MergeProofLine::of(haul),
-            approvals: haul.current_reviews().filter(|r| r.verdict == ReviewVerdict::Approve).count(),
+            approvals: haul
+                .current_reviews()
+                .filter(|r| r.verdict == ReviewVerdict::Approve)
+                .count(),
             id: haul.id.clone(),
             title: haul.opened.title.clone(),
             source: haul.opened.source.clone(),
@@ -484,13 +564,26 @@ impl CommandOutput for HaulList {
         }
 
         for haul in &self.hauls {
-            let approvals = if haul.approvals > 0 { format!(" · {} approval(s)", haul.approvals) } else { String::new() };
-            let proof = haul.merge_proof.as_ref().and_then(MergeProofLine::marker)
-                .map(|marker| format!(", {}", marker)).unwrap_or_default();
+            let approvals = if haul.approvals > 0 {
+                format!(" · {} approval(s)", haul.approvals)
+            } else {
+                String::new()
+            };
+            let proof = haul
+                .merge_proof
+                .as_ref()
+                .and_then(MergeProofLine::marker)
+                .map(|marker| format!(", {}", marker))
+                .unwrap_or_default();
             println!(
                 "{}  [{}{}]  {}  ({} → {}{})",
-                short(&haul.id), sanitize(&haul.status), proof, sanitize(&haul.title), sanitize(&haul.source),
-                sanitize(&haul.target), approvals
+                short(&haul.id),
+                sanitize(&haul.status),
+                proof,
+                sanitize(&haul.title),
+                sanitize(&haul.source),
+                sanitize(&haul.target),
+                approvals
             );
         }
 
@@ -567,26 +660,35 @@ pub(crate) struct HaulDetail {
 
 impl HaulDetail {
     fn of(haul: &Haul, office: &OfficeState) -> HaulDetail {
-        let reviews = haul.reviews.iter().map(|review| ReviewLine {
-            class: office.find_user(&review.author)
-                .map(|user| user.class)
-                .filter(|class| class.is_automated())
-                .map(|class| class.as_str().to_string()),
-            author: review.author.clone(),
-            unsigned: !review.signed,
-            verdict: review.verdict.as_str().to_string(),
-            body: review.body.clone(),
-            current: review.head == haul.head,
-            head: review.head.clone(),
-            reviewed_at: review.reviewed_at,
-        }).collect();
+        let reviews = haul
+            .reviews
+            .iter()
+            .map(|review| ReviewLine {
+                class: office
+                    .find_user(&review.author)
+                    .map(|user| user.class)
+                    .filter(|class| class.is_automated())
+                    .map(|class| class.as_str().to_string()),
+                author: review.author.clone(),
+                unsigned: !review.signed,
+                verdict: review.verdict.as_str().to_string(),
+                body: review.body.clone(),
+                current: review.head == haul.head,
+                head: review.head.clone(),
+                reviewed_at: review.reviewed_at,
+            })
+            .collect();
 
-        let comments = haul.comments.iter().map(|comment| CommentLine {
-            author: comment.author.clone(),
-            unsigned: !comment.signed,
-            body: comment.body.clone(),
-            commented_at: comment.commented_at,
-        }).collect();
+        let comments = haul
+            .comments
+            .iter()
+            .map(|comment| CommentLine {
+                author: comment.author.clone(),
+                unsigned: !comment.signed,
+                body: comment.body.clone(),
+                commented_at: comment.commented_at,
+            })
+            .collect();
 
         HaulDetail {
             id: haul.id.clone(),
@@ -614,9 +716,17 @@ impl CommandOutput for HaulDetail {
     fn render_human(&self) {
         // A haul syncs in from `@haul`, where nothing bounds its strings, so every one of them
         // is sanitized for the terminal (never for `--json`).
-        println!("{} — {}", color::paint(color::YELLOW, format_args!("haul {}", short(&self.id))),
-                 sanitize(&self.title));
-        println!("{} → {}   [{}]", sanitize(&self.source), sanitize(&self.target), sanitize(&self.status));
+        println!(
+            "{} — {}",
+            color::paint(color::YELLOW, format_args!("haul {}", short(&self.id))),
+            sanitize(&self.title)
+        );
+        println!(
+            "{} → {}   [{}]",
+            sanitize(&self.source),
+            sanitize(&self.target),
+            sanitize(&self.status)
+        );
         println!("opened by {}", sanitize(&self.opener));
         println!("head {}", short(&self.head));
 
@@ -637,11 +747,27 @@ impl CommandOutput for HaulDetail {
         if !self.reviews.is_empty() {
             println!("\nReviews:");
             for review in &self.reviews {
-                let class = review.class.as_ref().map(|c| format!(" [{}]", sanitize(c))).unwrap_or_default();
-                let stale = if review.current { String::new() } else { format!(" (of {})", short(&review.head)) };
+                let class = review
+                    .class
+                    .as_ref()
+                    .map(|c| format!(" [{}]", sanitize(c)))
+                    .unwrap_or_default();
+                let stale = if review.current {
+                    String::new()
+                } else {
+                    format!(" (of {})", short(&review.head))
+                };
                 let body = first_line(&review.body);
                 let unsigned = if review.unsigned { " (unsigned)" } else { "" };
-                println!("  {}{}{}: {}{}{}", sanitize(&review.author), unsigned, class, sanitize(&review.verdict), stale, body);
+                println!(
+                    "  {}{}{}: {}{}{}",
+                    sanitize(&review.author),
+                    unsigned,
+                    class,
+                    sanitize(&review.verdict),
+                    stale,
+                    body
+                );
             }
         }
 
@@ -652,7 +778,12 @@ impl CommandOutput for HaulDetail {
             for comment in &self.comments {
                 let mut lines = comment.body.lines();
                 let unsigned = if comment.unsigned { " (unsigned)" } else { "" };
-                println!("  {}{}: {}", sanitize(&comment.author), unsigned, sanitize(lines.next().unwrap_or("")));
+                println!(
+                    "  {}{}: {}",
+                    sanitize(&comment.author),
+                    unsigned,
+                    sanitize(lines.next().unwrap_or(""))
+                );
                 for line in lines {
                     println!("      {}", sanitize(line));
                 }
@@ -698,7 +829,6 @@ fn capitalize(word: &str) -> String {
         None => String::new(),
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]

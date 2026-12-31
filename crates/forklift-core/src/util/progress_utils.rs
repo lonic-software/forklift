@@ -77,8 +77,10 @@ impl Progress {
     }
 
     /// [`Progress::new`] with an explicit hold-back interval (see [`DEFAULT_INTERVAL`]).
-    pub fn with_interval(sink: impl Fn(Event<'_>) + Send + Sync + 'static,
-                         interval: Duration) -> Progress {
+    pub fn with_interval(
+        sink: impl Fn(Event<'_>) + Send + Sync + 'static,
+        interval: Duration,
+    ) -> Progress {
         Progress(Some(Arc::new(Inner {
             sink: Box::new(sink),
             interval,
@@ -106,11 +108,8 @@ impl Progress {
     /// Report `done` of `total` items through the current phase. `text` is formatted only when
     /// reports go somewhere.
     pub fn fraction(&self, done: usize, total: usize, text: impl FnOnce() -> String) {
-        let percent = if total == 0 {
-            100
-        } else {
-            (done.min(total) as u128 * 100 / total as u128) as u8
-        };
+        let percent =
+            if total == 0 { 100 } else { (done.min(total) as u128 * 100 / total as u128) as u8 };
 
         self.report(Some(percent), text);
     }
@@ -196,14 +195,21 @@ mod tests {
     fn recording(interval: Duration) -> (Progress, Arc<Mutex<Vec<Seen>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink_seen = Arc::clone(&seen);
-        let progress = Progress::with_interval(move |event| {
-            // Tolerates poison: a failed assertion holding the lock must not turn the handle's
-            // final flush into a second panic.
-            sink_seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(match event {
-                Event::Status(phase) => Seen::Status(phase.to_string()),
-                Event::Progress { percent, text } => Seen::Progress(percent, text.to_string()),
-            });
-        }, interval);
+        let progress = Progress::with_interval(
+            move |event| {
+                // Tolerates poison: a failed assertion holding the lock must not turn the handle's
+                // final flush into a second panic.
+                sink_seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(
+                    match event {
+                        Event::Status(phase) => Seen::Status(phase.to_string()),
+                        Event::Progress { percent, text } => {
+                            Seen::Progress(percent, text.to_string())
+                        }
+                    },
+                );
+            },
+            interval,
+        );
         (progress, seen)
     }
 
@@ -222,11 +228,14 @@ mod tests {
         progress.fraction(1, 3, String::new);
         progress.fraction(2, 3, String::new);
         progress.fraction(7, 3, String::new);
-        assert_eq!(*seen.lock().unwrap(), vec![
-            Seen::Progress(Some(33), String::new()),
-            Seen::Progress(Some(66), String::new()),
-            Seen::Progress(Some(100), String::new()),
-        ]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Seen::Progress(Some(33), String::new()),
+                Seen::Progress(Some(66), String::new()),
+                Seen::Progress(Some(100), String::new()),
+            ]
+        );
     }
 
     #[test]
@@ -241,10 +250,13 @@ mod tests {
         let (progress, seen) = recording(Duration::ZERO);
         progress.fraction(50, 100, || "a".to_string());
         progress.fraction(40, 100, || "b".to_string());
-        assert_eq!(*seen.lock().unwrap(), vec![
-            Seen::Progress(Some(50), "a".to_string()),
-            Seen::Progress(Some(50), "b".to_string()),
-        ]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Seen::Progress(Some(50), "a".to_string()),
+                Seen::Progress(Some(50), "b".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -253,11 +265,14 @@ mod tests {
         progress.fraction(90, 100, String::new);
         progress.status("next");
         progress.fraction(10, 100, String::new);
-        assert_eq!(*seen.lock().unwrap(), vec![
-            Seen::Progress(Some(90), String::new()),
-            Seen::Status("next".to_string()),
-            Seen::Progress(Some(10), String::new()),
-        ]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Seen::Progress(Some(90), String::new()),
+                Seen::Status("next".to_string()),
+                Seen::Progress(Some(10), String::new()),
+            ]
+        );
     }
 
     #[test]
@@ -266,10 +281,13 @@ mod tests {
         progress.fraction(1, 100, || "first".to_string());
         progress.fraction(1, 100, || "held".to_string());
         progress.fraction(2, 100, || "second".to_string());
-        assert_eq!(*seen.lock().unwrap(), vec![
-            Seen::Progress(Some(1), "first".to_string()),
-            Seen::Progress(Some(2), "second".to_string()),
-        ]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Seen::Progress(Some(1), "first".to_string()),
+                Seen::Progress(Some(2), "second".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -295,11 +313,14 @@ mod tests {
         progress.indeterminate(|| "2 walked".to_string());
         progress.indeterminate(|| "3 walked".to_string());
         progress.status("next");
-        assert_eq!(*seen.lock().unwrap(), vec![
-            Seen::Progress(None, "1 walked".to_string()),
-            Seen::Progress(None, "3 walked".to_string()),
-            Seen::Status("next".to_string()),
-        ]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Seen::Progress(None, "1 walked".to_string()),
+                Seen::Progress(None, "3 walked".to_string()),
+                Seen::Status("next".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -333,12 +354,15 @@ mod tests {
         progress.status("a");
         progress.status("a");
         progress.fraction(5, 100, String::new);
-        assert_eq!(*seen.lock().unwrap(), vec![
-            Seen::Progress(Some(5), String::new()),
-            Seen::Status("a".to_string()),
-            Seen::Status("a".to_string()),
-            Seen::Progress(Some(5), String::new()),
-        ]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Seen::Progress(Some(5), String::new()),
+                Seen::Status("a".to_string()),
+                Seen::Status("a".to_string()),
+                Seen::Progress(Some(5), String::new()),
+            ]
+        );
     }
 
     #[test]

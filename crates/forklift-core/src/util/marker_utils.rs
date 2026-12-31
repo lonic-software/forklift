@@ -50,10 +50,10 @@
 //! failure direction for both is "the marker survives" (a caller re-checks and correctly refuses
 //! again), never "the marker silently vanishes" (which would defeat the guard).
 
+use crate::util::taint_utils::DurablePath;
+use crate::util::{file_utils, path_utils, record_utils};
 use std::collections::BTreeSet;
 use std::path::Path;
-use crate::util::{file_utils, path_utils, record_utils};
-use crate::util::taint_utils::DurablePath;
 
 /// Read the set of path keys currently recorded at `path`.
 ///
@@ -92,9 +92,8 @@ const MARKER_VERSION: u32 = 2;
 ///   `key`).
 /// * Otherwise `key` is inserted.
 fn absorb(existing: BTreeSet<String>, key: &str) -> BTreeSet<String> {
-    let mut updated: BTreeSet<String> = existing.into_iter()
-        .filter(|recorded| !path_utils::covers(key, recorded))
-        .collect();
+    let mut updated: BTreeSet<String> =
+        existing.into_iter().filter(|recorded| !path_utils::covers(key, recorded)).collect();
 
     if !updated.iter().any(|recorded| path_utils::covers(recorded, key)) {
         updated.insert(key.to_string());
@@ -144,7 +143,11 @@ pub fn add(path: &DurablePath, key: &str) -> Result<(), String> {
 ///
 /// The caller is responsible for calling `batch.finish()`; nothing staged here is durable until
 /// that returns `Ok`.
-pub fn add_deferred(batch: &file_utils::WriteBatch, path: &DurablePath, key: &str) -> Result<(), String> {
+pub fn add_deferred(
+    batch: &file_utils::WriteBatch,
+    path: &DurablePath,
+    key: &str,
+) -> Result<(), String> {
     let Some(bytes) = pending_add(path.as_path(), key) else { return Ok(()) };
 
     ensure_parent_folder(path.as_path())?;
@@ -177,8 +180,8 @@ pub fn add_deferred(batch: &file_utils::WriteBatch, path: &DurablePath, key: &st
 pub fn remove_covered_by(path: &DurablePath, by: &str) -> BTreeSet<String> {
     let Ok(existing) = read(path.as_path()) else { return BTreeSet::new() };
 
-    let (removed, kept): (BTreeSet<String>, BTreeSet<String>) = existing.into_iter()
-        .partition(|recorded| path_utils::covers(by, recorded));
+    let (removed, kept): (BTreeSet<String>, BTreeSet<String>) =
+        existing.into_iter().partition(|recorded| path_utils::covers(by, recorded));
 
     if !removed.is_empty() {
         let _ = write_set_or_clear(path, &kept, false);
@@ -213,7 +216,11 @@ pub fn clear(path: &DurablePath) {
 ///
 /// With `compensating`, the write is [`file_utils::write_file_compensating`]; a forward write
 /// ([`remove_covered_by`]) passes `false` and keeps the standing-taint re-checks.
-fn write_set_or_clear(path: &DurablePath, set: &BTreeSet<String>, compensating: bool) -> Result<(), String> {
+fn write_set_or_clear(
+    path: &DurablePath,
+    set: &BTreeSet<String>,
+    compensating: bool,
+) -> Result<(), String> {
     if set.is_empty() {
         clear(path);
         return Ok(());
@@ -235,8 +242,9 @@ fn write_bytes(path: &DurablePath, bytes: &[u8], compensating: bool) -> Result<(
 
 fn ensure_parent_folder(path: &Path) -> Result<(), String> {
     match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() =>
-            file_utils::create_folder_if_not_exists(parent).map(|_| ()),
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            file_utils::create_folder_if_not_exists(parent).map(|_| ())
+        }
         _ => Ok(()),
     }
 }
@@ -247,8 +255,11 @@ mod tests {
 
     /// A marker file in a scratch folder of its own, which no warehouse holds.
     fn scratch(name: &str) -> DurablePath {
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-marker-utils-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-marker-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         DurablePath::outside_warehouse(dir.join("marker"))
@@ -288,7 +299,10 @@ mod tests {
         let path = scratch("disjoint");
         add(&path, "src/a").unwrap();
         add(&path, "src/b").unwrap();
-        assert_eq!(read(path.as_path()).unwrap(), BTreeSet::from(["src/a".to_string(), "src/b".to_string()]));
+        assert_eq!(
+            read(path.as_path()).unwrap(),
+            BTreeSet::from(["src/a".to_string(), "src/b".to_string()])
+        );
     }
 
     #[test]
@@ -352,17 +366,18 @@ mod tests {
     fn pending_add_reports_none_when_nothing_would_change() {
         let path = scratch("pending-none");
         add(&path, "src").unwrap();
-        assert!(pending_add(path.as_path(),"src/api").is_none());
+        assert!(pending_add(path.as_path(), "src/api").is_none());
     }
 
     #[test]
     fn pending_add_reports_the_bytes_add_would_write() {
         let path = scratch("pending-some");
-        let bytes = pending_add(path.as_path(),"src").expect("a fresh key must produce bytes to write");
+        let bytes =
+            pending_add(path.as_path(), "src").expect("a fresh key must produce bytes to write");
         assert!(!path.as_path().exists(), "pending_add must not perform the write itself");
 
         // Writing those bytes by hand must produce exactly what `add` itself would have written.
-        std::fs::write(path.as_path(),&bytes).unwrap();
+        std::fs::write(path.as_path(), &bytes).unwrap();
         assert_eq!(read(path.as_path()).unwrap(), BTreeSet::from(["src".to_string()]));
     }
 
@@ -372,7 +387,10 @@ mod tests {
         let batch = file_utils::WriteBatch::new();
 
         add_deferred(&batch, &path, "src").unwrap();
-        assert!(!path.as_path().exists(), "a deferred add must not be visible before the batch finishes");
+        assert!(
+            !path.as_path().exists(),
+            "a deferred add must not be visible before the batch finishes"
+        );
 
         batch.finish().unwrap();
         assert_eq!(read(path.as_path()).unwrap(), BTreeSet::from(["src".to_string()]));
@@ -394,7 +412,7 @@ mod tests {
     #[test]
     fn read_reports_malformed_content_as_an_error() {
         let path = scratch("malformed");
-        std::fs::write(path.as_path(),[0xFF, 0xFE, 0x00, 0xFF]).unwrap(); // never valid UTF-8
+        std::fs::write(path.as_path(), [0xFF, 0xFE, 0x00, 0xFF]).unwrap(); // never valid UTF-8
         assert!(read(path.as_path()).is_err());
     }
 
@@ -404,7 +422,7 @@ mod tests {
         // it becomes the root key, which covers every key, readable again.
         for malformed in [&[0xFF, 0xFE, 0x00, 0xFF][..], b"src\n"] {
             let path = scratch("self-heal");
-            std::fs::write(path.as_path(),malformed).unwrap();
+            std::fs::write(path.as_path(), malformed).unwrap();
 
             add(&path, "other").unwrap();
             assert_eq!(read(path.as_path()).unwrap(), BTreeSet::from(["".to_string()]));
@@ -425,13 +443,16 @@ mod tests {
             add(&path, key).unwrap();
         }
 
-        assert_eq!(read(path.as_path()).unwrap(), BTreeSet::from(["a\nb".to_string(), "c\r".to_string(), "d\\ne".to_string()]));
+        assert_eq!(
+            read(path.as_path()).unwrap(),
+            BTreeSet::from(["a\nb".to_string(), "c\r".to_string(), "d\\ne".to_string()])
+        );
     }
 
     #[test]
     fn a_marker_without_its_format_header_is_refused() {
         let path = scratch("headerless");
-        std::fs::write(path.as_path(),"src\n").unwrap();
+        std::fs::write(path.as_path(), "src\n").unwrap();
 
         assert!(read(path.as_path()).is_err());
     }

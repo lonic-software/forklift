@@ -12,7 +12,8 @@
 use crate::source_scan::{calls, differences, production_sites};
 
 /// Where production code is read: the client, the core and the server.
-const DIRS: &[&str] = &["crates/forklift/src", "crates/forklift-core/src", "crates/forklift-server/src"];
+const DIRS: &[&str] =
+    &["crates/forklift/src", "crates/forklift-core/src", "crates/forklift-server/src"];
 
 /// Every production call of the byte reads (the coded one, the raw file read beneath it, and the
 /// entry read over that), by file and function, once per call.
@@ -85,8 +86,14 @@ fn adoptions(line: &str) -> usize {
 // Revert: count only the `TrustReadMode::Adopt` spelling → the import and the bare use are missed.
 #[test]
 fn the_adoption_read_is_found_however_it_is_named() {
-    assert_eq!(adoptions("    check_remote_trust(&client, &info, None, TrustReadMode::Adopt)?;"), 1);
-    assert_eq!(adoptions("use forklift_core::util::office_utils::TrustReadMode::{self, Adopt};"), 1);
+    assert_eq!(
+        adoptions("    check_remote_trust(&client, &info, None, TrustReadMode::Adopt)?;"),
+        1
+    );
+    assert_eq!(
+        adoptions("use forklift_core::util::office_utils::TrustReadMode::{self, Adopt};"),
+        1
+    );
     assert_eq!(adoptions("    let mode = Adopt;"), 1);
     assert_eq!(adoptions("    Adopt,"), 0);
     assert_eq!(adoptions("    let adopted = adopt_anchor(Adopted);"), 0);
@@ -103,20 +110,25 @@ fn words(line: &str) -> impl Iterator<Item = &str> {
 #[test]
 fn every_trust_read_that_can_skip_the_witnesses_is_listed() {
     let byte_reads = production_sites(DIRS, |line| {
-        usize::from(calls(line, "read_trust_anchor_bytes")) + usize::from(calls(line, "read_trust_anchor_bytes_judged"))
+        usize::from(calls(line, "read_trust_anchor_bytes"))
+            + usize::from(calls(line, "read_trust_anchor_bytes_judged"))
             + usize::from(calls(line, "read_trust_file"))
             + usize::from(calls(line, "read_trust_entry"))
     });
     let adopts = production_sites(DIRS, adoptions);
 
-    for (what, found, expected) in [("byte read", &byte_reads, BYTE_READS), ("adoption read", &adopts, ADOPTS)] {
+    for (what, found, expected) in
+        [("byte read", &byte_reads, BYTE_READS), ("adoption read", &adopts, ADOPTS)]
+    {
         let (unlisted, gone) = differences(found, expected);
         assert!(
             unlisted.is_empty() && gone.is_empty(),
             "The production callers of the trust file's {} changed. It reads a missing trust file as \
             no anchor held, even where trust was established, so judge each new caller before \
             listing it.\nFound but not listed: {:#?}\nListed but not found: {:#?}",
-            what, unlisted, gone
+            what,
+            unlisted,
+            gone
         );
     }
 }

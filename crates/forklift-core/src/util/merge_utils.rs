@@ -1,14 +1,17 @@
+use crate::enums::dir_entry_type::DirEntryType;
+use crate::error::RefusalCode;
+use crate::globals::bay_root;
+use crate::model::remote::{HoldAnswer, MAX_HOLDS_CANDIDATES};
+use crate::util::merge_state_heal::{self, MergeRecord};
+use crate::util::scope_utils::{self, PathScope, ScopeClass};
+use crate::util::taint_utils::{Checkout, DurablePath};
+use crate::util::{
+    cache_miss, fanout_utils, file_utils, graph_utils, lcs, object_utils, pallet_utils,
+    record_utils, shift_utils,
+};
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use crate::enums::dir_entry_type::DirEntryType;
-use crate::model::remote::{HoldAnswer, MAX_HOLDS_CANDIDATES};
-use crate::error::RefusalCode;
-use crate::globals::bay_root;
-use crate::util::scope_utils::{self, PathScope, ScopeClass};
-use crate::util::{cache_miss, fanout_utils, file_utils, graph_utils, lcs, object_utils, pallet_utils, record_utils, shift_utils};
-use crate::util::merge_state_heal::{self, MergeRecord};
-use crate::util::taint_utils::{Checkout, DurablePath};
 
 /// The name of the consolidation-state file (inside the forklift root folder). While a
 /// consolidation is in progress, it holds the head parcel hash of the pallet being
@@ -108,7 +111,12 @@ pub fn abandon_hint() -> String {
 /// * `found`     - The file and its damage, as a sentence.
 /// * `effect`    - What `next_step` does, as a sentence that does not name it.
 /// * `next_step` - The command that is the way out, run in that bay.
-pub(crate) fn merge_state_damaged(dir: &Path, found: &str, effect: &str, next_step: &str) -> String {
+pub(crate) fn merge_state_damaged(
+    dir: &Path,
+    found: &str,
+    effect: &str,
+    next_step: &str,
+) -> String {
     let found = found.trim_end();
     if dir == bay_root().as_path() {
         let message = format!("{} Nothing was changed. {}", found, effect);
@@ -116,11 +124,16 @@ pub(crate) fn merge_state_damaged(dir: &Path, found: &str, effect: &str, next_st
     }
 
     let there = match dir == crate::globals::forklift_root().as_path() {
-        true => format!("in the main tree (\"{}\")", scope_utils::main_tree_folder().to_string_lossy()),
+        true => {
+            format!("in the main tree (\"{}\")", scope_utils::main_tree_folder().to_string_lossy())
+        }
         false => {
-            let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let name =
+                dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             match crate::util::bay_utils::read_bay_path(&name) {
-                Ok(Some(folder)) => format!("in bay \"{}\" (\"{}\")", name, folder.to_string_lossy()),
+                Ok(Some(folder)) => {
+                    format!("in bay \"{}\" (\"{}\")", name, folder.to_string_lossy())
+                }
                 Ok(None) => {
                     let message = format!(
                         "{} Nothing was changed. The bay \"{}\" recorded no folder, so its \"forklift bay add\" \
@@ -128,22 +141,30 @@ pub(crate) fn merge_state_damaged(dir: &Path, found: &str, effect: &str, next_st
                          new one under another name.",
                         found, name, name
                     );
-                    return scope_utils::refusal(RefusalCode::MergeStateDamaged, message, "").into();
+                    return scope_utils::refusal(RefusalCode::MergeStateDamaged, message, "")
+                        .into();
                 }
-                Err(e) => format!("in bay \"{}\", whose folder could not be read ({})", name, e.trim_end_matches('.')),
+                Err(e) => format!(
+                    "in bay \"{}\", whose folder could not be read ({})",
+                    name,
+                    e.trim_end_matches('.')
+                ),
             }
         }
     };
-    let message = format!("{} Nothing was changed. Run \"{}\" {}: {}", found, next_step, there, effect);
+    let message =
+        format!("{} Nothing was changed. Run \"{}\" {}: {}", found, next_step, there, effect);
     scope_utils::refusal(RefusalCode::MergeStateDamaged, message, "").into()
 }
 
 /// What [`ABORT_KEEPING_FILES`] does for a damaged state file, as a sentence that does not name it.
-pub(crate) const KEEPING_FILES_EFFECT: &str = "Abandoning the merge without reading it drops that record and leaves every file as it is.";
+pub(crate) const KEEPING_FILES_EFFECT: &str =
+    "Abandoning the merge without reading it drops that record and leaves every file as it is.";
 
 /// What `abort` does for a damaged skeleton, as a sentence that does not name it: the abort never
 /// reads the skeleton.
-pub(crate) const SKELETON_EFFECT: &str = "The abort puts back what the merge changed without reading it.";
+pub(crate) const SKELETON_EFFECT: &str =
+    "The abort puts back what the merge changed without reading it.";
 
 /// The bytes of the bay-local record at `path`, read without following a link at it.
 ///
@@ -155,12 +176,16 @@ pub(crate) const SKELETON_EFFECT: &str = "The abort puts back what the merge cha
 /// * `Err(Err(String))` - The file could not be read. That says nothing about its bytes, which may
 ///                       be whole, so it is no damage and names no way out that drops the record.
 pub(crate) fn read_record_bytes(path: &Path) -> Result<Option<Vec<u8>>, Result<String, String>> {
-    let unreadable = |e: std::io::Error| Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e));
+    let unreadable = |e: std::io::Error| {
+        Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e))
+    };
 
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(unreadable(e)),
-        Ok(metadata) if !metadata.file_type().is_file() => return Err(Ok("is not a file.".to_string())),
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(Ok("is not a file.".to_string()));
+        }
         Ok(_) => {}
     }
 
@@ -203,8 +228,12 @@ fn get_consolidation_state_path() -> PathBuf {
 /// * `Err(String)`                  - If the state file exists but is malformed.
 pub fn read_consolidation_state_in(dir: &Path) -> Result<Option<ConsolidationState>, String> {
     let path = dir.join(FILE_NAME_CONSOLIDATION);
-    let found = |reason: &str| format!("The consolidation state file \"{}\" {}", path.to_string_lossy(), reason);
-    let damaged = |reason: String| merge_state_heal::damaged_in(dir, &found(&reason), MergeRecord::State, None);
+    let found = |reason: &str| {
+        format!("The consolidation state file \"{}\" {}", path.to_string_lossy(), reason)
+    };
+    let damaged = |reason: String| {
+        merge_state_heal::damaged_in(dir, &found(&reason), MergeRecord::State, None)
+    };
 
     let Some(bytes) = read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, &damaged))? else {
         return Ok(None);
@@ -212,7 +241,9 @@ pub fn read_consolidation_state_in(dir: &Path) -> Result<Option<ConsolidationSta
 
     match parse_consolidation_state(&bytes) {
         Ok(state) => Ok(Some(state)),
-        Err(Unusable::Newer(reason)) => Err(format!("{} Use the Forklift that wrote it.", found(&reason))),
+        Err(Unusable::Newer(reason)) => {
+            Err(format!("{} Use the Forklift that wrote it.", found(&reason)))
+        }
         Err(Unusable::Damaged(reason)) => Err(damaged(reason)),
     }
 }
@@ -228,20 +259,23 @@ pub(crate) enum Unusable {
 
 /// Parse the bytes of a consolidation-state file, or of its copy.
 pub(crate) fn parse_consolidation_state(bytes: &[u8]) -> Result<ConsolidationState, Unusable> {
-    let lines = record_utils::from_bytes(bytes, CONSOLIDATION_RECORD, CONSOLIDATION_VERSION).map_err(|e| {
-        match e.is_newer(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION) {
+    let lines = record_utils::from_bytes(bytes, CONSOLIDATION_RECORD, CONSOLIDATION_VERSION)
+        .map_err(|e| match e.is_newer(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION) {
             true => Unusable::Newer(e.describe()),
             false => Unusable::Damaged(e.describe()),
-        }
-    })?;
+        })?;
 
     let malformed = || Unusable::Damaged("is malformed.".to_string());
 
-    let [their_head, their_pallet, our_head, our_pallet, skeleton_digest] = <[String; 5]>::try_from(lines)
-        .map_err(|_| malformed())?;
+    let [their_head, their_pallet, our_head, our_pallet, skeleton_digest] =
+        <[String; 5]>::try_from(lines).map_err(|_| malformed())?;
 
-    if !object_utils::is_object_hash(&their_head) || their_pallet.is_empty() || !object_utils::is_object_hash(&our_head)
-        || pallet_utils::validate_pallet_name(&our_pallet).is_err() || !is_hex_digest(&skeleton_digest) {
+    if !object_utils::is_object_hash(&their_head)
+        || their_pallet.is_empty()
+        || !object_utils::is_object_hash(&our_head)
+        || pallet_utils::validate_pallet_name(&our_pallet).is_err()
+        || !is_hex_digest(&skeleton_digest)
+    {
         return Err(malformed());
     }
 
@@ -273,8 +307,11 @@ pub fn read_consolidation_state() -> Result<Option<ConsolidationState>, String> 
 /// * `Err(String)` - If the file could not be written.
 pub fn write_consolidation_state(state: &ConsolidationState) -> Result<(), String> {
     let checkout = Checkout::active();
-    write_record_and_copy(&DurablePath::consolidation(&checkout), &DurablePath::consolidation_copy(&checkout),
-        &consolidation_state_bytes(state))
+    write_record_and_copy(
+        &DurablePath::consolidation(&checkout),
+        &DurablePath::consolidation_copy(&checkout),
+        &consolidation_state_bytes(state),
+    )
 }
 
 /// Write a merge record at `path` and its copy at `copy`, both atomically and the copy first: a copy
@@ -283,9 +320,14 @@ pub fn write_consolidation_state(state: &ConsolidationState) -> Result<(), Strin
 /// rename landed before a later step failed leaves its record without a copy until heal re-syncs
 /// one); only a stop between the two writes leaves one ahead, which the next heal over a usable
 /// record writes back over.
-pub(crate) fn write_record_and_copy(path: &DurablePath, copy: &DurablePath, bytes: &[u8]) -> Result<(), String> {
-    file_utils::write_file_atomically(copy, bytes)
-        .map_err(|e| format!("Error while recording the copy \"{}\": {}", copy.as_path().to_string_lossy(), e))?;
+pub(crate) fn write_record_and_copy(
+    path: &DurablePath,
+    copy: &DurablePath,
+    bytes: &[u8],
+) -> Result<(), String> {
+    file_utils::write_file_atomically(copy, bytes).map_err(|e| {
+        format!("Error while recording the copy \"{}\": {}", copy.as_path().to_string_lossy(), e)
+    })?;
     file_utils::write_file_atomically(path, bytes).inspect_err(|_| {
         let _ = remove_record(copy.as_path());
     })
@@ -302,14 +344,23 @@ pub(crate) fn remove_record_and_copy(path: &Path, copy: &Path) -> Result<(), Str
 /// The bytes of the consolidation state file recording `state`.
 pub(crate) fn consolidation_state_bytes(state: &ConsolidationState) -> Vec<u8> {
     record_utils::to_bytes(
-        CONSOLIDATION_RECORD, CONSOLIDATION_VERSION,
-        [&state.their_head, &state.their_pallet, &state.our_head, &state.our_pallet, &state.skeleton_digest],
+        CONSOLIDATION_RECORD,
+        CONSOLIDATION_VERSION,
+        [
+            &state.their_head,
+            &state.their_pallet,
+            &state.our_head,
+            &state.our_pallet,
+            &state.skeleton_digest,
+        ],
     )
 }
 
 /// Whether this bay holds a consolidation-state file or an out-of-scope skeleton, readable or not.
 pub fn state_present() -> bool {
-    [FILE_NAME_CONSOLIDATION, FILE_NAME_SKELETON].iter().any(|name| std::fs::symlink_metadata(bay_root().join(name)).is_ok())
+    [FILE_NAME_CONSOLIDATION, FILE_NAME_SKELETON]
+        .iter()
+        .any(|name| std::fs::symlink_metadata(bay_root().join(name)).is_ok())
 }
 
 /// Remove the consolidation state file (a no-op when none exists).
@@ -318,7 +369,10 @@ pub fn state_present() -> bool {
 /// * `Ok(())`      - If the state file is gone.
 /// * `Err(String)` - If the file exists but could not be removed.
 pub fn clear_consolidation_state() -> Result<(), String> {
-    remove_record_and_copy(&get_consolidation_state_path(), &bay_root().join(FILE_NAME_CONSOLIDATION_COPY))
+    remove_record_and_copy(
+        &get_consolidation_state_path(),
+        &bay_root().join(FILE_NAME_CONSOLIDATION_COPY),
+    )
 }
 
 /// The name of the out-of-scope skeleton file (beside the consolidation-state file, bay-local).
@@ -363,7 +417,8 @@ impl OutOfScopeSkeleton {
 
         for action in actions {
             if let MergeAction::ResolveOutOfScope { path, resolution } = action {
-                entries.entry(path.clone())
+                entries
+                    .entry(path.clone())
                     .and_modify(|existing| {
                         // Never let a later `None` (delete) overwrite an already-recorded `Some`
                         // (set) — only a `Some` may ever replace what is there.
@@ -415,11 +470,18 @@ impl OutOfScopeSkeleton {
     pub fn read_required(state: &ConsolidationState) -> Result<OutOfScopeSkeleton, String> {
         let path = OutOfScopeSkeleton::path();
 
-        let damaged = |found: String| merge_state_heal::damaged_in(
-            &bay_root(), &found, MergeRecord::Skeleton, Some(&state.skeleton_digest),
-        );
+        let damaged = |found: String| {
+            merge_state_heal::damaged_in(
+                &bay_root(),
+                &found,
+                MergeRecord::Skeleton,
+                Some(&state.skeleton_digest),
+            )
+        };
 
-        let named = |reason: &str| format!("The consolidation skeleton file \"{}\" {}", path.to_string_lossy(), reason);
+        let named = |reason: &str| {
+            format!("The consolidation skeleton file \"{}\" {}", path.to_string_lossy(), reason)
+        };
 
         let bytes = read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, |reason| damaged(named(&reason))))?.ok_or_else(|| damaged(format!(
             "A consolidation is in progress but its out-of-scope skeleton (\"{}\") is missing, most likely \
@@ -430,7 +492,9 @@ impl OutOfScopeSkeleton {
 
         match OutOfScopeSkeleton::parse(&bytes, &state.skeleton_digest) {
             Ok(skeleton) => Ok(skeleton),
-            Err(Unusable::Newer(reason)) => Err(format!("{} Use the Forklift that wrote it.", named(&reason))),
+            Err(Unusable::Newer(reason)) => {
+                Err(format!("{} Use the Forklift that wrote it.", named(&reason)))
+            }
             Err(Unusable::Damaged(reason)) => Err(damaged(named(&reason))),
         }
     }
@@ -438,12 +502,12 @@ impl OutOfScopeSkeleton {
     /// Parse the bytes of a skeleton file, or of its copy, as the skeleton of the consolidation
     /// whose state records `digest`.
     pub(crate) fn parse(bytes: &[u8], digest: &str) -> Result<OutOfScopeSkeleton, Unusable> {
-        let lines = record_utils::from_bytes(bytes, SKELETON_RECORD, SKELETON_VERSION).map_err(|e| {
-            match e.is_newer(SKELETON_RECORD, SKELETON_VERSION) {
+        let lines = record_utils::from_bytes(bytes, SKELETON_RECORD, SKELETON_VERSION).map_err(
+            |e| match e.is_newer(SKELETON_RECORD, SKELETON_VERSION) {
                 true => Unusable::Newer(e.describe()),
                 false => Unusable::Damaged(e.describe()),
-            }
-        })?;
+            },
+        )?;
 
         if skeleton_digest(bytes) != digest {
             return Err(Unusable::Damaged(
@@ -468,14 +532,21 @@ impl OutOfScopeSkeleton {
     /// [`OutOfScopeSkeleton::write`]).
     pub(crate) fn write_bytes(bytes: &[u8]) -> Result<String, String> {
         let checkout = Checkout::active();
-        write_record_and_copy(&DurablePath::skeleton(&checkout), &DurablePath::skeleton_copy(&checkout), bytes)?;
+        write_record_and_copy(
+            &DurablePath::skeleton(&checkout),
+            &DurablePath::skeleton_copy(&checkout),
+            bytes,
+        )?;
         Ok(skeleton_digest(bytes))
     }
 
     /// Remove the skeleton file and then its copy (a no-op when none exists), consumed alongside the
     /// consolidation.
     pub fn clear() -> Result<(), String> {
-        remove_record_and_copy(&OutOfScopeSkeleton::path(), &bay_root().join(FILE_NAME_SKELETON_COPY))
+        remove_record_and_copy(
+            &OutOfScopeSkeleton::path(),
+            &bay_root().join(FILE_NAME_SKELETON_COPY),
+        )
     }
 
     /// Serialize to the on-disk form, a [`record_utils`] file of kind [`SKELETON_RECORD`]: one
@@ -496,12 +567,18 @@ impl OutOfScopeSkeleton {
     /// `path` is where `bytes` were read from; an error names it and what is wrong, and no way
     /// out: that depends on whose file it is (see [`OutOfScopeSkeleton::read_required`]).
     pub fn from_bytes(bytes: &[u8], path: &Path) -> Result<OutOfScopeSkeleton, String> {
-        let lines = record_utils::from_bytes(bytes, SKELETON_RECORD, SKELETON_VERSION).map_err(|e| format!(
-            "The consolidation skeleton file \"{}\" {}", path.to_string_lossy(), e.describe()
-        ))?;
+        let lines =
+            record_utils::from_bytes(bytes, SKELETON_RECORD, SKELETON_VERSION).map_err(|e| {
+                format!(
+                    "The consolidation skeleton file \"{}\" {}",
+                    path.to_string_lossy(),
+                    e.describe()
+                )
+            })?;
 
-        OutOfScopeSkeleton::from_lines(&lines)
-            .map_err(|reason| format!("The consolidation skeleton file \"{}\" {}", path.to_string_lossy(), reason))
+        OutOfScopeSkeleton::from_lines(&lines).map_err(|reason| {
+            format!("The consolidation skeleton file \"{}\" {}", path.to_string_lossy(), reason)
+        })
     }
 
     /// Parse the entries of a skeleton record whose header and digest were already checked; see
@@ -520,7 +597,8 @@ impl OutOfScopeSkeleton {
                     let mut parts = rest.splitn(3, ' ');
                     let code = parts.next().ok_or_else(malformed)?;
                     let hash = parts.next().ok_or_else(malformed)?;
-                    let path = parts.next().filter(|path| !path.is_empty()).ok_or_else(malformed)?;
+                    let path =
+                        parts.next().filter(|path| !path.is_empty()).ok_or_else(malformed)?;
 
                     let code: u64 = code.parse().map_err(|_| malformed())?;
                     let item_type = DirEntryType::from_code(code).map_err(|_| malformed())?;
@@ -663,11 +741,12 @@ pub const HOLDS_READ_ROUND: usize = 64;
 /// # Returns
 /// * `Ok(BTreeMap)` - One answer per distinct candidate.
 /// * `Err(String)`  - If there are more candidates than one request may name.
-pub fn holds(head: Option<&str>,
-             candidates: &[String],
-             deadline: Option<Instant>,
-             parents_of: impl FnMut(&[String]) -> Vec<Result<Vec<String>, String>>)
-             -> Result<BTreeMap<String, HoldAnswer>, String> {
+pub fn holds(
+    head: Option<&str>,
+    candidates: &[String],
+    deadline: Option<Instant>,
+    parents_of: impl FnMut(&[String]) -> Vec<Result<Vec<String>, String>>,
+) -> Result<BTreeMap<String, HoldAnswer>, String> {
     check_holds_candidates(candidates)?;
 
     let own = Instant::now() + MAX_HOLDS_WALK_TIME;
@@ -713,12 +792,13 @@ pub fn check_holds_candidates(candidates: &[String]) -> Result<(), String> {
 ///
 /// # Returns
 /// One answer per distinct candidate.
-pub fn holds_from(head: Option<&str>,
-                  candidates: &[String],
-                  max_steps: usize,
-                  out_of_time: impl Fn() -> bool,
-                  mut parents_of: impl FnMut(&[String]) -> Vec<Result<Vec<String>, String>>)
-                  -> BTreeMap<String, HoldAnswer> {
+pub fn holds_from(
+    head: Option<&str>,
+    candidates: &[String],
+    max_steps: usize,
+    out_of_time: impl Fn() -> bool,
+    mut parents_of: impl FnMut(&[String]) -> Vec<Result<Vec<String>, String>>,
+) -> BTreeMap<String, HoldAnswer> {
     let mut answers: BTreeMap<String, HoldAnswer> =
         candidates.iter().map(|candidate| (candidate.clone(), HoldAnswer::Unknown)).collect();
     let mut pending: HashSet<String> = answers.keys().cloned().collect();
@@ -733,17 +813,18 @@ pub fn holds_from(head: Option<&str>,
     let mut steps = 0;
 
     // A parcel is reached, and so settles a candidate, when it is first queued.
-    let mut reach = |hash: String, queue: &mut VecDeque<String>, answers: &mut BTreeMap<String, HoldAnswer>| {
-        if visited.insert(hash.clone()) {
-            if pending.remove(&hash) {
-                answers.insert(hash.clone(), HoldAnswer::Held);
+    let mut reach =
+        |hash: String, queue: &mut VecDeque<String>, answers: &mut BTreeMap<String, HoldAnswer>| {
+            if visited.insert(hash.clone()) {
+                if pending.remove(&hash) {
+                    answers.insert(hash.clone(), HoldAnswer::Held);
+                }
+
+                queue.push_back(hash);
             }
 
-            queue.push_back(hash);
-        }
-
-        pending.is_empty()
-    };
+            pending.is_empty()
+        };
 
     if reach(head.to_string(), &mut queue, &mut answers) {
         return answers;
@@ -924,11 +1005,13 @@ fn find_merge_base_via_walk(a: &str, b: &str) -> Result<Option<String>, String> 
 ///
 /// # Returns
 /// * `MergeResult` - The merged content and whether it contains conflicts.
-pub fn merge_file_contents(base: &[u8],
-                           ours: &[u8],
-                           theirs: &[u8],
-                           ours_label: &str,
-                           theirs_label: &str) -> MergeResult {
+pub fn merge_file_contents(
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+    ours_label: &str,
+    theirs_label: &str,
+) -> MergeResult {
     let base_lines = split_lines(base);
     let our_lines = split_lines(ours);
     let their_lines = split_lines(theirs);
@@ -957,9 +1040,8 @@ pub fn merge_file_contents(base: &[u8],
     while b < base_lines.len() || o < our_lines.len() || t < their_lines.len() {
         // A stable point: the current base line is matched by both sides at exactly the
         // current cursors.
-        let is_stable = b < base_lines.len()
-            && matches_ours[b] == Some(o)
-            && matches_theirs[b] == Some(t);
+        let is_stable =
+            b < base_lines.len() && matches_ours[b] == Some(o) && matches_theirs[b] == Some(t);
 
         if is_stable {
             content.extend_from_slice(base_lines[b]);
@@ -972,7 +1054,9 @@ pub fn merge_file_contents(base: &[u8],
         // An unstable chunk: scan forward to the next base line matched by both sides.
         let mut next_b = b;
         let (next_o, next_t) = loop {
-            match (next_b < base_lines.len()).then(|| (matches_ours[next_b], matches_theirs[next_b])) {
+            match (next_b < base_lines.len())
+                .then(|| (matches_ours[next_b], matches_theirs[next_b]))
+            {
                 Some((Some(no), Some(nt))) => break (no, nt),
                 Some(_) => next_b += 1,
                 None => break (our_lines.len(), their_lines.len()),
@@ -988,7 +1072,8 @@ pub fn merge_file_contents(base: &[u8],
         } else if their_chunk == base_chunk || our_chunk == their_chunk {
             extend_lines(&mut content, our_chunk);
         } else {
-            let conflict = conflict_chunk(our_chunk, base_chunk, their_chunk, ours_label, theirs_label);
+            let conflict =
+                conflict_chunk(our_chunk, base_chunk, their_chunk, ours_label, theirs_label);
             content.extend(conflict.content);
             has_conflicts = true;
         }
@@ -1043,11 +1128,7 @@ pub enum MergeAction {
     Delete { path: String },
 
     /// Both sides changed the file and the line merge succeeded: write the merged content.
-    Merged {
-        path: String,
-        content: Vec<u8>,
-        item_type: crate::enums::dir_entry_type::DirEntryType,
-    },
+    Merged { path: String, content: Vec<u8>, item_type: crate::enums::dir_entry_type::DirEntryType },
 
     /// The file is in conflict. When `content` is set, it is written to the working
     /// directory (line-merge conflicts with markers, or their content for a
@@ -1087,12 +1168,7 @@ enum PendingAction {
 
     /// A plain file we deleted and they changed: put their version back, in conflict. Its blob is
     /// loaded after the walk, so a cache warehouse fetches it with the merges' blobs.
-    PutBack {
-        path: String,
-        hash: String,
-        item_type: DirEntryType,
-        sides: Sides,
-    },
+    PutBack { path: String, hash: String, item_type: DirEntryType, sides: Sides },
 
     /// A version kept in conflict (a [`MergeAction::Conflict`]), decided during the walk, with the
     /// sides it was decided from.
@@ -1147,13 +1223,23 @@ struct MergeJob {
 /// # Returns
 /// * `Ok(Vec<MergeAction>)` - The actions to perform.
 /// * `Err(String)`          - A load failed, or a genuine out-of-scope conflict / type flip refuses.
-pub fn compute_merge_actions(base_hash: &str,
-                             ours_hash: &str,
-                             theirs_hash: &str,
-                             ours_label: &str,
-                             theirs_label: &str,
-                             scope: &PathScope) -> Result<Vec<MergeAction>, String> {
-    compute_merge_actions_with(base_hash, ours_hash, theirs_hash, ours_label, theirs_label, scope, WithheldReads::Refuse)
+pub fn compute_merge_actions(
+    base_hash: &str,
+    ours_hash: &str,
+    theirs_hash: &str,
+    ours_label: &str,
+    theirs_label: &str,
+    scope: &PathScope,
+) -> Result<Vec<MergeAction>, String> {
+    compute_merge_actions_with(
+        base_hash,
+        ours_hash,
+        theirs_hash,
+        ours_label,
+        theirs_label,
+        scope,
+        WithheldReads::Refuse,
+    )
 }
 
 /// What [`compute_merge_actions_with`] does with a file both sides changed whose merge would read
@@ -1169,16 +1255,22 @@ pub enum WithheldReads<'a> {
 
 /// [`compute_merge_actions`], with `withheld` deciding what a merge that would read content this
 /// warehouse leaves out does instead.
-pub fn compute_merge_actions_with(base_hash: &str,
-                                  ours_hash: &str,
-                                  theirs_hash: &str,
-                                  ours_label: &str,
-                                  theirs_label: &str,
-                                  scope: &PathScope,
-                                  withheld: WithheldReads) -> Result<Vec<MergeAction>, String> {
-    cache_miss::prefetch_trees(&[Some(base_hash), Some(ours_hash), Some(theirs_hash)], |path, sides| {
-        !merge_skips_subtree(sides[0], sides[1], sides[2]) && scope.classify(path) != ScopeClass::OutOfScope
-    });
+pub fn compute_merge_actions_with(
+    base_hash: &str,
+    ours_hash: &str,
+    theirs_hash: &str,
+    ours_label: &str,
+    theirs_label: &str,
+    scope: &PathScope,
+    withheld: WithheldReads,
+) -> Result<Vec<MergeAction>, String> {
+    cache_miss::prefetch_trees(
+        &[Some(base_hash), Some(ours_hash), Some(theirs_hash)],
+        |path, sides| {
+            !merge_skips_subtree(sides[0], sides[1], sides[2])
+                && scope.classify(path) != ScopeClass::OutOfScope
+        },
+    );
 
     let base_tree = object_utils::load_tree(base_hash)?;
     let ours_tree = object_utils::load_tree(ours_hash)?;
@@ -1194,7 +1286,7 @@ pub fn compute_merge_actions_with(base_hash: &str,
         Some(&theirs_tree),
         "",
         scope,
-        &mut pending
+        &mut pending,
     )?;
 
     sort_withheld(&mut pending, withheld)?;
@@ -1204,7 +1296,10 @@ pub fn compute_merge_actions_with(base_hash: &str,
         PendingAction::Ready(_) | PendingAction::Kept(..) => Vec::new(),
         PendingAction::PutBack { hash, item_type, .. } => vec![(hash.as_str(), *item_type)],
         PendingAction::Merge(job) => {
-            let mut sides = vec![(job.our_hash.as_str(), job.our_type), (job.their_hash.as_str(), job.their_type)];
+            let mut sides = vec![
+                (job.our_hash.as_str(), job.our_type),
+                (job.their_hash.as_str(), job.their_type),
+            ];
             if let (Some(hash), Some(item_type)) = (&job.base_hash, job.base_type) {
                 sides.push((hash.as_str(), item_type));
             }
@@ -1231,17 +1326,33 @@ fn sort_withheld(pending: &mut Vec<PendingAction>, withheld: WithheldReads) -> R
             PendingAction::Ready(MergeAction::TakeTheirs { path, hash, item_type, is_new }) => {
                 if not_checked_out.holds(hash)? {
                     *entry = PendingAction::Ready(MergeAction::LeaveOut {
-                        path: std::mem::take(path), hash: std::mem::take(hash), item_type: *item_type, is_new: *is_new,
+                        path: std::mem::take(path),
+                        hash: std::mem::take(hash),
+                        item_type: *item_type,
+                        is_new: *is_new,
                     });
                 }
                 continue;
             }
-            PendingAction::Merge(job) => {
-                (job.path.as_str(), job.base_hash.iter().map(String::as_str).chain([job.our_hash.as_str(), job.their_hash.as_str()]).collect(),
-                 [job.base_hash.as_deref(), Some(job.our_hash.as_str()), Some(job.their_hash.as_str())])
+            PendingAction::Merge(job) => (
+                job.path.as_str(),
+                job.base_hash
+                    .iter()
+                    .map(String::as_str)
+                    .chain([job.our_hash.as_str(), job.their_hash.as_str()])
+                    .collect(),
+                [
+                    job.base_hash.as_deref(),
+                    Some(job.our_hash.as_str()),
+                    Some(job.their_hash.as_str()),
+                ],
+            ),
+            PendingAction::PutBack { path, hash, sides, .. } => {
+                (path.as_str(), vec![hash.as_str()], sides.as_refs())
             }
-            PendingAction::PutBack { path, hash, sides, .. } => (path.as_str(), vec![hash.as_str()], sides.as_refs()),
-            PendingAction::Kept(MergeAction::Conflict { path, entry_hash, .. }, sides) => (path.as_str(), vec![entry_hash.as_str()], sides.as_refs()),
+            PendingAction::Kept(MergeAction::Conflict { path, entry_hash, .. }, sides) => {
+                (path.as_str(), vec![entry_hash.as_str()], sides.as_refs())
+            }
             PendingAction::Kept(..) => continue,
             PendingAction::Ready(_) => continue,
         };
@@ -1293,9 +1404,13 @@ fn sort_withheld(pending: &mut Vec<PendingAction>, withheld: WithheldReads) -> R
 /// taken, or, when this warehouse leaves that version out too, the file is left out. That needs the
 /// file as it was before; with the base left out, making this pallet's side agree with theirs (the
 /// same version, or deleted too) still reads nothing, unless their version is left out as well.
-fn withheld_way_out(not_checked_out: &shift_utils::NotCheckedOut, path: &str, [base, ours, theirs]: [Option<&str>; 3])
-                    -> Result<String, String> {
-    const OTHERWISE: &str = "Otherwise only a warehouse that holds the content can make this merge.";
+fn withheld_way_out(
+    not_checked_out: &shift_utils::NotCheckedOut,
+    path: &str,
+    [base, ours, theirs]: [Option<&str>; 3],
+) -> Result<String, String> {
+    const OTHERWISE: &str =
+        "Otherwise only a warehouse that holds the content can make this merge.";
 
     if let Some(base) = base {
         if not_checked_out.holds(base)? {
@@ -1309,7 +1424,9 @@ fn withheld_way_out(not_checked_out: &shift_utils::NotCheckedOut, path: &str, [b
                     holds, both sides agree and the merge reads nothing. {}",
                     path, OTHERWISE
                 ),
-                Some(_) => "Only a warehouse that holds the content can make this merge.".to_string(),
+                Some(_) => {
+                    "Only a warehouse that holds the content can make this merge.".to_string()
+                }
             });
         }
     }
@@ -1317,7 +1434,9 @@ fn withheld_way_out(not_checked_out: &shift_utils::NotCheckedOut, path: &str, [b
     let change = match (base, ours) {
         (_, None) => "this pallet's deletion of it taken out (the file put back as it was)",
         (None, Some(_)) => "this pallet's own addition of it taken out (the file removed)",
-        (Some(_), Some(_)) => "this pallet's own change to it taken out (the file as it was before)",
+        (Some(_), Some(_)) => {
+            "this pallet's own change to it taken out (the file as it was before)"
+        }
     };
     let outcome = match theirs {
         None => "the merge takes the other side's deletion of it",
@@ -1325,7 +1444,10 @@ fn withheld_way_out(not_checked_out: &shift_utils::NotCheckedOut, path: &str, [b
         Some(_) => "the merge takes the other side's version",
     };
 
-    Ok(format!("With {}, only the other side changes \"{}\" and {}. {}", change, path, outcome, OTHERWISE))
+    Ok(format!(
+        "With {}, only the other side changes \"{}\" and {}. {}",
+        change, path, outcome, OTHERWISE
+    ))
 }
 
 impl Sides {
@@ -1342,9 +1464,11 @@ const PARALLEL_MERGE_THRESHOLD: usize = 8;
 /// through, and the deferred three-way merges — the expensive line diffs — run (fanned
 /// across the cores once there are enough of them), their results reassembled in the
 /// original walk order.
-fn resolve_pending(pending: Vec<PendingAction>,
-                   ours_label: &str,
-                   theirs_label: &str) -> Result<Vec<MergeAction>, String> {
+fn resolve_pending(
+    pending: Vec<PendingAction>,
+    ours_label: &str,
+    theirs_label: &str,
+) -> Result<Vec<MergeAction>, String> {
     let total = pending.len();
 
     let mut ready: Vec<(usize, MergeAction)> = Vec::new();
@@ -1352,13 +1476,18 @@ fn resolve_pending(pending: Vec<PendingAction>,
 
     for (index, entry) in pending.into_iter().enumerate() {
         match entry {
-            PendingAction::Ready(action) | PendingAction::Kept(action, _) => ready.push((index, action)),
-            PendingAction::PutBack { path, hash, item_type, .. } => ready.push((index, MergeAction::Conflict {
-                path,
-                content: Some(object_utils::load_blob(&hash)?.content),
-                entry_hash: hash,
-                item_type,
-            })),
+            PendingAction::Ready(action) | PendingAction::Kept(action, _) => {
+                ready.push((index, action))
+            }
+            PendingAction::PutBack { path, hash, item_type, .. } => ready.push((
+                index,
+                MergeAction::Conflict {
+                    path,
+                    content: Some(object_utils::load_blob(&hash)?.content),
+                    entry_hash: hash,
+                    item_type,
+                },
+            )),
             PendingAction::Merge(job) => jobs.push((index, job)),
         }
     }
@@ -1382,14 +1511,19 @@ fn resolve_pending(pending: Vec<PendingAction>,
         slots[index] = Some(action?);
     }
 
-    Ok(slots.into_iter().map(|slot| slot.expect("every walk slot is filled exactly once")).collect())
+    Ok(slots
+        .into_iter()
+        .map(|slot| slot.expect("every walk slot is filled exactly once"))
+        .collect())
 }
 
 /// Run the deferred three-way merges across the cores, returning `(walk index, result)` so
 /// the caller can slot each back into walk order.
-fn resolve_merge_jobs_parallel(jobs: &[(usize, MergeJob)],
-                               ours_label: &str,
-                               theirs_label: &str) -> Vec<(usize, Result<MergeAction, String>)> {
+fn resolve_merge_jobs_parallel(
+    jobs: &[(usize, MergeJob)],
+    ours_label: &str,
+    theirs_label: &str,
+) -> Vec<(usize, Result<MergeAction, String>)> {
     // See `fanout_utils::fanout_map` for the fan-out idiom (chunking, worker count, and the
     // storage-scope re-entry every worker needs).
     fanout_utils::fanout_map(jobs, |(index, job)| {
@@ -1401,11 +1535,17 @@ fn resolve_merge_jobs_parallel(jobs: &[(usize, MergeJob)],
 /// content: a side that changed it from the base wins, so a `chmod -x` on one side survives an
 /// edit on the other. With no base kind to compare (an add/add, or a base that was no plain
 /// file), the bit wins from either side.
-fn merged_plain_kind(base: Option<DirEntryType>, ours: DirEntryType, theirs: DirEntryType) -> DirEntryType {
+fn merged_plain_kind(
+    base: Option<DirEntryType>,
+    ours: DirEntryType,
+    theirs: DirEntryType,
+) -> DirEntryType {
     match base.map(|kind| kind.on_disk_kind()) {
         Some(base) if ours == base => theirs,
         Some(base) if theirs == base => ours,
-        _ if ours == DirEntryType::Executable || theirs == DirEntryType::Executable => DirEntryType::Executable,
+        _ if ours == DirEntryType::Executable || theirs == DirEntryType::Executable => {
+            DirEntryType::Executable
+        }
         _ => DirEntryType::Normal,
     }
 }
@@ -1413,9 +1553,11 @@ fn merged_plain_kind(base: Option<DirEntryType>, ours: DirEntryType, theirs: Dir
 /// Load one deferred file's three sides and three-way merge them — the body of the parallel
 /// phase. It reads blobs through the shared, thread-safe object caches and the line merge is
 /// pure CPU, so it is safe to run on many threads at once.
-fn resolve_merge_job(job: &MergeJob,
-                     ours_label: &str,
-                     theirs_label: &str) -> Result<MergeAction, String> {
+fn resolve_merge_job(
+    job: &MergeJob,
+    ours_label: &str,
+    theirs_label: &str,
+) -> Result<MergeAction, String> {
     let base_content = match &job.base_hash {
         Some(hash) => object_utils::load_blob(hash)?.content,
         None => Vec::new(),
@@ -1440,13 +1582,8 @@ fn resolve_merge_job(job: &MergeJob,
 
     let merged_type = merged_plain_kind(job.base_type, job.our_type, job.their_type);
 
-    let result = merge_file_contents(
-        &base_content,
-        &our_content,
-        &their_content,
-        ours_label,
-        theirs_label
-    );
+    let result =
+        merge_file_contents(&base_content, &our_content, &their_content, ours_label, theirs_label);
 
     Ok(if result.has_conflicts {
         MergeAction::Conflict {
@@ -1479,21 +1616,25 @@ fn merge_skips_subtree(base: Option<&str>, ours: Option<&str>, theirs: Option<&s
 /// never dereferencing the absent object; a file where the scope needs a directory refuses
 /// (`scope_path_type_changed`); everything in scope merges exactly as today. A full scope
 /// classifies every path `InScope`, so a full-bay merge is unchanged.
-fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
-                   ours: Option<&crate::model::tree_item::TreeItem>,
-                   theirs: Option<&crate::model::tree_item::TreeItem>,
-                   key: &str,
-                   scope: &PathScope,
-                   pending: &mut Vec<PendingAction>) -> Result<(), String> {
-    use std::collections::BTreeMap;
+fn merge_directory(
+    base: Option<&crate::model::tree_item::TreeItem>,
+    ours: Option<&crate::model::tree_item::TreeItem>,
+    theirs: Option<&crate::model::tree_item::TreeItem>,
+    key: &str,
+    scope: &PathScope,
+    pending: &mut Vec<PendingAction>,
+) -> Result<(), String> {
     use crate::enums::dir_entry_type::DirEntryType;
     use crate::model::tree_item::TreeItem;
+    use std::collections::BTreeMap;
 
     let collect_files = |tree: Option<&TreeItem>| -> BTreeMap<String, (String, DirEntryType)> {
-        tree.map(|t| t.get_files()
+        tree.map(|t| {
+            t.get_files()
                 .map(|(name, item)| (name.clone(), (item.hash.clone(), item.item_type)))
-                .collect())
-            .unwrap_or_default()
+                .collect()
+        })
+        .unwrap_or_default()
     };
 
     let base_files = collect_files(base);
@@ -1532,25 +1673,28 @@ fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
             match (out_of_scope, t) {
                 // Out of scope: adopt theirs by hash into the skeleton — no blob load,
                 // never the working directory. `None` = theirs deleted the entry.
-                (true, Some((hash, item_type))) =>
+                (true, Some((hash, item_type))) => {
                     pending.push(PendingAction::Ready(MergeAction::ResolveOutOfScope {
                         path,
                         resolution: Some((hash.clone(), *item_type)),
-                    })),
-                (true, None) =>
+                    }))
+                }
+                (true, None) => {
                     pending.push(PendingAction::Ready(MergeAction::ResolveOutOfScope {
                         path,
                         resolution: None,
-                    })),
+                    }))
+                }
                 // In scope: today's behavior — the blob is present and later applied to the
                 // working directory by `apply_merge_action`.
-                (false, Some((hash, item_type))) =>
+                (false, Some((hash, item_type))) => {
                     pending.push(PendingAction::Ready(MergeAction::TakeTheirs {
                         path,
                         hash: hash.clone(),
                         item_type: *item_type,
                         is_new: o.is_none(),
-                    })),
+                    }))
+                }
                 (false, None) => pending.push(PendingAction::Ready(MergeAction::Delete { path })),
             }
             continue;
@@ -1559,19 +1703,46 @@ fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
         // One side changed only the kind (a chmod: the base's content), the other the content:
         // the content is the other side's, and the bit merges like content. Resolved by hash,
         // so a chunked, binary or out-of-scope file merges as cleanly as a text one.
-        if let (Some((base_hash, base_type)), Some((our_hash, our_type)), Some((their_hash, their_type))) = (b, o, t) {
-            let plain = |kind: &DirEntryType| matches!(kind.on_disk_kind(), DirEntryType::Normal | DirEntryType::Executable);
+        if let (
+            Some((base_hash, base_type)),
+            Some((our_hash, our_type)),
+            Some((their_hash, their_type)),
+        ) = (b, o, t)
+        {
+            let plain = |kind: &DirEntryType| {
+                matches!(kind.on_disk_kind(), DirEntryType::Normal | DirEntryType::Executable)
+            };
 
-            if plain(base_type) && plain(our_type) && plain(their_type) && (our_hash == base_hash || their_hash == base_hash) {
-                let (hash, storage) = if our_hash == base_hash { (their_hash, their_type) } else { (our_hash, our_type) };
-                let kind = merged_plain_kind(Some(*base_type), our_type.on_disk_kind(), their_type.on_disk_kind());
+            if plain(base_type)
+                && plain(our_type)
+                && plain(their_type)
+                && (our_hash == base_hash || their_hash == base_hash)
+            {
+                let (hash, storage) = if our_hash == base_hash {
+                    (their_hash, their_type)
+                } else {
+                    (our_hash, our_type)
+                };
+                let kind = merged_plain_kind(
+                    Some(*base_type),
+                    our_type.on_disk_kind(),
+                    their_type.on_disk_kind(),
+                );
                 let item_type = if storage.is_chunked() { kind.to_chunked() } else { kind };
 
                 if (hash, item_type) != (our_hash, *our_type) {
                     pending.push(PendingAction::Ready(if out_of_scope {
-                        MergeAction::ResolveOutOfScope { path, resolution: Some((hash.clone(), item_type)) }
+                        MergeAction::ResolveOutOfScope {
+                            path,
+                            resolution: Some((hash.clone(), item_type)),
+                        }
                     } else {
-                        MergeAction::TakeTheirs { path, hash: hash.clone(), item_type, is_new: false }
+                        MergeAction::TakeTheirs {
+                            path,
+                            hash: hash.clone(),
+                            item_type,
+                            is_new: false,
+                        }
                     }));
                 }
                 continue;
@@ -1592,45 +1763,71 @@ fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
             // whole into memory here — it carries no inline content; the apply path
             // re-materializes it from its recipe hash (which `entry_hash` holds).
             (None, Some((their_hash, their_type))) => {
-                let sides = Sides { base: b.map(|(hash, _)| hash.clone()), ours: None, theirs: Some(their_hash.clone()) };
+                let sides = Sides {
+                    base: b.map(|(hash, _)| hash.clone()),
+                    ours: None,
+                    theirs: Some(their_hash.clone()),
+                };
                 pending.push(if their_type.is_chunked() {
-                    PendingAction::Kept(MergeAction::Conflict {
-                        path,
-                        content: None,
-                        entry_hash: their_hash.clone(),
-                        item_type: *their_type,
-                    }, sides)
+                    PendingAction::Kept(
+                        MergeAction::Conflict {
+                            path,
+                            content: None,
+                            entry_hash: their_hash.clone(),
+                            item_type: *their_type,
+                        },
+                        sides,
+                    )
                 } else {
-                    PendingAction::PutBack { path, hash: their_hash.clone(), item_type: *their_type, sides }
+                    PendingAction::PutBack {
+                        path,
+                        hash: their_hash.clone(),
+                        item_type: *their_type,
+                        sides,
+                    }
                 });
             }
 
             // Modify/delete: we changed it, they deleted it. Our file is kept, in conflict.
             (Some((our_hash, our_type)), None) => {
-                let sides = Sides { base: b.map(|(hash, _)| hash.clone()), ours: Some(our_hash.clone()), theirs: None };
-                pending.push(PendingAction::Kept(MergeAction::Conflict {
-                    path,
-                    content: None,
-                    entry_hash: our_hash.clone(),
-                    item_type: *our_type,
-                }, sides));
-            }
-
-            (Some((our_hash, our_type)), Some((their_hash, their_type))) => {
-                let both_plain_files = (*our_type == DirEntryType::Normal || *our_type == DirEntryType::Executable)
-                    && (*their_type == DirEntryType::Normal || *their_type == DirEntryType::Executable);
-
-                if !both_plain_files {
-                    // Type conflicts (symlink vs file, …) are not line-mergeable; keep ours.
-                    let sides = Sides {
-                        base: b.map(|(hash, _)| hash.clone()), ours: Some(our_hash.clone()), theirs: Some(their_hash.clone()),
-                    };
-                    pending.push(PendingAction::Kept(MergeAction::Conflict {
+                let sides = Sides {
+                    base: b.map(|(hash, _)| hash.clone()),
+                    ours: Some(our_hash.clone()),
+                    theirs: None,
+                };
+                pending.push(PendingAction::Kept(
+                    MergeAction::Conflict {
                         path,
                         content: None,
                         entry_hash: our_hash.clone(),
                         item_type: *our_type,
-                    }, sides));
+                    },
+                    sides,
+                ));
+            }
+
+            (Some((our_hash, our_type)), Some((their_hash, their_type))) => {
+                let both_plain_files = (*our_type == DirEntryType::Normal
+                    || *our_type == DirEntryType::Executable)
+                    && (*their_type == DirEntryType::Normal
+                        || *their_type == DirEntryType::Executable);
+
+                if !both_plain_files {
+                    // Type conflicts (symlink vs file, …) are not line-mergeable; keep ours.
+                    let sides = Sides {
+                        base: b.map(|(hash, _)| hash.clone()),
+                        ours: Some(our_hash.clone()),
+                        theirs: Some(their_hash.clone()),
+                    };
+                    pending.push(PendingAction::Kept(
+                        MergeAction::Conflict {
+                            path,
+                            content: None,
+                            entry_hash: our_hash.clone(),
+                            item_type: *our_type,
+                        },
+                        sides,
+                    ));
                     continue;
                 }
 
@@ -1653,10 +1850,10 @@ fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
 
     // Recurse into subtrees.
     let collect_subtrees = |tree: Option<&TreeItem>| -> BTreeMap<String, String> {
-        tree.map(|t| t.get_subtrees()
-                .map(|(name, item)| (name.clone(), item.hash.clone()))
-                .collect())
-            .unwrap_or_default()
+        tree.map(|t| {
+            t.get_subtrees().map(|(name, item)| (name.clone(), item.hash.clone())).collect()
+        })
+        .unwrap_or_default()
     };
 
     let base_subtrees = collect_subtrees(base);
@@ -1674,7 +1871,8 @@ fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
         let t = their_subtrees.get(name);
 
         // Identical on both sides, or unchanged on their side: nothing to merge below.
-        if merge_skips_subtree(b.map(String::as_str), o.map(String::as_str), t.map(String::as_str)) {
+        if merge_skips_subtree(b.map(String::as_str), o.map(String::as_str), t.map(String::as_str))
+        {
             continue;
         }
 
@@ -1719,7 +1917,7 @@ fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
             theirs_loaded.as_ref(),
             &child_key,
             scope,
-            pending
+            pending,
         )?;
     }
 
@@ -1727,11 +1925,13 @@ fn merge_directory(base: Option<&crate::model::tree_item::TreeItem>,
 }
 
 /// Build a conflict chunk with markers.
-fn conflict_chunk(ours: &[&[u8]],
-                  base: &[&[u8]],
-                  theirs: &[&[u8]],
-                  ours_label: &str,
-                  theirs_label: &str) -> MergeResult {
+fn conflict_chunk(
+    ours: &[&[u8]],
+    base: &[&[u8]],
+    theirs: &[&[u8]],
+    ours_label: &str,
+    theirs_label: &str,
+) -> MergeResult {
     let mut content: Vec<u8> = Vec::new();
 
     content.extend(format!("<<<<<<< {}\n", ours_label).as_bytes());
@@ -1782,14 +1982,18 @@ mod tests {
     /// Revert: keep the copy when the record's write fails → the copy is still there, red.
     #[test]
     fn a_record_write_that_fails_leaves_no_copy_of_it() {
-        let root = std::env::temp_dir().join(format!("forklift-record-copy-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-record-copy-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         let _scope = crate::globals::StorageRootScope::enter(&root);
         let record = DurablePath::consolidation(&Checkout::Main);
         std::fs::create_dir_all(record.as_path().join("held")).unwrap();
         let copy = DurablePath::consolidation_copy(&Checkout::Main);
 
-        assert!(write_record_and_copy(&record, &copy, b"bytes").is_err(), "a folder holds the record's place");
+        assert!(
+            write_record_and_copy(&record, &copy, b"bytes").is_err(),
+            "a folder holds the record's place"
+        );
         assert!(!copy.as_path().exists(), "the copy went with the failed write");
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -1798,34 +2002,65 @@ mod tests {
     fn the_executable_bit_merges_like_content() {
         use DirEntryType::{Executable, Normal, NormalChunked, SymbolicLink};
 
-        assert!(merged_plain_kind(Some(Executable), Normal, Executable) == Normal, "our chmod -x survives");
-        assert!(merged_plain_kind(Some(Executable), Executable, Normal) == Normal, "their chmod -x survives");
-        assert!(merged_plain_kind(Some(Normal), Normal, Executable) == Executable, "their chmod +x survives");
+        assert!(
+            merged_plain_kind(Some(Executable), Normal, Executable) == Normal,
+            "our chmod -x survives"
+        );
+        assert!(
+            merged_plain_kind(Some(Executable), Executable, Normal) == Normal,
+            "their chmod -x survives"
+        );
+        assert!(
+            merged_plain_kind(Some(Normal), Normal, Executable) == Executable,
+            "their chmod +x survives"
+        );
         assert!(merged_plain_kind(Some(Normal), Executable, Executable) == Executable);
         assert!(merged_plain_kind(Some(Normal), Normal, Normal) == Normal);
-        assert!(merged_plain_kind(Some(NormalChunked), Normal, Executable) == Executable,
-                "a chunked base compares by its on-disk kind");
-        assert!(merged_plain_kind(None, Normal, Executable) == Executable, "an add/add keeps the bit");
+        assert!(
+            merged_plain_kind(Some(NormalChunked), Normal, Executable) == Executable,
+            "a chunked base compares by its on-disk kind"
+        );
+        assert!(
+            merged_plain_kind(None, Normal, Executable) == Executable,
+            "an add/add keeps the bit"
+        );
         assert!(merged_plain_kind(Some(SymbolicLink), Normal, Normal) == Normal);
     }
 
     /// `holds_from` over an in-memory history: each entry is a parcel and its parents.
-    fn holds_over(history: &[(&str, &[&str])],
-                  head: Option<&str>,
-                  candidates: &[&str],
-                  max_steps: usize)
-                  -> (BTreeMap<String, HoldAnswer>, usize) {
-        let parents: std::collections::HashMap<&str, Vec<String>> = history.iter()
-            .map(|(hash, parents)| (*hash, parents.iter().map(|parent| parent.to_string()).collect()))
+    fn holds_over(
+        history: &[(&str, &[&str])],
+        head: Option<&str>,
+        candidates: &[&str],
+        max_steps: usize,
+    ) -> (BTreeMap<String, HoldAnswer>, usize) {
+        let parents: std::collections::HashMap<&str, Vec<String>> = history
+            .iter()
+            .map(|(hash, parents)| {
+                (*hash, parents.iter().map(|parent| parent.to_string()).collect())
+            })
             .collect();
-        let candidates: Vec<String> = candidates.iter().map(|candidate| candidate.to_string()).collect();
+        let candidates: Vec<String> =
+            candidates.iter().map(|candidate| candidate.to_string()).collect();
         let mut reads = 0;
-        let answers = holds_from(head, &candidates, max_steps, || false, |round| {
-            reads += round.len();
-            round.iter()
-                .map(|hash| parents.get(hash.as_str()).cloned().ok_or_else(|| format!("no parcel {}", hash)))
-                .collect()
-        });
+        let answers = holds_from(
+            head,
+            &candidates,
+            max_steps,
+            || false,
+            |round| {
+                reads += round.len();
+                round
+                    .iter()
+                    .map(|hash| {
+                        parents
+                            .get(hash.as_str())
+                            .cloned()
+                            .ok_or_else(|| format!("no parcel {}", hash))
+                    })
+                    .collect()
+            },
+        );
 
         (answers, reads)
     }
@@ -1838,7 +2073,11 @@ mod tests {
 
         assert_eq!(answers["c"], HoldAnswer::Held, "the head itself is held");
         assert_eq!(answers["a"], HoldAnswer::Held, "the root ancestor is held");
-        assert_eq!(answers["x"], HoldAnswer::NotHeld, "the whole history was read without reaching x");
+        assert_eq!(
+            answers["x"],
+            HoldAnswer::NotHeld,
+            "the whole history was read without reaching x"
+        );
     }
 
     #[test]
@@ -1852,7 +2091,8 @@ mod tests {
     #[test]
     fn holds_reads_a_shared_ancestor_once_and_stops_when_every_candidate_is_found() {
         // r <- l, r <- m, (l, m) <- h: the diamond's root is reachable twice.
-        let history: &[(&str, &[&str])] = &[("r", &[]), ("l", &["r"]), ("m", &["r"]), ("h", &["l", "m"])];
+        let history: &[(&str, &[&str])] =
+            &[("r", &[]), ("l", &["r"]), ("m", &["r"]), ("h", &["l", "m"])];
         let (answers, reads) = holds_over(history, Some("h"), &["r"], MAX_HOLDS_WALK);
 
         assert_eq!(answers["r"], HoldAnswer::Held);
@@ -1862,12 +2102,17 @@ mod tests {
     #[test]
     fn holds_answers_unknown_when_the_walk_bound_is_reached() {
         // a <- b <- c <- d (head): reaching a needs three reads.
-        let history: &[(&str, &[&str])] = &[("a", &[]), ("b", &["a"]), ("c", &["b"]), ("d", &["c"])];
+        let history: &[(&str, &[&str])] =
+            &[("a", &[]), ("b", &["a"]), ("c", &["b"]), ("d", &["c"])];
 
         let (answers, reads) = holds_over(history, Some("d"), &["a", "c", "x"], 2);
         assert_eq!(answers["c"], HoldAnswer::Held, "found inside the bound");
         assert_eq!(answers["a"], HoldAnswer::Unknown, "beyond the bound");
-        assert_eq!(answers["x"], HoldAnswer::Unknown, "history was left unread, so x is not ruled out");
+        assert_eq!(
+            answers["x"],
+            HoldAnswer::Unknown,
+            "history was left unread, so x is not ruled out"
+        );
         assert_eq!(reads, 2);
 
         let (answers, _) = holds_over(history, Some("d"), &["a", "x"], 3);
@@ -1883,10 +2128,19 @@ mod tests {
         // h merges 100 roots at once.
         let roots: Vec<String> = (0..100).map(|n| format!("p{}", n)).collect();
         let mut rounds: Vec<usize> = Vec::new();
-        let answers = holds_from(Some("h"), &["x".to_string()], MAX_HOLDS_WALK, || false, |round| {
-            rounds.push(round.len());
-            round.iter().map(|hash| Ok(if hash == "h" { roots.clone() } else { Vec::new() })).collect()
-        });
+        let answers = holds_from(
+            Some("h"),
+            &["x".to_string()],
+            MAX_HOLDS_WALK,
+            || false,
+            |round| {
+                rounds.push(round.len());
+                round
+                    .iter()
+                    .map(|hash| Ok(if hash == "h" { roots.clone() } else { Vec::new() }))
+                    .collect()
+            },
+        );
 
         assert_eq!(answers["x"], HoldAnswer::NotHeld);
         assert_eq!(rounds, vec![1, HOLDS_READ_ROUND, 100 - HOLDS_READ_ROUND]);
@@ -1895,18 +2149,26 @@ mod tests {
     #[test]
     fn holds_answers_unknown_when_the_reader_answers_for_fewer_parcels_than_asked() {
         // h's parent p is "read" by a reader that drops it: its history is not exhausted.
-        let answers = holds_from(Some("h"), &["x".to_string()], MAX_HOLDS_WALK, || false, |round| {
-            if round == ["h"] { vec![Ok(vec!["p".to_string()])] } else { Vec::new() }
-        });
+        let answers = holds_from(
+            Some("h"),
+            &["x".to_string()],
+            MAX_HOLDS_WALK,
+            || false,
+            |round| {
+                if round == ["h"] { vec![Ok(vec!["p".to_string()])] } else { Vec::new() }
+            },
+        );
 
         assert_eq!(answers["x"], HoldAnswer::Unknown);
     }
 
     #[test]
     fn holds_refuses_more_candidates_than_one_request_may_name() {
-        let candidates: Vec<String> = (0..=MAX_HOLDS_CANDIDATES).map(|n| format!("{:064x}", n)).collect();
-        let error = holds(Some("h"), &candidates, None, |_| panic!("no walk for a refused request"))
-            .unwrap_err();
+        let candidates: Vec<String> =
+            (0..=MAX_HOLDS_CANDIDATES).map(|n| format!("{:064x}", n)).collect();
+        let error =
+            holds(Some("h"), &candidates, None, |_| panic!("no walk for a refused request"))
+                .unwrap_err();
         assert!(error.contains(&MAX_HOLDS_CANDIDATES.to_string()), "{}", error);
 
         assert!(holds(None, &candidates[..MAX_HOLDS_CANDIDATES], None, |_| Vec::new()).is_ok());
@@ -1921,8 +2183,13 @@ mod tests {
         assert_eq!(answers["x"], HoldAnswer::Unknown, "an unreadable parcel may lead to x");
 
         let candidates = vec!["c".to_string(), "x".to_string()];
-        let answers = holds_from(Some("c"), &candidates, MAX_HOLDS_WALK, || true,
-                                 |round| round.iter().map(|_| Ok(Vec::new())).collect());
+        let answers = holds_from(
+            Some("c"),
+            &candidates,
+            MAX_HOLDS_WALK,
+            || true,
+            |round| round.iter().map(|_| Ok(Vec::new())).collect(),
+        );
         assert_eq!(answers["c"], HoldAnswer::Held, "the head needs no read");
         assert_eq!(answers["x"], HoldAnswer::Unknown);
     }
@@ -1942,7 +2209,8 @@ mod tests {
         use crate::model::parcel::Parcel;
         use std::time::Instant;
 
-        let temp = std::env::temp_dir().join(format!("forklift-mergebase-bench-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-mergebase-bench-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -2001,8 +2269,14 @@ mod tests {
         assert!(!walk_anc && !graph_anc, "the tips diverged");
 
         println!("\n=== ancestry on a {DEPTH}-deep shared history (recent fork) ===");
-        println!("find_merge_base : walk {walk_base_ms:8.2} ms  graph {graph_base_ms:8.3} ms  ({:.0}x)", walk_base_ms / graph_base_ms.max(0.0001));
-        println!("is_ancestor(div): walk {walk_anc_ms:8.2} ms  graph {graph_anc_ms:8.3} ms  ({:.0}x)", walk_anc_ms / graph_anc_ms.max(0.0001));
+        println!(
+            "find_merge_base : walk {walk_base_ms:8.2} ms  graph {graph_base_ms:8.3} ms  ({:.0}x)",
+            walk_base_ms / graph_base_ms.max(0.0001)
+        );
+        println!(
+            "is_ancestor(div): walk {walk_anc_ms:8.2} ms  graph {graph_anc_ms:8.3} ms  ({:.0}x)",
+            walk_anc_ms / graph_anc_ms.max(0.0001)
+        );
 
         file_utils::remove_dir_all(&temp).ok();
     }
@@ -2013,7 +2287,7 @@ mod tests {
             ours.as_bytes(),
             theirs.as_bytes(),
             "ours",
-            "theirs"
+            "theirs",
         );
 
         (String::from_utf8(result.content).unwrap(), result.has_conflicts)
@@ -2122,20 +2396,22 @@ mod tests {
         let _scope_guard = StorageRootScope::enter(&temp);
 
         let store_blob = |content: &str| -> String {
-            let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+            let mut object =
+                LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
             object.store().unwrap();
             object.hash
         };
 
-        let store_tree = |entries: &[(&str, &str, crate::enums::dir_entry_type::DirEntryType)]| -> String {
-            let mut tree = TreeItem::new(String::new(), String::new(), Tree);
-            for (name, hash, item_type) in entries {
-                tree.add_child(TreeItem::new(name.to_string(), hash.to_string(), *item_type));
-            }
-            let mut object = LooseObjectBuilder::build_tree(&tree);
-            object.store().unwrap();
-            object.hash
-        };
+        let store_tree =
+            |entries: &[(&str, &str, crate::enums::dir_entry_type::DirEntryType)]| -> String {
+                let mut tree = TreeItem::new(String::new(), String::new(), Tree);
+                for (name, hash, item_type) in entries {
+                    tree.add_child(TreeItem::new(name.to_string(), hash.to_string(), *item_type));
+                }
+                let mut object = LooseObjectBuilder::build_tree(&tree);
+                object.store().unwrap();
+                object.hash
+            };
 
         // "src/web" is out of scope throughout (only "src/api" is in scope); "src/api" never
         // needs to exist in these trees at all — the classifier is a pure path-prefix test.
@@ -2156,8 +2432,15 @@ mod tests {
             let src_theirs = store_tree(&[("web", &web_file, Normal)]);
             let root_theirs = store_tree(&[("src", &src_theirs, Tree)]);
 
-            let actions = compute_merge_actions(&root_base, &root_ours, &root_theirs, "ours", "theirs", &scope)
-                .expect("a one-sided out-of-scope flip must resolve, not error");
+            let actions = compute_merge_actions(
+                &root_base,
+                &root_ours,
+                &root_theirs,
+                "ours",
+                "theirs",
+                &scope,
+            )
+            .expect("a one-sided out-of-scope flip must resolve, not error");
             let skeleton = OutOfScopeSkeleton::from_actions(&actions);
 
             assert_eq!(
@@ -2183,8 +2466,15 @@ mod tests {
             let src_theirs = store_tree(&[("web", &web_dir, Tree)]);
             let root_theirs = store_tree(&[("src", &src_theirs, Tree)]);
 
-            let actions = compute_merge_actions(&root_base, &root_ours, &root_theirs, "ours", "theirs", &scope)
-                .expect("a one-sided out-of-scope flip must resolve, not error");
+            let actions = compute_merge_actions(
+                &root_base,
+                &root_ours,
+                &root_theirs,
+                "ours",
+                "theirs",
+                &scope,
+            )
+            .expect("a one-sided out-of-scope flip must resolve, not error");
             let skeleton = OutOfScopeSkeleton::from_actions(&actions);
 
             assert_eq!(
@@ -2212,14 +2502,21 @@ mod tests {
         }
         let skeleton = OutOfScopeSkeleton { entries: entries.clone() };
 
-        let read_back = OutOfScopeSkeleton::from_bytes(&skeleton.to_bytes(), Path::new("consolidation-skeleton")).unwrap();
+        let read_back = OutOfScopeSkeleton::from_bytes(
+            &skeleton.to_bytes(),
+            Path::new("consolidation-skeleton"),
+        )
+        .unwrap();
 
         assert_eq!(read_back.entries, entries);
     }
 
     #[test]
     fn a_skeleton_without_its_format_header_is_refused() {
-        let refused = OutOfScopeSkeleton::from_bytes(b"D src/a\n", Path::new("consolidation-skeleton")).err().expect("a headerless skeleton must be refused");
+        let refused =
+            OutOfScopeSkeleton::from_bytes(b"D src/a\n", Path::new("consolidation-skeleton"))
+                .err()
+                .expect("a headerless skeleton must be refused");
 
         assert!(refused.contains("format"), "{}", refused);
     }
@@ -2236,7 +2533,10 @@ mod tests {
 
         for label in HOSTILE_NAMES {
             let state = ConsolidationState {
-                their_head: "ab".repeat(32), their_pallet: label.to_string(), our_head: "cd".repeat(32), our_pallet: "main".to_string(),
+                their_head: "ab".repeat(32),
+                their_pallet: label.to_string(),
+                our_head: "cd".repeat(32),
+                our_pallet: "main".to_string(),
                 skeleton_digest: "ef".repeat(32),
             };
             write_consolidation_state(&state).unwrap();
@@ -2255,7 +2555,9 @@ mod tests {
     /// The code and next step of a refusal `error` frames, or `None` for an uncoded error.
     fn refusal_of(error: String) -> Option<(RefusalCode, String, String)> {
         match crate::error::CoreError::from(error) {
-            crate::error::CoreError::Refusal { code, message, next_step, .. } => Some((code, message, next_step)),
+            crate::error::CoreError::Refusal { code, message, next_step, .. } => {
+                Some((code, message, next_step))
+            }
             crate::error::CoreError::Other(_) => None,
         }
     }
@@ -2271,14 +2573,16 @@ mod tests {
     fn a_damaged_merge_record_is_refused_merge_state_damaged_naming_its_abort() {
         use crate::globals::StorageRootScope;
 
-        let temp = std::env::temp_dir().join(format!("forklift-merge-state-damaged-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-merge-state-damaged-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&temp);
         let root = temp.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&temp);
         let other = crate::util::bay_utils::bay_state_dir("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        crate::util::bay_utils::write_bay_path("elsewhere", &temp.join("elsewhere-folder")).unwrap();
+        crate::util::bay_utils::write_bay_path("elsewhere", &temp.join("elsewhere-folder"))
+            .unwrap();
         let unfoldered = crate::util::bay_utils::bay_state_dir("unfoldered");
         std::fs::create_dir_all(&unfoldered).unwrap();
 
@@ -2288,38 +2592,110 @@ mod tests {
             bytes[at] = b'c';
             bytes
         };
-        let state = record_utils::to_bytes(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION, [hash.clone(), "feature".to_string(), hash.clone(), "main".to_string(), hash.clone()]);
-        let pick = record_utils::to_bytes(crate::util::cherry_pick_utils::CHERRY_PICK_RECORD, crate::util::cherry_pick_utils::CHERRY_PICK_VERSION, [hash.clone(), hash.clone(), "main".to_string()]);
-        let skeleton = OutOfScopeSkeleton { entries: BTreeMap::from([("src/a".to_string(), None)]) }.to_bytes();
+        let state = record_utils::to_bytes(
+            CONSOLIDATION_RECORD,
+            CONSOLIDATION_VERSION,
+            [hash.clone(), "feature".to_string(), hash.clone(), "main".to_string(), hash.clone()],
+        );
+        let pick = record_utils::to_bytes(
+            crate::util::cherry_pick_utils::CHERRY_PICK_RECORD,
+            crate::util::cherry_pick_utils::CHERRY_PICK_VERSION,
+            [hash.clone(), hash.clone(), "main".to_string()],
+        );
+        let skeleton =
+            OutOfScopeSkeleton { entries: BTreeMap::from([("src/a".to_string(), None)]) }
+                .to_bytes();
         let consolidation = ConsolidationState {
-            their_head: hash.clone(), their_pallet: "feature".to_string(), our_head: hash.clone(), our_pallet: "main".to_string(),
+            their_head: hash.clone(),
+            their_pallet: "feature".to_string(),
+            our_head: hash.clone(),
+            our_pallet: "main".to_string(),
             skeleton_digest: skeleton_digest(&skeleton),
         };
 
         let damaged: Vec<(&str, &str, Vec<u8>)> = vec![
             (FILE_NAME_CONSOLIDATION, "not text", vec![0xff, 0xfe, b'\n']),
             (FILE_NAME_CONSOLIDATION, "no header", format!("{}\nfeature\n", hash).into_bytes()),
-            (FILE_NAME_CONSOLIDATION, "an older version", record_utils::to_bytes(CONSOLIDATION_RECORD, 1, [hash.clone(), "feature".to_string()])),
+            (
+                FILE_NAME_CONSOLIDATION,
+                "an older version",
+                record_utils::to_bytes(
+                    CONSOLIDATION_RECORD,
+                    1,
+                    [hash.clone(), "feature".to_string()],
+                ),
+            ),
             (FILE_NAME_CONSOLIDATION, "a flipped byte", flipped(state.clone())),
-            (FILE_NAME_CONSOLIDATION, "too few entries", record_utils::to_bytes(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION, [hash.clone()])),
-            (FILE_NAME_CONSOLIDATION, "a head that is no hash", record_utils::to_bytes(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION, ["nope".to_string(), "feature".to_string(), hash.clone(), "main".to_string(), hash.clone()])),
-            (FILE_NAME_CONSOLIDATION, "a skeleton digest that is no digest", record_utils::to_bytes(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION, [hash.clone(), "feature".to_string(), hash.clone(), "main".to_string(), "nope".to_string()])),
+            (
+                FILE_NAME_CONSOLIDATION,
+                "too few entries",
+                record_utils::to_bytes(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION, [hash.clone()]),
+            ),
+            (
+                FILE_NAME_CONSOLIDATION,
+                "a head that is no hash",
+                record_utils::to_bytes(
+                    CONSOLIDATION_RECORD,
+                    CONSOLIDATION_VERSION,
+                    [
+                        "nope".to_string(),
+                        "feature".to_string(),
+                        hash.clone(),
+                        "main".to_string(),
+                        hash.clone(),
+                    ],
+                ),
+            ),
+            (
+                FILE_NAME_CONSOLIDATION,
+                "a skeleton digest that is no digest",
+                record_utils::to_bytes(
+                    CONSOLIDATION_RECORD,
+                    CONSOLIDATION_VERSION,
+                    [
+                        hash.clone(),
+                        "feature".to_string(),
+                        hash.clone(),
+                        "main".to_string(),
+                        "nope".to_string(),
+                    ],
+                ),
+            ),
             (crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK, "not text", vec![0xff, b'\n']),
-            (crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK, "no header", b"{\"source\":\"x\"}\n".to_vec()),
-            (crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK, "a flipped byte", flipped(pick.clone())),
-            (crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK, "a head that is no hash", record_utils::to_bytes(crate::util::cherry_pick_utils::CHERRY_PICK_RECORD, crate::util::cherry_pick_utils::CHERRY_PICK_VERSION, [hash.clone(), "nope".to_string(), "main".to_string()])),
+            (
+                crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK,
+                "no header",
+                b"{\"source\":\"x\"}\n".to_vec(),
+            ),
+            (
+                crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK,
+                "a flipped byte",
+                flipped(pick.clone()),
+            ),
+            (
+                crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK,
+                "a head that is no hash",
+                record_utils::to_bytes(
+                    crate::util::cherry_pick_utils::CHERRY_PICK_RECORD,
+                    crate::util::cherry_pick_utils::CHERRY_PICK_VERSION,
+                    [hash.clone(), "nope".to_string(), "main".to_string()],
+                ),
+            ),
         ];
 
         let read = |dir: &Path, name: &str| -> String {
             match name {
                 FILE_NAME_CONSOLIDATION => read_consolidation_state_in(dir).err(),
                 _ => crate::util::cherry_pick_utils::read_state_in(dir).err(),
-            }.unwrap_or_else(|| panic!("{} must be refused", name))
+            }
+            .unwrap_or_else(|| panic!("{} must be refused", name))
         };
 
         // Something other than a file at the record's path is damage too, and the abandon removes it.
-        let names = [FILE_NAME_CONSOLIDATION, crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK];
-        let mut shapes: Vec<(&str, &str, Option<Vec<u8>>)> = damaged.iter().map(|(name, what, bytes)| (*name, *what, Some(bytes.clone()))).collect();
+        let names =
+            [FILE_NAME_CONSOLIDATION, crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK];
+        let mut shapes: Vec<(&str, &str, Option<Vec<u8>>)> =
+            damaged.iter().map(|(name, what, bytes)| (*name, *what, Some(bytes.clone()))).collect();
         shapes.extend(names.iter().map(|name| (*name, "a folder", None)));
         #[cfg(unix)]
         shapes.extend(names.iter().map(|name| (*name, "a dangling link", Some(Vec::new()))));
@@ -2330,31 +2706,50 @@ mod tests {
                 match (what, bytes) {
                     (&"a folder", _) => std::fs::create_dir_all(path.join("inside")).unwrap(),
                     #[cfg(unix)]
-                    (&"a dangling link", _) => std::os::unix::fs::symlink(dir.join("nowhere"), &path).unwrap(),
+                    (&"a dangling link", _) => {
+                        std::os::unix::fs::symlink(dir.join("nowhere"), &path).unwrap()
+                    }
                     (_, bytes) => std::fs::write(&path, bytes.as_ref().unwrap()).unwrap(),
                 }
-                let (code, message, next_step) = refusal_of(read(dir, name)).unwrap_or_else(|| panic!("{} with {}: not coded", name, what));
+                let (code, message, next_step) = refusal_of(read(dir, name))
+                    .unwrap_or_else(|| panic!("{} with {}: not coded", name, what));
                 assert_eq!(code, RefusalCode::MergeStateDamaged, "{} with {}", name, what);
 
                 if dir == &root {
-                    assert_eq!(next_step, "forklift abort --keep-files", "{} with {}: {}", name, what, message);
+                    assert_eq!(
+                        next_step, "forklift abort --keep-files",
+                        "{} with {}: {}",
+                        name, what, message
+                    );
                 } else {
                     assert_eq!(next_step, "", "{} with {}", name, what);
                     let there = match dir == &other {
-                        true => format!("Run \"forklift abort --keep-files\" in bay \"elsewhere\" (\"{}\")", temp.join("elsewhere-folder").to_string_lossy()),
+                        true => format!(
+                            "Run \"forklift abort --keep-files\" in bay \"elsewhere\" (\"{}\")",
+                            temp.join("elsewhere-folder").to_string_lossy()
+                        ),
                         false => "Remove it with \"forklift bay remove unfoldered\"".to_string(),
                     };
                     assert!(message.contains(&there), "{} with {}: {}", name, what, message);
                 }
                 remove_record(&path).unwrap();
-                assert!(std::fs::symlink_metadata(&path).is_err(), "{} with {} is removed", name, what);
+                assert!(
+                    std::fs::symlink_metadata(&path).is_err(),
+                    "{} with {} is removed",
+                    name,
+                    what
+                );
             }
         }
 
         // A record the filesystem fails to read may be whole: that is no damage, and it names no
         // step that would drop it. (Skipped where permissions do not bind, as for root.)
         #[cfg(unix)]
-        for (name, bytes) in [(FILE_NAME_CONSOLIDATION, state.clone()), (crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK, pick.clone()), (FILE_NAME_SKELETON, skeleton.clone())] {
+        for (name, bytes) in [
+            (FILE_NAME_CONSOLIDATION, state.clone()),
+            (crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK, pick.clone()),
+            (FILE_NAME_SKELETON, skeleton.clone()),
+        ] {
             use std::os::unix::fs::PermissionsExt;
             let path = root.join(name);
             std::fs::write(&path, bytes).unwrap();
@@ -2363,9 +2758,14 @@ mod tests {
                 let error = match name {
                     FILE_NAME_SKELETON => OutOfScopeSkeleton::read_required(&consolidation).err(),
                     _ => Some(read(&root, name)),
-                }.unwrap_or_else(|| panic!("an unreadable {} must be refused", name));
+                }
+                .unwrap_or_else(|| panic!("an unreadable {} must be refused", name));
                 assert!(error.contains("Error while reading"), "{}", error);
-                assert!(refusal_of(error).is_none(), "an unreadable {} must not read as damage", name);
+                assert!(
+                    refusal_of(error).is_none(),
+                    "an unreadable {} must not read as damage",
+                    name
+                );
             }
             remove_record(&path).unwrap();
         }
@@ -2374,32 +2774,82 @@ mod tests {
         let skeletons: Vec<(&str, Option<Vec<u8>>)> = vec![
             ("missing", None),
             ("a flipped byte", Some(flipped(skeleton.clone()))),
-            ("a malformed line", Some(record_utils::to_bytes(SKELETON_RECORD, SKELETON_VERSION, ["X src/a".to_string()]))),
-            ("an unknown entry type", Some(record_utils::to_bytes(SKELETON_RECORD, SKELETON_VERSION, [format!("S 99 {} src/a", hash)]))),
-            ("another merge's skeleton", Some(OutOfScopeSkeleton { entries: BTreeMap::from([("src/b".to_string(), None)]) }.to_bytes())),
+            (
+                "a malformed line",
+                Some(record_utils::to_bytes(
+                    SKELETON_RECORD,
+                    SKELETON_VERSION,
+                    ["X src/a".to_string()],
+                )),
+            ),
+            (
+                "an unknown entry type",
+                Some(record_utils::to_bytes(
+                    SKELETON_RECORD,
+                    SKELETON_VERSION,
+                    [format!("S 99 {} src/a", hash)],
+                )),
+            ),
+            (
+                "another merge's skeleton",
+                Some(
+                    OutOfScopeSkeleton { entries: BTreeMap::from([("src/b".to_string(), None)]) }
+                        .to_bytes(),
+                ),
+            ),
         ];
         for (what, bytes) in skeletons {
             let _ = file_utils::remove_file(OutOfScopeSkeleton::path());
             if let Some(bytes) = bytes {
                 std::fs::write(OutOfScopeSkeleton::path(), bytes).unwrap();
             }
-            let error = OutOfScopeSkeleton::read_required(&consolidation).err().unwrap_or_else(|| panic!("a skeleton with {} must be refused", what));
-            let (code, _, next_step) = refusal_of(error).unwrap_or_else(|| panic!("a skeleton with {}: not coded", what));
-            assert_eq!((code, next_step.as_str()), (RefusalCode::MergeStateDamaged, "forklift abort"), "a skeleton with {}", what);
+            let error = OutOfScopeSkeleton::read_required(&consolidation)
+                .err()
+                .unwrap_or_else(|| panic!("a skeleton with {} must be refused", what));
+            let (code, _, next_step) =
+                refusal_of(error).unwrap_or_else(|| panic!("a skeleton with {}: not coded", what));
+            assert_eq!(
+                (code, next_step.as_str()),
+                (RefusalCode::MergeStateDamaged, "forklift abort"),
+                "a skeleton with {}",
+                what
+            );
         }
 
         // Newer records are left to the Forklift that wrote them.
         let newer: [(&str, Vec<u8>); 3] = [
-            (FILE_NAME_CONSOLIDATION, record_utils::to_bytes(CONSOLIDATION_RECORD, CONSOLIDATION_VERSION + 1, [hash.clone()])),
-            (crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK, record_utils::to_bytes(crate::util::cherry_pick_utils::CHERRY_PICK_RECORD, crate::util::cherry_pick_utils::CHERRY_PICK_VERSION + 1, [hash.clone()])),
-            (FILE_NAME_SKELETON, record_utils::to_bytes(SKELETON_RECORD, SKELETON_VERSION + 1, ["D src/a".to_string()])),
+            (
+                FILE_NAME_CONSOLIDATION,
+                record_utils::to_bytes(
+                    CONSOLIDATION_RECORD,
+                    CONSOLIDATION_VERSION + 1,
+                    [hash.clone()],
+                ),
+            ),
+            (
+                crate::util::cherry_pick_utils::FILE_NAME_CHERRY_PICK,
+                record_utils::to_bytes(
+                    crate::util::cherry_pick_utils::CHERRY_PICK_RECORD,
+                    crate::util::cherry_pick_utils::CHERRY_PICK_VERSION + 1,
+                    [hash.clone()],
+                ),
+            ),
+            (
+                FILE_NAME_SKELETON,
+                record_utils::to_bytes(
+                    SKELETON_RECORD,
+                    SKELETON_VERSION + 1,
+                    ["D src/a".to_string()],
+                ),
+            ),
         ];
         for (name, bytes) in newer {
             std::fs::write(root.join(name), bytes).unwrap();
             let error = match name {
                 FILE_NAME_SKELETON => OutOfScopeSkeleton::read_required(&consolidation).err(),
                 _ => Some(read(&root, name)),
-            }.unwrap_or_else(|| panic!("a newer {} must be refused", name));
+            }
+            .unwrap_or_else(|| panic!("a newer {} must be refused", name));
             assert!(error.contains("Use the Forklift that wrote it."), "{}", error);
             assert!(refusal_of(error).is_none(), "a newer {} must not read as damage", name);
             file_utils::remove_file(root.join(name)).unwrap();

@@ -1,11 +1,11 @@
+use crate::commands::lower;
+use crate::output::{self, CommandOutput};
 use chrono::DateTime;
-use serde::Serialize;
 use forklift_core::error::{sanitize, sanitize_lines};
 use forklift_core::util::kv_utils::{self, KvChange, KvEntry, KvValue};
 use forklift_core::util::meta_tree::{MetaWriter, Stamp};
 use forklift_core::util::{config_utils, object_utils, pallet_utils};
-use crate::commands::lower;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// The parcel a value is about. A full parcel hash names it even when the parcel is not held
 /// here, so values about parcels this warehouse never fetched stay readable and removable.
@@ -18,7 +18,8 @@ fn subject_of(revision: &str) -> Result<String, String> {
 }
 
 /// The writer, the operator id and the operator of a custom metadata change, refusing a reader.
-fn require_writer() -> Result<(MetaWriter<'static>, String, forklift_core::model::operator::Operator), String> {
+fn require_writer()
+-> Result<(MetaWriter<'static>, String, forklift_core::model::operator::Operator), String> {
     let actor = config_utils::get_operator()?;
     let writer = lower::writing_meta_writer(&actor, "change custom metadata")?;
 
@@ -68,7 +69,9 @@ pub(crate) fn get(revision: &str, key: &str) -> Result<(), String> {
     let subject = subject_of(revision)?;
 
     let entry = kv_utils::get(&subject, key)?.ok_or(format!(
-        "{} has no value for the key \"{}\".", kv_utils::short(&subject), key
+        "{} has no value for the key \"{}\".",
+        kv_utils::short(&subject),
+        key
     ))?;
 
     output::emit(&EntryView::from(&entry));
@@ -98,9 +101,9 @@ pub(crate) fn log(revision: &str, key: &str) -> Result<(), String> {
 fn value_fields(value: &KvValue) -> (Option<String>, Option<String>) {
     match value {
         KvValue::Text(text) => (Some(text.clone()), None),
-        KvValue::Unknown { schema } => (None, Some(format!(
-            "a {} value, written by a newer forklift", schema
-        ))),
+        KvValue::Unknown { schema } => {
+            (None, Some(format!("a {} value, written by a newer forklift", schema)))
+        }
         KvValue::Malformed(why) => (None, Some(format!("malformed: {}", why))),
     }
 }
@@ -134,7 +137,8 @@ impl CommandOutput for Changed {
         match (self.action, self.unchanged) {
             ("set", true) => println!(
                 "{} on parcel {} already holds that value; nothing to change.",
-                sanitize(&self.key), self.subject
+                sanitize(&self.key),
+                self.subject
             ),
             ("set", false) => println!("Set {} on parcel {}.", sanitize(&self.key), self.subject),
             _ => println!("Removed {} from parcel {}.", sanitize(&self.key), self.subject),
@@ -220,7 +224,12 @@ impl CommandOutput for KvListing {
 
         for entry in &self.entries {
             if self.subject.is_none() {
-                println!("{} {} = {}", kv_utils::short(&entry.subject), sanitize(&entry.key), entry.render_value());
+                println!(
+                    "{} {} = {}",
+                    kv_utils::short(&entry.subject),
+                    sanitize(&entry.key),
+                    entry.render_value()
+                );
             } else {
                 println!("{} = {}", sanitize(&entry.key), entry.render_value());
             }
@@ -305,7 +314,14 @@ impl CommandOutput for KvLog {
 
             let unsigned = if change.signer.is_none() { " (unsigned)" } else { "" };
 
-            println!("{} {} {}{} {}", kv_utils::short(&change.parcel), when, sanitize(&change.operator), unsigned, what);
+            println!(
+                "{} {} {}{} {}",
+                kv_utils::short(&change.parcel),
+                when,
+                sanitize(&change.operator),
+                unsigned,
+                what
+            );
         }
     }
 }

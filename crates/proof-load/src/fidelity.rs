@@ -33,7 +33,9 @@ use crate::scrub::{Environment, Scratch};
 use crate::tool::{self, Invocation, Outcome};
 
 /// Which way a history went round.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Direction {
     /// A git repository imported by forklift, then exported back to git.
@@ -52,7 +54,9 @@ impl Direction {
 }
 
 /// What history a round trip started from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Input {
     /// The harness's own fixture: `build_fixture` from git, `build_warehouse` from Forklift.
@@ -114,8 +118,12 @@ pub struct Trip {
 /// The fixed identity and date the fixture's commits and tags are made with, besides the ones a
 /// step sets on purpose.
 const FIXTURE_IDENTITY: &[(&str, &str)] = &[
-    ("GIT_AUTHOR_NAME", "Fixture Author"), ("GIT_AUTHOR_EMAIL", "author@example.com"), ("GIT_AUTHOR_DATE", "1700000000 +0000"),
-    ("GIT_COMMITTER_NAME", "Fixture Committer"), ("GIT_COMMITTER_EMAIL", "committer@example.com"), ("GIT_COMMITTER_DATE", "1700000000 +0000"),
+    ("GIT_AUTHOR_NAME", "Fixture Author"),
+    ("GIT_AUTHOR_EMAIL", "author@example.com"),
+    ("GIT_AUTHOR_DATE", "1700000000 +0000"),
+    ("GIT_COMMITTER_NAME", "Fixture Committer"),
+    ("GIT_COMMITTER_EMAIL", "committer@example.com"),
+    ("GIT_COMMITTER_DATE", "1700000000 +0000"),
 ];
 
 /// How much of each command's stdout a history trip keeps in its steps. Such a trip runs
@@ -136,19 +144,39 @@ impl Steps<'_> {
     /// Runs `program` with `arguments` in `directory`, refusing a run that does not exit 0 with
     /// what it said: its stderr, or its stdout when its stderr is empty, as forklift's `--json`
     /// refusals are.
-    fn run(&mut self, program: &Path, arguments: &[&str], directory: &Path, environment: &Environment) -> Result<Vec<u8>, String> {
+    fn run(
+        &mut self,
+        program: &Path,
+        arguments: &[&str],
+        directory: &Path,
+        environment: &Environment,
+    ) -> Result<Vec<u8>, String> {
         let invocation = Invocation {
-            program: program.to_path_buf(), arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
-            directory: directory.to_path_buf(), limit: self.limit,
+            program: program.to_path_buf(),
+            arguments: arguments.iter().map(|argument| argument.to_string()).collect(),
+            directory: directory.to_path_buf(),
+            limit: self.limit,
         };
-        let outcome = tool::run(&invocation, self.scratch, environment).map_err(|error| error.to_string())?;
+        let outcome =
+            tool::run(&invocation, self.scratch, environment).map_err(|error| error.to_string())?;
         let mut outcome = outcome;
-        let said = if outcome.stderr.iter().all(u8::is_ascii_whitespace) { &outcome.stdout } else { &outcome.stderr };
-        let refused = (!outcome.succeeded()).then(|| format!("`{}` exited {}: {}", arguments.join(" "),
-            outcome.exit.map_or("on a signal".to_string(), |code| code.to_string()), String::from_utf8_lossy(&said[..said.len().min(KEPT_STDOUT)]).trim()));
+        let said = if outcome.stderr.iter().all(u8::is_ascii_whitespace) {
+            &outcome.stdout
+        } else {
+            &outcome.stderr
+        };
+        let refused = (!outcome.succeeded()).then(|| {
+            format!(
+                "`{}` exited {}: {}",
+                arguments.join(" "),
+                outcome.exit.map_or("on a signal".to_string(), |code| code.to_string()),
+                String::from_utf8_lossy(&said[..said.len().min(KEPT_STDOUT)]).trim()
+            )
+        });
         // The kept cut is a copy, so the step holds no more than it shows.
         let stdout = std::mem::take(&mut outcome.stdout);
-        outcome.stdout = stdout[..self.kept.map_or(stdout.len(), |kept| stdout.len().min(kept))].to_vec();
+        outcome.stdout =
+            stdout[..self.kept.map_or(stdout.len(), |kept| stdout.len().min(kept))].to_vec();
         self.outcomes.push(outcome);
         match refused {
             Some(reason) => Err(reason),
@@ -158,11 +186,24 @@ impl Steps<'_> {
 
     /// Runs a query whose exit 1 means "no": its stdout on exit 0, none on exit 1, and any other
     /// end, or a command that never ran, refused with what it said.
-    fn ask(&mut self, program: &Path, arguments: &[&str], directory: &Path, environment: &Environment) -> Result<Option<Vec<u8>>, String> {
+    fn ask(
+        &mut self,
+        program: &Path,
+        arguments: &[&str],
+        directory: &Path,
+        environment: &Environment,
+    ) -> Result<Option<Vec<u8>>, String> {
         let ran = self.outcomes.len();
         match self.run(program, arguments, directory, environment) {
             Ok(stdout) => Ok(Some(stdout)),
-            Err(_) if self.outcomes.len() > ran && self.outcomes.last().is_some_and(|outcome| outcome.exit == Some(1) && outcome.failure.is_none()) => Ok(None),
+            Err(_)
+                if self.outcomes.len() > ran
+                    && self.outcomes.last().is_some_and(|outcome| {
+                        outcome.exit == Some(1) && outcome.failure.is_none()
+                    }) =>
+            {
+                Ok(None)
+            }
             Err(reason) => Err(reason),
         }
     }
@@ -170,7 +211,8 @@ impl Steps<'_> {
 
 /// Writes `bytes` to `path`, saying which file could not be written.
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|error| format!("cannot write {}: {}", path.display(), error))
+    std::fs::write(path, bytes)
+        .map_err(|error| format!("cannot write {}: {}", path.display(), error))
 }
 
 /// The first line of `stdout`, trimmed: the id a command printed.
@@ -184,34 +226,78 @@ fn printed(stdout: &[u8]) -> String {
 /// header; one with a trailer; a branch merged back; a gitlink; a three-parent octopus; a commit
 /// with a gpgsig header; a lightweight and an annotated tag; a note; and a remote-tracking ref.
 /// Every date is pinned, so the fixture's commit ids are the same on every run.
-fn build_fixture(steps: &mut Steps, git: &Path, root: &Path, environment: &Environment) -> Result<(), String> {
+fn build_fixture(
+    steps: &mut Steps,
+    git: &Path,
+    root: &Path,
+    environment: &Environment,
+) -> Result<(), String> {
     let mut fixed = environment.clone();
-    fixed.variables.extend(FIXTURE_IDENTITY.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+    fixed
+        .variables
+        .extend(FIXTURE_IDENTITY.iter().map(|(name, value)| (name.to_string(), value.to_string())));
     let parent = root.parent().ok_or("the fixture has no parent folder")?.to_path_buf();
     let name = root.file_name().ok_or("the fixture has no name")?.to_string_lossy().into_owned();
     steps.run(git, &["init", "-q", "-b", "main", &name], &parent, &fixed)?;
-    let mut git_in = |arguments: &[&str], environment: &Environment| steps.run(git, arguments, root, environment);
-    for [key, value] in [["core.autocrlf", "false"], ["gc.auto", "0"], ["commit.gpgSign", "false"], ["tag.gpgSign", "false"]] {
+    let mut git_in = |arguments: &[&str], environment: &Environment| {
+        steps.run(git, arguments, root, environment)
+    };
+    for [key, value] in [
+        ["core.autocrlf", "false"],
+        ["gc.auto", "0"],
+        ["commit.gpgSign", "false"],
+        ["tag.gpgSign", "false"],
+    ] {
         git_in(&["config", key, value], &fixed)?;
     }
-    for (file, bytes) in [("a.txt", &b"a\n"[..]), ("run.sh", b"#!/bin/sh\n"), ("crlf.txt", b"crlf\r\n")] {
+    for (file, bytes) in
+        [("a.txt", &b"a\n"[..]), ("run.sh", b"#!/bin/sh\n"), ("crlf.txt", b"crlf\r\n")]
+    {
         write(&root.join(file), bytes)?;
     }
     write(&parent.join("link-target"), b"a.txt")?;
     git_in(&["add", "--", "a.txt", "run.sh", "crlf.txt"], &fixed)?;
     git_in(&["update-index", "--chmod=+x", "--", "run.sh"], &fixed)?;
-    let link = printed(&git_in(&["hash-object", "-w", "--", &parent.join("link-target").display().to_string()], &fixed)?);
+    let link = printed(&git_in(
+        &["hash-object", "-w", "--", &parent.join("link-target").display().to_string()],
+        &fixed,
+    )?);
     git_in(&["update-index", "--add", "--cacheinfo", &format!("120000,{},link", link)], &fixed)?;
     let mut zoned = fixed.clone();
-    zoned.variables.extend([("GIT_AUTHOR_DATE", "1700000000 +0130"), ("GIT_COMMITTER_DATE", "1700000100 -0700")]
-        .map(|(name, value)| (name.to_string(), value.to_string())));
+    zoned.variables.extend(
+        [("GIT_AUTHOR_DATE", "1700000000 +0130"), ("GIT_COMMITTER_DATE", "1700000100 -0700")]
+            .map(|(name, value)| (name.to_string(), value.to_string())),
+    );
     git_in(&["commit", "-q", "-m", "root: author and committer differ, two zones"], &zoned)?;
     git_in(&["commit", "-q", "--allow-empty", "-m", "empty commit"], &fixed)?;
     git_in(&["commit", "-q", "--allow-empty", "--allow-empty-message", "-m", ""], &fixed)?;
     write(&parent.join("latin1-message"), b"latin-1\n\ncaf\xe9\n")?;
-    git_in(&["-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "--allow-empty", "-F", &parent.join("latin1-message").display().to_string()], &fixed)?;
-    write(&parent.join("trailer-message"), b"subject\n\nbody line\n\nSigned-off-by: X <x@example.com>\n")?;
-    git_in(&["commit", "-q", "--allow-empty", "-F", &parent.join("trailer-message").display().to_string()], &fixed)?;
+    git_in(
+        &[
+            "-c",
+            "i18n.commitEncoding=ISO-8859-1",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-F",
+            &parent.join("latin1-message").display().to_string(),
+        ],
+        &fixed,
+    )?;
+    write(
+        &parent.join("trailer-message"),
+        b"subject\n\nbody line\n\nSigned-off-by: X <x@example.com>\n",
+    )?;
+    git_in(
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-F",
+            &parent.join("trailer-message").display().to_string(),
+        ],
+        &fixed,
+    )?;
     git_in(&["switch", "-q", "-c", "side"], &fixed)?;
     write(&root.join("side.txt"), b"side\n")?;
     git_in(&["add", "--", "side.txt"], &fixed)?;
@@ -225,7 +311,15 @@ fn build_fixture(steps: &mut Steps, git: &Path, root: &Path, environment: &Envir
     git_in(&["merge", "-q", "--no-edit", "side"], &fixed)?;
     git_in(&["tag", "light"], &fixed)?;
     git_in(&["tag", "-a", "-m", "annotated", "annot"], &fixed)?;
-    git_in(&["update-index", "--add", "--cacheinfo", "160000,1111111111111111111111111111111111111111,sub"], &fixed)?;
+    git_in(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,sub",
+        ],
+        &fixed,
+    )?;
     git_in(&["commit", "-q", "-m", "gitlink"], &fixed)?;
     // Two branches off the gitlink commit's parent, neither descending from the other, merged
     // into main as one commit of three parents.
@@ -233,18 +327,46 @@ fn build_fixture(steps: &mut Steps, git: &Path, root: &Path, environment: &Envir
     let base_tree = printed(&git_in(&["rev-parse", "HEAD~1^{tree}"], &fixed)?);
     let mut sides = Vec::new();
     for branch in ["o1", "o2"] {
-        let commit = printed(&git_in(&["commit-tree", &base_tree, "-p", &base, "-m", branch], &fixed)?);
+        let commit =
+            printed(&git_in(&["commit-tree", &base_tree, "-p", &base, "-m", branch], &fixed)?);
         git_in(&["update-ref", &format!("refs/heads/{}", branch), &commit], &fixed)?;
         sides.push(commit);
     }
     let head = printed(&git_in(&["rev-parse", "HEAD"], &fixed)?);
     let head_tree = printed(&git_in(&["rev-parse", "HEAD^{tree}"], &fixed)?);
-    let octopus = printed(&git_in(&["commit-tree", &head_tree, "-p", &head, "-p", &sides[0], "-p", &sides[1], "-m", "octopus: three parents"], &fixed)?);
+    let octopus = printed(&git_in(
+        &[
+            "commit-tree",
+            &head_tree,
+            "-p",
+            &head,
+            "-p",
+            &sides[0],
+            "-p",
+            &sides[1],
+            "-m",
+            "octopus: three parents",
+        ],
+        &fixed,
+    )?);
     git_in(&["update-ref", "refs/heads/main", &octopus], &fixed)?;
-    let signed = format!("tree {}\nparent {}\nauthor S <s@example.com> 1700000200 +0000\ncommitter S <s@example.com> 1700000200 +0000\n\
-        gpgsig -----BEGIN PGP SIGNATURE-----\n \n fixture\n -----END PGP SIGNATURE-----\n\nsigned\n", head_tree, octopus);
+    let signed = format!(
+        "tree {}\nparent {}\nauthor S <s@example.com> 1700000200 +0000\ncommitter S <s@example.com> 1700000200 +0000\n\
+        gpgsig -----BEGIN PGP SIGNATURE-----\n \n fixture\n -----END PGP SIGNATURE-----\n\nsigned\n",
+        head_tree, octopus
+    );
     write(&parent.join("signed-commit"), signed.as_bytes())?;
-    let signed = printed(&git_in(&["hash-object", "-t", "commit", "-w", "--", &parent.join("signed-commit").display().to_string()], &fixed)?);
+    let signed = printed(&git_in(
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--",
+            &parent.join("signed-commit").display().to_string(),
+        ],
+        &fixed,
+    )?);
     git_in(&["update-ref", "refs/heads/signed", &signed], &fixed)?;
     git_in(&["notes", "add", "-m", "note", "HEAD"], &fixed)?;
     git_in(&["update-ref", "refs/remotes/origin/main", "HEAD"], &fixed)?;
@@ -264,12 +386,28 @@ fn ref_kind(name: &str, object_type: &str) -> &'static str {
 }
 
 /// Every ref of the repository at `root`: its name, then its object's type and id.
-fn refs(steps: &mut Steps, git: &Path, root: &Path, environment: &Environment) -> Result<BTreeMap<String, (String, String)>, String> {
-    let listed = steps.run(git, &["for-each-ref", "--format=%(refname)%09%(objecttype)%09%(objectname)"], root, environment)?;
-    Ok(String::from_utf8_lossy(&listed).lines().filter_map(|line| {
-        let mut parts = line.split('\t');
-        Some((parts.next()?.to_string(), (parts.next()?.to_string(), parts.next()?.to_string())))
-    }).collect())
+fn refs(
+    steps: &mut Steps,
+    git: &Path,
+    root: &Path,
+    environment: &Environment,
+) -> Result<BTreeMap<String, (String, String)>, String> {
+    let listed = steps.run(
+        git,
+        &["for-each-ref", "--format=%(refname)%09%(objecttype)%09%(objectname)"],
+        root,
+        environment,
+    )?;
+    Ok(String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            Some((
+                parts.next()?.to_string(),
+                (parts.next()?.to_string(), parts.next()?.to_string()),
+            ))
+        })
+        .collect())
 }
 
 /// A commit or tag object split into its headers, in order, and its message. A header's
@@ -291,7 +429,10 @@ fn parse_object(bytes: &[u8]) -> (Vec<(String, Vec<u8>)>, Vec<u8>) {
             }
             _ => {
                 let space = line.iter().position(|byte| *byte == b' ').unwrap_or(line.len());
-                headers.push((String::from_utf8_lossy(&line[..space]).into_owned(), line.get(space + 1..).unwrap_or_default().to_vec()));
+                headers.push((
+                    String::from_utf8_lossy(&line[..space]).into_owned(),
+                    line.get(space + 1..).unwrap_or_default().to_vec(),
+                ));
             }
         }
     }
@@ -304,14 +445,23 @@ fn identity_parts(value: &[u8]) -> [(&'static str, String); 4] {
     let (name, rest) = text.split_once(" <").unwrap_or((&text, ""));
     let (email, when) = rest.split_once("> ").unwrap_or((rest, ""));
     let (time, zone) = when.split_once(' ').unwrap_or((when, ""));
-    [("name", name.to_string()), ("email", email.to_string()), ("time", time.to_string()), ("zone", zone.to_string())]
+    [
+        ("name", name.to_string()),
+        ("email", email.to_string()),
+        ("time", time.to_string()),
+        ("zone", zone.to_string()),
+    ]
 }
 
 /// Bytes as a finding shows them: printable ASCII as is, anything else escaped, cut at 200
 /// characters.
 fn shown(bytes: &[u8]) -> String {
     let text = bytes.escape_ascii().to_string();
-    if text.chars().count() > 200 { format!("{}…", text.chars().take(200).collect::<String>()) } else { text }
+    if text.chars().count() > 200 {
+        format!("{}…", text.chars().take(200).collect::<String>())
+    } else {
+        text
+    }
 }
 
 /// A commit's position: the ref the walk reached it from, then each parent step, a run of first
@@ -339,12 +489,23 @@ fn position(start: &str, path: &[usize]) -> String {
 }
 
 /// A tree's every entry in the repository at `side`, recursively, by path: its mode, type and id.
-fn tree_entries(steps: &mut Steps, git: &Path, side: &Path, tree: &str, environment: &Environment) -> Result<BTreeMap<String, String>, String> {
-    let listed = steps.run(git, &["ls-tree", "-r", "-t", "-z", "--full-tree", tree], side, environment)?;
-    Ok(listed.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()).filter_map(|entry| {
-        let tab = entry.iter().position(|byte| *byte == b'\t')?;
-        Some((shown(&entry[tab + 1..]), String::from_utf8_lossy(&entry[..tab]).into_owned()))
-    }).collect())
+fn tree_entries(
+    steps: &mut Steps,
+    git: &Path,
+    side: &Path,
+    tree: &str,
+    environment: &Environment,
+) -> Result<BTreeMap<String, String>, String> {
+    let listed =
+        steps.run(git, &["ls-tree", "-r", "-t", "-z", "--full-tree", tree], side, environment)?;
+    Ok(listed
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|byte| *byte == b'\t')?;
+            Some((shown(&entry[tab + 1..]), String::from_utf8_lossy(&entry[..tab]).into_owned()))
+        })
+        .collect())
 }
 
 /// Compares two repositories: `before`, what went in, and `after`, what came back.
@@ -364,15 +525,44 @@ struct Comparison<'a, 'b> {
 }
 
 impl<'a, 'b> Comparison<'a, 'b> {
-    fn new(steps: &'a mut Steps<'b>, git: &'a Path, environment: &'a Environment, before: &Path, after: &Path, direction: Direction, input: Input) -> Self {
+    fn new(
+        steps: &'a mut Steps<'b>,
+        git: &'a Path,
+        environment: &'a Environment,
+        before: &Path,
+        after: &Path,
+        direction: Direction,
+        input: Input,
+    ) -> Self {
         Comparison {
-            steps, git, environment, before: before.to_path_buf(), after: after.to_path_buf(), direction, input,
-            findings: Vec::new(), paired: BTreeMap::new(), returned: BTreeMap::new(),
+            steps,
+            git,
+            environment,
+            before: before.to_path_buf(),
+            after: after.to_path_buf(),
+            direction,
+            input,
+            findings: Vec::new(),
+            paired: BTreeMap::new(),
+            returned: BTreeMap::new(),
         }
     }
 
-    fn find(&mut self, field: impl Into<String>, at: impl Into<String>, before: Option<String>, after: Option<String>) {
-        self.findings.push(Finding { direction: self.direction, input: self.input, field: field.into(), at: at.into(), before, after });
+    fn find(
+        &mut self,
+        field: impl Into<String>,
+        at: impl Into<String>,
+        before: Option<String>,
+        after: Option<String>,
+    ) {
+        self.findings.push(Finding {
+            direction: self.direction,
+            input: self.input,
+            field: field.into(),
+            at: at.into(),
+            before,
+            after,
+        });
     }
 
     fn cat(&mut self, side: &Path, kind: &str, id: &str) -> Result<Vec<u8>, String> {
@@ -389,11 +579,27 @@ impl<'a, 'b> Comparison<'a, 'b> {
     /// finding with nothing on that side. The headers of names both sides hold equally often,
     /// `skipped` ones included, in a different sequence, are a `header order` finding (`tag order`
     /// for a tag).
-    fn headers(&mut self, prefix: &str, at: &str, before: &[(String, Vec<u8>)], after: &[(String, Vec<u8>)], skipped: &[&str]) {
-        let names: BTreeSet<&String> = before.iter().chain(after).map(|(name, _)| name).filter(|name| !skipped.contains(&name.as_str())).collect();
+    fn headers(
+        &mut self,
+        prefix: &str,
+        at: &str,
+        before: &[(String, Vec<u8>)],
+        after: &[(String, Vec<u8>)],
+        skipped: &[&str],
+    ) {
+        let names: BTreeSet<&String> = before
+            .iter()
+            .chain(after)
+            .map(|(name, _)| name)
+            .filter(|name| !skipped.contains(&name.as_str()))
+            .collect();
         for name in &names {
             let values = |headers: &[(String, Vec<u8>)]| -> Vec<Vec<u8>> {
-                headers.iter().filter(|(header, _)| header == *name).map(|(_, value)| value.clone()).collect()
+                headers
+                    .iter()
+                    .filter(|(header, _)| header == *name)
+                    .map(|(_, value)| value.clone())
+                    .collect()
             };
             let (was, now) = (values(before), values(after));
             if was != now {
@@ -403,17 +609,28 @@ impl<'a, 'b> Comparison<'a, 'b> {
                 let show = |values: Vec<Vec<u8>>| match values.as_slice() {
                     [] => None,
                     [value] if !bracket => Some(shown(value)),
-                    values => Some(values.iter().map(|value| format!("[{}]", shown(value))).collect::<Vec<_>>().join(" ")),
+                    values => Some(
+                        values
+                            .iter()
+                            .map(|value| format!("[{}]", shown(value)))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
                 };
                 self.find(format!("{}{}", prefix, name), at, show(was), show(now));
             }
         }
         // Every header in sequence, `skipped` ones too, of the names both sides hold equally many
         // of: a name whose count differs is a finding already, above or where it is compared.
-        let count = |headers: &[(String, Vec<u8>)], name: &str| headers.iter().filter(|(header, _)| header == name).count();
+        let count = |headers: &[(String, Vec<u8>)], name: &str| {
+            headers.iter().filter(|(header, _)| header == name).count()
+        };
         let order = |headers: &[(String, Vec<u8>)]| -> Vec<String> {
-            headers.iter().map(|(name, _)| name.clone())
-                .filter(|name| count(before, name) == count(after, name)).collect()
+            headers
+                .iter()
+                .map(|(name, _)| name.clone())
+                .filter(|name| count(before, name) == count(after, name))
+                .collect()
         };
         let (was, now) = (order(before), order(after));
         if was != now {
@@ -423,50 +640,99 @@ impl<'a, 'b> Comparison<'a, 'b> {
 
     /// The identity headers both objects carry, the first of each name part by part; a name held a
     /// different number of times on each side is a `<name> count` finding too.
-    fn identities(&mut self, prefix: &str, at: &str, before: &[(String, Vec<u8>)], after: &[(String, Vec<u8>)], names: &[&str]) {
+    fn identities(
+        &mut self,
+        prefix: &str,
+        at: &str,
+        before: &[(String, Vec<u8>)],
+        after: &[(String, Vec<u8>)],
+        names: &[&str],
+    ) {
         for name in names {
-            let get = |headers: &[(String, Vec<u8>)]| headers.iter().find(|(header, _)| header == name).map(|(_, value)| identity_parts(value));
+            let get = |headers: &[(String, Vec<u8>)]| {
+                headers
+                    .iter()
+                    .find(|(header, _)| header == name)
+                    .map(|(_, value)| identity_parts(value))
+            };
             match (get(before), get(after)) {
                 (Some(was), Some(now)) => {
                     for ((part, was), (_, now)) in was.into_iter().zip(now) {
                         if was != now {
-                            self.find(format!("{}{} {}", prefix, name, part), at, Some(was), Some(now));
+                            self.find(
+                                format!("{}{} {}", prefix, name, part),
+                                at,
+                                Some(was),
+                                Some(now),
+                            );
                         }
                     }
                 }
                 (None, None) => {}
-                (was, now) => self.find(format!("{}{}", prefix, name), at, was.map(|_| "present".to_string()), now.map(|_| "present".to_string())),
+                (was, now) => self.find(
+                    format!("{}{}", prefix, name),
+                    at,
+                    was.map(|_| "present".to_string()),
+                    now.map(|_| "present".to_string()),
+                ),
             }
-            let count = |headers: &[(String, Vec<u8>)]| headers.iter().filter(|(header, _)| header == name).count();
+            let count = |headers: &[(String, Vec<u8>)]| {
+                headers.iter().filter(|(header, _)| header == name).count()
+            };
             let (was, now) = (count(before), count(after));
             if was != now && was > 0 && now > 0 {
-                self.find(format!("{}{} count", prefix, name), at, Some(was.to_string()), Some(now.to_string()));
+                self.find(
+                    format!("{}{} count", prefix, name),
+                    at,
+                    Some(was.to_string()),
+                    Some(now.to_string()),
+                );
             }
         }
     }
 
     /// Compares one pair of commits and returns their parents, in order.
-    fn commit(&mut self, at: &str, before: &str, after: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    fn commit(
+        &mut self,
+        at: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
         let (before_dir, after_dir) = (self.before.clone(), self.after.clone());
         let (was, was_message) = parse_object(&self.cat(&before_dir, "commit", before)?);
         let (now, now_message) = parse_object(&self.cat(&after_dir, "commit", after)?);
         let all = |headers: &[(String, Vec<u8>)], name: &str| -> Vec<String> {
-            headers.iter().filter(|(header, _)| header == name).map(|(_, value)| String::from_utf8_lossy(value).into_owned()).collect()
+            headers
+                .iter()
+                .filter(|(header, _)| header == name)
+                .map(|(_, value)| String::from_utf8_lossy(value).into_owned())
+                .collect()
         };
         let (was_tree, now_tree) = (all(&was, "tree").concat(), all(&now, "tree").concat());
         if was_tree != now_tree {
-            let (was_entries, now_entries) = (self.entries(&before_dir, &was_tree)?, self.entries(&after_dir, &now_tree)?);
+            let (was_entries, now_entries) =
+                (self.entries(&before_dir, &was_tree)?, self.entries(&after_dir, &now_tree)?);
             let paths: BTreeSet<&String> = was_entries.keys().chain(now_entries.keys()).collect();
             for path in paths {
                 let (was_entry, now_entry) = (was_entries.get(path), now_entries.get(path));
                 if was_entry != now_entry {
-                    self.find("tree entry", format!("{} {}", at, path), was_entry.cloned(), now_entry.cloned());
+                    self.find(
+                        "tree entry",
+                        format!("{} {}", at, path),
+                        was_entry.cloned(),
+                        now_entry.cloned(),
+                    );
                 }
             }
         }
         let (was_parents, now_parents) = (all(&was, "parent"), all(&now, "parent"));
         if was_parents.len() != now_parents.len() {
-            self.find("parent count", at, Some(was_parents.len().to_string()), Some(now_parents.len().to_string()));
+            self.find(
+                "parent count",
+                at,
+                Some(was_parents.len().to_string()),
+                Some(now_parents.len().to_string()),
+            );
         }
         self.identities("", at, &was, &now, &["author", "committer"]);
         if was_message != now_message {
@@ -493,7 +759,15 @@ impl<'a, 'b> Comparison<'a, 'b> {
     /// otherwise is an error.
     fn peeled(&mut self, side: &Path, id: &str) -> Result<Option<String>, String> {
         let side = side.to_path_buf();
-        Ok(self.steps.ask(self.git, &["rev-parse", "--verify", "-q", &format!("{}^{{commit}}", id)], &side, self.environment)?.map(|stdout| printed(&stdout)))
+        Ok(self
+            .steps
+            .ask(
+                self.git,
+                &["rev-parse", "--verify", "-q", &format!("{}^{{commit}}", id)],
+                &side,
+                self.environment,
+            )?
+            .map(|stdout| printed(&stdout)))
     }
 
     /// Compares every ref either repository holds: one only one side holds is a `ref` finding, one
@@ -506,17 +780,29 @@ impl<'a, 'b> Comparison<'a, 'b> {
         let (git, environment) = (self.git, self.environment);
         let was_refs = refs(self.steps, git, &before_dir, environment)?;
         let now_refs = refs(self.steps, git, &after_dir, environment)?;
-        let mut names: Vec<&String> = was_refs.keys().chain(now_refs.keys()).collect::<BTreeSet<_>>().into_iter().collect();
-        names.sort_by_key(|name| (name.starts_with("refs/notes/"), !name.starts_with("refs/heads/")));
+        let mut names: Vec<&String> =
+            was_refs.keys().chain(now_refs.keys()).collect::<BTreeSet<_>>().into_iter().collect();
+        names.sort_by_key(|name| {
+            (name.starts_with("refs/notes/"), !name.starts_with("refs/heads/"))
+        });
         // Branches first, so a commit is named by a branch position where one reaches it.
         for name in names {
             match (was_refs.get(name), now_refs.get(name)) {
-                (Some((kind, _)), None) => self.find("ref", name.as_str(), Some(ref_kind(name, kind).to_string()), None),
-                (None, Some((kind, _))) => self.find("ref", name.as_str(), None, Some(ref_kind(name, kind).to_string())),
+                (Some((kind, _)), None) => {
+                    self.find("ref", name.as_str(), Some(ref_kind(name, kind).to_string()), None)
+                }
+                (None, Some((kind, _))) => {
+                    self.find("ref", name.as_str(), None, Some(ref_kind(name, kind).to_string()))
+                }
                 (Some((was_type, was_id)), Some((now_type, now_id))) => {
                     let (was_kind, now_kind) = (ref_kind(name, was_type), ref_kind(name, now_type));
                     if was_kind != now_kind {
-                        self.find("ref kind", name.as_str(), Some(was_kind.to_string()), Some(now_kind.to_string()));
+                        self.find(
+                            "ref kind",
+                            name.as_str(),
+                            Some(was_kind.to_string()),
+                            Some(now_kind.to_string()),
+                        );
                     } else if was_type == "tag" {
                         self.tag(name, was_id, now_id)?;
                     }
@@ -528,7 +814,12 @@ impl<'a, 'b> Comparison<'a, 'b> {
                         (Some(was), Some(now)) => self.lockstep(name, was, now)?,
                         (None, None) => {}
                         (was, now) => {
-                            let reaches = |commit: Option<String>| Some(if commit.is_some() { "a commit" } else { "no commit" }.to_string());
+                            let reaches = |commit: Option<String>| {
+                                Some(
+                                    if commit.is_some() { "a commit" } else { "no commit" }
+                                        .to_string(),
+                                )
+                            };
                             self.find("ref target", name.as_str(), reaches(was), reaches(now));
                         }
                     }
@@ -552,13 +843,23 @@ impl<'a, 'b> Comparison<'a, 'b> {
             if let Some((paired, first)) = self.paired.get(&was) {
                 if *paired != now {
                     let first = first.clone();
-                    self.find("commit identity", at, Some(format!("the commit at {}", first)), Some("a different commit".to_string()));
+                    self.find(
+                        "commit identity",
+                        at,
+                        Some(format!("the commit at {}", first)),
+                        Some("a different commit".to_string()),
+                    );
                 }
                 continue;
             }
             if let Some(other) = self.returned.get(&now) {
                 let first = self.paired[other].1.clone();
-                self.find("commit identity", at.as_str(), Some("a distinct commit".to_string()), Some(format!("the commit at {}", first)));
+                self.find(
+                    "commit identity",
+                    at.as_str(),
+                    Some("a distinct commit".to_string()),
+                    Some(format!("the commit at {}", first)),
+                );
             }
             self.paired.insert(was.clone(), (now.clone(), at.clone()));
             self.returned.entry(now.clone()).or_insert_with(|| was.clone());
@@ -569,11 +870,19 @@ impl<'a, 'b> Comparison<'a, 'b> {
                 match (was_parents.get(index), now_parents.get(index)) {
                     (Some(was), Some(now)) => queue.push_back((next, was.clone(), now.clone())),
                     (Some(lost), None) => {
-                        let only = self.only_below(&self.before.clone(), lost, &was_parents[..now_parents.len()])?;
+                        let only = self.only_below(
+                            &self.before.clone(),
+                            lost,
+                            &was_parents[..now_parents.len()],
+                        )?;
                         self.find("commit", position(start, &next), Some(only), None);
                     }
                     (None, Some(added)) => {
-                        let only = self.only_below(&self.after.clone(), added, &now_parents[..was_parents.len()])?;
+                        let only = self.only_below(
+                            &self.after.clone(),
+                            added,
+                            &now_parents[..was_parents.len()],
+                        )?;
                         self.find("commit", position(start, &next), None, Some(only));
                     }
                     (None, None) => {}
@@ -589,14 +898,23 @@ impl<'a, 'b> Comparison<'a, 'b> {
         let mut arguments = vec!["rev-list", "--count", parent, "--not"];
         arguments.extend(kept.iter().map(String::as_str));
         let count = printed(&self.steps.run(self.git, &arguments, &side, self.environment)?);
-        Ok(format!("present, with {} commit{} only it reaches", count, if count == "1" { "" } else { "s" }))
+        Ok(format!(
+            "present, with {} commit{} only it reaches",
+            count,
+            if count == "1" { "" } else { "s" }
+        ))
     }
 
     /// The notes of one notes ref, keyed by the commit each annotates.
     fn note_list(&mut self, side: &Path, name: &str) -> Result<BTreeMap<String, String>, String> {
         let side = side.to_path_buf();
-        let listed = self.steps.run(self.git, &["notes", "--ref", name, "list"], &side, self.environment)?;
-        Ok(String::from_utf8_lossy(&listed).lines().filter_map(|line| line.split_once(' ')).map(|(note, object)| (object.to_string(), note.to_string())).collect())
+        let listed =
+            self.steps.run(self.git, &["notes", "--ref", name, "list"], &side, self.environment)?;
+        Ok(String::from_utf8_lossy(&listed)
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(note, object)| (object.to_string(), note.to_string()))
+            .collect())
     }
 
     /// Compares a notes ref both repositories hold through the commits the walk paired: each note
@@ -604,13 +922,19 @@ impl<'a, 'b> Comparison<'a, 'b> {
     /// reached is a finding at that commit's id, which is all that names it.
     fn notes(&mut self, name: &str) -> Result<(), String> {
         let (before_dir, after_dir) = (self.before.clone(), self.after.clone());
-        let (was_notes, now_notes) = (self.note_list(&before_dir, name)?, self.note_list(&after_dir, name)?);
+        let (was_notes, now_notes) =
+            (self.note_list(&before_dir, name)?, self.note_list(&after_dir, name)?);
         // Each note that came back is matched by every commit that went in paired with its
         // commit, so commits collapsed into one each compare with its note.
         let mut annotated = BTreeSet::new();
         for (object, was_note) in was_notes {
             let Some((counterpart, at)) = self.paired.get(&object).cloned() else {
-                self.find("note", format!("{} on {}", name, object), Some("a note on a commit never compared".to_string()), None);
+                self.find(
+                    "note",
+                    format!("{} on {}", name, object),
+                    Some("a note on a commit never compared".to_string()),
+                    None,
+                );
                 continue;
             };
             let at = format!("{} on {}", name, at);
@@ -626,7 +950,9 @@ impl<'a, 'b> Comparison<'a, 'b> {
                 None => self.find("note", at, Some(shown(&was)), None),
             }
         }
-        for (object, now_note) in now_notes.into_iter().filter(|(object, _)| !annotated.contains(object)) {
+        for (object, now_note) in
+            now_notes.into_iter().filter(|(object, _)| !annotated.contains(object))
+        {
             let now = self.cat(&after_dir, "blob", &now_note)?;
             let at = match self.returned.get(&object).map(|was| self.paired[was].1.clone()) {
                 Some(at) => format!("{} on {}", name, at),
@@ -645,28 +971,47 @@ impl<'a, 'b> Comparison<'a, 'b> {
 /// and a note. Forklift takes its dates from the clock and mints the operator under the scrubbed
 /// home on first use, so the history differs from run to run in its times, operator and parcel
 /// ids.
-fn build_warehouse(steps: &mut Steps, forklift: &Path, root: &Path, environment: &Environment) -> Result<(), String> {
-    std::fs::create_dir(root).map_err(|error| format!("cannot create {}: {}", root.display(), error))?;
+fn build_warehouse(
+    steps: &mut Steps,
+    forklift: &Path,
+    root: &Path,
+    environment: &Environment,
+) -> Result<(), String> {
+    std::fs::create_dir(root)
+        .map_err(|error| format!("cannot create {}: {}", root.display(), error))?;
     let mut forklift_in = |arguments: &[&str]| steps.run(forklift, arguments, root, environment);
     forklift_in(&["--json", "prepare"])?;
-    std::fs::create_dir_all(root.join("d/e")).map_err(|error| format!("cannot create {}: {}", root.join("d/e").display(), error))?;
+    std::fs::create_dir_all(root.join("d/e"))
+        .map_err(|error| format!("cannot create {}: {}", root.join("d/e").display(), error))?;
     for (file, bytes) in [
-        ("a.txt", &b"alpha\n"[..]), ("crlf.txt", b"one\r\ntwo\r\n"), ("empty", b""), ("bin.dat", b"\x00\x01\xfe\xff\n"),
-        ("d/e/deep.txt", b"deep\n"), ("gone.txt", b"removed later\n"), ("run.sh", b"#!/bin/sh\n"),
+        ("a.txt", &b"alpha\n"[..]),
+        ("crlf.txt", b"one\r\ntwo\r\n"),
+        ("empty", b""),
+        ("bin.dat", b"\x00\x01\xfe\xff\n"),
+        ("d/e/deep.txt", b"deep\n"),
+        ("gone.txt", b"removed later\n"),
+        ("run.sh", b"#!/bin/sh\n"),
     ] {
         write(&root.join(file), bytes)?;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).map_err(|error| format!("cannot make run.sh executable: {}", error))?;
-        std::os::unix::fs::symlink("a.txt", root.join("link")).map_err(|error| format!("cannot make the symlink: {}", error))?;
+        std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("cannot make run.sh executable: {}", error))?;
+        std::os::unix::fs::symlink("a.txt", root.join("link"))
+            .map_err(|error| format!("cannot make the symlink: {}", error))?;
     }
     forklift_in(&["--json", "load", "."])?;
     forklift_in(&["--json", "stack", "-m", "root: every file shape"])?;
     write(&root.join("a.txt"), b"alpha\nbeta\n")?;
     forklift_in(&["--json", "load", "."])?;
-    forklift_in(&["--json", "stack", "-m", "second: \u{fc}n\u{ef}c\u{f6}d\u{e9}\n\nA body line, below a blank one."])?;
+    forklift_in(&[
+        "--json",
+        "stack",
+        "-m",
+        "second: \u{fc}n\u{ef}c\u{f6}d\u{e9}\n\nA body line, below a blank one.",
+    ])?;
     forklift_in(&["--json", "pallet", "create", "side"])?;
     write(&root.join("side.txt"), b"side\n")?;
     forklift_in(&["--json", "load", "."])?;
@@ -733,34 +1078,56 @@ fn text_at(value: &serde_json::Value, key: &str) -> Option<String> {
 /// value. An export commit is matched to its parcel by the parcel line its message ends in (see
 /// `parcel_trees`); a record no commit names has no tree, and commits naming one parcel with
 /// different trees give it each of them.
-fn read_side(steps: &mut Steps, forklift: &Path, git: &Path, environment: &Environment, warehouse: &Path, export: &Path) -> Result<Side, String> {
+fn read_side(
+    steps: &mut Steps,
+    forklift: &Path,
+    git: &Path,
+    environment: &Environment,
+    warehouse: &Path,
+    export: &Path,
+) -> Result<Side, String> {
     let mut data = |arguments: &[&str]| -> Result<serde_json::Value, String> {
         let mut full = vec!["--json"];
         full.extend_from_slice(arguments);
         let stdout = steps.run(forklift, &full, warehouse, environment)?;
-        let document: serde_json::Value = serde_json::from_slice(&stdout)
-            .map_err(|error| format!("`{}` printed no JSON document: {}", arguments.join(" "), error))?;
+        let document: serde_json::Value = serde_json::from_slice(&stdout).map_err(|error| {
+            format!("`{}` printed no JSON document: {}", arguments.join(" "), error)
+        })?;
         Ok(document["data"].clone())
     };
     let mut side = Side { export: export.to_path_buf(), ..Side::default() };
     let pallets = data(&["pallet", "list"])?;
     for pallet in pallets["pallets"].as_array().ok_or("the pallet list names no pallets")? {
-        side.pallets.insert(text_at(pallet, "name").ok_or("a pallet in the list has no name")?, text_at(pallet, "head"));
+        side.pallets.insert(
+            text_at(pallet, "name").ok_or("a pallet in the list has no name")?,
+            text_at(pallet, "head"),
+        );
     }
     for (name, head) in side.pallets.clone() {
         if head.is_none() {
             continue;
         }
         let listing = data(&["history", "--", &name])?;
-        for entry in listing["entries"].as_array().ok_or_else(|| format!("the history of {} lists no entries", name))? {
+        for entry in listing["entries"]
+            .as_array()
+            .ok_or_else(|| format!("the history of {} lists no entries", name))?
+        {
             let (parcel, record) = history_record(&name, entry)?;
             side.records.insert(parcel, record);
         }
     }
     // Every field of an entry but the ones that place it, by name.
     let rest = |entry: &serde_json::Value, placed: &[&str]| -> BTreeMap<String, String> {
-        entry.as_object().map(|object| object.keys().filter(|key| !placed.contains(&key.as_str()))
-            .filter_map(|key| Some((key.clone(), text_at(entry, key)?))).collect()).unwrap_or_default()
+        entry
+            .as_object()
+            .map(|object| {
+                object
+                    .keys()
+                    .filter(|key| !placed.contains(&key.as_str()))
+                    .filter_map(|key| Some((key.clone(), text_at(entry, key)?)))
+                    .collect()
+            })
+            .unwrap_or_default()
     };
     let manifest = data(&["manifest"])?;
     for entry in manifest["entries"].as_array().ok_or("the manifest lists no entries")? {
@@ -784,8 +1151,13 @@ fn read_side(steps: &mut Steps, forklift: &Path, git: &Path, environment: &Envir
     }
     let keys = data(&["manifest", "keys"])?;
     for entry in keys["entries"].as_array().ok_or("the keyed values list no entries")? {
-        let (Some(subject), Some(key)) = (text_at(entry, "subject"), text_at(entry, "key")) else { return Err("a keyed value names no parcel or key".to_string()) };
-        side.keyed.insert((subject, key), (text_at(entry, "value"), rest(entry, &["subject", "key", "value"])));
+        let (Some(subject), Some(key)) = (text_at(entry, "subject"), text_at(entry, "key")) else {
+            return Err("a keyed value names no parcel or key".to_string());
+        };
+        side.keyed.insert(
+            (subject, key),
+            (text_at(entry, "value"), rest(entry, &["subject", "key", "value"])),
+        );
     }
     let log = steps.run(git, &["log", "--all", "--format=%x00%H %T%n%B"], export, environment)?;
     for (parcel, trees) in parcel_trees(&log) {
@@ -800,14 +1172,32 @@ fn read_side(steps: &mut Steps, forklift: &Path, git: &Path, environment: &Envir
 /// entry missing a field the comparison reads is an error; a parcel with no description lists
 /// none, and is read as none.
 fn history_record(name: &str, entry: &serde_json::Value) -> Result<(String, Record), String> {
-    let parcel = text_at(entry, "parcel").ok_or_else(|| format!("an entry in the history of {} names no parcel", name))?;
-    let unlisted = |what: &str| format!("the history of {} lists {} with no {}", name, parcel, what);
-    let parents = entry["parents"].as_array().ok_or_else(|| unlisted("parents"))?.iter()
-        .map(|parent| parent.as_str().map(str::to_string).ok_or_else(|| unlisted("parent id"))).collect::<Result<_, _>>()?;
-    let actions = entry["actions"].as_array().ok_or_else(|| unlisted("actions"))?.iter().map(|action| {
-        let field = |key: &str| text_at(action, key).ok_or_else(|| unlisted(&format!("action {}", key)));
-        Ok([field("action")?.trim().to_string(), field("operator")?, field("timestamp")?, field("trust")?])
-    }).collect::<Result<_, String>>()?;
+    let parcel = text_at(entry, "parcel")
+        .ok_or_else(|| format!("an entry in the history of {} names no parcel", name))?;
+    let unlisted =
+        |what: &str| format!("the history of {} lists {} with no {}", name, parcel, what);
+    let parents = entry["parents"]
+        .as_array()
+        .ok_or_else(|| unlisted("parents"))?
+        .iter()
+        .map(|parent| parent.as_str().map(str::to_string).ok_or_else(|| unlisted("parent id")))
+        .collect::<Result<_, _>>()?;
+    let actions = entry["actions"]
+        .as_array()
+        .ok_or_else(|| unlisted("actions"))?
+        .iter()
+        .map(|action| {
+            let field = |key: &str| {
+                text_at(action, key).ok_or_else(|| unlisted(&format!("action {}", key)))
+            };
+            Ok([
+                field("action")?.trim().to_string(),
+                field("operator")?,
+                field("timestamp")?,
+                field("trust")?,
+            ])
+        })
+        .collect::<Result<_, String>>()?;
     // A parcel with no description lists none; anything but text there is not a listing
     // this reads.
     let description = match entry.get("description") {
@@ -831,8 +1221,13 @@ fn parcel_trees(log: &[u8]) -> BTreeMap<String, BTreeSet<String>> {
         let (head, message) = text.split_once('\n').unwrap_or((&text, ""));
         let Some(tree) = head.split_whitespace().nth(1) else { continue };
         let last = message.trim_end_matches('\n').rsplit('\n').next().unwrap_or_default();
-        let Some((parcel, layout)) = last.strip_prefix("Forklift-Parcel: ").and_then(|rest| rest.split_once(" export/")) else { continue };
-        let hash = parcel.len() == 64 && parcel.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        let Some((parcel, layout)) =
+            last.strip_prefix("Forklift-Parcel: ").and_then(|rest| rest.split_once(" export/"))
+        else {
+            continue;
+        };
+        let hash = parcel.len() == 64
+            && parcel.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
         if hash && !layout.is_empty() && layout.bytes().all(|byte| byte.is_ascii_digit()) {
             trees.entry(parcel.to_string()).or_default().insert(tree.to_string());
         }
@@ -859,59 +1254,120 @@ struct Records<'a, 'b> {
 }
 
 impl Records<'_, '_> {
-    fn find(&mut self, field: impl Into<String>, at: impl Into<String>, before: Option<String>, after: Option<String>) {
-        self.findings.push(Finding { direction: Direction::ForkliftGitForklift, input: self.input, field: field.into(), at: at.into(), before, after });
+    fn find(
+        &mut self,
+        field: impl Into<String>,
+        at: impl Into<String>,
+        before: Option<String>,
+        after: Option<String>,
+    ) {
+        self.findings.push(Finding {
+            direction: Direction::ForkliftGitForklift,
+            input: self.input,
+            field: field.into(),
+            at: at.into(),
+            before,
+            after,
+        });
     }
 
     /// Compares one paired record: description, parent count, actions in order and each action's
     /// operator, time and trust at its first occurrence, the exported tree entry by entry, and
     /// the manifest entries. A record with no one exported tree on either side (no export commit
     /// names it, or commits with different trees do) is a `tree` finding.
-    fn record(&mut self, at: &str, before: &str, after: &str) -> Result<(Vec<String>, Vec<String>), String> {
-        let missing = |parcel: &str| format!("the history lists {} as a parent but not as a record", parcel);
+    fn record(
+        &mut self,
+        at: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let missing =
+            |parcel: &str| format!("the history lists {} as a parent but not as a record", parcel);
         let was = self.before.records.get(before).cloned().ok_or_else(|| missing(before))?;
         let now = self.after.records.get(after).cloned().ok_or_else(|| missing(after))?;
         if was.description != now.description {
-            let show = |description: &Option<String>| description.as_ref().map(|description| shown(description.as_bytes()));
+            let show = |description: &Option<String>| {
+                description.as_ref().map(|description| shown(description.as_bytes()))
+            };
             self.find("message", at, show(&was.description), show(&now.description));
         }
         if was.parents.len() != now.parents.len() {
-            self.find("parent count", at, Some(was.parents.len().to_string()), Some(now.parents.len().to_string()));
+            self.find(
+                "parent count",
+                at,
+                Some(was.parents.len().to_string()),
+                Some(now.parents.len().to_string()),
+            );
         }
-        let names = |record: &Record| record.actions.iter().map(|action| action[0].clone()).collect::<Vec<_>>().join(", ");
+        let names = |record: &Record| {
+            record.actions.iter().map(|action| action[0].clone()).collect::<Vec<_>>().join(", ")
+        };
         if names(&was) != names(&now) {
             self.find("actions", at, Some(names(&was)), Some(names(&now)));
         }
         let mut compared = BTreeSet::new();
         for was_action in was.actions.iter().filter(|action| compared.insert(action[0].clone())) {
-            let Some(now_action) = now.actions.iter().find(|action| action[0] == was_action[0]) else { continue };
+            let Some(now_action) = now.actions.iter().find(|action| action[0] == was_action[0])
+            else {
+                continue;
+            };
             for (index, part) in [(1, "operator"), (2, "time"), (3, "trust")] {
                 if was_action[index] != now_action[index] {
-                    self.find(format!("{} {}", was_action[0], part), at, Some(was_action[index].clone()), Some(now_action[index].clone()));
+                    self.find(
+                        format!("{} {}", was_action[0], part),
+                        at,
+                        Some(was_action[index].clone()),
+                        Some(now_action[index].clone()),
+                    );
                 }
             }
         }
         // A tree is read only through an export, so a record an export wrote no commit for, or
         // several with different trees, has no one tree to compare: a `tree` finding, never a pass.
-        let (was_trees, now_trees) = (was.trees.iter().collect::<Vec<_>>(), now.trees.iter().collect::<Vec<_>>());
+        let (was_trees, now_trees) =
+            (was.trees.iter().collect::<Vec<_>>(), now.trees.iter().collect::<Vec<_>>());
         match (was_trees.as_slice(), now_trees.as_slice()) {
-            ([was_tree], [now_tree]) => if was_tree != now_tree {
-                let (before_export, after_export) = (self.before.export.clone(), self.after.export.clone());
-                let was_entries = tree_entries(self.steps, self.git, &before_export, was_tree, self.environment)?;
-                let now_entries = tree_entries(self.steps, self.git, &after_export, now_tree, self.environment)?;
-                for path in was_entries.keys().chain(now_entries.keys()).collect::<BTreeSet<_>>() {
-                    let (was_entry, now_entry) = (was_entries.get(path), now_entries.get(path));
-                    if was_entry != now_entry {
-                        self.find("tree entry", format!("{} {}", at, path), was_entry.cloned(), now_entry.cloned());
+            ([was_tree], [now_tree]) => {
+                if was_tree != now_tree {
+                    let (before_export, after_export) =
+                        (self.before.export.clone(), self.after.export.clone());
+                    let was_entries = tree_entries(
+                        self.steps,
+                        self.git,
+                        &before_export,
+                        was_tree,
+                        self.environment,
+                    )?;
+                    let now_entries = tree_entries(
+                        self.steps,
+                        self.git,
+                        &after_export,
+                        now_tree,
+                        self.environment,
+                    )?;
+                    for path in
+                        was_entries.keys().chain(now_entries.keys()).collect::<BTreeSet<_>>()
+                    {
+                        let (was_entry, now_entry) = (was_entries.get(path), now_entries.get(path));
+                        if was_entry != now_entry {
+                            self.find(
+                                "tree entry",
+                                format!("{} {}", at, path),
+                                was_entry.cloned(),
+                                now_entry.cloned(),
+                            );
+                        }
                     }
                 }
-            },
+            }
             (was_trees, now_trees) => {
-                let exported = |trees: &[&String]| Some(match trees.len() {
-                    0 => "no export commit names it".to_string(),
-                    1 => "exported".to_string(),
-                    count => format!("{} export commits with different trees name it", count),
-                });
+                let exported = |trees: &[&String]| {
+                    Some(match trees.len() {
+                        0 => "no export commit names it".to_string(),
+                        1 => "exported".to_string(),
+                        count => format!("{} export commits with different trees name it", count),
+                    })
+                };
                 self.find("tree", at, exported(was_trees), exported(now_trees));
             }
         }
@@ -933,14 +1389,23 @@ impl Records<'_, '_> {
             let mut queue: VecDeque<String> = starts.iter().cloned().collect();
             while let Some(parcel) = queue.pop_front() {
                 if seen.insert(parcel.clone()) {
-                    queue.extend(records.get(&parcel).map(|record| record.parents.clone()).unwrap_or_default());
+                    queue.extend(
+                        records
+                            .get(&parcel)
+                            .map(|record| record.parents.clone())
+                            .unwrap_or_default(),
+                    );
                 }
             }
             seen
         };
         let kept = reach(kept);
         let count = reach(&[parent.to_string()]).difference(&kept).count();
-        format!("present, with {} record{} only it reaches", count, if count == 1 { "" } else { "s" })
+        format!(
+            "present, with {} record{} only it reaches",
+            count,
+            if count == 1 { "" } else { "s" }
+        )
     }
 
     /// Walks from one pallet's heads, breadth first, as the git walk does: head with head, parent i
@@ -954,13 +1419,23 @@ impl Records<'_, '_> {
             if let Some((paired, first)) = self.paired.get(&was) {
                 if *paired != now {
                     let first = first.clone();
-                    self.find("record identity", at, Some(format!("the record at {}", first)), Some("a different record".to_string()));
+                    self.find(
+                        "record identity",
+                        at,
+                        Some(format!("the record at {}", first)),
+                        Some("a different record".to_string()),
+                    );
                 }
                 continue;
             }
             if let Some(other) = self.returned.get(&now) {
                 let first = self.paired[other].1.clone();
-                self.find("record identity", at.as_str(), Some("a distinct record".to_string()), Some(format!("the record at {}", first)));
+                self.find(
+                    "record identity",
+                    at.as_str(),
+                    Some("a distinct record".to_string()),
+                    Some(format!("the record at {}", first)),
+                );
             }
             self.paired.insert(was.clone(), (now.clone(), at.clone()));
             self.returned.entry(now.clone()).or_insert_with(|| was.clone());
@@ -999,14 +1474,34 @@ impl Records<'_, '_> {
     /// pallet both hold, `main` first so a record is named from main where main reaches it; then
     /// the tags by name, and the keyed values through the records the walk paired.
     fn walk(mut self) -> Result<Vec<Finding>, String> {
-        let mut names: Vec<String> = self.before.pallets.keys().chain(self.after.pallets.keys()).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut names: Vec<String> = self
+            .before
+            .pallets
+            .keys()
+            .chain(self.after.pallets.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         names.sort_by_key(|name| name != "main");
         for name in names {
-            let present = |head: &Option<String>| Some(if head.is_some() { "a pallet" } else { "a pallet with no parcel" }.to_string());
-            match (self.before.pallets.get(&name).cloned(), self.after.pallets.get(&name).cloned()) {
+            let present = |head: &Option<String>| {
+                Some(
+                    if head.is_some() { "a pallet" } else { "a pallet with no parcel" }.to_string(),
+                )
+            };
+            match (self.before.pallets.get(&name).cloned(), self.after.pallets.get(&name).cloned())
+            {
                 (Some(Some(was)), Some(Some(now))) => self.lockstep(&name, was, now)?,
-                (Some(was), Some(now)) if was.is_some() != now.is_some() => self.find("pallet", name, present(&was), present(&now)),
-                (was, now) if was.is_some() != now.is_some() => self.find("pallet", name, was.as_ref().and_then(present), now.as_ref().and_then(present)),
+                (Some(was), Some(now)) if was.is_some() != now.is_some() => {
+                    self.find("pallet", name, present(&was), present(&now))
+                }
+                (was, now) if was.is_some() != now.is_some() => self.find(
+                    "pallet",
+                    name,
+                    was.as_ref().and_then(present),
+                    now.as_ref().and_then(present),
+                ),
                 _ => {}
             }
         }
@@ -1018,17 +1513,22 @@ impl Records<'_, '_> {
     /// Compares the tags of both warehouses by name: what each points at, through the walk's
     /// pairing, and every other field each lists (`tag message`, `tag tagger`, `tag tagged_at`).
     fn tags(&mut self) {
-        let names: BTreeSet<String> = self.before.tags.keys().chain(self.after.tags.keys()).cloned().collect();
+        let names: BTreeSet<String> =
+            self.before.tags.keys().chain(self.after.tags.keys()).cloned().collect();
         for name in names {
             let at = format!("tag {}", name);
-            let (Some(was), Some(now)) = (self.before.tags.get(&name).cloned(), self.after.tags.get(&name).cloned()) else {
-                let held = |tags: &BTreeMap<String, Listed>| tags.get(&name).map(|_| "a tag".to_string());
+            let (Some(was), Some(now)) =
+                (self.before.tags.get(&name).cloned(), self.after.tags.get(&name).cloned())
+            else {
+                let held =
+                    |tags: &BTreeMap<String, Listed>| tags.get(&name).map(|_| "a tag".to_string());
                 let (was, now) = (held(&self.before.tags), held(&self.after.tags));
                 self.find("tag", at, was, now);
                 continue;
             };
             let ((was_subject, was_fields), (now_subject, now_fields)) = (was, now);
-            let (was_subject, now_subject) = (was_subject.unwrap_or_default(), now_subject.unwrap_or_default());
+            let (was_subject, now_subject) =
+                (was_subject.unwrap_or_default(), now_subject.unwrap_or_default());
             if self.paired.get(&was_subject).map(|(paired, _)| paired) != Some(&now_subject) {
                 let (was_at, now_at) = (self.at(&was_subject), self.at_returned(&now_subject));
                 self.find("tag subject", at.as_str(), Some(was_at), Some(now_at));
@@ -1037,7 +1537,12 @@ impl Records<'_, '_> {
                 let (was_value, now_value) = (was_fields.get(key), now_fields.get(key));
                 if was_value != now_value {
                     let show = |value: Option<&String>| value.map(|value| shown(value.as_bytes()));
-                    self.find(format!("tag {}", key), at.as_str(), show(was_value), show(now_value));
+                    self.find(
+                        format!("tag {}", key),
+                        at.as_str(),
+                        show(was_value),
+                        show(now_value),
+                    );
                 }
             }
         }
@@ -1051,22 +1556,36 @@ impl Records<'_, '_> {
         for ((subject, key), (was_value, was_fields)) in self.before.keyed.clone() {
             let at = format!("{} on {}", key, self.at(&subject));
             let counterpart = self.paired.get(&subject).map(|(now, _)| (now.clone(), key.clone()));
-            match counterpart.and_then(|counterpart| self.after.keyed.get(&counterpart).cloned().map(|now| (counterpart, now))) {
+            match counterpart.and_then(|counterpart| {
+                self.after.keyed.get(&counterpart).cloned().map(|now| (counterpart, now))
+            }) {
                 Some((counterpart, (now_value, now_fields))) => {
                     matched.insert(counterpart);
                     if was_value != now_value {
                         self.find("keyed value", at.as_str(), was_value, now_value);
                     }
-                    for field in was_fields.keys().chain(now_fields.keys()).collect::<BTreeSet<_>>() {
+                    for field in was_fields.keys().chain(now_fields.keys()).collect::<BTreeSet<_>>()
+                    {
                         if was_fields.get(field) != now_fields.get(field) {
-                            self.find(format!("keyed value {}", field), at.as_str(), was_fields.get(field).cloned(), now_fields.get(field).cloned());
+                            self.find(
+                                format!("keyed value {}", field),
+                                at.as_str(),
+                                was_fields.get(field).cloned(),
+                                now_fields.get(field).cloned(),
+                            );
                         }
                     }
                 }
                 None => self.find("keyed value", at, was_value, None),
             }
         }
-        for ((subject, key), (now_value, _)) in self.after.keyed.clone().into_iter().filter(|(counterpart, _)| !matched.contains(counterpart)) {
+        for ((subject, key), (now_value, _)) in self
+            .after
+            .keyed
+            .clone()
+            .into_iter()
+            .filter(|(counterpart, _)| !matched.contains(counterpart))
+        {
             let at = format!("{} on {}", key, self.at_returned(&subject));
             self.find("keyed value", at, None, now_value);
         }
@@ -1076,18 +1595,55 @@ impl Records<'_, '_> {
 /// Refuses a `from` that is not a whole history: a folder that is not the top of a repository
 /// (its work tree, a linked worktree's included, or its git folder, bare or not), and a shallow
 /// repository.
-fn check_history(steps: &mut Steps, git: &Path, from: &Path, environment: &Environment) -> Result<(), String> {
+fn check_history(
+    steps: &mut Steps,
+    git: &Path,
+    from: &Path,
+    environment: &Environment,
+) -> Result<(), String> {
     let (from_text, root) = (from.display().to_string(), steps.scratch.root().to_path_buf());
-    let git_folder = printed(&steps.run(git, &["-C", &from_text, "rev-parse", "--is-inside-git-dir"], &root, environment)?) == "true";
-    let top = PathBuf::from(printed(&steps.run(git, &["-C", &from_text, "rev-parse", if git_folder { "--absolute-git-dir" } else { "--show-toplevel" }], &root, environment)?));
-    let real = |path: &Path| std::fs::canonicalize(path).map_err(|error| format!("cannot read {}: {}", path.display(), error));
+    let git_folder = printed(&steps.run(
+        git,
+        &["-C", &from_text, "rev-parse", "--is-inside-git-dir"],
+        &root,
+        environment,
+    )?) == "true";
+    let top = PathBuf::from(printed(&steps.run(
+        git,
+        &[
+            "-C",
+            &from_text,
+            "rev-parse",
+            if git_folder { "--absolute-git-dir" } else { "--show-toplevel" },
+        ],
+        &root,
+        environment,
+    )?));
+    let real = |path: &Path| {
+        std::fs::canonicalize(path)
+            .map_err(|error| format!("cannot read {}: {}", path.display(), error))
+    };
     if real(&top)? != real(from)? {
         return Err(format!("{} is not the top of a git repository", from.display()));
     }
-    match printed(&steps.run(git, &["-C", &from_text, "rev-parse", "--is-shallow-repository"], &root, environment)?).as_str() {
+    match printed(&steps.run(
+        git,
+        &["-C", &from_text, "rev-parse", "--is-shallow-repository"],
+        &root,
+        environment,
+    )?)
+    .as_str()
+    {
         "false" => Ok(()),
-        "true" => Err(format!("{} is a shallow repository; give a full clone (fetch-depth: 0 on a CI checkout)", from.display())),
-        other => Err(format!("git could not say whether {} is shallow: it printed {:?}", from.display(), other)),
+        "true" => Err(format!(
+            "{} is a shallow repository; give a full clone (fetch-depth: 0 on a CI checkout)",
+            from.display()
+        )),
+        other => Err(format!(
+            "git could not say whether {} is shallow: it printed {:?}",
+            from.display(),
+            other
+        )),
     }
 }
 
@@ -1103,24 +1659,57 @@ pub struct HistoryCopy {
 
 /// Mirrors the history at `from` into `scratch` once, so every trip copies the same refs the
 /// report records, however `from` moves meanwhile.
-pub fn take_history(git: &Path, from: &Path, scratch: &Scratch, environment: &Environment, limit: Duration) -> HistoryCopy {
+pub fn take_history(
+    git: &Path,
+    from: &Path,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> HistoryCopy {
     let mut steps = Steps { scratch, limit, outcomes: Vec::new(), kept: Some(KEPT_STDOUT) };
     let mirror = scratch.root().join("mirror");
     let copied = (|| -> Result<(PathBuf, String), String> {
         copy_history(&mut steps, git, from, &mirror, environment)?;
-        let listing = steps.run(git, &["for-each-ref", "--format=%(objectname) %(refname)"], &mirror, environment)?;
+        let listing = steps.run(
+            git,
+            &["for-each-ref", "--format=%(objectname) %(refname)"],
+            &mirror,
+            environment,
+        )?;
         let refs = listing.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).count();
-        Ok((mirror.clone(), format!("{} refs, blake3 {} of their listing", refs, blake3::hash(&listing).to_hex())))
+        Ok((
+            mirror.clone(),
+            format!("{} refs, blake3 {} of their listing", refs, blake3::hash(&listing).to_hex()),
+        ))
     })();
     HistoryCopy { steps: steps.outcomes, copied }
 }
 
 /// Mirrors the repository at `from` to `to`, which must not exist yet, reading `from` only; a
 /// `from` `check_history` refuses is not copied.
-fn copy_history(steps: &mut Steps, git: &Path, from: &Path, to: &Path, environment: &Environment) -> Result<(), String> {
+fn copy_history(
+    steps: &mut Steps,
+    git: &Path,
+    from: &Path,
+    to: &Path,
+    environment: &Environment,
+) -> Result<(), String> {
     check_history(steps, git, from, environment)?;
     let root = steps.scratch.root().to_path_buf();
-    steps.run(git, &["clone", "-q", "--mirror", "--no-local", "--", &from.display().to_string(), &to.display().to_string()], &root, environment)?;
+    steps.run(
+        git,
+        &[
+            "clone",
+            "-q",
+            "--mirror",
+            "--no-local",
+            "--",
+            &from.display().to_string(),
+            &to.display().to_string(),
+        ],
+        &root,
+        environment,
+    )?;
     Ok(())
 }
 
@@ -1129,30 +1718,78 @@ fn copy_history(steps: &mut Steps, git: &Path, from: &Path, to: &Path, environme
 /// warehouses' trees are read through their own exports. The native history is the one
 /// `build_warehouse` builds, or, given `history`, that repository mirrored into `scratch` and
 /// imported into a fresh warehouse: every command a trip runs stays in its own scratch area.
-pub fn forklift_round_trip(forklift: &Path, git: &Path, history: Option<&Path>, scratch: &Scratch, environment: &Environment, limit: Duration) -> Trip {
+pub fn forklift_round_trip(
+    forklift: &Path,
+    git: &Path,
+    history: Option<&Path>,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Trip {
     let input = Input::of(history);
-    let mut steps = Steps { scratch, limit, outcomes: Vec::new(), kept: (input == Input::History).then_some(KEPT_STDOUT) };
+    let mut steps = Steps {
+        scratch,
+        limit,
+        outcomes: Vec::new(),
+        kept: (input == Input::History).then_some(KEPT_STDOUT),
+    };
     let (native, exported) = (scratch.root().join("native"), scratch.root().join("exported"));
-    let (reimported, reexported) = (scratch.root().join("reimported"), scratch.root().join("reexported"));
+    let (reimported, reexported) =
+        (scratch.root().join("reimported"), scratch.root().join("reexported"));
     let findings = (|| -> Result<Vec<Finding>, String> {
         match history {
-            None => build_warehouse(&mut steps, forklift, &native, environment).map_err(|error| format!("the fixture could not be built: {}", error))?,
+            None => build_warehouse(&mut steps, forklift, &native, environment)
+                .map_err(|error| format!("the fixture could not be built: {}", error))?,
             Some(from) => {
                 let mirror = scratch.root().join("history");
-                copy_history(&mut steps, git, from, &mirror, environment).map_err(|error| format!("the history could not be copied: {}", error))?;
-                std::fs::create_dir(&native).map_err(|error| format!("cannot create {}: {}", native.display(), error))?;
+                copy_history(&mut steps, git, from, &mirror, environment)
+                    .map_err(|error| format!("the history could not be copied: {}", error))?;
+                std::fs::create_dir(&native)
+                    .map_err(|error| format!("cannot create {}: {}", native.display(), error))?;
                 steps.run(forklift, &["--json", "prepare"], &native, environment)?;
-                steps.run(forklift, &["--json", "git", "import", "--", &mirror.display().to_string()], &native, environment)?;
+                steps.run(
+                    forklift,
+                    &["--json", "git", "import", "--", &mirror.display().to_string()],
+                    &native,
+                    environment,
+                )?;
             }
         }
-        steps.run(forklift, &["--json", "git", "export", "--", &exported.display().to_string()], &native, environment)?;
-        std::fs::create_dir(&reimported).map_err(|error| format!("cannot create {}: {}", reimported.display(), error))?;
+        steps.run(
+            forklift,
+            &["--json", "git", "export", "--", &exported.display().to_string()],
+            &native,
+            environment,
+        )?;
+        std::fs::create_dir(&reimported)
+            .map_err(|error| format!("cannot create {}: {}", reimported.display(), error))?;
         steps.run(forklift, &["--json", "prepare"], &reimported, environment)?;
-        steps.run(forklift, &["--json", "git", "import", "--", &exported.display().to_string()], &reimported, environment)?;
-        steps.run(forklift, &["--json", "git", "export", "--", &reexported.display().to_string()], &reimported, environment)?;
+        steps.run(
+            forklift,
+            &["--json", "git", "import", "--", &exported.display().to_string()],
+            &reimported,
+            environment,
+        )?;
+        steps.run(
+            forklift,
+            &["--json", "git", "export", "--", &reexported.display().to_string()],
+            &reimported,
+            environment,
+        )?;
         let before = read_side(&mut steps, forklift, git, environment, &native, &exported)?;
         let after = read_side(&mut steps, forklift, git, environment, &reimported, &reexported)?;
-        Records { steps: &mut steps, git, environment, before, after, input, findings: Vec::new(), paired: BTreeMap::new(), returned: BTreeMap::new() }.walk()
+        Records {
+            steps: &mut steps,
+            git,
+            environment,
+            before,
+            after,
+            input,
+            findings: Vec::new(),
+            paired: BTreeMap::new(),
+            returned: BTreeMap::new(),
+        }
+        .walk()
     })();
     Trip { direction: Direction::ForkliftGitForklift, input, steps: steps.outcomes, findings }
 }
@@ -1161,22 +1798,56 @@ pub fn forklift_round_trip(forklift: &Path, git: &Path, history: Option<&Path>, 
 /// `history`, that repository mirrored into `scratch`, since every command a trip runs stays in
 /// its own scratch area, imported by `forklift` into a fresh warehouse, exported to a new
 /// repository and compared with what went in.
-pub fn git_round_trip(forklift: &Path, git: &Path, history: Option<&Path>, scratch: &Scratch, environment: &Environment, limit: Duration) -> Trip {
+pub fn git_round_trip(
+    forklift: &Path,
+    git: &Path,
+    history: Option<&Path>,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Trip {
     let input = Input::of(history);
-    let mut steps = Steps { scratch, limit, outcomes: Vec::new(), kept: (input == Input::History).then_some(KEPT_STDOUT) };
+    let mut steps = Steps {
+        scratch,
+        limit,
+        outcomes: Vec::new(),
+        kept: (input == Input::History).then_some(KEPT_STDOUT),
+    };
     let source = scratch.root().join(if history.is_some() { "history" } else { "fixture" });
     let warehouse = scratch.root().join("imported");
     let exported = scratch.root().join("exported");
     let findings = (|| -> Result<Vec<Finding>, String> {
         match history {
-            None => build_fixture(&mut steps, git, &source, environment).map_err(|error| format!("the fixture could not be built: {}", error))?,
-            Some(from) => copy_history(&mut steps, git, from, &source, environment).map_err(|error| format!("the history could not be copied: {}", error))?,
+            None => build_fixture(&mut steps, git, &source, environment)
+                .map_err(|error| format!("the fixture could not be built: {}", error))?,
+            Some(from) => copy_history(&mut steps, git, from, &source, environment)
+                .map_err(|error| format!("the history could not be copied: {}", error))?,
         }
-        std::fs::create_dir(&warehouse).map_err(|error| format!("cannot create {}: {}", warehouse.display(), error))?;
+        std::fs::create_dir(&warehouse)
+            .map_err(|error| format!("cannot create {}: {}", warehouse.display(), error))?;
         steps.run(forklift, &["--json", "prepare"], &warehouse, environment)?;
-        steps.run(forklift, &["--json", "git", "import", "--", &source.display().to_string()], &warehouse, environment)?;
-        steps.run(forklift, &["--json", "git", "export", "--", &exported.display().to_string()], &warehouse, environment)?;
-        Comparison::new(&mut steps, git, environment, &source, &exported, Direction::GitForkliftGit, input).walk()
+        steps.run(
+            forklift,
+            &["--json", "git", "import", "--", &source.display().to_string()],
+            &warehouse,
+            environment,
+        )?;
+        steps.run(
+            forklift,
+            &["--json", "git", "export", "--", &exported.display().to_string()],
+            &warehouse,
+            environment,
+        )?;
+        Comparison::new(
+            &mut steps,
+            git,
+            environment,
+            &source,
+            &exported,
+            Direction::GitForkliftGit,
+            input,
+        )
+        .walk()
     })();
     Trip { direction: Direction::GitForkliftGit, input, steps: steps.outcomes, findings }
 }
@@ -1198,8 +1869,13 @@ mod tests {
 
     #[test]
     fn an_object_splits_into_headers_with_continuations_and_a_message() {
-        let (headers, message) = parse_object(b"tree t\nparent p\ngpgsig A\n \n B\nauthor N <e> 1 +0000\n\nsubject\n\nbody\n");
-        assert_eq!(headers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["tree", "parent", "gpgsig", "author"]);
+        let (headers, message) = parse_object(
+            b"tree t\nparent p\ngpgsig A\n \n B\nauthor N <e> 1 +0000\n\nsubject\n\nbody\n",
+        );
+        assert_eq!(
+            headers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+            ["tree", "parent", "gpgsig", "author"]
+        );
         assert_eq!(headers[2].1, b"A\n\nB");
         assert_eq!(message, b"subject\n\nbody\n");
         let (headers, message) = parse_object(b"tree t\n\n");
@@ -1208,8 +1884,10 @@ mod tests {
 
     #[test]
     fn an_identity_splits_into_name_email_time_and_zone() {
-        assert_eq!(identity_parts(b"A Name <a@example.com> 1700000000 +0130").map(|(_, value)| value),
-            ["A Name", "a@example.com", "1700000000", "+0130"].map(str::to_string));
+        assert_eq!(
+            identity_parts(b"A Name <a@example.com> 1700000000 +0130").map(|(_, value)| value),
+            ["A Name", "a@example.com", "1700000000", "+0130"].map(str::to_string)
+        );
     }
 
     #[test]
@@ -1229,16 +1907,42 @@ mod tests {
     }
 
     fn area(label: &str) -> (Scratch, Environment) {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-fidelity-{}-{}-{}", label, std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-fidelity-{}-{}-{}",
+            label,
+            std::process::id(),
+            nanos
+        ));
         let scratch = Scratch::create(&root).unwrap();
-        let environment = Environment::scrubbed(&scratch, crate::scrub::search_path(Some(&path_git()), std::env::var_os("PATH")), &BTreeMap::new()).unwrap();
+        let environment = Environment::scrubbed(
+            &scratch,
+            crate::scrub::search_path(Some(&path_git()), std::env::var_os("PATH")),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         (scratch, environment)
     }
 
-    fn compare(steps: &mut Steps, environment: &Environment, before: &Path, after: &Path) -> Vec<Finding> {
+    fn compare(
+        steps: &mut Steps,
+        environment: &Environment,
+        before: &Path,
+        after: &Path,
+    ) -> Vec<Finding> {
         let git = path_git();
-        Comparison::new(steps, &git, environment, before, after, Direction::GitForkliftGit, Input::Fixture).walk().unwrap()
+        Comparison::new(
+            steps,
+            &git,
+            environment,
+            before,
+            after,
+            Direction::GitForkliftGit,
+            Input::Fixture,
+        )
+        .walk()
+        .unwrap()
     }
 
     /// A query's exit 1 is "no", but a command that never ran is an error, whatever the command
@@ -1248,11 +1952,24 @@ mod tests {
     #[test]
     fn a_query_that_never_ran_is_an_error_not_a_no() {
         let (scratch, environment) = area("ask");
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: None,
+        };
         let git = path_git();
         steps.run(&git, &["init", "-q", "repository"], scratch.root(), &environment).unwrap();
         let repository = scratch.root().join("repository");
-        assert_eq!(steps.ask(&git, &["rev-parse", "--verify", "-q", "HEAD^{commit}"], &repository, &environment), Ok(None));
+        assert_eq!(
+            steps.ask(
+                &git,
+                &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+                &repository,
+                &environment
+            ),
+            Ok(None)
+        );
         let missing = scratch.root().join("no-such-program");
         assert!(steps.ask(&missing, &["rev-parse"], &repository, &environment).is_err());
     }
@@ -1268,25 +1985,99 @@ mod tests {
     #[test]
     fn a_split_header_and_a_reordered_one_are_findings() {
         let (scratch, environment) = area("headers");
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: None,
+        };
         let git = path_git();
-        let mut comparison = Comparison::new(&mut steps, &git, &environment, scratch.root(), scratch.root(), Direction::GitForkliftGit, Input::Fixture);
+        let mut comparison = Comparison::new(
+            &mut steps,
+            &git,
+            &environment,
+            scratch.root(),
+            scratch.root(),
+            Direction::GitForkliftGit,
+            Input::Fixture,
+        );
         let header = |name: &str, value: &[u8]| (name.to_string(), value.to_vec());
-        comparison.headers("header ", "main", &[header("encoding", b"x"), header("gpgsig", b"A\nB")], &[header("encoding", b"x"), header("gpgsig", b"A"), header("gpgsig", b"B")], &[]);
-        comparison.headers("header ", "main~1", &[header("encoding", b"x"), header("mergetag", b"m")], &[header("mergetag", b"m"), header("encoding", b"x")], &[]);
-        comparison.headers("header ", "main~2", &[header("mergetag", b"a"), header("encoding", b"x"), header("mergetag", b"b")],
-            &[header("mergetag", b"a"), header("mergetag", b"b"), header("encoding", b"x")], &[]);
-        comparison.headers("header ", "main~3", &[header("committer", b"c"), header("gpgsig", b"g")], &[header("gpgsig", b"g"), header("committer", b"c")], &["committer"]);
+        comparison.headers(
+            "header ",
+            "main",
+            &[header("encoding", b"x"), header("gpgsig", b"A\nB")],
+            &[header("encoding", b"x"), header("gpgsig", b"A"), header("gpgsig", b"B")],
+            &[],
+        );
+        comparison.headers(
+            "header ",
+            "main~1",
+            &[header("encoding", b"x"), header("mergetag", b"m")],
+            &[header("mergetag", b"m"), header("encoding", b"x")],
+            &[],
+        );
+        comparison.headers(
+            "header ",
+            "main~2",
+            &[header("mergetag", b"a"), header("encoding", b"x"), header("mergetag", b"b")],
+            &[header("mergetag", b"a"), header("mergetag", b"b"), header("encoding", b"x")],
+            &[],
+        );
+        comparison.headers(
+            "header ",
+            "main~3",
+            &[header("committer", b"c"), header("gpgsig", b"g")],
+            &[header("gpgsig", b"g"), header("committer", b"c")],
+            &["committer"],
+        );
         let author = header("author", b"A <a@example.com> 1 +0000");
-        comparison.identities("", "main~4", std::slice::from_ref(&author), &[author.clone(), header("author", b"B <b@example.com> 1 +0000")], &["author"]);
-        let found: Vec<(String, String, Option<String>, Option<String>)> = comparison.findings.into_iter().map(|finding| (finding.field, finding.at, finding.before, finding.after)).collect();
-        assert_eq!(found, [
-            ("header gpgsig".to_string(), "main".to_string(), Some("[A\\nB]".to_string()), Some("[A] [B]".to_string())),
-            ("header order".to_string(), "main~1".to_string(), Some("encoding mergetag".to_string()), Some("mergetag encoding".to_string())),
-            ("header order".to_string(), "main~2".to_string(), Some("mergetag encoding mergetag".to_string()), Some("mergetag mergetag encoding".to_string())),
-            ("header order".to_string(), "main~3".to_string(), Some("committer gpgsig".to_string()), Some("gpgsig committer".to_string())),
-            ("author count".to_string(), "main~4".to_string(), Some("1".to_string()), Some("2".to_string())),
-        ]);
+        comparison.identities(
+            "",
+            "main~4",
+            std::slice::from_ref(&author),
+            &[author.clone(), header("author", b"B <b@example.com> 1 +0000")],
+            &["author"],
+        );
+        let found: Vec<(String, String, Option<String>, Option<String>)> = comparison
+            .findings
+            .into_iter()
+            .map(|finding| (finding.field, finding.at, finding.before, finding.after))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "header gpgsig".to_string(),
+                    "main".to_string(),
+                    Some("[A\\nB]".to_string()),
+                    Some("[A] [B]".to_string())
+                ),
+                (
+                    "header order".to_string(),
+                    "main~1".to_string(),
+                    Some("encoding mergetag".to_string()),
+                    Some("mergetag encoding".to_string())
+                ),
+                (
+                    "header order".to_string(),
+                    "main~2".to_string(),
+                    Some("mergetag encoding mergetag".to_string()),
+                    Some("mergetag mergetag encoding".to_string())
+                ),
+                (
+                    "header order".to_string(),
+                    "main~3".to_string(),
+                    Some("committer gpgsig".to_string()),
+                    Some("gpgsig committer".to_string())
+                ),
+                (
+                    "author count".to_string(),
+                    "main~4".to_string(),
+                    Some("1".to_string()),
+                    Some("2".to_string())
+                ),
+            ]
+        );
     }
 
     /// Two builds of the fixture are the same commits, and compared they differ in nothing: a
@@ -1297,27 +2088,63 @@ mod tests {
     #[test]
     fn the_fixture_is_the_same_on_every_build_and_holds_every_shape() {
         let (scratch, environment) = area("fixture");
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: None,
+        };
         let git = path_git();
         let (one, two) = (scratch.root().join("one"), scratch.root().join("two"));
         build_fixture(&mut steps, &git, &one, &environment).unwrap();
         // A second apart, so an unpinned date would differ between the two builds.
-        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let now = || {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        };
         let first = now();
         while now() == first {
             std::thread::sleep(Duration::from_millis(50));
         }
         build_fixture(&mut steps, &git, &two, &environment).unwrap();
-        let mut in_repo = |root: &Path, arguments: &[&str]| String::from_utf8_lossy(&steps.run(&git, arguments, root, &environment).unwrap()).into_owned();
-        assert_eq!(in_repo(&one, &["rev-parse", "main", "signed"]), in_repo(&two, &["rev-parse", "main", "signed"]));
+        let mut in_repo = |root: &Path, arguments: &[&str]| {
+            String::from_utf8_lossy(&steps.run(&git, arguments, root, &environment).unwrap())
+                .into_owned()
+        };
+        assert_eq!(
+            in_repo(&one, &["rev-parse", "main", "signed"]),
+            in_repo(&two, &["rev-parse", "main", "signed"])
+        );
         assert_eq!(in_repo(&one, &["rev-list", "--min-parents=3", "--count", "main"]).trim(), "1");
         assert!(in_repo(&one, &["cat-file", "commit", "signed"]).contains("\ngpgsig "));
-        assert_eq!(in_repo(&one, &["log", "--format=%e", "main"]).lines().filter(|line| *line == "ISO-8859-1").count(), 1);
-        assert!(in_repo(&one, &["ls-tree", "main"]).lines().any(|line| line.starts_with("160000 commit ") && line.ends_with("\tsub")));
-        assert!(in_repo(&one, &["ls-tree", "main"]).lines().any(|line| line.starts_with("120000 blob ") && line.ends_with("\tlink")));
-        assert!(in_repo(&one, &["ls-tree", "main"]).lines().any(|line| line.starts_with("100755 blob ") && line.ends_with("\trun.sh")));
+        assert_eq!(
+            in_repo(&one, &["log", "--format=%e", "main"])
+                .lines()
+                .filter(|line| *line == "ISO-8859-1")
+                .count(),
+            1
+        );
+        assert!(
+            in_repo(&one, &["ls-tree", "main"])
+                .lines()
+                .any(|line| line.starts_with("160000 commit ") && line.ends_with("\tsub"))
+        );
+        assert!(
+            in_repo(&one, &["ls-tree", "main"])
+                .lines()
+                .any(|line| line.starts_with("120000 blob ") && line.ends_with("\tlink"))
+        );
+        assert!(
+            in_repo(&one, &["ls-tree", "main"])
+                .lines()
+                .any(|line| line.starts_with("100755 blob ") && line.ends_with("\trun.sh"))
+        );
         let kinds = in_repo(&one, &["for-each-ref", "--format=%(objecttype) %(refname)"]);
-        for kind in ["commit refs/tags/light", "tag refs/tags/annot", "commit refs/notes/commits", "commit refs/remotes/origin/main"] {
+        for kind in [
+            "commit refs/tags/light",
+            "tag refs/tags/annot",
+            "commit refs/notes/commits",
+            "commit refs/remotes/origin/main",
+        ] {
             assert!(kinds.lines().any(|line| line == kind), "{} in {}", kind, kinds);
         }
         assert_eq!(compare(&mut steps, &environment, &one, &two), Vec::<Finding>::new());
@@ -1335,17 +2162,40 @@ mod tests {
     #[test]
     fn the_walk_reports_each_field_a_changed_copy_differs_in() {
         let (scratch, environment) = area("walk");
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: None,
+        };
         let git = path_git();
         let (before, after) = (scratch.root().join("before"), scratch.root().join("after"));
         let mut fixed = environment.clone();
-        fixed.variables.extend(FIXTURE_IDENTITY.iter().map(|(name, value)| (name.to_string(), value.to_string())));
-        let make = |steps: &mut Steps, root: &Path, author: &str, mode: &str, root_message: &str| -> (String, String) {
+        fixed.variables.extend(
+            FIXTURE_IDENTITY.iter().map(|(name, value)| (name.to_string(), value.to_string())),
+        );
+        let make = |steps: &mut Steps,
+                    root: &Path,
+                    author: &str,
+                    mode: &str,
+                    root_message: &str|
+         -> (String, String) {
             let mut identity = fixed.clone();
             let (name, zone) = author.split_once(' ').unwrap();
-            identity.variables.extend([("GIT_AUTHOR_NAME", name), ("GIT_AUTHOR_DATE", &format!("1700000000 {}", zone))].map(|(key, value)| (key.to_string(), value.to_string())));
-            steps.run(&git, &["init", "-q", "-b", "main", &root.file_name().unwrap().to_string_lossy()], scratch.root(), &identity).unwrap();
-            let mut in_repo = |arguments: &[&str]| printed(&steps.run(&git, arguments, root, &identity).unwrap());
+            identity.variables.extend(
+                [("GIT_AUTHOR_NAME", name), ("GIT_AUTHOR_DATE", &format!("1700000000 {}", zone))]
+                    .map(|(key, value)| (key.to_string(), value.to_string())),
+            );
+            steps
+                .run(
+                    &git,
+                    &["init", "-q", "-b", "main", &root.file_name().unwrap().to_string_lossy()],
+                    scratch.root(),
+                    &identity,
+                )
+                .unwrap();
+            let mut in_repo =
+                |arguments: &[&str]| printed(&steps.run(&git, arguments, root, &identity).unwrap());
             write(&root.join("tool"), b"x\n").unwrap();
             let blob = in_repo(&["hash-object", "-w", "--", "tool"]);
             in_repo(&["update-index", "--add", "--cacheinfo", &format!("{},{},tool", mode, blob)]);
@@ -1354,48 +2204,113 @@ mod tests {
             (tree, first)
         };
         let (tree, first) = make(&mut steps, &before, "Ann +0130", "100755", "same");
-        let mut in_before = |arguments: &[&str]| printed(&steps.run(&git, arguments, &before, &fixed).unwrap());
+        let mut in_before =
+            |arguments: &[&str]| printed(&steps.run(&git, arguments, &before, &fixed).unwrap());
         let side = in_before(&["commit-tree", &tree, "-p", &first, "-m", "side"]);
-        let merge = format!("tree {}\nparent {}\nparent {}\nauthor Ann <author@example.com> 1700000000 +0130\n\
-            committer Fixture Committer <committer@example.com> 1700000000 +0000\ngpgsig A\n B\n\nmerge\n", tree, first, side);
+        let merge = format!(
+            "tree {}\nparent {}\nparent {}\nauthor Ann <author@example.com> 1700000000 +0130\n\
+            committer Fixture Committer <committer@example.com> 1700000000 +0000\ngpgsig A\n B\n\nmerge\n",
+            tree, first, side
+        );
         write(&scratch.root().join("merge"), merge.as_bytes()).unwrap();
-        let merge = in_before(&["hash-object", "-t", "commit", "-w", "--", &scratch.root().join("merge").display().to_string()]);
-        for (name, id) in [("refs/heads/main", &merge), ("refs/heads/moved", &first), ("refs/tags/v", &first), ("refs/notes/extra", &first), ("refs/tags/t", &tree)] {
+        let merge = in_before(&[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--",
+            &scratch.root().join("merge").display().to_string(),
+        ]);
+        for (name, id) in [
+            ("refs/heads/main", &merge),
+            ("refs/heads/moved", &first),
+            ("refs/tags/v", &first),
+            ("refs/notes/extra", &first),
+            ("refs/tags/t", &tree),
+        ] {
             in_before(&["update-ref", name, id]);
         }
         in_before(&["notes", "add", "-m", "went in", &first]);
-        let (tree, first) = make(&mut steps, &after, "author@example.com +0000", "100644", "same\n\nForklift-Parcel: x");
-        let mut in_after = |arguments: &[&str]| printed(&steps.run(&git, arguments, &after, &fixed).unwrap());
+        let (tree, first) = make(
+            &mut steps,
+            &after,
+            "author@example.com +0000",
+            "100644",
+            "same\n\nForklift-Parcel: x",
+        );
+        let mut in_after =
+            |arguments: &[&str]| printed(&steps.run(&git, arguments, &after, &fixed).unwrap());
         let merge = in_after(&["commit-tree", &tree, "-p", &first, "-m", "merge"]);
-        for (name, id) in [("refs/heads/main", &merge), ("refs/heads/moved", &merge), ("refs/tags/t", &first)] {
+        for (name, id) in
+            [("refs/heads/main", &merge), ("refs/heads/moved", &merge), ("refs/tags/t", &first)]
+        {
             in_after(&["update-ref", name, id]);
         }
         in_after(&["tag", "-a", "-m", "v", "v", &first]);
         in_after(&["notes", "add", "-m", "came back", &first]);
 
         let findings = compare(&mut steps, &environment, &before, &after);
-        let mut found: Vec<(String, String)> = findings.iter().map(|finding| (finding.field.clone(), finding.at.clone())).collect();
+        let mut found: Vec<(String, String)> =
+            findings.iter().map(|finding| (finding.field.clone(), finding.at.clone())).collect();
         found.sort();
         let mut expected: Vec<(String, String)> = [
-            ("author name", "main"), ("author zone", "main"), ("commit", "main^2"), ("header gpgsig", "main"), ("parent count", "main"), ("tree entry", "main tool"),
-            ("author name", "main~1"), ("author zone", "main~1"), ("message", "main~1"), ("tree entry", "main~1 tool"),
-            ("ref", "refs/notes/extra"), ("ref kind", "refs/tags/v"),
-            ("commit identity", "moved"), ("note", "refs/notes/commits on main~1"), ("ref target", "refs/tags/t"),
-        ].map(|(field, at)| (field.to_string(), at.to_string())).into_iter().collect();
+            ("author name", "main"),
+            ("author zone", "main"),
+            ("commit", "main^2"),
+            ("header gpgsig", "main"),
+            ("parent count", "main"),
+            ("tree entry", "main tool"),
+            ("author name", "main~1"),
+            ("author zone", "main~1"),
+            ("message", "main~1"),
+            ("tree entry", "main~1 tool"),
+            ("ref", "refs/notes/extra"),
+            ("ref kind", "refs/tags/v"),
+            ("commit identity", "moved"),
+            ("note", "refs/notes/commits on main~1"),
+            ("ref target", "refs/tags/t"),
+        ]
+        .map(|(field, at)| (field.to_string(), at.to_string()))
+        .into_iter()
+        .collect();
         expected.sort();
         assert_eq!(found, expected);
-        let value = |field: &str| findings.iter().find(|finding| finding.field == field).map(|finding| (finding.before.clone(), finding.after.clone())).unwrap();
+        let value = |field: &str| {
+            findings
+                .iter()
+                .find(|finding| finding.field == field)
+                .map(|finding| (finding.before.clone(), finding.after.clone()))
+                .unwrap()
+        };
         assert_eq!(value("author zone"), (Some("+0130".to_string()), Some("+0000".to_string())));
         assert_eq!(value("parent count"), (Some("2".to_string()), Some("1".to_string())));
         assert_eq!(value("header gpgsig"), (Some("A\\nB".to_string()), None));
         assert_eq!(value("ref"), (Some("note".to_string()), None));
-        assert_eq!(value("ref kind"), (Some("lightweight tag".to_string()), Some("annotated tag".to_string())));
-        assert_eq!(value("commit"), (Some("present, with 1 commit only it reaches".to_string()), None));
-        assert_eq!(value("commit identity"), (Some("the commit at main~1".to_string()), Some("a different commit".to_string())));
-        assert_eq!(value("note"), (Some("went in\\n".to_string()), Some("came back\\n".to_string())));
-        assert_eq!(value("ref target"), (Some("no commit".to_string()), Some("a commit".to_string())));
+        assert_eq!(
+            value("ref kind"),
+            (Some("lightweight tag".to_string()), Some("annotated tag".to_string()))
+        );
+        assert_eq!(
+            value("commit"),
+            (Some("present, with 1 commit only it reaches".to_string()), None)
+        );
+        assert_eq!(
+            value("commit identity"),
+            (Some("the commit at main~1".to_string()), Some("a different commit".to_string()))
+        );
+        assert_eq!(
+            value("note"),
+            (Some("went in\\n".to_string()), Some("came back\\n".to_string()))
+        );
+        assert_eq!(
+            value("ref target"),
+            (Some("no commit".to_string()), Some("a commit".to_string()))
+        );
         let entry = value("tree entry");
-        assert!(entry.0.unwrap().starts_with("100755 blob ") && entry.1.unwrap().starts_with("100644 blob "));
+        assert!(
+            entry.0.unwrap().starts_with("100755 blob ")
+                && entry.1.unwrap().starts_with("100644 blob ")
+        );
     }
 
     /// A native history and its copy under other parcel ids: the copy as it is has no finding, and
@@ -1407,7 +2322,12 @@ mod tests {
     #[test]
     fn the_record_walk_reports_each_field_a_changed_copy_differs_in() {
         let (scratch, environment) = area("records");
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: None,
+        };
         let git = path_git();
         let export = scratch.root().join("export");
         steps.run(&git, &["init", "-q", "export"], scratch.root(), &environment).unwrap();
@@ -1418,31 +2338,72 @@ mod tests {
         };
         let (kept, changed) = (tree(b"kept\n"), tree(b"changed\n"));
         let record = |description: &str, parents: &[&str]| Record {
-            description: Some(description.to_string()), parents: parents.iter().map(|parent| parent.to_string()).collect(),
-            actions: [["author", "op", "t1", "recorded"], ["stack", "op", "t1", "recorded"]].map(|action| action.map(str::to_string)).to_vec(),
-            manifest: Vec::new(), trees: BTreeSet::from([kept.clone()]),
+            description: Some(description.to_string()),
+            parents: parents.iter().map(|parent| parent.to_string()).collect(),
+            actions: [["author", "op", "t1", "recorded"], ["stack", "op", "t1", "recorded"]]
+                .map(|action| action.map(str::to_string))
+                .to_vec(),
+            manifest: Vec::new(),
+            trees: BTreeSet::from([kept.clone()]),
         };
         let some = |text: &str| Some(text.to_string());
-        let fields = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect::<BTreeMap<_, _>>();
-        let tagged = |message: &str| fields(&[("message", message), ("tagger", "op"), ("tagged_at", "t1")]);
+        let fields = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let tagged =
+            |message: &str| fields(&[("message", message), ("tagger", "op"), ("tagged_at", "t1")]);
         let side = |prefix: &str| {
             let id = |name: &str| format!("{}{}", prefix, name);
             let mut side = Side { export: export.clone(), ..Side::default() };
-            side.records.insert(id("3"), Record { manifest: vec![r#"{"kind":"note"}"#.to_string()], ..record("merge", &[&id("2"), &id("s")]) });
+            side.records.insert(
+                id("3"),
+                Record {
+                    manifest: vec![r#"{"kind":"note"}"#.to_string()],
+                    ..record("merge", &[&id("2"), &id("s")])
+                },
+            );
             side.records.insert(id("2"), record("second", &[&id("1")]));
             side.records.insert(id("1"), record("root", &[]));
             side.records.insert(id("s"), record("side", &[&id("1")]));
-            side.pallets = BTreeMap::from([("main".to_string(), Some(id("3"))), ("side".to_string(), Some(id("s")))]);
-            side.tags = BTreeMap::from([("v1".to_string(), (Some(id("3")), tagged("one"))), ("v2".to_string(), (Some(id("3")), tagged("two")))]);
-            side.keyed = BTreeMap::from([((id("3"), "k".to_string()), (some("v"), fields(&[("operator", "op"), ("signer", "K")]))),
-                ((id("2"), "j".to_string()), (some("v"), fields(&[("operator", "op")])))]);
+            side.pallets = BTreeMap::from([
+                ("main".to_string(), Some(id("3"))),
+                ("side".to_string(), Some(id("s"))),
+            ]);
+            side.tags = BTreeMap::from([
+                ("v1".to_string(), (Some(id("3")), tagged("one"))),
+                ("v2".to_string(), (Some(id("3")), tagged("two"))),
+            ]);
+            side.keyed = BTreeMap::from([
+                (
+                    (id("3"), "k".to_string()),
+                    (some("v"), fields(&[("operator", "op"), ("signer", "K")])),
+                ),
+                ((id("2"), "j".to_string()), (some("v"), fields(&[("operator", "op")]))),
+            ]);
             side
         };
         let walk = |steps: &mut Steps, before: Side, after: Side| -> Vec<(String, String)> {
-            let records = Records { steps, git: &git, environment: &environment, before, after, input: Input::Fixture, findings: Vec::new(), paired: BTreeMap::new(), returned: BTreeMap::new() };
+            let records = Records {
+                steps,
+                git: &git,
+                environment: &environment,
+                before,
+                after,
+                input: Input::Fixture,
+                findings: Vec::new(),
+                paired: BTreeMap::new(),
+                returned: BTreeMap::new(),
+            };
             records.walk().unwrap().into_iter().map(|finding| (finding.field, finding.at)).collect()
         };
-        assert_eq!(walk(&mut steps, side("w"), side("n")), Vec::<(String, String)>::new(), "a copy as it is has no finding");
+        assert_eq!(
+            walk(&mut steps, side("w"), side("n")),
+            Vec::<(String, String)>::new(),
+            "a copy as it is has no finding"
+        );
 
         let mut before = side("w");
         before.pallets.insert("gone".to_string(), Some("w1".to_string()));
@@ -1451,7 +2412,10 @@ mod tests {
         before.pallets.insert("twin".to_string(), Some("wt".to_string()));
         before.records.insert("wt".to_string(), record("side", &["w1"]));
         before.tags.insert("v3".to_string(), (some("w1"), BTreeMap::new()));
-        before.keyed.insert(("w1".to_string(), "y".to_string()), (some("v"), fields(&[("operator", "op")])));
+        before.keyed.insert(
+            ("w1".to_string(), "y".to_string()),
+            (some("v"), fields(&[("operator", "op")])),
+        );
         let mut after = side("n");
         after.pallets.insert("other".to_string(), Some("n1".to_string()));
         after.pallets.insert("fresh".to_string(), Some("n1".to_string()));
@@ -1469,20 +2433,55 @@ mod tests {
         let root = after.records.get_mut("n1").unwrap();
         root.actions[0][3] = "claimed".to_string();
         root.trees = BTreeSet::from([changed.clone()]);
-        after.tags.get_mut("v1").unwrap().1.insert("message".to_string(), "one, edited".to_string());
+        after
+            .tags
+            .get_mut("v1")
+            .unwrap()
+            .1
+            .insert("message".to_string(), "one, edited".to_string());
         after.tags.get_mut("v2").unwrap().0 = some("n2");
-        after.keyed.insert(("n3".to_string(), "k".to_string()), (some("w"), fields(&[("operator", "op")])));
-        after.keyed.insert(("n2".to_string(), "j".to_string()), (some("v"), fields(&[("operator", "another")])));
-        after.keyed.insert(("n1".to_string(), "x".to_string()), (some("new"), fields(&[("operator", "op")])));
-        let found: BTreeSet<(String, String)> = walk(&mut steps, before, after).into_iter().collect();
+        after.keyed.insert(
+            ("n3".to_string(), "k".to_string()),
+            (some("w"), fields(&[("operator", "op")])),
+        );
+        after.keyed.insert(
+            ("n2".to_string(), "j".to_string()),
+            (some("v"), fields(&[("operator", "another")])),
+        );
+        after.keyed.insert(
+            ("n1".to_string(), "x".to_string()),
+            (some("new"), fields(&[("operator", "op")])),
+        );
+        let found: BTreeSet<(String, String)> =
+            walk(&mut steps, before, after).into_iter().collect();
         let expected: BTreeSet<(String, String)> = [
-            ("message", "main"), ("parent count", "main"), ("manifest entry", "main"), ("record", "main^2"),
-            ("author operator", "main~1"), ("stack time", "main~1"), ("actions", "main~1"), ("parent count", "main~1"), ("record", "main~1^2"),
-            ("author trust", "main~2"), ("tree entry", "main~2 a"),
-            ("pallet", "fresh"), ("pallet", "gone"), ("record identity", "other"), ("record identity", "twin"),
-            ("tag message", "tag v1"), ("tag subject", "tag v2"), ("tag", "tag v3"),
-            ("keyed value", "k on main"), ("keyed value signer", "k on main"), ("keyed value operator", "j on main~1"), ("keyed value", "x on main~2"), ("keyed value", "y on main~2"),
-        ].into_iter().map(|(field, at)| (field.to_string(), at.to_string())).collect();
+            ("message", "main"),
+            ("parent count", "main"),
+            ("manifest entry", "main"),
+            ("record", "main^2"),
+            ("author operator", "main~1"),
+            ("stack time", "main~1"),
+            ("actions", "main~1"),
+            ("parent count", "main~1"),
+            ("record", "main~1^2"),
+            ("author trust", "main~2"),
+            ("tree entry", "main~2 a"),
+            ("pallet", "fresh"),
+            ("pallet", "gone"),
+            ("record identity", "other"),
+            ("record identity", "twin"),
+            ("tag message", "tag v1"),
+            ("tag subject", "tag v2"),
+            ("tag", "tag v3"),
+            ("keyed value", "k on main"),
+            ("keyed value signer", "k on main"),
+            ("keyed value operator", "j on main~1"),
+            ("keyed value", "x on main~2"),
+            ("keyed value", "y on main~2"),
+        ]
+        .into_iter()
+        .map(|(field, at)| (field.to_string(), at.to_string()))
+        .collect();
         assert_eq!(found, expected);
     }
 
@@ -1491,33 +2490,85 @@ mod tests {
     #[test]
     fn a_lost_parent_counts_what_only_it_reaches_and_an_unexported_record_is_a_tree_finding() {
         let (scratch, environment) = area("lost");
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: None,
+        };
         let git = path_git();
-        let record = |parents: &[&str]| Record { parents: parents.iter().map(|parent| parent.to_string()).collect(), trees: BTreeSet::from(["t".to_string()]), ..Record::default() };
+        let record = |parents: &[&str]| Record {
+            parents: parents.iter().map(|parent| parent.to_string()).collect(),
+            trees: BTreeSet::from(["t".to_string()]),
+            ..Record::default()
+        };
         let before = Side {
-            records: BTreeMap::from([("w3".to_string(), record(&["w2", "wb"])), ("w2".to_string(), record(&["w1"])), ("w1".to_string(), record(&[])),
-                ("wb".to_string(), record(&["wa"])), ("wa".to_string(), record(&["w1"]))]),
+            records: BTreeMap::from([
+                ("w3".to_string(), record(&["w2", "wb"])),
+                ("w2".to_string(), record(&["w1"])),
+                ("w1".to_string(), record(&[])),
+                ("wb".to_string(), record(&["wa"])),
+                ("wa".to_string(), record(&["w1"])),
+            ]),
             pallets: BTreeMap::from([("main".to_string(), Some("w3".to_string()))]),
             ..Side::default()
         };
         let mut after = Side {
-            records: BTreeMap::from([("n3".to_string(), record(&["n2"])), ("n2".to_string(), record(&["n1"])), ("n1".to_string(), record(&[]))]),
+            records: BTreeMap::from([
+                ("n3".to_string(), record(&["n2"])),
+                ("n2".to_string(), record(&["n1"])),
+                ("n1".to_string(), record(&[])),
+            ]),
             pallets: BTreeMap::from([("main".to_string(), Some("n3".to_string()))]),
             ..Side::default()
         };
-        let records = Records { steps: &mut steps, git: &git, environment: &environment, before: before.clone(), after: after.clone(), input: Input::Fixture, findings: Vec::new(), paired: BTreeMap::new(), returned: BTreeMap::new() };
+        let records = Records {
+            steps: &mut steps,
+            git: &git,
+            environment: &environment,
+            before: before.clone(),
+            after: after.clone(),
+            input: Input::Fixture,
+            findings: Vec::new(),
+            paired: BTreeMap::new(),
+            returned: BTreeMap::new(),
+        };
         let findings = records.walk().unwrap();
         let lost: Vec<_> = findings.iter().filter(|finding| finding.field == "record").collect();
         assert_eq!(lost.len(), 1, "{:?}", findings);
-        assert_eq!((lost[0].at.as_str(), lost[0].before.as_deref(), lost[0].after.as_deref()), ("main^2", Some("present, with 2 records only it reaches"), None));
+        assert_eq!(
+            (lost[0].at.as_str(), lost[0].before.as_deref(), lost[0].after.as_deref()),
+            ("main^2", Some("present, with 2 records only it reaches"), None)
+        );
 
         after.records.get_mut("n2").unwrap().trees.clear();
         after.records.get_mut("n1").unwrap().trees.insert("u".to_string());
-        let records = Records { steps: &mut steps, git: &git, environment: &environment, before, after, input: Input::Fixture, findings: Vec::new(), paired: BTreeMap::new(), returned: BTreeMap::new() };
+        let records = Records {
+            steps: &mut steps,
+            git: &git,
+            environment: &environment,
+            before,
+            after,
+            input: Input::Fixture,
+            findings: Vec::new(),
+            paired: BTreeMap::new(),
+            returned: BTreeMap::new(),
+        };
         let findings = records.walk().unwrap();
-        let tree: Vec<_> = findings.iter().filter(|finding| finding.field == "tree").map(|finding| (finding.at.as_str(), finding.before.as_deref(), finding.after.as_deref())).collect();
-        assert_eq!(tree, [("main~1", Some("exported"), Some("no export commit names it")),
-            ("main~2", Some("exported"), Some("2 export commits with different trees name it"))]);
+        let tree: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.field == "tree")
+            .map(|finding| {
+                (finding.at.as_str(), finding.before.as_deref(), finding.after.as_deref())
+            })
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                ("main~1", Some("exported"), Some("no export commit names it")),
+                ("main~2", Some("exported"), Some("2 export commits with different trees name it"))
+            ]
+        );
     }
 
     /// A history entry is read field by field: a parcel with no description reads as none, and an
@@ -1528,15 +2579,33 @@ mod tests {
         let entry = serde_json::json!({"parcel": "p", "parents": ["q"],
             "actions": [{"action": "author", "operator": "op", "timestamp": "t1", "trust": "recorded"}]});
         let (parcel, record) = history_record("main", &entry).unwrap();
-        assert_eq!((parcel.as_str(), record.description, record.parents), ("p", None, vec!["q".to_string()]));
+        assert_eq!(
+            (parcel.as_str(), record.description, record.parents),
+            ("p", None, vec!["q".to_string()])
+        );
         assert_eq!(record.actions, [["author", "op", "t1", "recorded"].map(str::to_string)]);
         let mut described = entry.clone();
         described["description"] = "text".into();
-        assert_eq!(history_record("main", &described).unwrap().1.description.as_deref(), Some("text"));
-        for broken in ["/parents", "/actions", "/actions/0/action", "/actions/0/operator", "/actions/0/timestamp", "/actions/0/trust"] {
+        assert_eq!(
+            history_record("main", &described).unwrap().1.description.as_deref(),
+            Some("text")
+        );
+        for broken in [
+            "/parents",
+            "/actions",
+            "/actions/0/action",
+            "/actions/0/operator",
+            "/actions/0/timestamp",
+            "/actions/0/trust",
+        ] {
             let mut missing = entry.clone();
             let (parent, key) = broken.rsplit_once('/').unwrap();
-            missing.pointer_mut(if parent.is_empty() { "" } else { parent }).unwrap().as_object_mut().unwrap().remove(key);
+            missing
+                .pointer_mut(if parent.is_empty() { "" } else { parent })
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
             let error = history_record("main", &missing).unwrap_err();
             assert!(error.contains(key), "{}: {}", broken, error);
         }
@@ -1551,14 +2620,20 @@ mod tests {
     fn a_parcel_tree_is_read_from_the_last_line_parcel_line() {
         let parcel = |digit: char| digit.to_string().repeat(64);
         let (one, two, three) = (parcel('1'), parcel('2'), parcel('3'));
-        let log = format!("\0c1 t1\nfirst\n\nForklift-Parcel: {one} export/1\n\n\
+        let log = format!(
+            "\0c1 t1\nfirst\n\nForklift-Parcel: {one} export/1\n\n\
             \0c2 t2\nsecond\n\nForklift-Parcel: {one} export/1\n\nForklift-Parcel: {two} export/1\n\n\
             \0c3 t3\nquoted\nForklift-Parcel: {three} export/1\nand more\n\n\
             \0c4 t4\nForklift-Parcel: {three} export/\n\0c5 t5\nForklift-Parcel: {three} export/1x\n\
             \0c6 t6\nForklift-Parcel: x export/1\n\0c7 t7\nForklift-Parcel: {three} import/1\n\
-            \0c8 t8\nlast\n\nForklift-Parcel: {three} export/1\n\n\0c9 t9\nForklift-Parcel: {three} export/2\n");
-        let set = |trees: &[&str]| trees.iter().map(|tree| tree.to_string()).collect::<BTreeSet<_>>();
-        assert_eq!(parcel_trees(log.as_bytes()), BTreeMap::from([(one, set(&["t1"])), (two, set(&["t2"])), (three, set(&["t8", "t9"]))]));
+            \0c8 t8\nlast\n\nForklift-Parcel: {three} export/1\n\n\0c9 t9\nForklift-Parcel: {three} export/2\n"
+        );
+        let set =
+            |trees: &[&str]| trees.iter().map(|tree| tree.to_string()).collect::<BTreeSet<_>>();
+        assert_eq!(
+            parcel_trees(log.as_bytes()),
+            BTreeMap::from([(one, set(&["t1"])), (two, set(&["t2"])), (three, set(&["t8", "t9"]))])
+        );
     }
 
     /// A given history is mirrored with every ref it holds and left exactly as it was, from a work
@@ -1574,11 +2649,26 @@ mod tests {
     fn a_history_is_mirrored_and_a_shallow_one_refused() {
         let (scratch, environment) = area("history");
         let git = path_git();
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: None,
+        };
         let source = scratch.root().join("source");
         build_fixture(&mut steps, &git, &source, &environment).unwrap();
         let listing = |steps: &mut Steps, repository: &Path| {
-            String::from_utf8(steps.run(&git, &["for-each-ref", "--format=%(refname) %(objectname)"], repository, &environment).unwrap()).unwrap()
+            String::from_utf8(
+                steps
+                    .run(
+                        &git,
+                        &["for-each-ref", "--format=%(refname) %(objectname)"],
+                        repository,
+                        &environment,
+                    )
+                    .unwrap(),
+            )
+            .unwrap()
         };
         let refs = listing(&mut steps, &source);
         assert!(refs.contains("refs/notes/commits ") && refs.contains("refs/remotes/"), "{}", refs);
@@ -1590,28 +2680,84 @@ mod tests {
 
         let shallow = scratch.root().join("shallow");
         let url = format!("file://{}", source.display());
-        steps.run(&git, &["clone", "-q", "--depth", "1", "--", &url, &shallow.display().to_string()], scratch.root(), &environment).unwrap();
-        let refused = copy_history(&mut steps, &git, &shallow, &scratch.root().join("copy"), &environment).unwrap_err();
-        assert_eq!(refused, format!("{} is a shallow repository; give a full clone (fetch-depth: 0 on a CI checkout)", shallow.display()));
+        steps
+            .run(
+                &git,
+                &["clone", "-q", "--depth", "1", "--", &url, &shallow.display().to_string()],
+                scratch.root(),
+                &environment,
+            )
+            .unwrap();
+        let refused =
+            copy_history(&mut steps, &git, &shallow, &scratch.root().join("copy"), &environment)
+                .unwrap_err();
+        assert_eq!(
+            refused,
+            format!(
+                "{} is a shallow repository; give a full clone (fetch-depth: 0 on a CI checkout)",
+                shallow.display()
+            )
+        );
         assert!(!scratch.root().join("copy").exists());
 
         let inside = source.join("inside");
         std::fs::create_dir(&inside).unwrap();
-        let refused = copy_history(&mut steps, &git, &inside, &scratch.root().join("copy"), &environment).unwrap_err();
+        let refused =
+            copy_history(&mut steps, &git, &inside, &scratch.root().join("copy"), &environment)
+                .unwrap_err();
         assert_eq!(refused, format!("{} is not the top of a git repository", inside.display()));
         let bare = scratch.root().join("bare");
         copy_history(&mut steps, &git, &mirror, &bare, &environment).unwrap();
         let worktree = scratch.root().join("worktree");
-        steps.run(&git, &["worktree", "add", "-q", "--detach", "--", &worktree.display().to_string()], &source, &environment).unwrap();
-        copy_history(&mut steps, &git, &worktree, &scratch.root().join("from-worktree"), &environment).unwrap();
-        copy_history(&mut steps, &git, &source.join(".git"), &scratch.root().join("from-git-folder"), &environment).unwrap();
+        steps
+            .run(
+                &git,
+                &["worktree", "add", "-q", "--detach", "--", &worktree.display().to_string()],
+                &source,
+                &environment,
+            )
+            .unwrap();
+        copy_history(
+            &mut steps,
+            &git,
+            &worktree,
+            &scratch.root().join("from-worktree"),
+            &environment,
+        )
+        .unwrap();
+        copy_history(
+            &mut steps,
+            &git,
+            &source.join(".git"),
+            &scratch.root().join("from-git-folder"),
+            &environment,
+        )
+        .unwrap();
         let (taken, taken_environment) = area("taken");
         let copy = take_history(&git, &source, &taken, &taken_environment, Duration::from_secs(60));
         let (path, described) = copy.copied.unwrap();
         assert_eq!(path, taken.root().join("mirror"));
-        let listed = steps.run(&git, &["for-each-ref", "--format=%(objectname) %(refname)"], &source, &environment).unwrap();
-        assert_eq!(described, format!("{} refs, blake3 {} of their listing", refs.lines().count(), blake3::hash(&listed).to_hex()));
-        assert!(copy.steps.iter().any(|step| step.arguments.iter().any(|argument| argument == "--mirror")));
+        let listed = steps
+            .run(
+                &git,
+                &["for-each-ref", "--format=%(objectname) %(refname)"],
+                &source,
+                &environment,
+            )
+            .unwrap();
+        assert_eq!(
+            described,
+            format!(
+                "{} refs, blake3 {} of their listing",
+                refs.lines().count(),
+                blake3::hash(&listed).to_hex()
+            )
+        );
+        assert!(
+            copy.steps
+                .iter()
+                .any(|step| step.arguments.iter().any(|argument| argument == "--mirror"))
+        );
     }
 
     /// A history trip keeps the first `KEPT_STDOUT` bytes of a command's stdout in its steps, and
@@ -1626,28 +2772,57 @@ mod tests {
     fn a_trip_keeps_a_cut_of_long_output() {
         let (scratch, environment) = area("kept");
         let git = path_git();
-        let mut steps = Steps { scratch: &scratch, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: Some(KEPT_STDOUT) };
+        let mut steps = Steps {
+            scratch: &scratch,
+            limit: Duration::from_secs(60),
+            outcomes: Vec::new(),
+            kept: Some(KEPT_STDOUT),
+        };
         let repository = scratch.root().join("repository");
-        steps.run(&git, &["init", "-q", "--", &repository.display().to_string()], scratch.root(), &environment).unwrap();
+        steps
+            .run(
+                &git,
+                &["init", "-q", "--", &repository.display().to_string()],
+                scratch.root(),
+                &environment,
+            )
+            .unwrap();
         let long = scratch.root().join("long");
         write(&long, &vec![b'x'; KEPT_STDOUT + 1000]).unwrap();
-        let hash = printed(&steps.run(&git, &["hash-object", "-w", "--", &long.display().to_string()], &repository, &environment).unwrap());
-        let read = steps.run(&git, &["cat-file", "blob", &hash], &repository, &environment).unwrap();
+        let hash = printed(
+            &steps
+                .run(
+                    &git,
+                    &["hash-object", "-w", "--", &long.display().to_string()],
+                    &repository,
+                    &environment,
+                )
+                .unwrap(),
+        );
+        let read =
+            steps.run(&git, &["cat-file", "blob", &hash], &repository, &environment).unwrap();
         assert_eq!(read.len(), KEPT_STDOUT + 1000);
         assert_eq!(steps.outcomes.last().unwrap().stdout.len(), KEPT_STDOUT);
         steps.kept = None;
         steps.run(&git, &["cat-file", "blob", &hash], &repository, &environment).unwrap();
         assert_eq!(steps.outcomes.last().unwrap().stdout.len(), KEPT_STDOUT + 1000);
-        let refused = steps.run(&git, &["rev-parse", "--verify", "-q", "nowhere"], &repository, &environment).unwrap_err();
+        let refused = steps
+            .run(&git, &["rev-parse", "--verify", "-q", "nowhere"], &repository, &environment)
+            .unwrap_err();
         assert_eq!(refused, "`rev-parse --verify -q nowhere` exited 1: ");
-        let refused = steps.run(&git, &["for-each-ref", "--bogus"], &repository, &environment).unwrap_err();
+        let refused =
+            steps.run(&git, &["for-each-ref", "--bogus"], &repository, &environment).unwrap_err();
         assert!(refused.contains("unknown option"), "{}", refused);
         let script = scratch.root().join("says");
         write(&script, b"#!/bin/sh\necho refused on stdout\nexit 3\n").unwrap();
         #[cfg(unix)]
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         #[cfg(unix)]
-        assert_eq!(steps.run(&script, &[], &repository, &environment).unwrap_err(), "`` exited 3: refused on stdout");
+        assert_eq!(
+            steps.run(&script, &[], &repository, &environment).unwrap_err(),
+            "`` exited 3: refused on stdout"
+        );
     }
 
     /// Needs a forklift binary: `PROOF_LOAD_FORKLIFT=<path> cargo test -p proof-load -- --ignored`.
@@ -1660,51 +2835,121 @@ mod tests {
     #[test]
     #[ignore = "drives a forklift binary named by PROOF_LOAD_FORKLIFT"]
     fn a_history_trip_finds_what_the_fixture_trip_finds() {
-        let forklift = PathBuf::from(std::env::var_os("PROOF_LOAD_FORKLIFT").expect("PROOF_LOAD_FORKLIFT names the forklift binary under test"));
+        let forklift = PathBuf::from(
+            std::env::var_os("PROOF_LOAD_FORKLIFT")
+                .expect("PROOF_LOAD_FORKLIFT names the forklift binary under test"),
+        );
         let git = path_git();
         let (built, environment) = area("history-source");
         let source = built.root().join("source");
-        build_fixture(&mut Steps { scratch: &built, limit: Duration::from_secs(60), outcomes: Vec::new(), kept: None }, &git, &source, &environment).unwrap();
+        build_fixture(
+            &mut Steps {
+                scratch: &built,
+                limit: Duration::from_secs(60),
+                outcomes: Vec::new(),
+                kept: None,
+            },
+            &git,
+            &source,
+            &environment,
+        )
+        .unwrap();
         let (scratch, environment) = area("fixture-trip");
-        let fixture = git_round_trip(&forklift, &git, None, &scratch, &environment, Duration::from_secs(120)).findings.unwrap();
+        let fixture =
+            git_round_trip(&forklift, &git, None, &scratch, &environment, Duration::from_secs(120))
+                .findings
+                .unwrap();
         let (scratch, environment) = area("history-trip");
-        let history = git_round_trip(&forklift, &git, Some(&source), &scratch, &environment, Duration::from_secs(120));
+        let history = git_round_trip(
+            &forklift,
+            &git,
+            Some(&source),
+            &scratch,
+            &environment,
+            Duration::from_secs(120),
+        );
         assert_eq!(history.input, Input::History);
-        let expected: Vec<Finding> = fixture.into_iter().map(|finding| Finding { input: Input::History, ..finding }).collect();
+        let expected: Vec<Finding> = fixture
+            .into_iter()
+            .map(|finding| Finding { input: Input::History, ..finding })
+            .collect();
         assert!(!expected.is_empty());
         assert_eq!(history.findings.unwrap(), expected);
         let (scratch, environment) = area("history-native-trip");
-        let native = forklift_round_trip(&forklift, &git, Some(&source), &scratch, &environment, Duration::from_secs(120));
+        let native = forklift_round_trip(
+            &forklift,
+            &git,
+            Some(&source),
+            &scratch,
+            &environment,
+            Duration::from_secs(120),
+        );
         let findings = native.findings.unwrap();
-        assert!(findings.iter().all(|finding| finding.input == Input::History && finding.direction == Direction::ForkliftGitForklift));
-        assert!(native.steps.iter().filter(|step| step.arguments.iter().any(|argument| argument == "import")).count() == 2);
+        assert!(findings.iter().all(|finding| finding.input == Input::History
+            && finding.direction == Direction::ForkliftGitForklift));
+        assert!(
+            native
+                .steps
+                .iter()
+                .filter(|step| step.arguments.iter().any(|argument| argument == "import"))
+                .count()
+                == 2
+        );
     }
 
     /// Needs a forklift binary: `PROOF_LOAD_FORKLIFT=<path> cargo test -p proof-load -- --ignored`.
     #[test]
     #[ignore = "drives a forklift binary named by PROOF_LOAD_FORKLIFT"]
     fn the_round_trip_finishes_against_forklift() {
-        let forklift = PathBuf::from(std::env::var_os("PROOF_LOAD_FORKLIFT").expect("PROOF_LOAD_FORKLIFT names the forklift binary under test"));
+        let forklift = PathBuf::from(
+            std::env::var_os("PROOF_LOAD_FORKLIFT")
+                .expect("PROOF_LOAD_FORKLIFT names the forklift binary under test"),
+        );
         let (scratch, environment) = area("trip");
-        let trip = git_round_trip(&forklift, &path_git(), None, &scratch, &environment, Duration::from_secs(120));
+        let trip = git_round_trip(
+            &forklift,
+            &path_git(),
+            None,
+            &scratch,
+            &environment,
+            Duration::from_secs(120),
+        );
         let findings = trip.findings.unwrap();
         for finding in &findings {
             println!("{:?}", finding);
         }
-        assert!(trip.steps.iter().any(|step| step.arguments.iter().any(|argument| argument == "import")));
+        assert!(
+            trip.steps
+                .iter()
+                .any(|step| step.arguments.iter().any(|argument| argument == "import"))
+        );
     }
 
     /// Needs a forklift binary: `PROOF_LOAD_FORKLIFT=<path> cargo test -p proof-load -- --ignored`.
     #[test]
     #[ignore = "drives a forklift binary named by PROOF_LOAD_FORKLIFT"]
     fn the_native_round_trip_finishes_against_forklift() {
-        let forklift = PathBuf::from(std::env::var_os("PROOF_LOAD_FORKLIFT").expect("PROOF_LOAD_FORKLIFT names the forklift binary under test"));
+        let forklift = PathBuf::from(
+            std::env::var_os("PROOF_LOAD_FORKLIFT")
+                .expect("PROOF_LOAD_FORKLIFT names the forklift binary under test"),
+        );
         let (scratch, environment) = area("native-trip");
-        let trip = forklift_round_trip(&forklift, &path_git(), None, &scratch, &environment, Duration::from_secs(120));
+        let trip = forklift_round_trip(
+            &forklift,
+            &path_git(),
+            None,
+            &scratch,
+            &environment,
+            Duration::from_secs(120),
+        );
         let findings = trip.findings.unwrap();
         for finding in &findings {
             println!("{:?}", finding);
         }
-        assert!(trip.steps.iter().any(|step| step.arguments.iter().any(|argument| argument == "import")));
+        assert!(
+            trip.steps
+                .iter()
+                .any(|step| step.arguments.iter().any(|argument| argument == "import"))
+        );
     }
 }

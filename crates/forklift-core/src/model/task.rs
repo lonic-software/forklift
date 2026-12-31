@@ -1,14 +1,14 @@
-pub mod inventory_builder;
 pub mod base_task_context;
 pub mod change_walk;
+pub mod inventory_builder;
 pub mod tree_builder;
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use tokio::task::JoinSet;
 use crate::model::task::base_task_context::BaseTaskContext;
 use crate::traits::task_context::TaskContext;
 use crate::types::task::Task;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use tokio::task::JoinSet;
 
 /// A task executor. It executes tasks in parallel using multiple workers.
 ///
@@ -18,7 +18,7 @@ use crate::types::task::Task;
 /// * `ContextType` - The type of the task context.
 pub struct TaskExecutor<OkType: Send + Clone, ErrType: Clone + Send, ContextType>
 where
-    ContextType: TaskContext<OkType, ErrType>
+    ContextType: TaskContext<OkType, ErrType>,
 {
     context: Arc<ContextType>,
     _marker: std::marker::PhantomData<(OkType, ErrType)>,
@@ -33,7 +33,7 @@ impl<O, E, C> TaskExecutor<O, E, C>
 where
     O: Send + Clone + 'static,
     E: Clone + Send + 'static,
-    C: TaskContext<O, E>
+    C: TaskContext<O, E>,
 {
     /// Create a new task executor.
     /// Note that creating a task executor does not start the workers.
@@ -74,11 +74,7 @@ where
     /// * `workers` - The exact worker count `execute` will spawn; clamped to at least 1.
     #[cfg(test)]
     pub fn with_workers(context: Arc<C>, workers: usize) -> Self {
-        Self {
-            context,
-            _marker: std::marker::PhantomData,
-            worker_override: Some(workers.max(1)),
-        }
+        Self { context, _marker: std::marker::PhantomData, worker_override: Some(workers.max(1)) }
     }
 
     /// Execute the given task and all tasks that are enqueued by the task in parallel,
@@ -222,7 +218,8 @@ where
             // critical sections are two-line stores would itself be exceptional — recover the
             // guard rather than let that panic propagate and mask whichever `E` was already
             // recorded before the poisoning store.
-            let error = base_context.error_value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let error =
+                base_context.error_value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
             return Err(error.as_ref().cloned());
         }
@@ -302,7 +299,10 @@ async fn worker<O: Send, E: Clone + Send>(context: Arc<BaseTaskContext<O, E>>) -
                     // never stored and `error_occurred` never set — silently downgrading a valued
                     // failure to `execute` returning `Err(None)`.
                     {
-                        let mut error_value = context.error_value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let mut error_value = context
+                            .error_value
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         if error_value.is_none() {
                             *error_value = Some(e);
                         }
@@ -310,7 +310,7 @@ async fn worker<O: Send, E: Clone + Send>(context: Arc<BaseTaskContext<O, E>>) -
 
                     context.error_occurred.store(true, Ordering::SeqCst);
 
-                    return Err(())
+                    return Err(());
                 } else {
                     // Decrement the task counter
                     let remaining = context.task_counter.fetch_sub(1, Ordering::SeqCst);

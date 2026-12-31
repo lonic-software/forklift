@@ -156,8 +156,12 @@ pub fn judge(readback: &Readback, expectation: &Expectation) -> Verdict {
     };
 
     let fits = expectation.trees.iter().any(|expected| {
-        let paths: std::collections::BTreeSet<&String> = expected.keys().chain(tree.keys()).chain(documented.keys())
-            .chain(expectation.transformed.keys()).collect();
+        let paths: std::collections::BTreeSet<&String> = expected
+            .keys()
+            .chain(tree.keys())
+            .chain(documented.keys())
+            .chain(expectation.transformed.keys())
+            .collect();
         paths.into_iter().all(|path| path_fits(path, expected.get(path)))
     });
 
@@ -246,7 +250,9 @@ pub struct Recoverability {
 
 /// The kinds of rescue a subject's own remedy set offers, best first. Its checks (`forklift audit`,
 /// `git fsck`) only report, so a check is never one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Rescue {
     /// A repair of the local store in place: `forklift heal`, or a git ref restored from its reflog.
@@ -292,7 +298,9 @@ impl RedactionLedger {
     pub fn observe(&mut self, warehouse: &str, redaction: &str, state: RedactionState) -> Verdict {
         let key = (warehouse.to_string(), redaction.to_string());
         let seen = self.states.get(&key).copied();
-        if state == RedactionState::Pending && seen.is_some_and(|seen| seen >= RedactionState::Applied) {
+        if state == RedactionState::Pending
+            && seen.is_some_and(|seen| seen >= RedactionState::Applied)
+        {
             return Verdict::Silent;
         }
         // A later report of a state short of one already seen (`redact list` saying Applied after an
@@ -307,7 +315,13 @@ impl RedactionLedger {
     /// What a read of a redacted object in `warehouse` may produce: both the recorded bytes and the
     /// documented behaviour until that warehouse reports no deletion owed, then the documented
     /// behaviour only.
-    pub fn admissible(&self, warehouse: &str, redaction: &str, recorded: &str, code: &str) -> Vec<Admissible> {
+    pub fn admissible(
+        &self,
+        warehouse: &str,
+        redaction: &str,
+        recorded: &str,
+        code: &str,
+    ) -> Vec<Admissible> {
         let documented = Admissible::Documented { code: code.to_string() };
         match self.states.get(&(warehouse.to_string(), redaction.to_string())) {
             Some(RedactionState::Deleted) => vec![documented],
@@ -332,8 +346,12 @@ pub enum WithholdReader {
 /// What a read of withheld content may produce, once `withhold add` was acknowledged.
 pub fn withheld_admissible(reader: WithholdReader, recorded: &str) -> Vec<Admissible> {
     match reader {
-        WithholdReader::Host => vec![Admissible::Documented { code: "withheld_statement".to_string() }],
-        WithholdReader::FetchedAfter => vec![Admissible::Documented { code: "content_withheld".to_string() }],
+        WithholdReader::Host => {
+            vec![Admissible::Documented { code: "withheld_statement".to_string() }]
+        }
+        WithholdReader::FetchedAfter => {
+            vec![Admissible::Documented { code: "content_withheld".to_string() }]
+        }
         WithholdReader::HeldBefore => vec![Admissible::Recorded { digest: recorded.to_string() }],
     }
 }
@@ -361,7 +379,10 @@ mod tests {
         assert_ne!(entry_digest(b"x", true), entry_digest(b"y", true));
         assert!(executable_when(true, Some(0o100755)) && executable_when(true, Some(0o100700)));
         assert!(!executable_when(true, Some(0o100644)) && !executable_when(true, Some(0o100011)));
-        assert!(!executable_when(false, Some(0o100755)), "where modes are not observed, nothing reads executable");
+        assert!(
+            !executable_when(false, Some(0o100755)),
+            "where modes are not observed, nothing reads executable"
+        );
         assert!(!executable_when(true, None));
     }
 
@@ -374,8 +395,13 @@ mod tests {
     #[test]
     fn read_tree_sees_the_executable_bit() {
         use std::os::unix::fs::PermissionsExt;
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-oracle-modes-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-oracle-modes-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let script = root.join("run.sh");
         std::fs::write(&script, b"#!/bin/sh\n").unwrap();
@@ -410,7 +436,10 @@ mod tests {
         assert_eq!(judge(&served(&[("a", "2"), ("b", "2")]), &expectation), Verdict::Expected);
         assert_eq!(judge(&served(&[("a", "2"), ("b", "1")]), &expectation), Verdict::Silent);
         assert_eq!(judge(&served(&[("a", "1")]), &expectation), Verdict::Silent);
-        assert_eq!(judge(&served(&[("a", "1"), ("b", "1"), ("c", "")]), &expectation), Verdict::Silent);
+        assert_eq!(
+            judge(&served(&[("a", "1"), ("b", "1"), ("c", "")]), &expectation),
+            Verdict::Silent
+        );
         assert_eq!(judge(&Readback::Refused { code: None }, &expectation), Verdict::Refused);
     }
 
@@ -419,15 +448,36 @@ mod tests {
     /// Revert: check `acknowledged_readable` before `any_silent` → the first case grades data lost.
     #[test]
     fn grade_precedence() {
-        let silent = Evidence { any_silent: true, acknowledged_readable: false, healed_by_retry: true, ..Evidence::default() };
+        let silent = Evidence {
+            any_silent: true,
+            acknowledged_readable: false,
+            healed_by_retry: true,
+            ..Evidence::default()
+        };
         assert_eq!(grade(&silent), Grade::Silent);
-        let lost = Evidence { acknowledged_readable: false, remedy_named: true, remedy_worked: true, ..Evidence::default() };
+        let lost = Evidence {
+            acknowledged_readable: false,
+            remedy_named: true,
+            remedy_worked: true,
+            ..Evidence::default()
+        };
         assert_eq!(grade(&lost), Grade::DataLost);
-        let healed = Evidence { acknowledged_readable: true, healed_by_retry: true, ..Evidence::default() };
+        let healed =
+            Evidence { acknowledged_readable: true, healed_by_retry: true, ..Evidence::default() };
         assert_eq!(grade(&healed), Grade::Healed);
-        let remedied = Evidence { acknowledged_readable: true, remedy_named: true, remedy_worked: true, ..Evidence::default() };
+        let remedied = Evidence {
+            acknowledged_readable: true,
+            remedy_named: true,
+            remedy_worked: true,
+            ..Evidence::default()
+        };
         assert_eq!(grade(&remedied), Grade::RefusedWorkingRemedy);
-        let stuck = Evidence { acknowledged_readable: true, remedy_named: true, remedy_worked: false, ..Evidence::default() };
+        let stuck = Evidence {
+            acknowledged_readable: true,
+            remedy_named: true,
+            remedy_worked: false,
+            ..Evidence::default()
+        };
         assert_eq!(grade(&stuck), Grade::RefusedNoRemedy);
         assert!(grade(&stuck).is_failure() && !grade(&remedied).is_failure());
     }
@@ -442,22 +492,43 @@ mod tests {
         let recorded = digest(b"secret");
         let mut ledger = RedactionLedger::default();
         let read = |admissible: Vec<Admissible>, readback: Readback| {
-            let expectation = Expectation { trees: vec![tree(&[("keep", "k")])], transformed: BTreeMap::from([("secret.txt".to_string(), admissible)]) };
+            let expectation = Expectation {
+                trees: vec![tree(&[("keep", "k")])],
+                transformed: BTreeMap::from([("secret.txt".to_string(), admissible)]),
+            };
             judge(&readback, &expectation)
         };
         let bytes = || served(&[("keep", "k"), ("secret.txt", "secret")]);
-        let refused = || Readback::Served { tree: tree(&[("keep", "k")]), documented: BTreeMap::from([("secret.txt".to_string(), "redacted".to_string())]) };
+        let refused = || Readback::Served {
+            tree: tree(&[("keep", "k")]),
+            documented: BTreeMap::from([("secret.txt".to_string(), "redacted".to_string())]),
+        };
 
         assert_eq!(ledger.observe("client", "r1", RedactionState::Applied), Verdict::Expected);
-        assert_eq!(read(ledger.admissible("client", "r1", &recorded, "redacted"), bytes()), Verdict::Expected);
-        assert_eq!(read(ledger.admissible("client", "r1", &recorded, "redacted"), refused()), Verdict::Expected);
+        assert_eq!(
+            read(ledger.admissible("client", "r1", &recorded, "redacted"), bytes()),
+            Verdict::Expected
+        );
+        assert_eq!(
+            read(ledger.admissible("client", "r1", &recorded, "redacted"), refused()),
+            Verdict::Expected
+        );
 
         assert_eq!(ledger.observe("client", "r1", RedactionState::Deleted), Verdict::Expected);
-        assert_eq!(read(ledger.admissible("client", "r1", &recorded, "redacted"), bytes()), Verdict::Silent);
-        assert_eq!(read(ledger.admissible("client", "r1", &recorded, "redacted"), refused()), Verdict::Expected);
+        assert_eq!(
+            read(ledger.admissible("client", "r1", &recorded, "redacted"), bytes()),
+            Verdict::Silent
+        );
+        assert_eq!(
+            read(ledger.admissible("client", "r1", &recorded, "redacted"), refused()),
+            Verdict::Expected
+        );
 
         // Each warehouse is asked on its own: the host's state is not the client's.
-        assert_eq!(read(ledger.admissible("host", "r1", &recorded, "redacted"), bytes()), Verdict::Expected);
+        assert_eq!(
+            read(ledger.admissible("host", "r1", &recorded, "redacted"), bytes()),
+            Verdict::Expected
+        );
     }
 
     /// Revert: let a later report lower the state → the regression passes as expected.
@@ -470,7 +541,10 @@ mod tests {
         assert_eq!(ledger.observe("client", "r1", RedactionState::Pending), Verdict::Silent);
         assert_eq!(ledger.observe("client", "r1", RedactionState::Deleted), Verdict::Expected);
         assert_eq!(ledger.observe("client", "r1", RedactionState::Applied), Verdict::Expected);
-        assert_eq!(ledger.admissible("client", "r1", "d", "redacted"), vec![Admissible::Documented { code: "redacted".to_string() }]);
+        assert_eq!(
+            ledger.admissible("client", "r1", "d", "redacted"),
+            vec![Admissible::Documented { code: "redacted".to_string() }]
+        );
         assert_eq!(ledger.observe("client", "r1", RedactionState::Pending), Verdict::Silent);
     }
 
@@ -478,8 +552,17 @@ mod tests {
     #[test]
     fn withhold_expects_by_who_serves_the_read() {
         let recorded = digest(b"withheld");
-        assert_eq!(withheld_admissible(WithholdReader::HeldBefore, &recorded), vec![Admissible::Recorded { digest: recorded.clone() }]);
-        assert_eq!(withheld_admissible(WithholdReader::FetchedAfter, &recorded), vec![Admissible::Documented { code: "content_withheld".to_string() }]);
-        assert!(!withheld_admissible(WithholdReader::Host, &recorded).contains(&Admissible::Recorded { digest: recorded }));
+        assert_eq!(
+            withheld_admissible(WithholdReader::HeldBefore, &recorded),
+            vec![Admissible::Recorded { digest: recorded.clone() }]
+        );
+        assert_eq!(
+            withheld_admissible(WithholdReader::FetchedAfter, &recorded),
+            vec![Admissible::Documented { code: "content_withheld".to_string() }]
+        );
+        assert!(
+            !withheld_admissible(WithholdReader::Host, &recorded)
+                .contains(&Admissible::Recorded { digest: recorded })
+        );
     }
 }

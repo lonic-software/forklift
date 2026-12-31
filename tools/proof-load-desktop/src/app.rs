@@ -7,8 +7,8 @@ use std::path::Path;
 
 use eframe::egui::{self, Ui};
 use proof_load::report::{Cell, Platform};
-use proof_load::scenario::Tool;
 use proof_load::run::RunError;
+use proof_load::scenario::Tool;
 
 use crate::form::{Field, Form};
 use crate::results::{self, Results};
@@ -71,8 +71,18 @@ pub struct App {
 impl Default for App {
     fn default() -> App {
         App {
-            theme: 0, screen: Screen::Run, form: Form::default(), worker: None, meter: Meter::default(),
-            opened: None, results: None, show: 0, binding: 0, selected: None, step_lines: None, checked: None,
+            theme: 0,
+            screen: Screen::Run,
+            form: Form::default(),
+            worker: None,
+            meter: Meter::default(),
+            opened: None,
+            results: None,
+            show: 0,
+            binding: 0,
+            selected: None,
+            step_lines: None,
+            checked: None,
         }
     }
 }
@@ -88,7 +98,11 @@ impl App {
     /// Selects the row of `scenario`, showing every row first if the filters hide it; false when
     /// no row has that name.
     pub fn select(&mut self, scenario: &str) -> bool {
-        let Some(index) = self.results.as_ref().and_then(|results| results.rows.iter().position(|row| row.scenario == scenario)) else {
+        let Some(index) = self
+            .results
+            .as_ref()
+            .and_then(|results| results.rows.iter().position(|row| row.scenario == scenario))
+        else {
             return false;
         };
         if !self.shown().contains(&index) {
@@ -112,7 +126,8 @@ impl App {
     fn shown(&self) -> Vec<usize> {
         let Some(results) = &self.results else { return Vec::new() };
         let bindings = &results.bindings;
-        let binding = self.binding.checked_sub(1).and_then(|index| bindings.get(index)).map(String::as_str);
+        let binding =
+            self.binding.checked_sub(1).and_then(|index| bindings.get(index)).map(String::as_str);
         results.shown(self.show == 0, binding)
     }
 
@@ -128,12 +143,14 @@ impl App {
     pub fn show(&mut self, ctx: &egui::Context) {
         self.take_events();
         let p = theme::palette(ctx);
-        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(16, 12)))
+        egui::TopBottomPanel::top("top")
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(16, 12)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::PLATE_GAP;
                     widgets::text(ui, "Proof Load", Type::Title, p.ink);
-                    let mut screen = SCREENS.iter().position(|screen| *screen == self.screen).unwrap_or(0);
+                    let mut screen =
+                        SCREENS.iter().position(|screen| *screen == self.screen).unwrap_or(0);
                     if widgets::segmented(ui, &mut screen, &SCREEN_NAMES).changed() {
                         self.screen = SCREENS[screen];
                     }
@@ -145,7 +162,8 @@ impl App {
                     });
                 });
             });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(16, 8)))
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(16, 8)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = theme::SCREEN_GAP;
@@ -183,7 +201,9 @@ impl App {
     fn errors(&mut self, now: f64) -> [Option<&'static str>; 6] {
         let running = self.running();
         match &self.checked {
-            Some((form, at, errors)) if still_good(form == &self.form, now - at, running) => *errors,
+            Some((form, at, errors)) if still_good(form == &self.form, now - at, running) => {
+                *errors
+            }
             _ => {
                 let errors = self.form.errors();
                 self.checked = Some((self.form.clone(), now, errors));
@@ -205,22 +225,33 @@ impl App {
             ui.add_enabled_ui(!running, |ui| {
                 for (pair, pair_errors) in Field::ALL.chunks(2).zip(errors.chunks(2)) {
                     ui.columns(pair.len(), |columns| {
-                        for ((column, field), error) in columns.iter_mut().zip(pair).zip(pair_errors) {
-                            widgets::field(column, field.label(), self.form.value(*field), field.hint(), *error);
+                        for ((column, field), error) in
+                            columns.iter_mut().zip(pair).zip(pair_errors)
+                        {
+                            widgets::field(
+                                column,
+                                field.label(),
+                                self.form.value(*field),
+                                field.hint(),
+                                *error,
+                            );
                         }
                     });
                 }
             });
             ui.horizontal(|ui| {
                 let ready = errors.iter().all(Option::is_none);
-                if widgets::button(ui, "Run scenarios", Button::Primary, !running && ready).clicked() {
+                if widgets::button(ui, "Run scenarios", Button::Primary, !running && ready)
+                    .clicked()
+                {
                     // Checked once more as it starts: the file system may have changed.
                     match self.form.options() {
                         Some(options) => {
                             let ctx = ui.ctx().clone();
                             self.meter = Meter::default();
                             self.opened = None;
-                            self.worker = Some(Worker::start(options, move || ctx.request_repaint()));
+                            self.worker =
+                                Some(Worker::start(options, move || ctx.request_repaint()));
                         }
                         // A field went wrong since its last check; the next frame shows which.
                         None => self.checked = None,
@@ -233,7 +264,14 @@ impl App {
                     }
                 }
                 let folder = self.form.out.trim().to_string();
-                if widgets::button(ui, "Open report", Button::Default, !running && Path::new(&folder).is_absolute()).clicked() {
+                if widgets::button(
+                    ui,
+                    "Open report",
+                    Button::Default,
+                    !running && Path::new(&folder).is_absolute(),
+                )
+                .clicked()
+                {
                     match Results::open(Path::new(&folder)) {
                         Ok(results) => {
                             self.opened = None;
@@ -265,7 +303,8 @@ impl App {
     /// The Run screen's status line, in its colour.
     fn status(&self, p: &Palette) -> (String, egui::Color32) {
         if let Some(worker) = &self.worker {
-            let text = if worker.stopping() { "Stopping before the next block…" } else { "Running…" };
+            let text =
+                if worker.stopping() { "Stopping before the next block…" } else { "Running…" };
             return (text.to_string(), p.muted);
         }
         if let Some(error) = &self.opened {
@@ -273,12 +312,25 @@ impl App {
         }
         match &self.meter.ended {
             None => (String::new(), p.muted),
-            Some(Ok(report)) => (format!("Finished: {} rows graded.", report.rows.len() + report.forklift_only.len()), p.muted),
-            Some(Err(Ended::Run(RunError::Cancelled))) => ("Stopped. The run wrote no report.".to_string(), p.muted),
+            Some(Ok(report)) => (
+                format!(
+                    "Finished: {} rows graded.",
+                    report.rows.len() + report.forklift_only.len()
+                ),
+                p.muted,
+            ),
+            Some(Err(Ended::Run(RunError::Cancelled))) => {
+                ("Stopped. The run wrote no report.".to_string(), p.muted)
+            }
             Some(Err(Ended::Run(error))) => (format!("Refused: {error}"), p.g_lost),
             Some(Err(Ended::Internal(error))) => {
                 let error = error.trim_end().trim_end_matches('.');
-                (format!("Proof Load failed: {error}. This is a fault of the harness, not a grade."), p.g_lost)
+                (
+                    format!(
+                        "Proof Load failed: {error}. This is a fault of the harness, not a grade."
+                    ),
+                    p.g_lost,
+                )
             }
         }
     }
@@ -287,7 +339,12 @@ impl App {
         let p = theme::palette(ui.ctx());
         let Some(results) = &self.results else {
             widgets::plate(ui, "Results", "no report open", |ui| {
-                widgets::text(ui, "Run scenarios, or open a report from the Run screen.", Type::Body, p.muted);
+                widgets::text(
+                    ui,
+                    "Run scenarios, or open a report from the Run screen.",
+                    Type::Body,
+                    p.muted,
+                );
             });
             return;
         };
@@ -302,20 +359,24 @@ impl App {
             ui.horizontal_top(|ui| {
                 // `.screen`: the side column and the main one are 14 px apart.
                 ui.spacing_mut().item_spacing.x = theme::PLATE_GAP;
-                ui.allocate_ui_with_layout(egui::vec2(theme::SIDE_WIDTH, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(theme::SIDE_WIDTH);
-                    ui.spacing_mut().item_spacing.y = theme::SIDE_GAP;
-                    widgets::engraved(ui, "This run");
-                    widgets::tally(ui, &tally);
-                    widgets::segmented(ui, &mut show, &SHOW);
-                    widgets::engraved(ui, "Binding");
-                    let mut options = vec!["All"];
-                    options.extend(bindings.iter().map(String::as_str));
-                    // More bindings than the column holds scroll sideways rather than widen it.
-                    egui::ScrollArea::horizontal().id_salt("bindings").show(ui, |ui| {
-                        widgets::segmented(ui, &mut binding, &options);
-                    });
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(theme::SIDE_WIDTH, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(theme::SIDE_WIDTH);
+                        ui.spacing_mut().item_spacing.y = theme::SIDE_GAP;
+                        widgets::engraved(ui, "This run");
+                        widgets::tally(ui, &tally);
+                        widgets::segmented(ui, &mut show, &SHOW);
+                        widgets::engraved(ui, "Binding");
+                        let mut options = vec!["All"];
+                        options.extend(bindings.iter().map(String::as_str));
+                        // More bindings than the column holds scroll sideways rather than widen it.
+                        egui::ScrollArea::horizontal().id_salt("bindings").show(ui, |ui| {
+                            widgets::segmented(ui, &mut binding, &options);
+                        });
+                    },
+                );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::STACK_GAP;
                     clicked = self.table(ui, &shown);
@@ -352,42 +413,63 @@ impl App {
             Column { heading: "Grade", width: 180.0 },
             Column { heading: "To expected", width: 110.0 },
         ];
-        let selected = self.selected.and_then(|selected| shown.iter().position(|index| *index == selected));
-        let picked = widgets::table(ui, &columns, shown.len(), true, selected, |ui, row, column| {
-            let row = &results.rows[shown[row]];
-            match column {
-                0 => { widgets::text(ui, &row.scenario, Type::Data, p.ink); }
-                1 => { widgets::text(ui, row.category.label(), Type::Body, p.muted); }
-                2 => { widgets::text(ui, &row.binding, Type::Data, p.ink); }
-                3 => { widgets::grade_chip(ui, row.grade); }
-                _ => {
-                    let text = match row.recoverability.commands_to_expected {
-                        None => "never".to_string(),
-                        Some(count) => format!("{count} cmd"),
-                    };
-                    widgets::text(ui, &text, Type::Data, p.ink);
+        let selected =
+            self.selected.and_then(|selected| shown.iter().position(|index| *index == selected));
+        let picked =
+            widgets::table(ui, &columns, shown.len(), true, selected, |ui, row, column| {
+                let row = &results.rows[shown[row]];
+                match column {
+                    0 => {
+                        widgets::text(ui, &row.scenario, Type::Data, p.ink);
+                    }
+                    1 => {
+                        widgets::text(ui, row.category.label(), Type::Body, p.muted);
+                    }
+                    2 => {
+                        widgets::text(ui, &row.binding, Type::Data, p.ink);
+                    }
+                    3 => {
+                        widgets::grade_chip(ui, row.grade);
+                    }
+                    _ => {
+                        let text = match row.recoverability.commands_to_expected {
+                            None => "never".to_string(),
+                            Some(count) => format!("{count} cmd"),
+                        };
+                        widgets::text(ui, &text, Type::Data, p.ink);
+                    }
                 }
-            }
-        });
+            });
         picked.map(|row| shown[row])
     }
 
     /// The selected row's readouts, as many to a line as fit at 220 px or more each.
     fn detail(&self, ui: &mut Ui, selected: usize) {
         let p = theme::palette(ui.ctx());
-        let Some(row) = self.results.as_ref().map(|results| &results.rows[selected]) else { return };
+        let Some(row) = self.results.as_ref().map(|results| &results.rows[selected]) else {
+            return;
+        };
         let (count, unit) = results::to_expected(row);
         let named = if row.recoverability.named_right_remedy { "yes" } else { "no" };
         let knowledge = results::outside_knowledge(row);
         let rescued = results::rescued_by(row);
         let width = ui.available_width();
         let readouts: [&dyn Fn(&mut Ui); 4] = [
-            &|ui| { widgets::readout(ui, "Commands to expected", &count, unit); },
-            &|ui| { widgets::readout(ui, "Named the remedy that worked", named, ""); },
-            &|ui| { widgets::readout(ui, "Rescued by", rescued, ""); },
-            &|ui| { widgets::readout_text(ui, "Outside knowledge", &knowledge); },
+            &|ui| {
+                widgets::readout(ui, "Commands to expected", &count, unit);
+            },
+            &|ui| {
+                widgets::readout(ui, "Named the remedy that worked", named, "");
+            },
+            &|ui| {
+                widgets::readout(ui, "Rescued by", rescued, "");
+            },
+            &|ui| {
+                widgets::readout_text(ui, "Outside knowledge", &knowledge);
+            },
         ];
-        let per_line = (((width + theme::SIDE_GAP) / (220.0 + theme::SIDE_GAP)).floor() as usize).clamp(1, readouts.len());
+        let per_line = (((width + theme::SIDE_GAP) / (220.0 + theme::SIDE_GAP)).floor() as usize)
+            .clamp(1, readouts.len());
         let each = (width - theme::SIDE_GAP * (per_line as f32 - 1.0)) / per_line as f32;
         ui.spacing_mut().item_spacing.y = theme::SIDE_GAP;
         for line in readouts.chunks(per_line) {
@@ -418,8 +500,17 @@ impl App {
         let tag = row.scenario.clone();
         let Some((_, lines)) = &self.step_lines else { return };
         widgets::plate(ui, "Steps", &tag, |ui| match lines {
-            Ok(lines) => { widgets::screen(ui, lines); }
-            Err(error) => { widgets::text(ui, &format!("The steps cannot be shown: {error}"), Type::Body, p.g_lost); }
+            Ok(lines) => {
+                widgets::screen(ui, lines);
+            }
+            Err(error) => {
+                widgets::text(
+                    ui,
+                    &format!("The steps cannot be shown: {error}"),
+                    Type::Body,
+                    p.g_lost,
+                );
+            }
         });
     }
 
@@ -427,14 +518,21 @@ impl App {
         let p = theme::palette(ui.ctx());
         let Some(results) = &self.results else {
             widgets::plate(ui, "Coverage", "no report open", |ui| {
-                widgets::text(ui, "Run scenarios, or open a report from the Run screen.", Type::Body, p.muted);
+                widgets::text(
+                    ui,
+                    "Run scenarios, or open a report from the Run screen.",
+                    Type::Body,
+                    p.muted,
+                );
             });
             return;
         };
         let coverage = &results.report.coverage;
         widgets::plate(ui, "Coverage", "report::CoverageTable", |ui| {
             let mut columns = vec![Column { heading: "Category", width: 0.0 }];
-            columns.extend(Platform::ALL.map(|platform| Column { heading: platform.label(), width: 200.0 }));
+            columns.extend(
+                Platform::ALL.map(|platform| Column { heading: platform.label(), width: 200.0 }),
+            );
             let categories: Vec<_> = coverage.cells.keys().copied().collect();
             widgets::table(ui, &columns, categories.len(), false, None, |ui, row, column| {
                 let category = categories[row];
@@ -446,8 +544,12 @@ impl App {
                     widgets::text(ui, &label, Type::Body, p.ink);
                 } else {
                     match coverage.cells[&category].get(&Platform::ALL[column - 1]) {
-                        Some(cell) => { widgets::coverage_cell(ui, cell); }
-                        None => { widgets::text(ui, "not in the report", Type::Cell, p.muted); }
+                        Some(cell) => {
+                            widgets::coverage_cell(ui, cell);
+                        }
+                        None => {
+                            widgets::text(ui, "not in the report", Type::Cell, p.muted);
+                        }
                     }
                 }
             });
@@ -463,30 +565,58 @@ impl App {
                 let check = &completeness[row];
                 match column {
                     0 => {
-                        let label = match check.subject { Some(subject) => format!("{} ({})", check.check, subject.label()), None => check.check.clone() };
+                        let label = match check.subject {
+                            Some(subject) => format!("{} ({})", check.check, subject.label()),
+                            None => check.check.clone(),
+                        };
                         widgets::text(ui, &label, Type::Body, p.ink);
                     }
-                    1 => { widgets::coverage_cell(ui, &check.cell); }
+                    1 => {
+                        widgets::coverage_cell(ui, &check.cell);
+                    }
                     _ if check.missing.is_empty() => {
                         let nothing = if matches!(check.cell, Cell::Run) { "nothing" } else { "" };
                         widgets::text(ui, nothing, Type::Body, p.muted);
                     }
                     // A git subject's gap is a comparison not fully measured, never a failure.
                     _ if check.subject.is_some_and(|subject| subject != Tool::Forklift) => {
-                        widgets::text(ui, &format!("not fully measured: {}", check.missing.join("; ")), Type::Body, p.muted);
+                        widgets::text(
+                            ui,
+                            &format!("not fully measured: {}", check.missing.join("; ")),
+                            Type::Body,
+                            p.muted,
+                        );
                     }
-                    _ => { widgets::text(ui, &check.missing.join("; "), Type::Body, p.g_lost); }
+                    _ => {
+                        widgets::text(ui, &check.missing.join("; "), Type::Body, p.g_lost);
+                    }
                 }
             });
         });
         let determinism = &results.report.determinism;
         widgets::plate(ui, "Replay", "what determines this run", |ui| {
-            widgets::text(ui, &format!("seed {} on {} ({}), filesystem {}", determinism.seed, determinism.platform.label(), determinism.os, determinism.filesystem), Type::Data, p.ink);
+            widgets::text(
+                ui,
+                &format!(
+                    "seed {} on {} ({}), filesystem {}",
+                    determinism.seed,
+                    determinism.platform.label(),
+                    determinism.os,
+                    determinism.filesystem
+                ),
+                Type::Data,
+                p.ink,
+            );
             for (tool, version) in &determinism.tools {
                 widgets::text(ui, &format!("{tool}: {version}"), Type::Data, p.muted);
             }
             for (subject, configuration) in &determinism.configurations {
-                widgets::text(ui, &format!("{subject} configuration: {configuration}"), Type::Data, p.muted);
+                widgets::text(
+                    ui,
+                    &format!("{subject} configuration: {configuration}"),
+                    Type::Data,
+                    p.muted,
+                );
             }
             if let Some(history) = &determinism.history {
                 widgets::text(ui, &format!("history from: {history}"), Type::Data, p.muted);

@@ -136,16 +136,27 @@ fn assert_installed() {
     let seen = PEAK.with(Cell::get);
     drop(probe);
     ARMED.with(|armed| armed.set(false));
-    assert!(seen >= 4096,
-        "the counting allocator is not this binary's global allocator: a 4096-byte allocation was counted as {seen}");
+    assert!(
+        seen >= 4096,
+        "the counting allocator is not this binary's global allocator: a 4096-byte allocation was counted as {seen}"
+    );
     INSTALLED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Assert that `peak`, measured while a decoder read `input_len` bytes, is within `factor` times
 /// the input plus `overhead` bytes. `label` and `case` name the decoder and the input in the
 /// failure.
-pub fn assert_within(label: &str, case: &str, input_len: usize, peak: usize, factor: usize, overhead: usize) {
+pub fn assert_within(
+    label: &str,
+    case: &str,
+    input_len: usize,
+    peak: usize,
+    factor: usize,
+    overhead: usize,
+) {
     let bound = input_len.saturating_mul(factor).saturating_add(overhead);
-    assert!(peak <= bound,
-        "{label} held {peak} bytes at its peak reading {input_len} bytes ({case}), above its bound of {factor} x input + {overhead} = {bound}");
+    assert!(
+        peak <= bound,
+        "{label} held {peak} bytes at its peak reading {input_len} bytes ({case}), above its bound of {factor} x input + {overhead} = {bound}"
+    );
 }

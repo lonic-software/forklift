@@ -40,22 +40,33 @@ pub struct Schema {
 /// The literal words a schema `run` template opens with: those before its first placeholder or
 /// `--`.
 pub fn words(run: &str) -> Vec<String> {
-    run.split_whitespace().take_while(|word| !word.starts_with('{') && *word != "--").map(str::to_string).collect()
+    run.split_whitespace()
+        .take_while(|word| !word.starts_with('{') && *word != "--")
+        .map(str::to_string)
+        .collect()
 }
 
 impl Schema {
     /// Reads a schema document: `{"commands": [{"id", "run"}, …]}`. A command with no id or no
     /// literal word refuses the schema, since it could never be told apart from another.
     pub fn parse(document: &[u8]) -> Result<Schema, String> {
-        let document: serde_json::Value = serde_json::from_slice(document).map_err(|error| format!("the schema is not JSON: {}", error))?;
+        let document: serde_json::Value = serde_json::from_slice(document)
+            .map_err(|error| format!("the schema is not JSON: {}", error))?;
         let listed = document["commands"].as_array().ok_or("the schema lists no commands")?;
         let mut commands = Vec::new();
         for command in listed {
-            let id = command["id"].as_str().ok_or_else(|| format!("a schema command has no id: {}", command))?;
-            let run = command["run"].as_str().ok_or_else(|| format!("schema command {} has no run template", id))?;
+            let id = command["id"]
+                .as_str()
+                .ok_or_else(|| format!("a schema command has no id: {}", command))?;
+            let run = command["run"]
+                .as_str()
+                .ok_or_else(|| format!("schema command {} has no run template", id))?;
             let words = words(run);
             if words.is_empty() {
-                return Err(format!("schema command {}'s run template opens with no literal word: {:?}", id, run));
+                return Err(format!(
+                    "schema command {}'s run template opens with no literal word: {:?}",
+                    id, run
+                ));
             }
             commands.push(Command { id: id.to_string(), words });
         }
@@ -69,10 +80,18 @@ impl Schema {
     /// of the line's arguments before any `--` that are not options. None when no command's words
     /// are.
     pub fn id_of(&self, arguments: &[String]) -> Option<String> {
-        let positional: Vec<&str> = arguments.iter().map(String::as_str).take_while(|argument| *argument != "--")
-            .filter(|argument| !argument.starts_with('-')).collect();
-        self.commands.iter()
-            .filter(|command| command.words.len() <= positional.len() && command.words.iter().zip(&positional).all(|(word, given)| word == given))
+        let positional: Vec<&str> = arguments
+            .iter()
+            .map(String::as_str)
+            .take_while(|argument| *argument != "--")
+            .filter(|argument| !argument.starts_with('-'))
+            .collect();
+        self.commands
+            .iter()
+            .filter(|command| {
+                command.words.len() <= positional.len()
+                    && command.words.iter().zip(&positional).all(|(word, given)| word == given)
+            })
             .max_by_key(|command| command.words.len())
             .map(|command| command.id.clone())
     }
@@ -83,17 +102,33 @@ const SCHEMA_SPELLINGS: &[&[&str]] = &[&["self", "schema"], &["self-schema"]];
 
 /// Asks `program` for its schema, under either spelling. Without one the harness refuses to run:
 /// it keeps no list of commands of its own to fall back on.
-pub fn read_schema(program: &Path, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Schema, String> {
+pub fn read_schema(
+    program: &Path,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Result<Schema, String> {
     let mut said = Vec::new();
     for spelling in SCHEMA_SPELLINGS {
-        let invocation = Invocation { program: program.to_path_buf(), arguments: spelling.iter().map(|word| word.to_string()).collect(), directory: scratch.root().to_path_buf(), limit };
-        let outcome = tool::run(&invocation, scratch, environment).map_err(|error| error.to_string())?;
+        let invocation = Invocation {
+            program: program.to_path_buf(),
+            arguments: spelling.iter().map(|word| word.to_string()).collect(),
+            directory: scratch.root().to_path_buf(),
+            limit,
+        };
+        let outcome =
+            tool::run(&invocation, scratch, environment).map_err(|error| error.to_string())?;
         if outcome.succeeded() {
-            return Schema::parse(&outcome.stdout).map_err(|error| format!("`{}`: {}", spelling.join(" "), error));
+            return Schema::parse(&outcome.stdout)
+                .map_err(|error| format!("`{}`: {}", spelling.join(" "), error));
         }
         said.push(format!("`{}` exited {:?}", spelling.join(" "), outcome.exit));
     }
-    Err(format!("{} has no schema command ({}): the write-op universe cannot be read", program.display(), said.join(", ")))
+    Err(format!(
+        "{} has no schema command ({}): the write-op universe cannot be read",
+        program.display(),
+        said.join(", ")
+    ))
 }
 
 /// The subcommand names a clap `--help` lists under "Commands:", `help` left out.
@@ -126,7 +161,10 @@ pub fn listed_commands(help: &str) -> Vec<String> {
 
 /// Every leaf subcommand under `prefix`, by walking `help`, which gives the `--help` of a prefix: a
 /// subcommand that lists subcommands of its own is walked, one that lists none is a leaf.
-pub fn leaves(prefix: &[String], help: &mut dyn FnMut(&[String]) -> Result<String, String>) -> Result<Vec<Vec<String>>, String> {
+pub fn leaves(
+    prefix: &[String],
+    help: &mut dyn FnMut(&[String]) -> Result<String, String>,
+) -> Result<Vec<Vec<String>>, String> {
     let listed = listed_commands(&help(prefix)?);
     if listed.is_empty() {
         return Ok(if prefix.is_empty() { vec![] } else { vec![prefix.to_vec()] });
@@ -146,14 +184,30 @@ pub fn server_id(leaf: &[String]) -> String {
 }
 
 /// forklift-server's leaf subcommands, from its own `--help`.
-pub fn read_server_leaves(program: &Path, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Vec<Vec<String>>, String> {
+pub fn read_server_leaves(
+    program: &Path,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Result<Vec<Vec<String>>, String> {
     let mut help = |prefix: &[String]| -> Result<String, String> {
         let mut arguments = prefix.to_vec();
         arguments.push("--help".to_string());
-        let invocation = Invocation { program: program.to_path_buf(), arguments, directory: scratch.root().to_path_buf(), limit };
-        let outcome = tool::run(&invocation, scratch, environment).map_err(|error| error.to_string())?;
+        let invocation = Invocation {
+            program: program.to_path_buf(),
+            arguments,
+            directory: scratch.root().to_path_buf(),
+            limit,
+        };
+        let outcome =
+            tool::run(&invocation, scratch, environment).map_err(|error| error.to_string())?;
         if !outcome.succeeded() {
-            return Err(format!("`{} {} --help` exited {:?}", program.display(), prefix.join(" "), outcome.exit));
+            return Err(format!(
+                "`{} {} --help` exited {:?}",
+                program.display(),
+                prefix.join(" "),
+                outcome.exit
+            ));
         }
         Ok(String::from_utf8_lossy(&outcome.stdout).into_owned())
     };
@@ -166,8 +220,14 @@ pub fn read_server_leaves(program: &Path, scratch: &Scratch, environment: &Envir
 
 /// The server leaf a server line runs: the longest leaf whose words open its arguments.
 pub fn leaf_of(leaves: &[Vec<String>], arguments: &[String]) -> Option<String> {
-    leaves.iter().filter(|leaf| leaf.len() <= arguments.len() && leaf.iter().zip(arguments).all(|(word, given)| word == given))
-        .max_by_key(|leaf| leaf.len()).map(|leaf| server_id(leaf))
+    leaves
+        .iter()
+        .filter(|leaf| {
+            leaf.len() <= arguments.len()
+                && leaf.iter().zip(arguments).all(|(word, given)| word == given)
+        })
+        .max_by_key(|leaf| leaf.len())
+        .map(|leaf| server_id(leaf))
 }
 
 /// Whether a path is a lock file: named `lock`, or ending `.lock`. Taking and releasing a lock is
@@ -197,8 +257,13 @@ pub fn digest(root: &Path) -> std::io::Result<BTreeMap<String, String>> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(path) = stack.pop() {
         let metadata = std::fs::symlink_metadata(&path)?;
-        let relative = path.strip_prefix(root).unwrap_or(&path).components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
         if is_lock(&relative) {
             continue;
         }
@@ -242,9 +307,26 @@ pub struct Observer<'a> {
 }
 
 impl<'a> Observer<'a> {
-    pub fn new(strace: Option<&'a Path>, traces: &'a Path, schema: &'a Schema, leaves: &'a [Vec<String>], read_only: &'a BTreeSet<String>, scenario: &str) -> Observer<'a> {
-        Observer { strace, traces, schema, leaves, read_only, scenario: scenario.to_string(), next: Counter::new(0), seen: RefCell::new(Vec::new()),
-            servings: RefCell::new(Vec::new()), untraced: RefCell::new(Vec::new()) }
+    pub fn new(
+        strace: Option<&'a Path>,
+        traces: &'a Path,
+        schema: &'a Schema,
+        leaves: &'a [Vec<String>],
+        read_only: &'a BTreeSet<String>,
+        scenario: &str,
+    ) -> Observer<'a> {
+        Observer {
+            strace,
+            traces,
+            schema,
+            leaves,
+            read_only,
+            scenario: scenario.to_string(),
+            next: Counter::new(0),
+            seen: RefCell::new(Vec::new()),
+            servings: RefCell::new(Vec::new()),
+            untraced: RefCell::new(Vec::new()),
+        }
     }
 
     /// Every traced serving finished so far.
@@ -259,12 +341,25 @@ impl<'a> Observer<'a> {
 
     /// Serves the warehouse at `root` with `program`, traced when a tracer is given. When strace
     /// cannot attach, the host serves untraced and what strace said is kept for the report.
-    pub fn host(&self, program: &Path, root: &Path, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Host, ToolError> {
-        let Some(strace) = self.strace else { return Host::start(program, root, scratch, environment, limit) };
+    pub fn host(
+        &self,
+        program: &Path,
+        root: &Path,
+        scratch: &Scratch,
+        environment: &Environment,
+        limit: Duration,
+    ) -> Result<Host, ToolError> {
+        let Some(strace) = self.strace else {
+            return Host::start(program, root, scratch, environment, limit);
+        };
         let base = self.trace_path("serve").with_extension("");
-        let (host, failed) = Host::start_traced(program, root, scratch, environment, limit, strace, &base)?;
+        let (host, failed) =
+            Host::start_traced(program, root, scratch, environment, limit, strace, &base)?;
         if let Some(failed) = failed {
-            self.untraced.borrow_mut().push(format!("{}: strace could not attach to the server: {}", self.scenario, failed));
+            self.untraced.borrow_mut().push(format!(
+                "{}: strace could not attach to the server: {}",
+                self.scenario, failed
+            ));
         }
         Ok(host)
     }
@@ -272,7 +367,12 @@ impl<'a> Observer<'a> {
     /// Kills `host`, serving the warehouse at `root`, and keeps what its traces show: the serving,
     /// for the server route write check, and the serve's evidence, for the write-op check. What
     /// its proxy logged is returned.
-    pub fn finish_host(&self, host: Host, root: &Path, scratch: &Scratch) -> Result<Vec<Exchange>, ToolError> {
+    pub fn finish_host(
+        &self,
+        host: Host,
+        root: &Path,
+        scratch: &Scratch,
+    ) -> Result<Vec<Exchange>, ToolError> {
         let traced = host.is_traced();
         let (log, traces) = host.finish();
         if !traced {
@@ -294,15 +394,29 @@ impl<'a> Observer<'a> {
                 Ok(calls) => {
                     let (found, refused) = crate::kill::writes(&calls, &start);
                     writes.extend(found);
-                    unsound.extend(refused.into_iter().map(|reason| format!("the server's trace: {}", reason)));
+                    unsound.extend(
+                        refused.into_iter().map(|reason| format!("the server's trace: {}", reason)),
+                    );
                 }
                 Err(reason) => unsound.push(format!("the server's trace: {}", reason)),
             }
         }
         let scratch_root = Root::of(scratch.root()).map_err(|error| spawn(error.to_string()))?;
         let paths: Vec<String> = writes.iter().map(|write| write.path.clone()).collect();
-        self.seen.borrow_mut().push(Evidence { scenario: self.scenario.clone(), id: "forklift-server serve".to_string(), traced: true, writes: warehouse_writes(&paths, &scratch_root), changed: None });
-        self.servings.borrow_mut().push(Serving { scenario: self.scenario.clone(), root: root.to_string_lossy().into_owned(), exchanges: log.clone(), writes, unsound });
+        self.seen.borrow_mut().push(Evidence {
+            scenario: self.scenario.clone(),
+            id: "forklift-server serve".to_string(),
+            traced: true,
+            writes: warehouse_writes(&paths, &scratch_root),
+            changed: None,
+        });
+        self.servings.borrow_mut().push(Serving {
+            scenario: self.scenario.clone(),
+            root: root.to_string_lossy().into_owned(),
+            exchanges: log.clone(),
+            writes,
+            unsound,
+        });
         Ok(log)
     }
 
@@ -321,20 +435,54 @@ impl<'a> Observer<'a> {
     /// Runs one build step, traced when a tracer is given and digested when its id is read-only.
     /// `server` says whether `program` is forklift-server; `tree` is the tree a read-only run
     /// must leave unchanged.
-    pub fn run(&self, invocation: &Invocation, server: bool, tree: &Path, scratch: &Scratch, environment: &Environment) -> Result<Outcome, ToolError> {
-        let id = if server { leaf_of(self.leaves, &invocation.arguments) } else { self.schema.id_of(&invocation.arguments) };
+    pub fn run(
+        &self,
+        invocation: &Invocation,
+        server: bool,
+        tree: &Path,
+        scratch: &Scratch,
+        environment: &Environment,
+    ) -> Result<Outcome, ToolError> {
+        let id = if server {
+            leaf_of(self.leaves, &invocation.arguments)
+        } else {
+            self.schema.id_of(&invocation.arguments)
+        };
         // A line the universe has no name for would go unrecorded: refuse it rather than guess.
         let Some(id) = id else {
-            return Err(ToolError::Spawn { program: invocation.program.clone(), reason: format!("no command of the version under test is `{}`", invocation.arguments.join(" ")) });
+            return Err(ToolError::Spawn {
+                program: invocation.program.clone(),
+                reason: format!(
+                    "no command of the version under test is `{}`",
+                    invocation.arguments.join(" ")
+                ),
+            });
         };
         let digested = self.read_only.contains(&id);
-        let before = if digested { Some(digest(tree).map_err(|error| ToolError::Spawn { program: tree.to_path_buf(), reason: error.to_string() })?) } else { None };
+        let before = if digested {
+            Some(digest(tree).map_err(|error| ToolError::Spawn {
+                program: tree.to_path_buf(),
+                reason: error.to_string(),
+            })?)
+        } else {
+            None
+        };
         let mut traced_at = None;
         let mut outcome = match self.strace {
             Some(strace) => {
                 let path = self.trace_path("cover");
-                let line = crate::kill::strace_line(&path, &[], &invocation.program, &invocation.arguments);
-                let traced = Invocation { program: strace.to_path_buf(), arguments: line, directory: invocation.directory.clone(), limit: invocation.limit };
+                let line = crate::kill::strace_line(
+                    &path,
+                    &[],
+                    &invocation.program,
+                    &invocation.arguments,
+                );
+                let traced = Invocation {
+                    program: strace.to_path_buf(),
+                    arguments: line,
+                    directory: invocation.directory.clone(),
+                    limit: invocation.limit,
+                };
                 traced_at = Some(path);
                 tool::run(&traced, scratch, environment)?
             }
@@ -343,23 +491,45 @@ impl<'a> Observer<'a> {
         outcome.arguments = invocation.arguments.clone();
         let changed = match before {
             Some(before) => {
-                let after = digest(tree).map_err(|error| ToolError::Spawn { program: tree.to_path_buf(), reason: error.to_string() })?;
+                let after = digest(tree).map_err(|error| ToolError::Spawn {
+                    program: tree.to_path_buf(),
+                    reason: error.to_string(),
+                })?;
                 Some(changed(&before, &after))
             }
             None => None,
         };
         let mut writes = Vec::new();
         if let Some(path) = &traced_at {
-            let text = std::fs::read_to_string(path).map_err(|error| ToolError::Spawn { program: path.clone(), reason: error.to_string() })?;
-            #[allow(clippy::disallowed_methods, reason = "the harness's own trace, read in full above")]
+            let text = std::fs::read_to_string(path).map_err(|error| ToolError::Spawn {
+                program: path.clone(),
+                reason: error.to_string(),
+            })?;
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the harness's own trace, read in full above"
+            )]
             let _ = std::fs::remove_file(path);
-            let calls = trace::parse(&text).map_err(|reason| ToolError::Spawn { program: path.clone(), reason })?;
-            let root = Root::of(scratch.root()).map_err(|error| ToolError::Spawn { program: scratch.root().to_path_buf(), reason: error.to_string() })?;
-            writes = warehouse_writes(&crate::kill::written(&calls, &invocation.directory.to_string_lossy()), &root);
+            let calls = trace::parse(&text)
+                .map_err(|reason| ToolError::Spawn { program: path.clone(), reason })?;
+            let root = Root::of(scratch.root()).map_err(|error| ToolError::Spawn {
+                program: scratch.root().to_path_buf(),
+                reason: error.to_string(),
+            })?;
+            writes = warehouse_writes(
+                &crate::kill::written(&calls, &invocation.directory.to_string_lossy()),
+                &root,
+            );
         }
         // A failed step proves nothing either way; the build refuses it anyway.
         if outcome.succeeded() {
-            self.seen.borrow_mut().push(Evidence { scenario: self.scenario.clone(), id, traced: traced_at.is_some(), writes, changed });
+            self.seen.borrow_mut().push(Evidence {
+                scenario: self.scenario.clone(),
+                id,
+                traced: traced_at.is_some(),
+                writes,
+                changed,
+            });
         }
         Ok(outcome)
     }
@@ -373,7 +543,8 @@ pub fn warehouse_writes(written: &[String], root: &Root) -> Vec<String> {
         if !root.holds(path) {
             continue;
         }
-        let relative = root.tokenized(path).trim_start_matches("<root>").trim_start_matches('/').to_string();
+        let relative =
+            root.tokenized(path).trim_start_matches("<root>").trim_start_matches('/').to_string();
         let first = relative.split('/').next().unwrap_or_default();
         if relative.is_empty() || first == "home" || first == "tmp" || is_lock(&relative) {
             continue;
@@ -395,13 +566,19 @@ pub enum Exemption {
 /// The write-op check's two entries: coverage, which needs traces, and the read-only digests,
 /// which do not. `universe` is every command id and server leaf; `traced` says whether the
 /// evidence comes from traced builds; `not_traced` is why not, when it does not.
-pub fn check(universe: &[String], evidence: &[Evidence], exemptions: &[(&str, Exemption)], not_traced: Option<&str>) -> Vec<Completeness> {
+pub fn check(
+    universe: &[String],
+    evidence: &[Evidence],
+    exemptions: &[(&str, Exemption)],
+    not_traced: Option<&str>,
+) -> Vec<Completeness> {
     let mut coverage = Vec::new();
     let mut read_only = Vec::new();
     let exempt: BTreeMap<&str, Exemption> = exemptions.iter().copied().collect();
     for (name, _) in exemptions {
         if !universe.iter().any(|id| id == name) {
-            coverage.push(format!("{}: exempt, but the version under test has no such command", name));
+            coverage
+                .push(format!("{}: exempt, but the version under test has no such command", name));
         }
     }
     for id in universe {
@@ -414,9 +591,17 @@ pub fn check(universe: &[String], evidence: &[Evidence], exemptions: &[(&str, Ex
                 }
                 for seen in runs {
                     match &seen.changed {
-                        Some(changed) if !changed.is_empty() => read_only.push(format!("{}: exempt as read-only, and in {} it changed {}", id, seen.scenario, changed.join(" "))),
+                        Some(changed) if !changed.is_empty() => read_only.push(format!(
+                            "{}: exempt as read-only, and in {} it changed {}",
+                            id,
+                            seen.scenario,
+                            changed.join(" ")
+                        )),
                         Some(_) => {}
-                        None => read_only.push(format!("{}: exempt as read-only, and its run in {} was not digested", id, seen.scenario)),
+                        None => read_only.push(format!(
+                            "{}: exempt as read-only, and its run in {} was not digested",
+                            id, seen.scenario
+                        )),
                     }
                 }
             }
@@ -426,22 +611,45 @@ pub fn check(universe: &[String], evidence: &[Evidence], exemptions: &[(&str, Ex
                 if traced.is_empty() {
                     coverage.push(format!("{}: no scenario runs it", id));
                 } else if traced.iter().all(|seen| seen.writes.is_empty()) {
-                    let scenarios: BTreeSet<&str> = traced.iter().map(|seen| seen.scenario.as_str()).collect();
-                    coverage.push(format!("{}: run, no write reached (in {})", id, scenarios.into_iter().collect::<Vec<_>>().join(", ")));
+                    let scenarios: BTreeSet<&str> =
+                        traced.iter().map(|seen| seen.scenario.as_str()).collect();
+                    coverage.push(format!(
+                        "{}: run, no write reached (in {})",
+                        id,
+                        scenarios.into_iter().collect::<Vec<_>>().join(", ")
+                    ));
                 }
             }
         }
     }
-    let coverage_cell = match not_traced { Some(reason) => Cell::not_run(reason), None => Cell::Run };
+    let coverage_cell = match not_traced {
+        Some(reason) => Cell::not_run(reason),
+        None => Cell::Run,
+    };
     vec![
-        Completeness { subject: Some(Tool::Forklift), check: "write-op coverage".to_string(), cell: coverage_cell, missing: coverage },
-        Completeness { subject: Some(Tool::Forklift), check: "read-only exemptions".to_string(), cell: Cell::Run, missing: read_only },
+        Completeness {
+            subject: Some(Tool::Forklift),
+            check: "write-op coverage".to_string(),
+            cell: coverage_cell,
+            missing: coverage,
+        },
+        Completeness {
+            subject: Some(Tool::Forklift),
+            check: "read-only exemptions".to_string(),
+            cell: Cell::Run,
+            missing: read_only,
+        },
     ]
 }
 
 /// The universe of a run: every forklift command id, then every server leaf.
 pub fn universe(schema: &Schema, leaves: &[Vec<String>]) -> Vec<String> {
-    schema.commands.iter().map(|command| command.id.clone()).chain(leaves.iter().map(|leaf| server_id(leaf))).collect()
+    schema
+        .commands
+        .iter()
+        .map(|command| command.id.clone())
+        .chain(leaves.iter().map(|leaf| server_id(leaf)))
+        .collect()
 }
 
 /// Where coverage traces go: beside the report, outside every scratch area.
@@ -477,12 +685,32 @@ mod tests {
     fn a_line_maps_to_the_longest_matching_command() {
         let schema = schema();
         assert_eq!(schema.id_of(&strings(&["--json", "park", "pop"])).as_deref(), Some("park-pop"));
-        assert_eq!(schema.id_of(&strings(&["--json", "park", "--", "pop"])).as_deref(), Some("park"), "an operand is no command word");
+        assert_eq!(
+            schema.id_of(&strings(&["--json", "park", "--", "pop"])).as_deref(),
+            Some("park"),
+            "an operand is no command word"
+        );
         assert_eq!(schema.id_of(&strings(&["--json", "park"])).as_deref(), Some("park"));
-        assert_eq!(schema.id_of(&strings(&["--json", "pallet", "delete", "--remote", "--", "side"])).as_deref(), Some("pallet-delete"));
-        assert_eq!(schema.id_of(&strings(&["--json", "pallet", "side"])).as_deref(), Some("pallet"));
-        assert_eq!(schema.id_of(&strings(&["--json", "clone", "--only", "src", "http://h", "/w"])).as_deref(), Some("clone"));
-        assert_eq!(schema.id_of(&strings(&["--json", "self", "alias", "status"])).as_deref(), Some("self-alias-status"));
+        assert_eq!(
+            schema
+                .id_of(&strings(&["--json", "pallet", "delete", "--remote", "--", "side"]))
+                .as_deref(),
+            Some("pallet-delete")
+        );
+        assert_eq!(
+            schema.id_of(&strings(&["--json", "pallet", "side"])).as_deref(),
+            Some("pallet")
+        );
+        assert_eq!(
+            schema
+                .id_of(&strings(&["--json", "clone", "--only", "src", "http://h", "/w"]))
+                .as_deref(),
+            Some("clone")
+        );
+        assert_eq!(
+            schema.id_of(&strings(&["--json", "self", "alias", "status"])).as_deref(),
+            Some("self-alias-status")
+        );
         assert_eq!(schema.id_of(&strings(&["--json", "stack"])), None);
     }
 
@@ -508,12 +736,31 @@ mod tests {
     #[test]
     fn server_leaves_walk_nested_subcommands() {
         let mut help = |prefix: &[String]| -> Result<String, String> {
-            Ok(match prefix.join(" ").as_str() { "" => TOP, "tombstone" => TOMBSTONE, _ => LEAF }.to_string())
+            Ok(match prefix.join(" ").as_str() {
+                "" => TOP,
+                "tombstone" => TOMBSTONE,
+                _ => LEAF,
+            }
+            .to_string())
         };
         let found = leaves(&[], &mut help).unwrap();
-        assert_eq!(found, vec![strings(&["serve"]), strings(&["tombstone", "list"]), strings(&["tombstone", "drop"]), strings(&["gc"])]);
-        assert_eq!(leaf_of(&found, &strings(&["tombstone", "drop", "side", "--root", "/h"])).as_deref(), Some("forklift-server tombstone drop"));
-        assert_eq!(leaf_of(&found, &strings(&["gc", "--root", "/h"])).as_deref(), Some("forklift-server gc"));
+        assert_eq!(
+            found,
+            vec![
+                strings(&["serve"]),
+                strings(&["tombstone", "list"]),
+                strings(&["tombstone", "drop"]),
+                strings(&["gc"])
+            ]
+        );
+        assert_eq!(
+            leaf_of(&found, &strings(&["tombstone", "drop", "side", "--root", "/h"])).as_deref(),
+            Some("forklift-server tombstone drop")
+        );
+        assert_eq!(
+            leaf_of(&found, &strings(&["gc", "--root", "/h"])).as_deref(),
+            Some("forklift-server gc")
+        );
         assert_eq!(leaf_of(&found, &strings(&["prepare"])), None);
     }
 
@@ -525,15 +772,29 @@ mod tests {
     fn only_warehouse_writes_count() {
         let root = Root { given: "/o/s/0001-x".into(), canonical: "/p/o/s/0001-x".into() };
         let written = strings(&[
-            "/o/s/0001-x/work/.forklift/lock", "/o/s/0001-x/work/.forklift/refs.lock", "/o/s/0001-x/home/.forkliftconfig",
-            "/o/s/0001-x/tmp/x", "/elsewhere/file", "/p/o/s/0001-x/work/.forklift/pallets/main", "/o/s/0001-x/host/.forklift/objects/ab/cd",
+            "/o/s/0001-x/work/.forklift/lock",
+            "/o/s/0001-x/work/.forklift/refs.lock",
+            "/o/s/0001-x/home/.forkliftconfig",
+            "/o/s/0001-x/tmp/x",
+            "/elsewhere/file",
+            "/p/o/s/0001-x/work/.forklift/pallets/main",
+            "/o/s/0001-x/host/.forklift/objects/ab/cd",
             "/o/s/0001-x/work/.forklift/pallets/main",
         ]);
-        assert_eq!(warehouse_writes(&written, &root), strings(&["host/.forklift/objects/ab/cd", "work/.forklift/pallets/main"]));
+        assert_eq!(
+            warehouse_writes(&written, &root),
+            strings(&["host/.forklift/objects/ab/cd", "work/.forklift/pallets/main"])
+        );
     }
 
     fn seen(id: &str, traced: bool, writes: &[&str], changed: Option<&[&str]>) -> Evidence {
-        Evidence { scenario: "s".into(), id: id.into(), traced, writes: strings(writes), changed: changed.map(strings) }
+        Evidence {
+            scenario: "s".into(),
+            id: id.into(),
+            traced,
+            writes: strings(writes),
+            changed: changed.map(strings),
+        }
     }
 
     /// Covered needs a traced write; a traced run with none is "run, no write reached"; a command
@@ -544,23 +805,44 @@ mod tests {
     /// Revert: count an untraced run as covered → `heal` passes without a trace.
     #[test]
     fn the_check_tells_covered_from_reached_nothing_and_checks_exemptions() {
-        let universe = strings(&["stack", "heal", "pick", "history", "stocktake", "version", "diff"]);
+        let universe =
+            strings(&["stack", "heal", "pick", "history", "stocktake", "version", "diff"]);
         let evidence = vec![
-            seen("stack", true, &["work/.forklift/pallets/main"], None), seen("heal", true, &[], None), seen("heal", false, &["x"], None),
-            seen("history", false, &[], Some(&[])), seen("stocktake", false, &[], Some(&["work/.forklift/inventory/metadata"])),
+            seen("stack", true, &["work/.forklift/pallets/main"], None),
+            seen("heal", true, &[], None),
+            seen("heal", false, &["x"], None),
+            seen("history", false, &[], Some(&[])),
+            seen("stocktake", false, &[], Some(&["work/.forklift/inventory/metadata"])),
         ];
-        let exemptions = [("history", Exemption::ReadOnly("reads")), ("stocktake", Exemption::ReadOnly("reads")), ("diff", Exemption::ReadOnly("reads")),
-            ("version", Exemption::Unrunnable("prints")), ("mcp", Exemption::Unrunnable("gone"))];
+        let exemptions = [
+            ("history", Exemption::ReadOnly("reads")),
+            ("stocktake", Exemption::ReadOnly("reads")),
+            ("diff", Exemption::ReadOnly("reads")),
+            ("version", Exemption::Unrunnable("prints")),
+            ("mcp", Exemption::Unrunnable("gone")),
+        ];
         let checked = check(&universe, &evidence, &exemptions, None);
-        assert_eq!(checked[0].missing, strings(&[
-            "mcp: exempt, but the version under test has no such command", "heal: run, no write reached (in s)", "pick: no scenario runs it",
-        ]));
-        assert_eq!(checked[1].missing, strings(&[
-            "stocktake: exempt as read-only, and in s it changed work/.forklift/inventory/metadata", "diff: exempt as read-only, and no scenario runs it",
-        ]));
+        assert_eq!(
+            checked[0].missing,
+            strings(&[
+                "mcp: exempt, but the version under test has no such command",
+                "heal: run, no write reached (in s)",
+                "pick: no scenario runs it",
+            ])
+        );
+        assert_eq!(
+            checked[1].missing,
+            strings(&[
+                "stocktake: exempt as read-only, and in s it changed work/.forklift/inventory/metadata",
+                "diff: exempt as read-only, and no scenario runs it",
+            ])
+        );
         let untraced = check(&universe, &evidence, &exemptions, Some("no strace given"));
         assert_eq!(untraced[0].cell, Cell::not_run("no strace given"));
-        assert_eq!(untraced[0].missing, strings(&["mcp: exempt, but the version under test has no such command"]));
+        assert_eq!(
+            untraced[0].missing,
+            strings(&["mcp: exempt, but the version under test has no such command"])
+        );
         assert_eq!(untraced[1].missing, checked[1].missing);
     }
 
@@ -568,8 +850,13 @@ mod tests {
     /// a new path is, and a lock file is never looked at.
     #[test]
     fn a_digest_sees_content_and_skips_locks() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-digest-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-digest-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/f"), b"one").unwrap();
         let before = digest(&root).unwrap();

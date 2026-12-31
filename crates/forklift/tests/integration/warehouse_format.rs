@@ -4,11 +4,11 @@
 
 use crate::common;
 
+use common::{ServerProcess, forklift_command, repository_root, server_binary, test_command};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use common::{forklift_command, repository_root, server_binary, test_command, ServerProcess};
 
 /// The prefixes of a constant that names a file or folder.
 const NAME_PREFIXES: [&str; 4] = ["FILE_NAME", "FOLDER_NAME", "FILE_SUFFIX", "FILE_EXTENSION"];
@@ -17,7 +17,9 @@ const NAME_PREFIXES: [&str; 4] = ["FILE_NAME", "FOLDER_NAME", "FILE_SUFFIX", "FI
 /// header is read as damage rather than as a newer version, and the key file's magic, which is
 /// home-folder state outside the warehouse format that no upgrade touches.
 const NOT_VERSIONS: [&str; 3] = [
-    "pack_utils::PLAUSIBLE_VERSION_LIMIT", "signature_table::PLAUSIBLE_VERSION_LIMIT", "sign_utils::KEY_FILE_MAGIC",
+    "pack_utils::PLAUSIBLE_VERSION_LIMIT",
+    "signature_table::PLAUSIBLE_VERSION_LIMIT",
+    "sign_utils::KEY_FILE_MAGIC",
 ];
 
 /// The modes every format freezes a fixture of.
@@ -43,17 +45,27 @@ fn backticked(cell: &str) -> Vec<String> {
 }
 
 fn census() -> Vec<Row> {
-    let doc = std::fs::read_to_string(repository_root().join("docs/format/WAREHOUSE_FORMAT.md")).unwrap();
+    let doc =
+        std::fs::read_to_string(repository_root().join("docs/format/WAREHOUSE_FORMAT.md")).unwrap();
     let start = doc.find("<!-- census:start -->").expect("the census has a start marker");
     let end = doc.find("<!-- census:end -->").expect("the census has an end marker");
 
-    doc[start..end].lines().skip(3).map(|line| {
-        let cells: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
-        assert_eq!(cells.len(), 3, "a census row has three cells: {}", line);
-        assert!(!cells[1].is_empty(), "a census row has a class: {}", line);
+    doc[start..end]
+        .lines()
+        .skip(3)
+        .map(|line| {
+            let cells: Vec<&str> =
+                line.trim().trim_matches('|').split('|').map(str::trim).collect();
+            assert_eq!(cells.len(), 3, "a census row has three cells: {}", line);
+            assert!(!cells[1].is_empty(), "a census row has a class: {}", line);
 
-        Row { paths: backticked(cells[0]), elsewhere: !cells[0].ends_with('`'), names: backticked(cells[2]) }
-    }).collect()
+            Row {
+                paths: backticked(cells[0]),
+                elsewhere: !cells[0].ends_with('`'),
+                names: backticked(cells[2]),
+            }
+        })
+        .collect()
 }
 
 /// Every `.rs` file under `dir`, recursively.
@@ -88,7 +100,10 @@ fn source_constants(crates: &[&str]) -> Vec<(String, String)> {
             }
             after_cfg_test = line.starts_with("#[cfg(test)]");
 
-            let line = line.strip_prefix("pub(crate) ").or_else(|| line.strip_prefix("pub ")).unwrap_or(line);
+            let line = line
+                .strip_prefix("pub(crate) ")
+                .or_else(|| line.strip_prefix("pub "))
+                .unwrap_or(line);
             let Some(rest) = line.strip_prefix("const ") else { continue };
             let Some((name, typed)) = rest.split_once(':') else { continue };
             constants.push((format!("{}::{}", module, name.trim()), typed.trim().to_string()));
@@ -105,19 +120,25 @@ fn source_constants(crates: &[&str]) -> Vec<(String, String)> {
 /// the second.
 #[test]
 fn every_name_constant_is_in_the_census() {
-    let in_source = unique_keys(source_constants(&["forklift-core", "forklift", "forklift-server", "forklift-aws-lambda"])
-        .into_iter()
-        .filter(|(key, typed)| {
-            let name = key.rsplit("::").next().unwrap();
-            NAME_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) && typed.contains("str")
-        })
-        .map(|(key, _)| key));
+    let in_source = unique_keys(
+        source_constants(&["forklift-core", "forklift", "forklift-server", "forklift-aws-lambda"])
+            .into_iter()
+            .filter(|(key, typed)| {
+                let name = key.rsplit("::").next().unwrap();
+                NAME_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) && typed.contains("str")
+            })
+            .map(|(key, _)| key),
+    );
     assert!(in_source.len() > 40, "the scan finds the constants: {:?}", in_source);
 
     let in_census: BTreeSet<String> = census().into_iter().flat_map(|row| row.names).collect();
 
     let missing: Vec<&String> = in_source.difference(&in_census).collect();
-    assert!(missing.is_empty(), "name constants with no census row in docs/format/WAREHOUSE_FORMAT.md: {:?}", missing);
+    assert!(
+        missing.is_empty(),
+        "name constants with no census row in docs/format/WAREHOUSE_FORMAT.md: {:?}",
+        missing
+    );
 
     let stale: Vec<&String> = in_census.difference(&in_source).collect();
     assert!(stale.is_empty(), "census names that are not constants in the source: {:?}", stale);
@@ -128,7 +149,11 @@ fn every_name_constant_is_in_the_census() {
 fn unique_keys(keys: impl IntoIterator<Item = String>) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     for key in keys {
-        assert!(set.insert(key.clone()), "two constants are both {}: rename one, so each is checked", key);
+        assert!(
+            set.insert(key.clone()),
+            "two constants are both {}: rename one, so each is checked",
+            key
+        );
     }
     set
 }
@@ -139,7 +164,8 @@ fn unique_keys(keys: impl IntoIterator<Item = String>) -> BTreeSet<String> {
 /// the record kinds and format names a header opens with, since renaming one makes every file
 /// already written read as having no header. Protocol versions are not the warehouse's.
 fn source_versions() -> BTreeMap<String, String> {
-    let versions: Vec<(String, String)> = source_constants(&["forklift-core"]).into_iter()
+    let versions: Vec<(String, String)> = source_constants(&["forklift-core"])
+        .into_iter()
         .filter(|(key, _)| !NOT_VERSIONS.contains(&key.as_str()))
         .filter_map(|(key, typed)| {
             let name = key.rsplit("::").next().unwrap();
@@ -153,7 +179,8 @@ fn source_versions() -> BTreeMap<String, String> {
                 && !name.contains("PROTOCOL")
                 && value.chars().any(|c| c.is_ascii_digit());
             let header_name = kind == "&str"
-                && (name.ends_with("RECORD") || (name.contains("FORMAT") && !name.starts_with("FILE_NAME")));
+                && (name.ends_with("RECORD")
+                    || (name.contains("FORMAT") && !name.starts_with("FILE_NAME")));
 
             (integer || text || header_name).then_some((key, value))
         })
@@ -173,7 +200,8 @@ fn fixtures_root() -> PathBuf {
 
 /// Each `format-<N>` folder of fixtures, by `N`.
 fn fixture_formats() -> BTreeMap<u64, PathBuf> {
-    std::fs::read_dir(fixtures_root()).unwrap()
+    std::fs::read_dir(fixtures_root())
+        .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter_map(|path| {
             let format = path.file_name()?.to_str()?.strip_prefix("format-")?.parse().ok()?;
@@ -189,28 +217,44 @@ fn fixture_formats() -> BTreeMap<u64, PathBuf> {
 #[test]
 fn the_versions_are_the_current_formats() {
     let versions = source_versions();
-    assert!(versions.contains_key("park_utils::PARKED_VERSION"), "the scan finds the versions: {:?}", versions);
+    assert!(
+        versions.contains_key("park_utils::PARKED_VERSION"),
+        "the scan finds the versions: {:?}",
+        versions
+    );
 
     let format = current_format();
     let path = fixtures_root().join(format!("format-{}", format)).join("versions");
     let snapshot: BTreeMap<String, String> = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("format {} has no version snapshot at {}: {}", format, path.display(), e))
+        .unwrap_or_else(|e| {
+            panic!("format {} has no version snapshot at {}: {}", format, path.display(), e)
+        })
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
-            let (key, value) = line.split_once(" = ").unwrap_or_else(|| panic!("a snapshot line is NAME = N: {}", line));
+            let (key, value) = line
+                .split_once(" = ")
+                .unwrap_or_else(|| panic!("a snapshot line is NAME = N: {}", line));
             (key.to_string(), value.to_string())
         })
         .collect();
 
-    let changed: Vec<String> = versions.keys().chain(snapshot.keys()).collect::<BTreeSet<_>>().into_iter()
+    let changed: Vec<String> = versions
+        .keys()
+        .chain(snapshot.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .filter(|key| versions.get(*key) != snapshot.get(*key))
         .map(|key| format!("{}: frozen {:?}, now {:?}", key, snapshot.get(key), versions.get(key)))
         .collect();
 
-    assert!(changed.is_empty(),
+    assert!(
+        changed.is_empty(),
         "versions differ from format {}'s snapshot, which never changes: {:?}. A changed version is a format \
-        break: bump WAREHOUSE_FORMAT and ship what docs/format/WAREHOUSE_FORMAT.md lists.", format, changed);
+        break: bump WAREHOUSE_FORMAT and ship what docs/format/WAREHOUSE_FORMAT.md lists.",
+        format,
+        changed
+    );
 }
 
 /// Every file and folder under `dir`, relative to it, with "/" between names and after a folder.
@@ -218,7 +262,10 @@ fn walk(dir: &Path) -> Vec<String> {
     fn visit(root: &Path, dir: &Path, paths: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            let relative: Vec<String> = path.strip_prefix(root).unwrap().components()
+            let relative: Vec<String> = path
+                .strip_prefix(root)
+                .unwrap()
+                .components()
                 .map(|component| component.as_os_str().to_string_lossy().into_owned())
                 .collect();
             let relative = relative.join("/");
@@ -247,7 +294,8 @@ fn name_matches(pattern: &str, name: &str) -> bool {
             let (literal, rest) = (&pattern[..open], &pattern[close + 1..]);
             let Some(name) = name.strip_prefix(literal) else { return false };
 
-            (1..=name.len()).filter(|&cut| name.is_char_boundary(cut))
+            (1..=name.len())
+                .filter(|&cut| name.is_char_boundary(cut))
                 .any(|cut| name_matches(rest, &name[cut..]))
         }
     }
@@ -256,8 +304,13 @@ fn name_matches(pattern: &str, name: &str) -> bool {
 fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
     match (pattern.first(), path.first()) {
         (None, None) => true,
-        (Some(&"**"), _) => segments_match(&pattern[1..], path) || (!path.is_empty() && segments_match(pattern, &path[1..])),
-        (Some(name), Some(segment)) => name_matches(name, segment) && segments_match(&pattern[1..], &path[1..]),
+        (Some(&"**"), _) => {
+            segments_match(&pattern[1..], path)
+                || (!path.is_empty() && segments_match(pattern, &path[1..]))
+        }
+        (Some(name), Some(segment)) => {
+            name_matches(name, segment) && segments_match(&pattern[1..], &path[1..])
+        }
         _ => false,
     }
 }
@@ -277,9 +330,11 @@ fn census_matches(pattern: &str, path: &str) -> bool {
 
 /// The paths under a warehouse's `.forklift` that no census row matches.
 fn unclassified(warehouse: &Path) -> Vec<String> {
-    let patterns: Vec<String> = census().into_iter().filter(|row| !row.elsewhere).flat_map(|row| row.paths).collect();
+    let patterns: Vec<String> =
+        census().into_iter().filter(|row| !row.elsewhere).flat_map(|row| row.paths).collect();
 
-    walk(&warehouse.join(".forklift")).into_iter()
+    walk(&warehouse.join(".forklift"))
+        .into_iter()
         .filter(|path| !patterns.iter().any(|pattern| census_matches(pattern, path)))
         .collect()
 }
@@ -327,7 +382,8 @@ fn pack_fixture(warehouse: &Path, archive: &Path) {
 /// Recreate the warehouse `archive` holds at `into`.
 fn unpack_fixture(archive: &Path, into: &Path) {
     let bytes = std::fs::read(archive).unwrap();
-    let mut rest = bytes.strip_prefix(format!("{}\n", ARCHIVE_HEADER).as_bytes())
+    let mut rest = bytes
+        .strip_prefix(format!("{}\n", ARCHIVE_HEADER).as_bytes())
         .unwrap_or_else(|| panic!("{} is not a fixture archive", archive.display()));
     std::fs::create_dir_all(into).unwrap();
 
@@ -339,7 +395,9 @@ fn unpack_fixture(archive: &Path, into: &Path) {
         if let Some(folder) = line.strip_prefix("D ") {
             std::fs::create_dir_all(into.join(folder)).unwrap();
         } else {
-            let (path, length) = line.strip_prefix("F ").and_then(|entry| entry.rsplit_once(' '))
+            let (path, length) = line
+                .strip_prefix("F ")
+                .and_then(|entry| entry.rsplit_once(' '))
                 .unwrap_or_else(|| panic!("not an archive entry: {}", line));
             let length: usize = length.parse().unwrap();
             std::fs::write(into.join(path), &rest[..length]).unwrap();
@@ -354,7 +412,9 @@ fn copy_folder(from: &Path, to: &Path) {
     for path in walk(from) {
         match path.strip_suffix('/') {
             Some(folder) => std::fs::create_dir_all(to.join(folder)).unwrap(),
-            None => { std::fs::copy(from.join(&path), to.join(&path)).unwrap(); }
+            None => {
+                std::fs::copy(from.join(&path), to.join(&path)).unwrap();
+            }
         }
     }
 }
@@ -364,7 +424,8 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let path = std::env::temp_dir().join(format!("forklift-format-{}-{}", name, std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("forklift-format-{}-{}", name, std::process::id()));
         let _ = forklift_core::util::file_utils::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Scratch(path)
@@ -388,17 +449,32 @@ fn forklift(scratch: &Scratch, dir: &Path, args: &[&str]) -> Output {
 }
 
 fn succeeded(output: &Output, what: &str) {
-    assert!(output.status.success(), "{} failed:\n{}{}", what,
-        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{} failed:\n{}{}",
+        what,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The fixtures every format freezes, and the commands that open each: between them they read every
 /// record a fixture holds, so a reader that refuses its own format's bytes fails here.
 fn fixtures() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
-    let reads = || vec![
-        vec!["stocktake"], vec!["history"], vec!["pallet", "list"], vec!["park", "list"], vec!["audit"],
-        vec!["tag"], vec!["office"], vec!["scope"], vec!["store", "status"], vec!["show", "main:src/one.txt"],
-    ];
+    let reads = || {
+        vec![
+            vec!["stocktake"],
+            vec!["history"],
+            vec!["pallet", "list"],
+            vec!["park", "list"],
+            vec!["audit"],
+            vec!["tag"],
+            vec!["office"],
+            vec!["scope"],
+            vec!["store", "status"],
+            vec!["show", "main:src/one.txt"],
+        ]
+    };
     let finish = |name| vec![vec!["load", "."], vec!["stack", "-m", name], vec!["history"]];
 
     let mut fixtures: Vec<_> = MODES.iter().map(|mode| (*mode, reads())).collect();
@@ -417,7 +493,10 @@ fn open_and_walk(archive: &Path, commands: &[Vec<&str>], upgrade: bool) {
     let scratch = Scratch::new(&format!("fixture-{}-{}", format, name));
     let warehouse = scratch.0.join("w");
     unpack_fixture(archive, &warehouse);
-    unpack_fixture(&archive.with_file_name(format!("{}.fixture", OPERATOR)), &scratch.0.join(OPERATOR));
+    unpack_fixture(
+        &archive.with_file_name(format!("{}.fixture", OPERATOR)),
+        &scratch.0.join(OPERATOR),
+    );
 
     let before = unclassified(&warehouse);
     assert!(before.is_empty(), "{}: paths no census row matches: {:?}", archive.display(), before);
@@ -426,29 +505,50 @@ fn open_and_walk(archive: &Path, commands: &[Vec<&str>], upgrade: bool) {
     }
 
     if upgrade {
-        succeeded(&forklift(&scratch, &warehouse, &["upgrade"]), &format!("{}: upgrade", archive.display()));
+        succeeded(
+            &forklift(&scratch, &warehouse, &["upgrade"]),
+            &format!("{}: upgrade", archive.display()),
+        );
     }
 
     for command in commands {
-        succeeded(&forklift(&scratch, &warehouse, command), &format!("{}: {}", archive.display(), command.join(" ")));
+        succeeded(
+            &forklift(&scratch, &warehouse, command),
+            &format!("{}: {}", archive.display(), command.join(" ")),
+        );
     }
 
     let after = unclassified(&warehouse);
-    assert!(after.is_empty(), "{}: after opening, paths no census row matches: {:?}", archive.display(), after);
+    assert!(
+        after.is_empty(),
+        "{}: after opening, paths no census row matches: {:?}",
+        archive.display(),
+        after
+    );
 }
 
 /// Each user ref file in `warehouse` has a copy of the same bytes at `pallets-copy/<name>`, as every
 /// ref write of the current format leaves it; and the fixture holds at least one user ref.
 fn refs_have_their_copies(archive: &Path, warehouse: &Path) {
-    let refs: Vec<String> = walk(warehouse).into_iter()
-        .filter_map(|path| path.strip_prefix(".forklift/pallets/").filter(|name| !name.is_empty() && !name.ends_with('/')).map(str::to_string))
+    let refs: Vec<String> = walk(warehouse)
+        .into_iter()
+        .filter_map(|path| {
+            path.strip_prefix(".forklift/pallets/")
+                .filter(|name| !name.is_empty() && !name.ends_with('/'))
+                .map(str::to_string)
+        })
         .collect();
     assert!(!refs.is_empty(), "{}: holds no user ref", archive.display());
     for name in refs {
         let forklift = warehouse.join(".forklift");
         let copy = std::fs::read(forklift.join("pallets-copy").join(&name));
-        assert_eq!(copy.ok(), Some(std::fs::read(forklift.join("pallets").join(&name)).unwrap()),
-            "{}: the copy of pallet {:?}'s ref does not hold the ref's bytes", archive.display(), name);
+        assert_eq!(
+            copy.ok(),
+            Some(std::fs::read(forklift.join("pallets").join(&name)).unwrap()),
+            "{}: the copy of pallet {:?}'s ref does not hold the ref's bytes",
+            archive.display(),
+            name
+        );
     }
 }
 
@@ -465,7 +565,12 @@ fn the_current_format_fixtures_open() {
     std::thread::scope(|threads| {
         for (name, commands) in fixtures() {
             let archive = folder.join(format!("{}.fixture", name));
-            assert!(archive.is_file(), "format {} has no {} fixture: run freeze_the_current_format_fixtures", current_format(), name);
+            assert!(
+                archive.is_file(),
+                "format {} has no {} fixture: run freeze_the_current_format_fixtures",
+                current_format(),
+                name
+            );
             threads.spawn(move || open_and_walk(&archive, &commands, false));
         }
     });
@@ -478,7 +583,12 @@ fn older_format_fixtures_upgrade_and_open() {
     let current = current_format();
 
     for (format, folder) in fixture_formats() {
-        assert!(format <= current, "fixtures of format {} are newer than this build's {}", format, current);
+        assert!(
+            format <= current,
+            "fixtures of format {} are newer than this build's {}",
+            format,
+            current
+        );
         if format == current {
             continue;
         }
@@ -500,12 +610,21 @@ struct Server {
 
 impl Server {
     fn start(root: &Path) -> Server {
-        let mut process = ServerProcess::new(test_command(server_binary())
-            .args(["serve", "--root", root.to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap());
+        let mut process = ServerProcess::new(
+            test_command(server_binary())
+                .args([
+                    "serve",
+                    "--root",
+                    root.to_str().unwrap(),
+                    "--addr",
+                    "127.0.0.1:0",
+                    "--open",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
 
         let mut line = String::new();
         BufReader::new(process.child().stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -523,18 +642,26 @@ impl Server {
 #[ignore]
 fn freeze_the_current_format_fixtures() {
     let folder = fixtures_root().join(format!("format-{}", current_format()));
-    assert!(!folder.join("full.fixture").exists(), "{} already holds frozen fixtures", folder.display());
+    assert!(
+        !folder.join("full.fixture").exists(),
+        "{} already holds frozen fixtures",
+        folder.display()
+    );
     std::fs::create_dir_all(&folder).unwrap();
 
     let scratch = Scratch::new("freeze");
     let at = |name: &str| scratch.0.join(name);
-    let run = |dir: &Path, args: &[&str]| succeeded(&forklift(&scratch, dir, args), &args.join(" "));
+    let run =
+        |dir: &Path, args: &[&str]| succeeded(&forklift(&scratch, dir, args), &args.join(" "));
     let write = |path: PathBuf, content: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     };
 
-    let prepared = test_command(server_binary()).args(["prepare", "--root", at("served").to_str().unwrap()]).output().unwrap();
+    let prepared = test_command(server_binary())
+        .args(["prepare", "--root", at("served").to_str().unwrap()])
+        .output()
+        .unwrap();
     succeeded(&prepared, "server prepare");
     let server = Server::start(&at("served"));
 
@@ -576,34 +703,51 @@ fn freeze_the_current_format_fixtures() {
     run(&full, &["load", "."]);
     run(&full, &["park"]);
 
-    let bundled = test_command(server_binary()).args(["bundle", "--root", at("served").to_str().unwrap()]).output().unwrap();
+    let bundled = test_command(server_binary())
+        .args(["bundle", "--root", at("served").to_str().unwrap()])
+        .output()
+        .unwrap();
     succeeded(&bundled, "server bundle");
 
     run(&scratch.0, &["clone", &server.url, "sparse", "--only", "src"]);
     run(&scratch.0, &["clone", &server.url, "cache", "--cache"]);
 
     // A consolidation and a pick of `feature`, each left in conflict over `shared.txt`.
-    for (name, args) in [("consolidating", ["consolidate", "feature"]), ("picking", ["pick", "feature"])] {
+    for (name, args) in
+        [("consolidating", ["consolidate", "feature"]), ("picking", ["pick", "feature"])]
+    {
         let warehouse = at(name);
         copy_folder(&full, &warehouse);
         let output = forklift(&scratch, &warehouse, &args);
-        assert!(warehouse.join(".forklift").join(if name == "picking" { "cherry-pick" } else { "consolidation" }).is_file(),
-            "{} left no record in conflict:\n{}{}", name,
-            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            warehouse
+                .join(".forklift")
+                .join(if name == "picking" { "cherry-pick" } else { "consolidation" })
+                .is_file(),
+            "{} left no record in conflict:\n{}{}",
+            name,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     drop(server);
 
     for (name, _) in fixtures() {
         let warehouse = at(name);
         // The serve lock's sidecar is the server's own, not the warehouse's: a fixture leaves it out.
-        let _ = forklift_core::util::file_utils::remove_file(warehouse.join(".forklift").join("serve.lock"));
+        let _ = forklift_core::util::file_utils::remove_file(
+            warehouse.join(".forklift").join("serve.lock"),
+        );
         let left = unclassified(&warehouse);
         assert!(left.is_empty(), "{}: paths no census row matches: {:?}", name, left);
         pack_fixture(&warehouse, &folder.join(format!("{}.fixture", name)));
     }
     pack_fixture(&at(OPERATOR), &folder.join(format!("{}.fixture", OPERATOR)));
 
-    let mut versions = format!("# The versions format {} writes. Frozen: never edit this file.\n", current_format());
+    let mut versions = format!(
+        "# The versions format {} writes. Frozen: never edit this file.\n",
+        current_format()
+    );
     for (key, value) in source_versions() {
         versions.push_str(&format!("{} = {}\n", key, value));
     }

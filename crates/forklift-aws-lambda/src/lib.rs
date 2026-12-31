@@ -47,22 +47,23 @@ pub mod blocking;
 pub mod entrypoint;
 pub mod error;
 pub mod format;
-pub mod store;
-pub mod memory;
-pub mod scratch;
 pub mod head;
+pub mod memory;
 pub mod reissue;
+pub mod scratch;
+pub mod store;
 pub mod withheld;
 
 pub use aws::{AwsConfig, DynamoRefStore, S3ObjectStore};
 pub use blocking::AsyncBridge;
 pub use entrypoint::{
-    auth_from_env, check_auth_fits_routing, config_from_env, handle, AuthConfig, Routing,
+    AuthConfig, Routing, auth_from_env, check_auth_fits_routing, config_from_env, handle,
 };
-pub use forklift_core::util::token_utils::{Credentials, TokenDigest};
 pub use error::{HeadError, HeadResult, Status};
-pub use head::{BatchCut, BatchDelivery, BatchResult, Head, BATCH_ANSWER_RESERVE};
+pub use forklift_core::util::token_utils::{Credentials, TokenDigest};
+pub use head::{BATCH_ANSWER_RESERVE, BatchCut, BatchDelivery, BatchResult, Head};
 pub use store::{
-    CasOutcome, FormatFence, FormatStore, ObjectAccess, ObjectStore, OffloadedResponse, PromoteOutcome, PutOutcome,
-    PutTarget, RefStore, SignatureOutcome, TransientCause, TrustOutcome,
+    CasOutcome, FormatFence, FormatStore, ObjectAccess, ObjectStore, OffloadedResponse,
+    PromoteOutcome, PutOutcome, PutTarget, RefStore, SignatureOutcome, TransientCause,
+    TrustOutcome,
 };

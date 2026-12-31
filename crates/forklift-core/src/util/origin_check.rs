@@ -31,15 +31,15 @@
 //! ledger head the origin cannot serve, and `scope prune` asks the origin about each held head. A
 //! ledger head may also be local work an `undo` left, which no server holds.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::error::{CoreError, RefusalCode};
 use crate::model::remote::WarehouseInfo;
 use crate::model::tree_item::TreeItem;
+use crate::util::applied_redactions::AppliedSet;
 use crate::util::progress_utils::Progress;
 use crate::util::remote_utils::{self, RemoteClient};
 use crate::util::sealed_utils::{self, StoreAccessHold, Unrecorded};
 use crate::util::{audit_utils, object_utils};
-use crate::util::applied_redactions::AppliedSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most missing objects a refusal's message names.
 const NAMED_MISSING: usize = 10;
@@ -104,10 +104,12 @@ impl PreviousOrigin {
 ///   [`Checked::withheld`] lists and the caller must judge ([`judge_withheld`]).
 /// * `Err(CoreError)` - An `origin_move_incomplete` refusal naming what it lacks; or a transfer, a
 ///   verification or a read failed.
-pub async fn check_new_origin(client: &RemoteClient,
-                              info: &WarehouseInfo,
-                              _hold: &impl StoreAccessHold,
-                              progress: &Progress) -> Result<Checked, CoreError> {
+pub async fn check_new_origin(
+    client: &RemoteClient,
+    info: &WarehouseInfo,
+    _hold: &impl StoreAccessHold,
+    progress: &Progress,
+) -> Result<Checked, CoreError> {
     let heads: Vec<String> = info.held_pallet_heads().into_values().collect();
     let mut checked = Checked::default();
 
@@ -131,7 +133,10 @@ pub async fn check_new_origin(client: &RemoteClient,
         return Ok(checked);
     }
 
-    let withheld: HashMap<&str, &str> = info.withheld.iter().flatten()
+    let withheld: HashMap<&str, &str> = info
+        .withheld
+        .iter()
+        .flatten()
         .map(|item| (item.hash.as_str(), item.statement.as_str()))
         .collect();
     // Withheld content this warehouse lacks, looked for beneath the absent trees it leans on: an
@@ -145,7 +150,8 @@ pub async fn check_new_origin(client: &RemoteClient,
         }
     }
 
-    let (parcels, gaps) = audit_utils::collect_reachable_noting_gaps(&heads, sealed_utils::is_present)?;
+    let (parcels, gaps) =
+        audit_utils::collect_reachable_noting_gaps(&heads, sealed_utils::is_present)?;
     if let Some(gap) = gaps.first() {
         return Err(CoreError::from(format!(
             "Parcel {} of the new server's history is missing here after it was fetched; nothing was changed.",
@@ -155,9 +161,18 @@ pub async fn check_new_origin(client: &RemoteClient,
 
     let leaned_roots = missing.clone();
     let mut walk = ServerWalk {
-        applied: &tolerated.applied, withheld: &withheld, leaned_roots: &leaned_roots, sought,
-        found: HashSet::new(), leaned_recipes: HashSet::new(), withheld_chunks: HashMap::new(),
-        seen: HashSet::new(), seen_leaned: HashSet::new(), local: Vec::new(), trees: Vec::new(), recipes: Vec::new(),
+        applied: &tolerated.applied,
+        withheld: &withheld,
+        leaned_roots: &leaned_roots,
+        sought,
+        found: HashSet::new(),
+        leaned_recipes: HashSet::new(),
+        withheld_chunks: HashMap::new(),
+        seen: HashSet::new(),
+        seen_leaned: HashSet::new(),
+        local: Vec::new(),
+        trees: Vec::new(),
+        recipes: Vec::new(),
     };
     for parcel in &parcels {
         walk.local.push((object_utils::load_parcel(parcel)?.tree_hash, false));
@@ -189,7 +204,11 @@ pub async fn check_new_origin(client: &RemoteClient,
             for (hash, bytes) in remote_utils::read_objects_verified(client, &hashes).await? {
                 checked.read_objects += 1;
                 let leaned = wave.get(&hash).copied().unwrap_or(false);
-                walk.descend(&object_utils::parse_tree_bytes(&hash, &bytes)?, leaned, &mut missing)?;
+                walk.descend(
+                    &object_utils::parse_tree_bytes(&hash, &bytes)?,
+                    leaned,
+                    &mut missing,
+                )?;
             }
         } else if !walk.recipes.is_empty() {
             let wave = std::mem::take(&mut walk.recipes);
@@ -222,7 +241,11 @@ pub async fn check_new_origin(client: &RemoteClient,
     // recipe names, or anything else, which refuses the move.
     let left = missing.len();
     missing.retain(|hash| {
-        let owner = if withheld.contains_key(hash.as_str()) { Some(hash) } else { walk.withheld_chunks.get(hash) };
+        let owner = if withheld.contains_key(hash.as_str()) {
+            Some(hash)
+        } else {
+            walk.withheld_chunks.get(hash)
+        };
         match owner {
             Some(owner) => {
                 checked.withheld.insert(owner.clone(), withheld[owner.as_str()].to_string());
@@ -318,17 +341,21 @@ fn lacks_withheld(hash: &str) -> Result<bool, String> {
 /// * `Ok(reason)`     - The move may go ahead, and why; `None` when nothing is withheld.
 /// * `Err(CoreError)` - An `origin_move_incomplete` refusal naming the content the previous origin
 ///   does not withhold.
-pub async fn judge_withheld(withheld: &BTreeMap<String, String>,
-                            previous: Option<&str>,
-                            target: &str,
-                            token: Option<String>) -> Result<Option<PreviousOrigin>, CoreError> {
+pub async fn judge_withheld(
+    withheld: &BTreeMap<String, String>,
+    previous: Option<&str>,
+    target: &str,
+    token: Option<String>,
+) -> Result<Option<PreviousOrigin>, CoreError> {
     if withheld.is_empty() {
         return Ok(None);
     }
 
     // A record naming the new server is one a stopped move already rewrote: the origin before it
     // is not known.
-    let Some(previous) = previous.filter(|previous| !crate::util::origin_utils::same_remote(previous, target)) else {
+    let Some(previous) =
+        previous.filter(|previous| !crate::util::origin_utils::same_remote(previous, target))
+    else {
         return Ok(Some(PreviousOrigin::Unrecorded));
     };
 
@@ -341,8 +368,10 @@ pub async fn judge_withheld(withheld: &BTreeMap<String, String>,
         Err(why) => return Ok(Some(PreviousOrigin::Unreachable(why))),
     };
 
-    let theirs: HashSet<&str> = info.withheld.iter().flatten().map(|item| item.hash.as_str()).collect();
-    let served: Vec<&String> = withheld.keys().filter(|hash| !theirs.contains(hash.as_str())).collect();
+    let theirs: HashSet<&str> =
+        info.withheld.iter().flatten().map(|item| item.hash.as_str()).collect();
+    let served: Vec<&String> =
+        withheld.keys().filter(|hash| !theirs.contains(hash.as_str())).collect();
     if served.is_empty() {
         return Ok(Some(PreviousOrigin::Withholds));
     }
@@ -362,14 +391,22 @@ fn named(hashes: &[&String]) -> String {
 
 /// The `origin_move_incomplete` refusal for a new server at `url` that withholds `served`, which
 /// the previous origin at `previous` does not withhold.
-fn withheld_refusal(url: &str, previous: &str, served: &[&String], statements: &BTreeMap<String, String>) -> CoreError {
+fn withheld_refusal(
+    url: &str,
+    previous: &str,
+    served: &[&String],
+    statements: &BTreeMap<String, String>,
+) -> CoreError {
     CoreError::refusal_with_details(
         RefusalCode::OriginMoveIncomplete,
         format!(
             "\"{}\" withholds {} object(s) this warehouse lacks and relies on its origin for ({}), which \
             the current origin \"{}\" does not withhold, so it cannot be the origin; the origin was left \
             where it was.",
-            url, served.len(), named(served), previous
+            url,
+            served.len(),
+            named(served),
+            previous
         ),
         format!(
             "Keep \"{}\" as the origin while it does not withhold that content, or read that content here \
@@ -429,7 +466,12 @@ impl ServerWalk<'_> {
     /// Meet the tree `hash` of the new server's history, beneath a tree leaned on when
     /// `parent_leaned`: one present here is descended, and an absent one is found and queued to
     /// read, since something present may name an absent object beneath it too.
-    fn meet_tree(&mut self, hash: &str, parent_leaned: bool, missing: &mut HashSet<String>) -> Result<(), String> {
+    fn meet_tree(
+        &mut self,
+        hash: &str,
+        parent_leaned: bool,
+        missing: &mut HashSet<String>,
+    ) -> Result<(), String> {
         let leaned = parent_leaned || self.leaned_roots.contains(hash);
         let first = self.seen.insert(hash.to_string());
         let first_leaned = leaned && self.seen_leaned.insert(hash.to_string());
@@ -450,7 +492,12 @@ impl ServerWalk<'_> {
     /// Find what the tree `tree` names, and queue its subtrees and the recipes it names. Withheld
     /// content absent here that a tree leaned on (`leaned`) names is content this warehouse leans
     /// on its origin for and the new server does not hold.
-    fn descend(&mut self, tree: &TreeItem, leaned: bool, missing: &mut HashSet<String>) -> Result<(), String> {
+    fn descend(
+        &mut self,
+        tree: &TreeItem,
+        leaned: bool,
+        missing: &mut HashSet<String>,
+    ) -> Result<(), String> {
         for (_, file) in tree.get_files() {
             if self.withheld.contains_key(file.hash.as_str()) {
                 // Neither the file nor, for a recipe, its chunks are held there by this name.
@@ -464,7 +511,11 @@ impl ServerWalk<'_> {
                 // if the new server lacks one of its chunks, which it is asked once the walk ends.
                 if leaned && !present && self.found.insert(file.hash.clone()) {
                     self.sought.remove(&file.hash);
-                } else if leaned && present && file.item_type.is_chunked() && self.leaned_recipes.insert(file.hash.clone()) {
+                } else if leaned
+                    && present
+                    && file.item_type.is_chunked()
+                    && self.leaned_recipes.insert(file.hash.clone())
+                {
                     self.sought.remove(&file.hash);
                 }
                 continue;
@@ -508,7 +559,9 @@ fn incomplete_refusal(url: &str, missing: &HashSet<String>) -> CoreError {
         format!(
             "\"{}\" does not hold {} object(s) this warehouse lacks and relies on its origin for ({}), \
             so it cannot be the origin; the origin was left where it was.",
-            url, named.len(), self::named(&named)
+            url,
+            named.len(),
+            self::named(&named)
         ),
         next_step,
         serde_json::json!({
@@ -530,7 +583,8 @@ mod tests {
     /// Revert: queue every absent recipe → the applied one is queued → red.
     #[test]
     fn an_absent_applied_recipe_is_never_read_from_the_new_server() {
-        let root = std::env::temp_dir().join(format!("forklift-origin-check-applied-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-origin-check-applied-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
@@ -538,14 +592,31 @@ mod tests {
         let (redacted, absent) = ("1".repeat(64), "2".repeat(64));
         let applied = crate::util::applied_redactions::apply_for_test(&[&redacted]);
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree.add_child(TreeItem::new("leak.bin".to_string(), redacted.clone(), DirEntryType::NormalChunked));
-        tree.add_child(TreeItem::new("big.bin".to_string(), absent.clone(), DirEntryType::NormalChunked));
+        tree.add_child(TreeItem::new(
+            "leak.bin".to_string(),
+            redacted.clone(),
+            DirEntryType::NormalChunked,
+        ));
+        tree.add_child(TreeItem::new(
+            "big.bin".to_string(),
+            absent.clone(),
+            DirEntryType::NormalChunked,
+        ));
 
         let (withheld, roots) = (HashMap::new(), HashSet::new());
         let mut walk = ServerWalk {
-            applied: &applied, withheld: &withheld, leaned_roots: &roots, sought: HashSet::new(),
-            found: HashSet::new(), leaned_recipes: HashSet::new(), withheld_chunks: HashMap::new(), seen: HashSet::new(), seen_leaned: HashSet::new(),
-            local: Vec::new(), trees: Vec::new(), recipes: Vec::new(),
+            applied: &applied,
+            withheld: &withheld,
+            leaned_roots: &roots,
+            sought: HashSet::new(),
+            found: HashSet::new(),
+            leaned_recipes: HashSet::new(),
+            withheld_chunks: HashMap::new(),
+            seen: HashSet::new(),
+            seen_leaned: HashSet::new(),
+            local: Vec::new(),
+            trees: Vec::new(),
+            recipes: Vec::new(),
         };
         let mut missing: HashSet<String> = HashSet::new();
         walk.descend(&tree, false, &mut missing).unwrap();
@@ -568,7 +639,8 @@ mod tests {
     fn withheld_content_is_never_found_on_the_new_server() {
         use crate::util::gc_utils::tests::store_recipe;
 
-        let root = std::env::temp_dir().join(format!("forklift-origin-check-withheld-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-origin-check-withheld-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
@@ -577,25 +649,47 @@ mod tests {
         let withheld_recipe = store_recipe(&[(lone.clone(), 1), (shared.clone(), 1)]);
         let other_recipe = store_recipe(&[(shared.clone(), 1)]);
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree.add_child(TreeItem::new("taken.bin".to_string(), withheld_recipe.clone(), DirEntryType::NormalChunked));
-        tree.add_child(TreeItem::new("other.bin".to_string(), other_recipe, DirEntryType::NormalChunked));
+        tree.add_child(TreeItem::new(
+            "taken.bin".to_string(),
+            withheld_recipe.clone(),
+            DirEntryType::NormalChunked,
+        ));
+        tree.add_child(TreeItem::new(
+            "other.bin".to_string(),
+            other_recipe,
+            DirEntryType::NormalChunked,
+        ));
         tree.add_child(TreeItem::new("film.mkv".to_string(), film.clone(), DirEntryType::Normal));
 
         let applied = crate::util::applied_redactions::apply_for_test(&[]);
-        let withheld: HashMap<&str, &str> = [(withheld_recipe.as_str(), "court order"), (film.as_str(), "court order")].into();
+        let withheld: HashMap<&str, &str> =
+            [(withheld_recipe.as_str(), "court order"), (film.as_str(), "court order")].into();
         let roots = HashSet::new();
         let walk_of = || ServerWalk {
-            applied: &applied, withheld: &withheld, leaned_roots: &roots, sought: HashSet::from([film.clone()]),
-            found: HashSet::new(), leaned_recipes: HashSet::new(), withheld_chunks: HashMap::new(), seen: HashSet::new(), seen_leaned: HashSet::new(),
-            local: Vec::new(), trees: Vec::new(), recipes: Vec::new(),
+            applied: &applied,
+            withheld: &withheld,
+            leaned_roots: &roots,
+            sought: HashSet::from([film.clone()]),
+            found: HashSet::new(),
+            leaned_recipes: HashSet::new(),
+            withheld_chunks: HashMap::new(),
+            seen: HashSet::new(),
+            seen_leaned: HashSet::new(),
+            local: Vec::new(),
+            trees: Vec::new(),
+            recipes: Vec::new(),
         };
 
         let mut walk = walk_of();
-        let mut missing: HashSet<String> = [lone.clone(), shared.clone(), withheld_recipe.clone(), film.clone()].into();
+        let mut missing: HashSet<String> =
+            [lone.clone(), shared.clone(), withheld_recipe.clone(), film.clone()].into();
         walk.descend(&tree, false, &mut missing).unwrap();
         assert_eq!(missing, [lone.clone(), withheld_recipe.clone(), film.clone()].into());
         assert_eq!(walk.withheld_chunks.get(&lone), Some(&withheld_recipe));
-        assert!(walk.found.is_empty(), "nothing is leaned on beneath a tree this warehouse does not lean on");
+        assert!(
+            walk.found.is_empty(),
+            "nothing is leaned on beneath a tree this warehouse does not lean on"
+        );
 
         // Beneath a tree leaned on the absent film is found, and the withheld recipe held here is
         // kept to ask the new server about its absent chunks.
@@ -612,14 +706,28 @@ mod tests {
         let one = HashSet::from([withheld_recipe.clone()]);
         let (settled, asked) = leaned_asks(&one, &withheld).unwrap();
         assert!(settled.is_empty());
-        assert_eq!(asked, HashMap::from([(lone.clone(), vec![withheld_recipe.clone()]), (shared.clone(), vec![withheld_recipe.clone()])]));
+        assert_eq!(
+            asked,
+            HashMap::from([
+                (lone.clone(), vec![withheld_recipe.clone()]),
+                (shared.clone(), vec![withheld_recipe.clone()])
+            ])
+        );
         assert_eq!(answered_recipes(&asked, &[lone.clone()]), one);
-        assert!(answered_recipes(&asked, &[]).is_empty(), "a chunk the server holds leaves the recipe out");
+        assert!(
+            answered_recipes(&asked, &[]).is_empty(),
+            "a chunk the server holds leaves the recipe out"
+        );
         let twin = store_recipe(&[(lone.clone(), 1)]);
         let mut withheld = withheld.clone();
         withheld.insert(twin.as_str(), "court order");
-        let (_, asked) = leaned_asks(&HashSet::from([withheld_recipe.clone(), twin.clone()]), &withheld).unwrap();
-        assert_eq!(answered_recipes(&asked, &[lone.clone()]), HashSet::from([withheld_recipe.clone(), twin.clone()]));
+        let (_, asked) =
+            leaned_asks(&HashSet::from([withheld_recipe.clone(), twin.clone()]), &withheld)
+                .unwrap();
+        assert_eq!(
+            answered_recipes(&asked, &[lone.clone()]),
+            HashSet::from([withheld_recipe.clone(), twin.clone()])
+        );
         let mut withholding_chunk = withheld.clone();
         withholding_chunk.insert(lone.as_str(), "court order");
         let (settled, asked) = leaned_asks(&one, &withholding_chunk).unwrap();
@@ -641,8 +749,16 @@ mod tests {
     fn a_record_naming_the_new_server_reads_as_unrecorded() {
         let withheld = BTreeMap::from([("6".repeat(64), "court order".to_string())]);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let judged = runtime.block_on(judge_withheld(&withheld, Some("http://127.0.0.1:9/"), "http://127.0.0.1:9", None));
+        let judged = runtime.block_on(judge_withheld(
+            &withheld,
+            Some("http://127.0.0.1:9/"),
+            "http://127.0.0.1:9",
+            None,
+        ));
         assert_eq!(judged.unwrap(), Some(PreviousOrigin::Unrecorded));
-        assert_eq!(runtime.block_on(judge_withheld(&BTreeMap::new(), None, "http://x", None)).unwrap(), None);
+        assert_eq!(
+            runtime.block_on(judge_withheld(&BTreeMap::new(), None, "http://x", None)).unwrap(),
+            None
+        );
     }
 }

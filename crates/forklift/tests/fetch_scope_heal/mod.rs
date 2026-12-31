@@ -10,7 +10,13 @@ const FETCH_SCOPE_DAMAGED_EXIT: i32 = 54;
 
 /// The `--json` refusal of `output`, asserting it is `fetch_scope_damaged` with exit 54.
 fn fetch_scope_damaged(output: &Output) -> serde_json::Value {
-    assert_eq!(output.status.code(), Some(FETCH_SCOPE_DAMAGED_EXIT), "expected fetch_scope_damaged: {}{}", stdout(output), stderr(output));
+    assert_eq!(
+        output.status.code(),
+        Some(FETCH_SCOPE_DAMAGED_EXIT),
+        "expected fetch_scope_damaged: {}{}",
+        stdout(output),
+        stderr(output)
+    );
     let value = json_of(output);
     assert_eq!(value["error"]["code"], "fetch_scope_damaged", "{}", value);
     value["error"].clone()
@@ -48,9 +54,13 @@ fn heal_rebuilds_a_lost_or_damaged_fetch_scope_from_the_checkouts() {
 
     let damages: [Damage; 5] = [
         ("a byte flipped", &|area| flip_a_scope_byte(area, FETCH_SCOPE)),
-        ("deleted", &|area| forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap()),
+        ("deleted", &|area| {
+            forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap()
+        }),
         ("emptied", &|area| std::fs::write(area.path(FETCH_SCOPE), b"").unwrap()),
-        ("zeroed", &|area| std::fs::write(area.path(FETCH_SCOPE), vec![0u8; original.len()]).unwrap()),
+        ("zeroed", &|area| {
+            std::fs::write(area.path(FETCH_SCOPE), vec![0u8; original.len()]).unwrap()
+        }),
         ("not UTF-8", &|area| {
             let mut bytes = std::fs::read(area.path(FETCH_SCOPE)).unwrap();
             bytes[3] = 0xff;
@@ -64,19 +74,39 @@ fn heal_rebuilds_a_lost_or_damaged_fetch_scope_from_the_checkouts() {
         let refused = area.forklift("sparse", &["--json", "load", "."]);
         assert!(!refused.status.success(), "{}: load must refuse", what);
         let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-        assert!(message.contains("\"forklift heal\""), "{}: the refusal names heal: {}", what, message);
+        assert!(
+            message.contains("\"forklift heal\""),
+            "{}: the refusal names heal: {}",
+            what,
+            message
+        );
 
         let healed = area.forklift("sparse", &["--json", "heal"]);
         assert_success(&healed);
         let rebuilt = &json_of(&healed)["data"]["fetch_scope_rebuilt"];
-        assert_eq!(rebuilt["scope"], serde_json::json!(["docs", "src/api"]), "{}: {}", what, rebuilt);
+        assert_eq!(
+            rebuilt["scope"],
+            serde_json::json!(["docs", "src/api"]),
+            "{}: {}",
+            what,
+            rebuilt
+        );
         assert_eq!(rebuilt["chosen"], false, "{}", what);
-        assert_eq!(written_fetch_scope(&area), original, "{}: the clone's own bytes are back", what);
+        assert_eq!(
+            written_fetch_scope(&area),
+            original,
+            "{}: the clone's own bytes are back",
+            what
+        );
 
         assert_success(&area.forklift("sparse", &["load", "."]));
         let again = area.forklift("sparse", &["--json", "heal"]);
         assert_success(&again);
-        assert!(json_of(&again)["data"]["fetch_scope_rebuilt"].is_null(), "{}: a sound scope is left alone", what);
+        assert!(
+            json_of(&again)["data"]["fetch_scope_rebuilt"].is_null(),
+            "{}: a sound scope is left alone",
+            what
+        );
     }
 }
 
@@ -97,8 +127,17 @@ fn heal_rebuilds_a_tainted_lost_fetch_scope_and_clears_its_taint() {
 
     let healed = area.forklift("sparse", &["--json", "heal"]);
     assert_success(&healed);
-    assert_eq!(json_of(&healed)["data"]["fetch_scope_rebuilt"]["scope"], serde_json::json!(["docs", "src/api"]), "{}", stdout(&healed));
-    assert!(recorded_taint_paths(&area, "sparse").is_empty(), "nothing stays recorded: {}", stdout(&healed));
+    assert_eq!(
+        json_of(&healed)["data"]["fetch_scope_rebuilt"]["scope"],
+        serde_json::json!(["docs", "src/api"]),
+        "{}",
+        stdout(&healed)
+    );
+    assert!(
+        recorded_taint_paths(&area, "sparse").is_empty(),
+        "nothing stays recorded: {}",
+        stdout(&healed)
+    );
     assert_eq!(written_fetch_scope(&area), original, "the clone's own bytes are back");
     assert_success(&area.forklift("sparse", &["load", "."]));
 }
@@ -122,8 +161,14 @@ fn heal_clears_a_taint_naming_a_sparse_warehouses_lost_fetch_ledger() {
     let healed = area.forklift("sparse", &["heal"]);
     let said = format!("{}{}", stdout(&healed), stderr(&healed));
     assert_success(&healed);
-    assert!(said.contains("the fetch ledger \"fetched-heads\" is gone; the warehouse is recorded as sparse, and \
-        Forklift reads a missing fetch ledger as an empty one"), "{}", said);
+    assert!(
+        said.contains(
+            "the fetch ledger \"fetched-heads\" is gone; the warehouse is recorded as sparse, and \
+        Forklift reads a missing fetch ledger as an empty one"
+        ),
+        "{}",
+        said
+    );
     assert!(recorded_taint_paths(&area, "sparse").is_empty(), "nothing stays recorded: {}", said);
     assert!(!area.path(ledger).exists(), "heal writes no fetch ledger back");
     assert_success(&area.forklift("sparse", &["load", "."]));
@@ -138,7 +183,10 @@ fn heal_rebuilds_the_union_and_says_what_it_no_longer_checks() {
     let area = TestArea::new("fetch-scope-heal-narrowed");
     let _server = sparse_with_docs(&area);
     let bay_dir = area.path("sparse-bay");
-    assert_success(&area.forklift("sparse", &["bay", "add", "b", bay_dir.to_str().unwrap(), "--scope", "docs"]));
+    assert_success(
+        &area
+            .forklift("sparse", &["bay", "add", "b", bay_dir.to_str().unwrap(), "--scope", "docs"]),
+    );
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
 
     forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap();
@@ -147,11 +195,16 @@ fn heal_rebuilds_the_union_and_says_what_it_no_longer_checks() {
     assert_success(&healed);
     let text = stdout(&healed);
     assert!(text.contains("rebuilt as \"docs\", \"src/api\""), "{}", text);
-    assert!(text.contains("no longer checked for loss") && text.contains("forklift scope fetch"), "{}", text);
+    assert!(
+        text.contains("no longer checked for loss") && text.contains("forklift scope fetch"),
+        "{}",
+        text
+    );
 
     // With the bay's scope lost too, only the main tree's narrowed one is left.
     forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap();
-    forklift_core::util::file_utils::remove_file(area.path("sparse/.forklift/bays/b/scope")).unwrap();
+    forklift_core::util::file_utils::remove_file(area.path("sparse/.forklift/bays/b/scope"))
+        .unwrap();
     let healed = area.forklift("sparse", &["--json", "heal"]);
     assert_success(&healed);
     let rebuilt = &json_of(&healed)["data"]["fetch_scope_rebuilt"];
@@ -171,13 +224,22 @@ fn heal_refuses_a_rebuild_over_lost_history_and_its_next_step_fetches_it() {
     let base = pallet_head(&area, "sparse", "main");
     let guide = path_object_hash(&area, "sparse", &base, "docs/guide.md");
 
-    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &guide)).unwrap();
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "sparse", &guide))
+        .unwrap();
     forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap();
 
     let error = fetch_scope_damaged(&area.forklift("sparse", &["--json", "heal"]));
     assert!(!area.path(FETCH_SCOPE).exists(), "nothing was written");
-    assert_eq!(error["next_step"], "forklift heal --fetch-scope docs --fetch-scope src/api", "{}", error);
-    assert!(error["details"]["missing"].as_str().is_some_and(|missing| !missing.is_empty()), "{}", error);
+    assert_eq!(
+        error["next_step"], "forklift heal --fetch-scope docs --fetch-scope src/api",
+        "{}",
+        error
+    );
+    assert!(
+        error["details"]["missing"].as_str().is_some_and(|missing| !missing.is_empty()),
+        "{}",
+        error
+    );
 
     let healed = run_next_step(&area, "sparse", &error);
     assert_success(&healed);
@@ -201,12 +263,28 @@ fn heal_with_no_readable_checkout_offers_a_fetch_scope_that_works() {
     let mut server = sparse_with_docs(&area);
 
     forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap();
-    std::fs::write(area.path(MAIN_SCOPE), forklift_core::util::record_utils::to_bytes("scope", 99, ["docs", "src/api"])).unwrap();
+    std::fs::write(
+        area.path(MAIN_SCOPE),
+        forklift_core::util::record_utils::to_bytes("scope", 99, ["docs", "src/api"]),
+    )
+    .unwrap();
 
     let error = fetch_scope_damaged(&area.forklift("sparse", &["--json", "heal"]));
-    assert_eq!(error["next_step"], "forklift heal --fetch-scope docs --fetch-scope src", "{}", error);
-    assert!(error["details"]["unread"][0]["reason"].as_str().unwrap().contains("does not know"), "{}", error);
-    assert!(error["details"]["unread"][0]["way_out"].is_null(), "a newer scope is not damage: {}", error);
+    assert_eq!(
+        error["next_step"], "forklift heal --fetch-scope docs --fetch-scope src",
+        "{}",
+        error
+    );
+    assert!(
+        error["details"]["unread"][0]["reason"].as_str().unwrap().contains("does not know"),
+        "{}",
+        error
+    );
+    assert!(
+        error["details"]["unread"][0]["way_out"].is_null(),
+        "a newer scope is not damage: {}",
+        error
+    );
 
     server.stop();
     let offline = run_next_step(&area, "sparse", &error);
@@ -217,7 +295,10 @@ fn heal_with_no_readable_checkout_offers_a_fetch_scope_that_works() {
 
     let healed = run_next_step(&area, "sparse", &error);
     assert_success(&healed);
-    assert_eq!(json_of(&healed)["data"]["fetch_scope_rebuilt"]["scope"], serde_json::json!(["docs", "src"]));
+    assert_eq!(
+        json_of(&healed)["data"]["fetch_scope_rebuilt"]["scope"],
+        serde_json::json!(["docs", "src"])
+    );
 }
 
 /// A damaged merge record heal leaves for last is named in a refusal that ends the run earlier, as
@@ -230,19 +311,41 @@ fn an_earlier_refusal_names_a_damaged_merge_record_as_plain_text() {
     let _server = sparse_with_docs(&area);
 
     forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap();
-    std::fs::write(area.path(MAIN_SCOPE), forklift_core::util::record_utils::to_bytes("scope", 99, ["docs", "src/api"])).unwrap();
+    std::fs::write(
+        area.path(MAIN_SCOPE),
+        forklift_core::util::record_utils::to_bytes("scope", 99, ["docs", "src/api"]),
+    )
+    .unwrap();
     std::fs::write(area.path("sparse/.forklift/cherry-pick"), "/forklift-garbled\n").unwrap();
 
     let human = area.forklift("sparse", &["heal"]);
-    assert_eq!(human.status.code(), Some(FETCH_SCOPE_DAMAGED_EXIT), "{}{}", stdout(&human), stderr(&human));
+    assert_eq!(
+        human.status.code(),
+        Some(FETCH_SCOPE_DAMAGED_EXIT),
+        "{}{}",
+        stdout(&human),
+        stderr(&human)
+    );
     let text = stderr(&human);
-    let note = text.lines().find(|line| line.contains("Note: ") && line.contains("cherry-pick"))
+    let note = text
+        .lines()
+        .find(|line| line.contains("Note: ") && line.contains("cherry-pick"))
         .unwrap_or_else(|| panic!("no note names the pick state: {}", text));
-    assert!(!note.contains("merge_state_damaged") && !note.contains('\u{1f}'), "the note is not plain text: {:?}", note);
+    assert!(
+        !note.contains("merge_state_damaged") && !note.contains('\u{1f}'),
+        "the note is not plain text: {:?}",
+        note
+    );
 
     let error = fetch_scope_damaged(&area.forklift("sparse", &["--json", "heal"]));
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("cherry-pick") && !message.contains("merge_state_damaged") && !message.contains('\u{1f}'), "{:?}", message);
+    assert!(
+        message.contains("cherry-pick")
+            && !message.contains("merge_state_damaged")
+            && !message.contains('\u{1f}'),
+        "{:?}",
+        message
+    );
 }
 
 /// A fetch scope that matches its digest but does not hold a checkout's scope (one of the two holds
@@ -254,18 +357,43 @@ fn an_earlier_refusal_names_a_damaged_merge_record_as_plain_text() {
 fn heal_refuses_a_fetch_scope_that_does_not_hold_a_checkout() {
     let area = TestArea::new("fetch-scope-heal-outside");
     let _server = sparse_with_docs(&area);
-    std::fs::write(area.path(FETCH_SCOPE), forklift_core::util::record_utils::to_bytes("scope", 5, ["docs", "src/apj"])).unwrap();
+    std::fs::write(
+        area.path(FETCH_SCOPE),
+        forklift_core::util::record_utils::to_bytes("scope", 5, ["docs", "src/apj"]),
+    )
+    .unwrap();
 
     let error = fetch_scope_damaged(&area.forklift("sparse", &["--json", "heal"]));
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("\"forklift heal --scope <path>...\" there"), "both ways out: {}", message);
-    assert!(!message.contains("forklift bay remove") && !message.contains("clone the remote"), "no way out discards the checkout: {}", message);
-    assert_eq!(error["next_step"], "forklift heal --fetch-scope docs --fetch-scope src/api --fetch-scope src/apj", "{}", error);
-    assert_eq!(error["details"]["outside"], serde_json::json!(["the warehouse's own working tree"]), "{}", error);
+    assert!(
+        message.contains("\"forklift heal --scope <path>...\" there"),
+        "both ways out: {}",
+        message
+    );
+    assert!(
+        !message.contains("forklift bay remove") && !message.contains("clone the remote"),
+        "no way out discards the checkout: {}",
+        message
+    );
+    assert_eq!(
+        error["next_step"],
+        "forklift heal --fetch-scope docs --fetch-scope src/api --fetch-scope src/apj",
+        "{}",
+        error
+    );
+    assert_eq!(
+        error["details"]["outside"],
+        serde_json::json!(["the warehouse's own working tree"]),
+        "{}",
+        error
+    );
 
     let healed = run_next_step(&area, "sparse", &error);
     assert_success(&healed);
-    assert_eq!(json_of(&healed)["data"]["fetch_scope_rebuilt"]["scope"], serde_json::json!(["docs", "src/api", "src/apj"]));
+    assert_eq!(
+        json_of(&healed)["data"]["fetch_scope_rebuilt"]["scope"],
+        serde_json::json!(["docs", "src/api", "src/apj"])
+    );
     assert_success(&area.forklift("sparse", &["load", "."]));
 }
 
@@ -279,21 +407,38 @@ fn heal_fetch_scope_refuses_what_it_must_not_write() {
     let _server = sparse_with_docs(&area);
     let original = written_fetch_scope(&area);
 
-    let sound = area.forklift("sparse", &["heal", "--fetch-scope", "docs", "--fetch-scope", "src/api"]);
-    assert!(!sound.status.success() && stderr(&sound).contains("leaves it alone"), "{}", stderr(&sound));
+    let sound =
+        area.forklift("sparse", &["heal", "--fetch-scope", "docs", "--fetch-scope", "src/api"]);
+    assert!(
+        !sound.status.success() && stderr(&sound).contains("leaves it alone"),
+        "{}",
+        stderr(&sound)
+    );
     assert_eq!(written_fetch_scope(&area), original);
 
     forklift_core::util::file_utils::remove_file(area.path(FETCH_SCOPE)).unwrap();
 
     let narrower = area.forklift("sparse", &["heal", "--fetch-scope", "docs"]);
     assert!(!narrower.status.success(), "{}", stdout(&narrower));
-    assert!(stderr(&narrower).contains("\"forklift heal --fetch-scope docs --fetch-scope src/api\""), "{}", stderr(&narrower));
+    assert!(
+        stderr(&narrower).contains("\"forklift heal --fetch-scope docs --fetch-scope src/api\""),
+        "{}",
+        stderr(&narrower)
+    );
     assert!(!area.path(FETCH_SCOPE).exists());
 
     let root = area.forklift("sparse", &["heal", "--fetch-scope", "."]);
-    assert!(!root.status.success() && stderr(&root).contains("cannot be the warehouse root"), "{}", stderr(&root));
+    assert!(
+        !root.status.success() && stderr(&root).contains("cannot be the warehouse root"),
+        "{}",
+        stderr(&root)
+    );
     assert!(!area.path(FETCH_SCOPE).exists());
 
     let full = area.forklift("dev", &["heal", "--fetch-scope", "docs"]);
-    assert!(!full.status.success() && stderr(&full).contains("has nothing to set"), "{}", stderr(&full));
+    assert!(
+        !full.status.success() && stderr(&full).contains("has nothing to set"),
+        "{}",
+        stderr(&full)
+    );
 }

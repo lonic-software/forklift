@@ -1,5 +1,5 @@
-use chrono::{DateTime, Utc};
 use crate::globals;
+use chrono::{DateTime, Utc};
 
 /// Read a line from a byte array. The content of the line is returned exactly as it appears
 /// in the byte array.
@@ -28,9 +28,11 @@ pub fn read_line(offset: usize, content: &[u8]) -> Option<(Vec<u8>, usize)> {
 /// * `Some((Vec<u8>, usize))` - If the byte value was found:
 ///    * `Vec<u8>` - The bytes read until the byte value (excluding that byte).
 ///    * `usize`   - The number of bytes read (including that byte).
-pub fn read_until_byte_value(offset: usize,
-                             content: &[u8],
-                             byte_value: u8) -> Option<(Vec<u8>, usize)> {
+pub fn read_until_byte_value(
+    offset: usize,
+    content: &[u8],
+    byte_value: u8,
+) -> Option<(Vec<u8>, usize)> {
     slice_until_byte_value(offset, content, byte_value)
         .map(|(bytes, bytes_read)| (bytes.to_vec(), bytes_read))
 }
@@ -39,9 +41,11 @@ pub fn read_until_byte_value(offset: usize,
 ///
 /// As there, input that ends before the byte value is found is not an error: everything left is
 /// returned, and the number of bytes read is then the length of the slice.
-pub fn slice_until_byte_value(offset: usize,
-                              content: &[u8],
-                              byte_value: u8) -> Option<(&[u8], usize)> {
+pub fn slice_until_byte_value(
+    offset: usize,
+    content: &[u8],
+    byte_value: u8,
+) -> Option<(&[u8], usize)> {
     let rest = content.get(offset..).filter(|rest| !rest.is_empty())?;
 
     Some(match rest.iter().position(|byte| *byte == byte_value) {
@@ -141,8 +145,10 @@ pub fn number_from_vlq_bytes(offset: usize, content: &[u8]) -> Result<(u64, usiz
 ///    * `DateTime<Utc>` - The parsed date and time.
 ///    * `usize`         - The number of bytes read.
 /// * `Err(String)` - The error message.
-pub fn read_date_time_from_vlq_timestamp_bytes(offset: usize,
-                                               content: &[u8]) -> Result<(DateTime<Utc>, usize), String> {
+pub fn read_date_time_from_vlq_timestamp_bytes(
+    offset: usize,
+    content: &[u8],
+) -> Result<(DateTime<Utc>, usize), String> {
     let (timestamp, bytes_read) = number_from_vlq_bytes(offset, content)
         .map_err(|e| format!("Failed to parse timestamp: {}", e))?;
 
@@ -185,8 +191,11 @@ mod tests {
         assert_eq!(number_from_vlq_bytes(0, &[0x00]), Ok((0, 1)));
         assert_eq!(number_from_vlq_bytes(0, &[0x81, 0x01]), Ok((129, 2)));
 
-        for overlong in [&[0x80, 0x00][..], &[0x81, 0x00], &[0x81, 0x80, 0x00], &[0xFF, 0x80, 0x80, 0x00]] {
-            let error = number_from_vlq_bytes(0, overlong).expect_err("an overlong VLQ must be refused");
+        for overlong in
+            [&[0x80, 0x00][..], &[0x81, 0x00], &[0x81, 0x80, 0x00], &[0xFF, 0x80, 0x80, 0x00]]
+        {
+            let error =
+                number_from_vlq_bytes(0, overlong).expect_err("an overlong VLQ must be refused");
             assert!(error.contains("shortest encoding"), "{:02x?}: {}", overlong, error);
         }
 
@@ -195,7 +204,10 @@ mod tests {
         assert_eq!(max.len(), 10);
         let mut padded = max.clone();
         *padded.last_mut().unwrap() = 0x00;
-        assert!(number_from_vlq_bytes(0, &padded).is_err(), "a ten-byte spelling of a smaller number");
+        assert!(
+            number_from_vlq_bytes(0, &padded).is_err(),
+            "a ten-byte spelling of a smaller number"
+        );
     }
 
     #[test]
@@ -222,5 +234,4 @@ mod tests {
 
         assert_eq!(read_line(content.len(), content), None);
     }
-
 }

@@ -8,9 +8,9 @@
 //! printing a landed set's lines. So the compiler refuses an exit that reads its error out without
 //! `told`, and one that claims the set was said without building it here.
 
-use forklift_core::util::remote_utils::AnchorSent;
 use crate::commands::lower::{self, HeldDrop, MetaPalletConflicts, MetaPalletFailure};
 use crate::output;
+use forklift_core::util::remote_utils::AnchorSent;
 
 /// Which command's words the landed set is told in.
 #[derive(Clone, Copy)]
@@ -161,10 +161,12 @@ impl Landed {
 
     /// The meta pallets that failed and conflicted while a lower synced them, and the one command
     /// that drops what holds the failed ones, when their own messages leave it out.
-    pub(crate) fn unlanded(&mut self,
-                           failed: Vec<MetaPalletFailure>,
-                           conflicts: Vec<MetaPalletConflicts>,
-                           drop_all: Option<String>) {
+    pub(crate) fn unlanded(
+        &mut self,
+        failed: Vec<MetaPalletFailure>,
+        conflicts: Vec<MetaPalletConflicts>,
+        drop_all: Option<String>,
+    ) {
         self.failed = failed;
         self.conflicts = conflicts;
         self.drop_all = drop_all;
@@ -208,13 +210,18 @@ impl Landed {
     /// Whether nothing went onto the remote beside the working pallet, and no meta pallet failed to.
     /// Conflicts are not counted: only a lower has them.
     pub(crate) fn is_empty(&self) -> bool {
-        self.anchor.is_none() && self.office.is_none() && self.lifted.is_empty() && self.failed.is_empty()
+        self.anchor.is_none()
+            && self.office.is_none()
+            && self.lifted.is_empty()
+            && self.failed.is_empty()
     }
 
     /// Print the human lines of what landed beside the working pallet.
     pub(crate) fn lines(&self) -> Shown {
         match self.command {
-            Command::Lift => print_lift_lines(self.anchor, self.office, &self.lifted, &self.resigned),
+            Command::Lift => {
+                print_lift_lines(self.anchor, self.office, &self.lifted, &self.resigned)
+            }
             Command::Lower => print_lower_lines(&self.lifted, &self.resigned),
         }
 
@@ -226,9 +233,10 @@ impl Landed {
     /// conflicted; a `Said` error as it is.
     pub(crate) fn told(&self, exit: Exit) -> String {
         match exit.0 {
-            Told::Unsaid(why) => {
-                lower::with_meta_conflicts(lower::with_meta_failures(self.in_words(why), &self.failed, self.drop_all()), &self.conflicts)
-            }
+            Told::Unsaid(why) => lower::with_meta_conflicts(
+                lower::with_meta_failures(self.in_words(why), &self.failed, self.drop_all()),
+                &self.conflicts,
+            ),
             Told::Said(why) => why,
         }
     }
@@ -243,7 +251,10 @@ impl Landed {
 
         let Shown(()) = show(self);
 
-        Exit(Told::Said(lower::with_meta_conflicts(lower::with_meta_failures(why, &self.failed, self.drop_all()), &self.conflicts)))
+        Exit(Told::Said(lower::with_meta_conflicts(
+            lower::with_meta_failures(why, &self.failed, self.drop_all()),
+            &self.conflicts,
+        )))
     }
 
     /// A failure whose `error` is the meta pallets' own. Under `--json` it is told with what went
@@ -283,9 +294,16 @@ impl Landed {
 
 /// The human lines of what a lift put on the remote before the working pallet: the trust anchor
 /// sent, the office's new parcels, the meta pallets lifted and the cells re-signed.
-pub(crate) fn print_lift_lines(anchor: Option<AnchorSent>, office: Option<usize>, lifted: &[String], resigned: &[String]) {
+pub(crate) fn print_lift_lines(
+    anchor: Option<AnchorSent>,
+    office: Option<usize>,
+    lifted: &[String],
+    resigned: &[String],
+) {
     match anchor {
-        Some(AnchorSent::Reset) => println!("Replaced the remote's trust anchor with this warehouse's re-genesis."),
+        Some(AnchorSent::Reset) => {
+            println!("Replaced the remote's trust anchor with this warehouse's re-genesis.")
+        }
         Some(AnchorSent::First) => println!("Sent the remote this warehouse's trust anchor."),
         None => {}
     }
@@ -336,8 +354,12 @@ fn landed_parts(anchor: Option<AnchorSent>, office: Option<usize>, meta: &[Strin
     let mut parts = Vec::new();
 
     match anchor {
-        Some(AnchorSent::Reset) => parts.push("replaced the remote's trust anchor with this warehouse's re-genesis".to_string()),
-        Some(AnchorSent::First) => parts.push("sent the remote this warehouse's trust anchor".to_string()),
+        Some(AnchorSent::Reset) => parts.push(
+            "replaced the remote's trust anchor with this warehouse's re-genesis".to_string(),
+        ),
+        Some(AnchorSent::First) => {
+            parts.push("sent the remote this warehouse's trust anchor".to_string())
+        }
         None => {}
     }
 
@@ -375,11 +397,14 @@ mod tests {
     // Revert: settle each held pallet alone → no one command.
     #[test]
     fn a_held_pallet_reads_its_own_drop_until_settled() {
-        let tag = |name: &str| HeldDrop::tags(
-            format!("{} is held", name),
-            &[tag_utils::PublishedTag { name: name.to_string(), subject: "ab".repeat(32) }],
-            &BTreeMap::new(),
-        ).unwrap();
+        let tag = |name: &str| {
+            HeldDrop::tags(
+                format!("{} is held", name),
+                &[tag_utils::PublishedTag { name: name.to_string(), subject: "ab".repeat(32) }],
+                &BTreeMap::new(),
+            )
+            .unwrap()
+        };
 
         let mut landed = Landed::lift();
         landed.held("@tags".to_string(), tag("v1"));
@@ -393,8 +418,14 @@ mod tests {
         landed.settle_held();
         assert_eq!(landed.failures()[0].error, "v1 is held.", "settled with another");
         assert_eq!(landed.failures()[1].error, "v2 is held.", "settled with another");
-        assert!(landed.drop_all.as_deref().is_some_and(|all| all.contains("--keep @tags:v1=theirs --keep @tags:v2=theirs")),
-                "{:?}", landed.drop_all);
+        assert!(
+            landed
+                .drop_all
+                .as_deref()
+                .is_some_and(|all| all.contains("--keep @tags:v1=theirs --keep @tags:v2=theirs")),
+            "{:?}",
+            landed.drop_all
+        );
     }
 
     /// Attempts merge into one account: the first anchor sent stands, the office's parcels add up,

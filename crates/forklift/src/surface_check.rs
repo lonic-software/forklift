@@ -23,13 +23,13 @@
 //! --check`; it follows the binary wherever it goes. The spec does not: it changes only when
 //! someone edits it, which is what makes it a guard.
 
+use crate::cli::Cli;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, FromArgMatches};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use clap::{CommandFactory, FromArgMatches};
-use clap::error::{ContextKind, ContextValue, ErrorKind};
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use crate::cli::Cli;
 
 const SPEC: &str = include_str!("../surface/spec.txt");
 
@@ -44,7 +44,11 @@ fn built_cli() -> clap::Command {
 /// Every command in the tree, depth first in declaration order, as its path below the binary
 /// (`["scope", "status"]`; the binary itself is `[]`) beside the command.
 fn command_paths(cli: &clap::Command) -> Vec<(Vec<String>, &clap::Command)> {
-    fn walk<'a>(command: &'a clap::Command, path: Vec<String>, out: &mut Vec<(Vec<String>, &'a clap::Command)>) {
+    fn walk<'a>(
+        command: &'a clap::Command,
+        path: Vec<String>,
+        out: &mut Vec<(Vec<String>, &'a clap::Command)>,
+    ) {
         out.push((path.clone(), command));
         for sub in command.get_subcommands() {
             let mut sub_path = path.clone();
@@ -64,7 +68,8 @@ fn find_command<'a>(cli: &'a clap::Command, path: &[String]) -> Option<&'a clap:
 
 /// Lines of a surface file with `#` comments and surrounding blanks removed.
 fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    text.lines().enumerate()
+    text.lines()
+        .enumerate()
         .map(|(index, line)| (index + 1, line.split('#').next().unwrap_or_default().trim()))
         .filter(|(_, line)| !line.is_empty())
 }
@@ -114,7 +119,10 @@ fn parse_spec(text: &str) -> Result<Spec, String> {
                              (`{name}: sub …`) after the line that lists it"
                         ));
                     }
-                    let given = spec.commands.iter().any(|command| command.len() > path.len() && command.starts_with(&path));
+                    let given = spec
+                        .commands
+                        .iter()
+                        .any(|command| command.len() > path.len() && command.starts_with(&path));
                     if given || subs.is_some_and(|subs| subs.trim().is_empty()) {
                         return Err(format!(
                             "spec.txt:{number}: the family `{name}` is written once, on one line \
@@ -143,18 +151,24 @@ fn parse_spec(text: &str) -> Result<Spec, String> {
 /// of its own; written anywhere else, the path is refused rather than read as something else.
 #[test]
 fn a_nested_family_is_written_after_its_parent() {
-    let paths = |text: &str| parse_spec(text).map(|spec| {
-        spec.commands.into_iter().map(|path| path.join(" ")).collect::<Vec<_>>()
-    });
+    let paths = |text: &str| {
+        parse_spec(text)
+            .map(|spec| spec.commands.into_iter().map(|path| path.join(" ")).collect::<Vec<_>>())
+    };
     assert_eq!(
         paths("[commands]\nfam: one inner\nfam inner: deep\n").unwrap(),
         ["fam", "fam one", "fam inner", "fam inner deep"]
     );
-    for refused in ["[commands]\nfam inner: deep\nfam: one inner\n", "[commands]\nfam: one inner\nfam inner\n"] {
+    for refused in
+        ["[commands]\nfam inner: deep\nfam: one inner\n", "[commands]\nfam: one inner\nfam inner\n"]
+    {
         let error = paths(refused).err().unwrap_or_else(|| panic!("accepted {refused:?}"));
         assert!(error.contains("`fam inner` is a path"), "{error}");
     }
-    for refused in ["[commands]\nfam: one inner\nfam inner: deep\nfam inner: deeper\n", "[commands]\nfam: one inner\nfam inner:\n"] {
+    for refused in [
+        "[commands]\nfam: one inner\nfam inner: deep\nfam inner: deeper\n",
+        "[commands]\nfam: one inner\nfam inner:\n",
+    ] {
         let error = paths(refused).err().unwrap_or_else(|| panic!("accepted {refused:?}"));
         assert!(error.contains("`fam inner` is written once"), "{error}");
     }
@@ -166,11 +180,18 @@ fn the_surface_spec_names_exactly_the_binarys_commands() {
     let cli = built_cli();
     let spec = parse_spec(SPEC).unwrap();
 
-    let binary: BTreeSet<Vec<String>> = command_paths(&cli).into_iter()
-        .map(|(path, _)| path).filter(|path| !path.is_empty()).collect();
+    let binary: BTreeSet<Vec<String>> = command_paths(&cli)
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| !path.is_empty())
+        .collect();
     let mut seen = BTreeSet::new();
-    let doubled: Vec<String> = spec.commands.iter()
-        .filter(|path| !seen.insert((*path).clone())).map(|path| path.join(" ")).collect();
+    let doubled: Vec<String> = spec
+        .commands
+        .iter()
+        .filter(|path| !seen.insert((*path).clone()))
+        .map(|path| path.join(" "))
+        .collect();
     assert!(doubled.is_empty(), "surface/spec.txt lists these commands twice: {doubled:?}");
 
     let missing: Vec<String> = binary.difference(&seen).map(|path| path.join(" ")).collect();
@@ -182,22 +203,35 @@ fn the_surface_spec_names_exactly_the_binarys_commands() {
          in the binary, not the spec: {missing:?}\nin the spec, not the binary: {stale:?}"
     );
 
-    assert_eq!(spec.lists.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-        SPEC_LISTS.into_iter().collect(), "surface/spec.txt must hold each list section");
+    assert_eq!(
+        spec.lists.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        SPEC_LISTS.into_iter().collect(),
+        "surface/spec.txt must hold each list section"
+    );
     for (list, entries) in &spec.lists {
         for (number, words) in entries {
             // A destructive entry may name the mode that makes it destructive: the flag that
             // selects it, then the value, as `lower --keep …=theirs`.
             let split = words.iter().position(|word| word.starts_with('-')).unwrap_or(words.len());
             let (path, mode) = words.split_at(split);
-            let command = find_command(&cli, path).unwrap_or_else(|| panic!(
-                "spec.txt:{number}: [{list}] names `{}`, which is not a command", path.join(" ")));
+            let command = find_command(&cli, path).unwrap_or_else(|| {
+                panic!(
+                    "spec.txt:{number}: [{list}] names `{}`, which is not a command",
+                    path.join(" ")
+                )
+            });
             if let Some(flag) = mode.first() {
-                assert_eq!(list, "destructive", "spec.txt:{number}: only a destructive entry names a mode");
+                assert_eq!(
+                    list, "destructive",
+                    "spec.txt:{number}: only a destructive entry names a mode"
+                );
                 assert!(mode.len() == 2, "spec.txt:{number}: a mode is one flag and one value");
                 let long = flag.strip_prefix("--").unwrap_or_default();
-                assert!(command.get_arguments().any(|arg| arg.get_long() == Some(long)),
-                    "spec.txt:{number}: `{}` has no {flag} flag to select the mode", path.join(" "));
+                assert!(
+                    command.get_arguments().any(|arg| arg.get_long() == Some(long)),
+                    "spec.txt:{number}: `{}` has no {flag} flag to select the mode",
+                    path.join(" ")
+                );
             }
         }
     }
@@ -213,14 +247,40 @@ fn the_surface_spec_names_exactly_the_binarys_commands() {
 /// whose command is renamed fails rather than passing as prose. No entry may be a command path,
 /// or a hint naming that command could hide behind it ([`no_exemption_is_a_command`]).
 const NOT_COMMANDS: &[&str] = &[
-    "binary", "bundle", "cannot", "created", "does", "dollar", "hook", "is", "key", "knows", "left",
-    "manages", "mirror roots", "piped", "process", "records", "recognizes", "reversible", "root",
-    "server", "should", "tree", "warehouse", "was", "with", "writer", "wrote",
+    "binary",
+    "bundle",
+    "cannot",
+    "created",
+    "does",
+    "dollar",
+    "hook",
+    "is",
+    "key",
+    "knows",
+    "left",
+    "manages",
+    "mirror roots",
+    "piped",
+    "process",
+    "records",
+    "recognizes",
+    "reversible",
+    "root",
+    "server",
+    "should",
+    "tree",
+    "warehouse",
+    "was",
+    "with",
+    "writer",
+    "wrote",
 ];
 
 /// The words of `text` an exemption is matched against: runs of letters, digits and `-`.
 fn leading_words(text: &str) -> Vec<&str> {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|word| !word.is_empty()).collect()
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 /// Rust sources under `dir`, sorted, skipping build output and integration tests. An integration
@@ -228,8 +288,8 @@ fn leading_words(text: &str) -> Vec<&str> {
 /// deliberately malformed input (the guide-page interpreter's); the strings it expects are
 /// checked here where they are written.
 fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).unwrap()
-        .map(|entry| entry.unwrap().path()).collect();
+    let mut entries: Vec<PathBuf> =
+        std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect();
     entries.sort();
     for path in entries {
         if path.is_dir() {
@@ -249,14 +309,21 @@ fn string_literals(stream: TokenStream, out: &mut Vec<String>) {
     for tree in stream {
         match tree {
             TokenTree::Group(group) => {
-                let is_doc = after_hash && group.delimiter() == Delimiter::Bracket
-                    && group.stream().into_iter().next().is_some_and(|first| first.to_string() == "doc");
+                let is_doc = after_hash
+                    && group.delimiter() == Delimiter::Bracket
+                    && group
+                        .stream()
+                        .into_iter()
+                        .next()
+                        .is_some_and(|first| first.to_string() == "doc");
                 if !is_doc {
                     string_literals(group.stream(), out);
                 }
                 after_hash = false;
             }
-            TokenTree::Punct(punct) => after_hash = punct.as_char() == '#' || after_hash && punct.as_char() == '!',
+            TokenTree::Punct(punct) => {
+                after_hash = punct.as_char() == '#' || after_hash && punct.as_char() == '!'
+            }
             TokenTree::Literal(literal) => {
                 after_hash = false;
                 if let Ok(string) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
@@ -285,9 +352,11 @@ fn hints(text: &str) -> Vec<String> {
             continue;
         }
         let line = &text[text[..start].rfind('\n').map_or(0, |i| i + 1)..start];
-        if line.rfind("cargo install ").is_some_and(|install| line[install + "cargo install ".len()..]
-            .split_whitespace().all(|word| word.starts_with('-') || word.contains("://")))
-        {
+        if line.rfind("cargo install ").is_some_and(|install| {
+            line[install + "cargo install ".len()..]
+                .split_whitespace()
+                .all(|word| word.starts_with('-') || word.contains("://"))
+        }) {
             continue;
         }
         let rest = &text[start + "forklift ".len()..];
@@ -296,8 +365,9 @@ fn hints(text: &str) -> Vec<String> {
         }
         let end = match before {
             // Inside JSON written as a Rust literal, the hint's quotes are escaped too.
-            Some(quote @ ('"' | '`' | '\'')) if text[..start - 1].ends_with('\\') =>
-                rest.find(&format!("\\{quote}")).unwrap_or(rest.len()),
+            Some(quote @ ('"' | '`' | '\'')) if text[..start - 1].ends_with('\\') => {
+                rest.find(&format!("\\{quote}")).unwrap_or(rest.len())
+            }
             Some(quote @ ('"' | '`' | '\'')) => rest.find(quote).unwrap_or(rest.len()),
             _ => {
                 let mut quoted = false;
@@ -308,9 +378,11 @@ fn hints(text: &str) -> Vec<String> {
                                 && rest[i + 1..].starts_with(char::is_alphanumeric);
                             quoted ^= !inside_word;
                         }
-                        !quoted && (";,()\n".contains(c)
-                            || c == '.' && rest[i + 1..].starts_with(char::is_whitespace)
-                                && !rest[..i].ends_with(' '))
+                        !quoted
+                            && (";,()\n".contains(c)
+                                || c == '.'
+                                    && rest[i + 1..].starts_with(char::is_whitespace)
+                                    && !rest[..i].ends_with(' '))
                     })
                     .map_or(rest.len(), |(i, _)| i)
             }
@@ -384,11 +456,17 @@ fn hint_error(hint: &str) -> Option<String> {
         Err(error) => error,
     };
     match error.kind() {
-        ErrorKind::MissingRequiredArgument | ErrorKind::MissingSubcommand
-        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::DisplayHelp
+        ErrorKind::MissingRequiredArgument
+        | ErrorKind::MissingSubcommand
+        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        | ErrorKind::DisplayHelp
         | ErrorKind::DisplayVersion => None,
-        ErrorKind::InvalidValue if matches!(error.get(ContextKind::InvalidValue),
-            Some(ContextValue::String(value)) if value.is_empty()) => None,
+        ErrorKind::InvalidValue
+            if matches!(error.get(ContextKind::InvalidValue),
+            Some(ContextValue::String(value)) if value.is_empty()) =>
+        {
+            None
+        }
         _ => Some(error.render().to_string().lines().next().unwrap_or_default().to_string()),
     }
 }
@@ -402,8 +480,12 @@ fn hint_error(hint: &str) -> Option<String> {
 /// below it are read.
 fn help_path_error(raw: &[String]) -> Option<String> {
     let cli = Cli::command();
-    let takes_value = |word: &str| word.strip_prefix("--").is_some_and(|long| cli.get_arguments()
-        .any(|arg| arg.get_long() == Some(long) && arg.get_action().takes_values()));
+    let takes_value = |word: &str| {
+        word.strip_prefix("--").is_some_and(|long| {
+            cli.get_arguments()
+                .any(|arg| arg.get_long() == Some(long) && arg.get_action().takes_values())
+        })
+    };
     let mut words = Vec::new();
     let mut skip_value = false;
     for word in raw {
@@ -420,8 +502,10 @@ fn help_path_error(raw: &[String]) -> Option<String> {
     if cli.find_subcommand(first.as_str())?.get_name() != "help" {
         return None;
     }
-    let names_a_name = |word: &&&String| word.contains(['{', '<', '[']) || word.as_str() == "COMMAND";
-    let path: Vec<String> = rest.iter().take_while(|word| !names_a_name(word)).map(|word| word.to_string()).collect();
+    let names_a_name =
+        |word: &&&String| word.contains(['{', '<', '[']) || word.as_str() == "COMMAND";
+    let path: Vec<String> =
+        rest.iter().take_while(|word| !names_a_name(word)).map(|word| word.to_string()).collect();
     match find_command(&cli, &path) {
         Some(_) => None,
         None => Some(format!("`forklift help` names no command `{}`", path.join(" "))),
@@ -448,12 +532,23 @@ fn shown_texts() -> Vec<(String, String)> {
     }
     let cli = built_cli();
     for (path, command) in command_paths(&cli) {
-        let shown = format!("the help of `{}`", std::iter::once("forklift")
-            .chain(path.iter().map(String::as_str)).collect::<Vec<_>>().join(" "));
-        let helps = [command.get_about(), command.get_long_about(), command.get_before_help(),
-            command.get_before_long_help(), command.get_after_help(), command.get_after_long_help()]
-            .into_iter()
-            .chain(command.get_arguments().flat_map(|arg| [arg.get_help(), arg.get_long_help()]));
+        let shown = format!(
+            "the help of `{}`",
+            std::iter::once("forklift")
+                .chain(path.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let helps = [
+            command.get_about(),
+            command.get_long_about(),
+            command.get_before_help(),
+            command.get_before_long_help(),
+            command.get_after_help(),
+            command.get_after_long_help(),
+        ]
+        .into_iter()
+        .chain(command.get_arguments().flat_map(|arg| [arg.get_help(), arg.get_long_help()]));
         out.extend(helps.flatten().map(|help| (shown.clone(), help.to_string())));
     }
     out
@@ -461,7 +556,8 @@ fn shown_texts() -> Vec<(String, String)> {
 
 /// Every hint in every text a user can be shown, beside where it comes from.
 fn source_hints() -> Vec<(String, String)> {
-    shown_texts().into_iter()
+    shown_texts()
+        .into_iter()
         .flat_map(|(shown, text)| hints(&text).into_iter().map(move |hint| (shown.clone(), hint)))
         .collect()
 }
@@ -470,12 +566,22 @@ fn source_hints() -> Vec<(String, String)> {
 #[test]
 fn every_hint_names_a_real_command() {
     let hints = source_hints();
-    assert!(hints.len() > 200, "the scan found only {} hints; it is not reading the sources", hints.len());
-    let failures: Vec<String> = hints.iter()
-        .filter_map(|(file, hint)| hint_error(hint).map(|error| format!("{file}: `forklift {hint}`: {error}")))
+    assert!(
+        hints.len() > 200,
+        "the scan found only {} hints; it is not reading the sources",
+        hints.len()
+    );
+    let failures: Vec<String> = hints
+        .iter()
+        .filter_map(|(file, hint)| {
+            hint_error(hint).map(|error| format!("{file}: `forklift {hint}`: {error}"))
+        })
         .collect();
-    assert!(failures.is_empty(),
-        "these hints name a command the binary does not accept as written:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "these hints name a command the binary does not accept as written:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// Hints are a machine surface, so they must spell full names: a prefix that works today breaks
@@ -506,7 +612,10 @@ fn no_exemption_is_a_command() {
         for word in &words {
             command = command.and_then(|command| command.find_subcommand(word));
         }
-        assert!(command.is_none(), "\"{exempt}\" is a command, so it cannot be exempt from the hint check");
+        assert!(
+            command.is_none(),
+            "\"{exempt}\" is a command, so it cannot be exempt from the hint check"
+        );
     }
 }
 
@@ -530,7 +639,9 @@ fn every_quoted_command_says_forklift() {
                 for i in (1..parts.len() - 1).step_by(2) {
                     let first = parts[i].split_whitespace().next().unwrap_or_default();
                     let json = parts[i - 1].ends_with(':') || parts[i + 1].starts_with(':');
-                    let named = [" tool", " pallet", " field"].iter().any(|noun| parts[i + 1].starts_with(noun));
+                    let named = [" tool", " pallet", " field"]
+                        .iter()
+                        .any(|noun| parts[i + 1].starts_with(noun));
                     if names.contains(first) && !json && !named {
                         failures.push(format!("{shown}: {quote}{}{quote}", parts[i]));
                     }
@@ -538,8 +649,11 @@ fn every_quoted_command_says_forklift() {
             }
         }
     }
-    assert!(failures.is_empty(),
-        "these name a command without `forklift `, so the hint check cannot read them:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "these name a command without `forklift `, so the hint check cannot read them:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// Every way a command declares a boolean flag to conflict with one of its positional arguments,
@@ -558,14 +672,23 @@ fn every_quoted_command_says_forklift() {
 /// declaring a conflict (as `restore --staged` once did) passes it, and is left to the spec review.
 fn boolean_positional_conflicts(cli: &clap::Command) -> Vec<String> {
     fn value(arg: &clap::Arg) -> String {
-        arg.get_possible_values().first().map(|value| value.get_name().to_string()).unwrap_or_else(|| "1".to_string())
+        arg.get_possible_values()
+            .first()
+            .map(|value| value.get_name().to_string())
+            .unwrap_or_else(|| "1".to_string())
     }
     let mut failures = Vec::new();
     for (path, command) in command_paths(cli) {
-        let name = std::iter::once(cli.get_name().to_string()).chain(path).collect::<Vec<_>>().join(" ");
+        let name =
+            std::iter::once(cli.get_name().to_string()).chain(path).collect::<Vec<_>>().join(" ");
         let positionals: Vec<&clap::Arg> = command.get_positionals().collect();
-        let flags = command.get_arguments().filter(|arg| !arg.is_positional() && matches!(
-            arg.get_action(), clap::ArgAction::SetTrue | clap::ArgAction::SetFalse | clap::ArgAction::Count));
+        let flags = command.get_arguments().filter(|arg| {
+            !arg.is_positional()
+                && matches!(
+                    arg.get_action(),
+                    clap::ArgAction::SetTrue | clap::ArgAction::SetFalse | clap::ArgAction::Count
+                )
+        });
         for flag in flags {
             let spelling = match (flag.get_long(), flag.get_short()) {
                 (Some(long), _) => format!("--{long}"),
@@ -585,7 +708,10 @@ fn boolean_positional_conflicts(cli: &clap::Command) -> Vec<String> {
                     Ok(_) => {}
                     Err(error) if error.kind() == ErrorKind::MissingRequiredArgument => {}
                     Err(error) => {
-                        failures.push(format!("{pair}: untested, {line:?} does not parse ({:?})", error.kind()));
+                        failures.push(format!(
+                            "{pair}: untested, {line:?} does not parse ({:?})",
+                            error.kind()
+                        ));
                         continue;
                     }
                 }
@@ -605,9 +731,11 @@ fn boolean_positional_conflicts(cli: &clap::Command) -> Vec<String> {
 #[test]
 fn no_boolean_flag_conflicts_with_a_positional() {
     let failures = boolean_positional_conflicts(&built_cli());
-    assert!(failures.is_empty(),
+    assert!(
+        failures.is_empty(),
         "a boolean flag that excludes a positional selects another operation; make it a subcommand:\n{}",
-        failures.join("\n"));
+        failures.join("\n")
+    );
 }
 
 /// The conflict check finds a conflict however it is declared, and nothing else.
@@ -624,10 +752,18 @@ fn the_conflict_check_finds_every_declaration() {
     let conflicting = [
         Command::new("on-flag").arg(flag().conflicts_with("key")).arg(key()),
         Command::new("on-positional").arg(flag()).arg(key().conflicts_with("unset")),
-        Command::new("by-group").arg(flag()).arg(key()).group(ArgGroup::new("one").args(["unset", "key"])),
+        Command::new("by-group")
+            .arg(flag())
+            .arg(key())
+            .group(ArgGroup::new("one").args(["unset", "key"])),
         Command::new("exclusive").arg(flag().exclusive(true)).arg(key()),
-        Command::new("second").arg(flag().conflicts_with("value")).arg(key().required(true)).arg(Arg::new("value")),
-        Command::new("counted").arg(Arg::new("unset").short('u').action(ArgAction::Count).conflicts_with("key")).arg(key()),
+        Command::new("second")
+            .arg(flag().conflicts_with("value"))
+            .arg(key().required(true))
+            .arg(Arg::new("value")),
+        Command::new("counted")
+            .arg(Arg::new("unset").short('u').action(ArgAction::Count).conflicts_with("key"))
+            .arg(key()),
     ];
     for sub in conflicting {
         let name = sub.get_name().to_string();
@@ -645,7 +781,11 @@ fn the_conflict_check_finds_every_declaration() {
         assert_eq!(probe(sub), Vec::<String>::new(), "{name}");
     }
     // A positional no placeholder value satisfies is reported, never passed silently.
-    let untested = probe(Command::new("typed").arg(flag()).arg(key().value_parser(clap::value_parser!(u8).range(5..))));
+    let untested = probe(
+        Command::new("typed")
+            .arg(flag())
+            .arg(key().value_parser(clap::value_parser!(u8).range(5..))),
+    );
     assert_eq!(untested.len(), 1, "{untested:?}");
     assert!(untested[0].contains("untested"), "{untested:?}");
 }
@@ -656,12 +796,15 @@ fn the_conflict_check_finds_every_declaration() {
 /// hyphenated. Names below the top level may be hyphenated (`office accept-regenesis`).
 fn hyphenated_top_level_names(cli: &clap::Command) -> Vec<String> {
     cli.get_subcommands()
-        .flat_map(|command| std::iter::once(command.get_name()).chain(command.get_visible_aliases())
-            .filter(|name| name.contains('-'))
-            .map(move |name| match name == command.get_name() {
-                true => format!("`{name}`"),
-                false => format!("`{name}` (a visible alias of `{}`)", command.get_name()),
-            }))
+        .flat_map(|command| {
+            std::iter::once(command.get_name())
+                .chain(command.get_visible_aliases())
+                .filter(|name| name.contains('-'))
+                .map(move |name| match name == command.get_name() {
+                    true => format!("`{name}`"),
+                    false => format!("`{name}` (a visible alias of `{}`)", command.get_name()),
+                })
+        })
         .collect()
 }
 
@@ -669,9 +812,11 @@ fn hyphenated_top_level_names(cli: &clap::Command) -> Vec<String> {
 #[test]
 fn no_top_level_name_is_hyphenated() {
     let failures = hyphenated_top_level_names(&built_cli());
-    assert!(failures.is_empty(),
+    assert!(
+        failures.is_empty(),
         "a hyphenated top-level name is a family written as one word; make it a subcommand:\n{}",
-        failures.join("\n"));
+        failures.join("\n")
+    );
 }
 
 /// The hyphen check finds a hyphenated name or visible alias at the top level, and nothing else.
@@ -684,15 +829,21 @@ fn the_hyphen_check_finds_only_visible_top_level_hyphens() {
         hyphenated_top_level_names(&root)
     };
     assert_eq!(probe(Command::new("scope-prune")), vec!["`scope-prune`"]);
-    assert_eq!(probe(Command::new("prune").visible_alias("scope-prune")),
-        vec!["`scope-prune` (a visible alias of `prune`)"]);
+    assert_eq!(
+        probe(Command::new("prune").visible_alias("scope-prune")),
+        vec!["`scope-prune` (a visible alias of `prune`)"]
+    );
     assert_eq!(probe(Command::new("pick").alias("cherry-pick")), Vec::<String>::new());
-    assert_eq!(probe(Command::new("office").subcommand(Command::new("accept-regenesis"))), Vec::<String>::new());
+    assert_eq!(
+        probe(Command::new("office").subcommand(Command::new("accept-regenesis"))),
+        Vec::<String>::new()
+    );
 }
 
 /// The paths a list of the spec names. A destructive entry's mode is not part of its path.
 fn spec_list(spec: &Spec, list: &str) -> BTreeSet<Vec<String>> {
-    spec.lists[list].iter()
+    spec.lists[list]
+        .iter()
         .map(|(_, words)| words.iter().take_while(|word| !word.starts_with('-')).cloned().collect())
         .collect()
 }
@@ -710,13 +861,19 @@ fn recorded_text_violations(cli: &clap::Command, listed: &BTreeSet<Vec<String>>)
         }
         let name = path.join(" ");
         let message = command.get_arguments().find(|arg| arg.get_long() == Some("message"));
-        let takes_m = |arg: &&clap::Arg| arg.get_short() == Some('m')
-            || arg.get_all_short_aliases().is_some_and(|aliases| aliases.contains(&'m'));
+        let takes_m = |arg: &&clap::Arg| {
+            arg.get_short() == Some('m')
+                || arg.get_all_short_aliases().is_some_and(|aliases| aliases.contains(&'m'))
+        };
         let short_m = command.get_arguments().find(takes_m);
-        let other_m = command.get_arguments().filter(takes_m).find(|arg| arg.get_long() != Some("message"));
+        let other_m =
+            command.get_arguments().filter(takes_m).find(|arg| arg.get_long() != Some("message"));
         if !listed.contains(&path) {
             if let Some(arg) = message.or(short_m) {
-                failures.push(format!("`{name}` is not on the [recorded-text] list but has `{}`", arg.get_id()));
+                failures.push(format!(
+                    "`{name}` is not on the [recorded-text] list but has `{}`",
+                    arg.get_id()
+                ));
             }
             continue;
         }
@@ -726,7 +883,9 @@ fn recorded_text_violations(cli: &clap::Command, listed: &BTreeSet<Vec<String>>)
                 if arg.get_short() != Some('m') {
                     failures.push(format!("`{name}`: --message is not also -m"));
                 }
-                if !matches!(arg.get_action(), clap::ArgAction::Set) || arg.get_num_args().is_some_and(|range| range.max_values() != 1) {
+                if !matches!(arg.get_action(), clap::ArgAction::Set)
+                    || arg.get_num_args().is_some_and(|range| range.max_values() != 1)
+                {
                     failures.push(format!("`{name}`: --message does not take exactly one value"));
                 }
             }
@@ -734,8 +893,14 @@ fn recorded_text_violations(cli: &clap::Command, listed: &BTreeSet<Vec<String>>)
         if other_m.is_some() {
             failures.push(format!("`{name}`: -m is not --message"));
         }
-        for positional in command.get_positionals().filter(|arg| ["description", "message"].contains(&arg.get_id().as_str())) {
-            failures.push(format!("`{name}` takes its text as the positional <{}> too", positional.get_id()));
+        for positional in command
+            .get_positionals()
+            .filter(|arg| ["description", "message"].contains(&arg.get_id().as_str()))
+        {
+            failures.push(format!(
+                "`{name}` takes its text as the positional <{}> too",
+                positional.get_id()
+            ));
         }
     }
     failures
@@ -746,9 +911,12 @@ fn recorded_text_violations(cli: &clap::Command, listed: &BTreeSet<Vec<String>>)
 fn recorded_text_is_always_the_message_option() {
     let listed = spec_list(&parse_spec(SPEC).unwrap(), "recorded-text");
     let failures = recorded_text_violations(&built_cli(), &listed);
-    assert!(failures.is_empty(),
+    assert!(
+        failures.is_empty(),
         "recorded text is always -m/--message, on exactly the commands surface/spec.txt lists under \
-         [recorded-text]:\n{}", failures.join("\n"));
+         [recorded-text]:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// The recorded-text check finds every way a command can break the rule, and nothing else.
@@ -759,7 +927,14 @@ fn the_recorded_text_check_finds_each_violation() {
     let probe = |sub: Command, listed: bool| {
         let mut root = Command::new("probe").subcommand(Command::new("haul").subcommand(sub));
         root.build();
-        let name = root.find_subcommand("haul").unwrap().get_subcommands().next().unwrap().get_name().to_string();
+        let name = root
+            .find_subcommand("haul")
+            .unwrap()
+            .get_subcommands()
+            .next()
+            .unwrap()
+            .get_name()
+            .to_string();
         let listed = match listed {
             true => BTreeSet::from([vec!["haul".to_string(), name]]),
             false => BTreeSet::new(),
@@ -768,21 +943,46 @@ fn the_recorded_text_check_finds_each_violation() {
     };
     let broken = [
         (Command::new("positional").arg(Arg::new("description")), true, "has no --message"),
-        (Command::new("long-only").arg(Arg::new("message").long("message")), true, "is not also -m"),
-        (Command::new("switch").arg(message().action(ArgAction::SetTrue)), true, "exactly one value"),
+        (
+            Command::new("long-only").arg(Arg::new("message").long("message")),
+            true,
+            "is not also -m",
+        ),
+        (
+            Command::new("switch").arg(message().action(ArgAction::SetTrue)),
+            true,
+            "exactly one value",
+        ),
         (Command::new("many").arg(message().num_args(1..)), true, "exactly one value"),
-        (Command::new("both").arg(message()).arg(Arg::new("description")), true, "positional <description>"),
-        (Command::new("other-m").arg(Arg::new("message").long("message")).arg(Arg::new("mode").short('m')), true, "-m is not --message"),
+        (
+            Command::new("both").arg(message()).arg(Arg::new("description")),
+            true,
+            "positional <description>",
+        ),
+        (
+            Command::new("other-m")
+                .arg(Arg::new("message").long("message"))
+                .arg(Arg::new("mode").short('m')),
+            true,
+            "-m is not --message",
+        ),
         (Command::new("unlisted").arg(message()), false, "is not on the [recorded-text] list"),
         (Command::new("unlisted-m").arg(Arg::new("mode").short('m')), false, "has `mode`"),
-        (Command::new("aliased-m").arg(Arg::new("mode").short('o').short_alias('m')), false, "has `mode`"),
+        (
+            Command::new("aliased-m").arg(Arg::new("mode").short('o').short_alias('m')),
+            false,
+            "has `mode`",
+        ),
     ];
     for (sub, listed, expected) in broken {
         let name = sub.get_name().to_string();
         let failures = probe(sub, listed);
         assert!(failures.iter().any(|failure| failure.contains(expected)), "{name}: {failures:?}");
     }
-    assert_eq!(probe(Command::new("review").arg(Arg::new("id")).arg(message()), true), Vec::<String>::new());
+    assert_eq!(
+        probe(Command::new("review").arg(Arg::new("id")).arg(message()), true),
+        Vec::<String>::new()
+    );
     assert_eq!(probe(Command::new("show").arg(Arg::new("id")), false), Vec::<String>::new());
 }
 
@@ -792,7 +992,9 @@ fn the_recorded_text_check_finds_each_violation() {
 fn visible_alias_violations(cli: &clap::Command, daily: &BTreeSet<Vec<String>>) -> Vec<String> {
     let mut failures = Vec::new();
     for (path, command) in command_paths(cli) {
-        let aliases: Vec<String> = command.get_visible_aliases().map(str::to_string)
+        let aliases: Vec<String> = command
+            .get_visible_aliases()
+            .map(str::to_string)
             .chain(command.get_visible_short_flag_aliases().map(|alias| format!("-{alias}")))
             .chain(command.get_visible_long_flag_aliases().map(|alias| format!("--{alias}")))
             .collect();
@@ -801,9 +1003,13 @@ fn visible_alias_violations(cli: &clap::Command, daily: &BTreeSet<Vec<String>>) 
         }
         let name = path.join(" ");
         if path.len() > 1 {
-            failures.push(format!("`{name}` is below the top level but has the visible alias {aliases:?}"));
+            failures.push(format!(
+                "`{name}` is below the top level but has the visible alias {aliases:?}"
+            ));
         } else if !daily.contains(&path) {
-            failures.push(format!("`{name}` is not on the [daily-loop] list but has the visible alias {aliases:?}"));
+            failures.push(format!(
+                "`{name}` is not on the [daily-loop] list but has the visible alias {aliases:?}"
+            ));
         } else if aliases.len() > 1 {
             failures.push(format!("`{name}` has more than one visible alias: {aliases:?}"));
         }
@@ -816,9 +1022,12 @@ fn visible_alias_violations(cli: &clap::Command, daily: &BTreeSet<Vec<String>>) 
 fn only_the_daily_loop_has_visible_aliases() {
     let daily = spec_list(&parse_spec(SPEC).unwrap(), "daily-loop");
     let failures = visible_alias_violations(&built_cli(), &daily);
-    assert!(failures.is_empty(),
+    assert!(
+        failures.is_empty(),
         "a visible short alias is something to remember, kept for the commands of the [daily-loop] \
-         list in surface/spec.txt, one each; unique prefixes shorten the rest:\n{}", failures.join("\n"));
+         list in surface/spec.txt, one each; unique prefixes shorten the rest:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// The alias check finds a visible alias off the daily loop, or a second one on it, and nothing
@@ -826,7 +1035,8 @@ fn only_the_daily_loop_has_visible_aliases() {
 #[test]
 fn the_alias_check_finds_each_violation() {
     use clap::Command;
-    let daily = BTreeSet::from([vec!["stack".to_string()], vec!["group".to_string(), "fetch".to_string()]]);
+    let daily =
+        BTreeSet::from([vec!["stack".to_string()], vec!["group".to_string(), "fetch".to_string()]]);
     let probe = |sub: Command| {
         let mut root = Command::new("probe").subcommand(sub);
         root.build();
@@ -837,15 +1047,27 @@ fn the_alias_check_finds_each_violation() {
         (Command::new("query").visible_short_flag_alias('q'), "is not on the [daily-loop] list"),
         (Command::new("query").visible_long_flag_alias("q"), "is not on the [daily-loop] list"),
         (Command::new("stack").visible_aliases(["s", "st"]), "more than one visible alias"),
-        (Command::new("stack").visible_alias("s").visible_short_flag_alias('s'), "more than one visible alias"),
-        (Command::new("group").subcommand(Command::new("fetch").visible_alias("gf")), "`group fetch` is below the top level"),
-        (Command::new("group").subcommand(Command::new("stack").visible_alias("s")), "`group stack` is below the top level"),
+        (
+            Command::new("stack").visible_alias("s").visible_short_flag_alias('s'),
+            "more than one visible alias",
+        ),
+        (
+            Command::new("group").subcommand(Command::new("fetch").visible_alias("gf")),
+            "`group fetch` is below the top level",
+        ),
+        (
+            Command::new("group").subcommand(Command::new("stack").visible_alias("s")),
+            "`group stack` is below the top level",
+        ),
     ];
     for (sub, expected) in broken {
         let failures = probe(sub);
         assert!(failures.len() == 1 && failures[0].contains(expected), "{expected}: {failures:?}");
     }
-    assert_eq!(probe(Command::new("stack").visible_alias("s").aliases(["commit", "ci"])), Vec::<String>::new());
+    assert_eq!(
+        probe(Command::new("stack").visible_alias("s").aliases(["commit", "ci"])),
+        Vec::<String>::new()
+    );
     assert_eq!(probe(Command::new("pick").alias("cherry-pick")), Vec::<String>::new());
 }
 
@@ -861,14 +1083,20 @@ fn destructive_violations(cli: &clap::Command, listed: &BTreeSet<Vec<String>>) -
             continue;
         }
         let name = path.join(" ");
-        let has = |long: &str| command.get_arguments().any(|arg| arg.get_long() == Some(long)
-            || arg.get_all_aliases().is_some_and(|aliases| aliases.contains(&long)));
+        let has = |long: &str| {
+            command.get_arguments().any(|arg| {
+                arg.get_long() == Some(long)
+                    || arg.get_all_aliases().is_some_and(|aliases| aliases.contains(&long))
+            })
+        };
         if listed.contains(&path) {
             if !has("confirm") {
                 failures.push(format!("`{name}` is destructive but has no --confirm"));
             }
             if has("dry-run") {
-                failures.push(format!("`{name}` is destructive, so its preview is the default, but it has --dry-run"));
+                failures.push(format!(
+                    "`{name}` is destructive, so its preview is the default, but it has --dry-run"
+                ));
             }
         } else if has("confirm") {
             failures.push(format!("`{name}` is not on the [destructive] list but has --confirm"));
@@ -883,9 +1111,12 @@ fn destructive_violations(cli: &clap::Command, listed: &BTreeSet<Vec<String>>) -
 fn destructive_commands_confirm_and_nothing_else_does() {
     let listed = spec_list(&parse_spec(SPEC).unwrap(), "destructive");
     let failures = destructive_violations(&built_cli(), &listed);
-    assert!(failures.is_empty(),
+    assert!(
+        failures.is_empty(),
         "a destructive operation shows what it would destroy unless --confirm is given, and only the \
-         commands surface/spec.txt lists under [destructive] take --confirm:\n{}", failures.join("\n"));
+         commands surface/spec.txt lists under [destructive] take --confirm:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// The confirmation check finds every way a command can break the rule, and nothing else.
@@ -897,7 +1128,14 @@ fn the_destructive_check_finds_each_violation() {
     let probe = |sub: Command, listed: bool| {
         let mut root = Command::new("probe").subcommand(Command::new("scope").subcommand(sub));
         root.build();
-        let name = root.find_subcommand("scope").unwrap().get_subcommands().next().unwrap().get_name().to_string();
+        let name = root
+            .find_subcommand("scope")
+            .unwrap()
+            .get_subcommands()
+            .next()
+            .unwrap()
+            .get_name()
+            .to_string();
         let listed = match listed {
             true => BTreeSet::from([vec!["scope".to_string(), name]]),
             false => BTreeSet::new(),
@@ -907,43 +1145,64 @@ fn the_destructive_check_finds_each_violation() {
     let broken = [
         (Command::new("prune").arg(Arg::new("path")), true, "has no --confirm"),
         (Command::new("prune").arg(confirm()).arg(dry_run()), true, "but it has --dry-run"),
-        (Command::new("prune").arg(Arg::new("yes").long("yes").alias("confirm")).arg(dry_run()), true, "but it has --dry-run"),
+        (
+            Command::new("prune").arg(Arg::new("yes").long("yes").alias("confirm")).arg(dry_run()),
+            true,
+            "but it has --dry-run",
+        ),
         (Command::new("evict").arg(confirm()), false, "is not on the [destructive] list"),
-        (Command::new("evict").arg(Arg::new("yes").long("yes").alias("confirm")), false, "is not on the [destructive] list"),
+        (
+            Command::new("evict").arg(Arg::new("yes").long("yes").alias("confirm")),
+            false,
+            "is not on the [destructive] list",
+        ),
     ];
     for (sub, listed, expected) in broken {
         let name = sub.get_name().to_string();
         let failures = probe(sub, listed);
-        assert!(failures.len() == 1 && failures[0].contains(expected), "{name} ({expected}): {failures:?}");
+        assert!(
+            failures.len() == 1 && failures[0].contains(expected),
+            "{name} ({expected}): {failures:?}"
+        );
     }
     assert_eq!(probe(Command::new("prune").arg(confirm()), true), Vec::<String>::new());
     assert_eq!(probe(Command::new("evict").arg(dry_run()), false), Vec::<String>::new());
-    assert_eq!(probe(Command::new("accept").arg(Arg::new("confirm").long("confirm").value_name("GENESIS")), true), Vec::<String>::new());
+    assert_eq!(
+        probe(
+            Command::new("accept").arg(Arg::new("confirm").long("confirm").value_name("GENESIS")),
+            true
+        ),
+        Vec::<String>::new()
+    );
 }
 
 /// The destructive entries that name a mode, each with the end-to-end test that runs the command
 /// in that mode without `--confirm` (expecting the preview and a non-zero exit, nothing changed)
 /// and outside it (expecting no `--confirm` to be needed), as `file::test`.
-const MODE_TESTS: &[(&str, &str)] = &[
-    ("lower --keep …=theirs", "tests/remote.rs::lower_needs_confirm_only_to_take_theirs"),
-];
+const MODE_TESTS: &[(&str, &str)] =
+    &[("lower --keep …=theirs", "tests/remote.rs::lower_needs_confirm_only_to_take_theirs")];
 
 /// Every mode the [destructive] list names has a behaviour test, and the test exists: the flag
 /// check above cannot tell a mode that previews from one that acts.
 #[test]
 fn every_destructive_mode_has_its_behaviour_test() {
     let spec = parse_spec(SPEC).unwrap();
-    let modes: BTreeSet<String> = spec.lists["destructive"].iter()
+    let modes: BTreeSet<String> = spec.lists["destructive"]
+        .iter()
         .filter(|(_, words)| words.iter().any(|word| word.starts_with('-')))
         .map(|(_, words)| words.join(" "))
         .collect();
     let tested: BTreeSet<String> = MODE_TESTS.iter().map(|(mode, _)| mode.to_string()).collect();
-    assert_eq!(modes, tested, "each destructive mode in surface/spec.txt needs its row in MODE_TESTS, and only those");
+    assert_eq!(
+        modes, tested,
+        "each destructive mode in surface/spec.txt needs its row in MODE_TESTS, and only those"
+    );
     for (mode, test) in MODE_TESTS {
         let (file, name) = test.split_once("::").unwrap();
         let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
             .unwrap_or_else(|e| panic!("{mode}: cannot read {file}: {e}"));
-        let declared = source.lines().any(|line| line.trim_start().starts_with(&format!("fn {name}()")));
+        let declared =
+            source.lines().any(|line| line.trim_start().starts_with(&format!("fn {name}()")));
         assert!(declared, "{mode}: {file} declares no `fn {name}()`");
     }
 }

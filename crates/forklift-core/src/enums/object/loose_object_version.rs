@@ -46,8 +46,7 @@ impl LooseObjectVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<Parcel, String>` - The object parser function.
     pub fn get_parcel_parser(&self) -> impl Fn(usize, &[u8]) -> Result<Parcel, String> + '_ {
         let parser_fn = match self {
-            LooseObjectVersion::V2024_09_04 =>
-                parser::object::version::v2024_09_04::parse_parcel
+            LooseObjectVersion::V2024_09_04 => parser::object::version::v2024_09_04::parse_parcel,
         };
 
         move |offset: usize, content: &[u8]| parser_fn(offset, content)
@@ -59,8 +58,7 @@ impl LooseObjectVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<Blob, String>` - The object parser function.
     pub fn get_blob_parser(&self) -> impl Fn(usize, &[u8]) -> Result<Blob, String> + '_ {
         let parser_fn = match self {
-            LooseObjectVersion::V2024_09_04 =>
-                parser::object::version::v2024_09_04::parse_blob
+            LooseObjectVersion::V2024_09_04 => parser::object::version::v2024_09_04::parse_blob,
         };
 
         move |offset: usize, content: &[u8]| parser_fn(offset, content)
@@ -72,8 +70,7 @@ impl LooseObjectVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<TreeItem, String>` - The object parser function.
     pub fn get_tree_parser(&self) -> impl Fn(usize, &[u8]) -> Result<TreeItem, String> + '_ {
         let parser_fn = match self {
-            LooseObjectVersion::V2024_09_04 =>
-                parser::object::version::v2024_09_04::parse_tree
+            LooseObjectVersion::V2024_09_04 => parser::object::version::v2024_09_04::parse_tree,
         };
 
         move |offset: usize, content: &[u8]| parser_fn(offset, content)
@@ -85,8 +82,7 @@ impl LooseObjectVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<ParsedObject, String>` - The object parser function.
     pub fn get_parser(&self) -> impl Fn(usize, &[u8]) -> Result<ParsedObject, String> + '_ {
         let parser_fn = match self {
-            LooseObjectVersion::V2024_09_04 =>
-                parser::object::version::v2024_09_04::parse
+            LooseObjectVersion::V2024_09_04 => parser::object::version::v2024_09_04::parse,
         };
 
         move |offset: usize, content: &[u8]| parser_fn(offset, content)
@@ -99,8 +95,7 @@ impl LooseObjectVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<(), String>` - The object check function.
     pub fn get_checker(&self) -> impl Fn(usize, &[u8]) -> Result<(), String> + '_ {
         let checker_fn = match self {
-            LooseObjectVersion::V2024_09_04 =>
-                parser::object::version::v2024_09_04::check
+            LooseObjectVersion::V2024_09_04 => parser::object::version::v2024_09_04::check,
         };
 
         move |offset: usize, content: &[u8]| checker_fn(offset, content)

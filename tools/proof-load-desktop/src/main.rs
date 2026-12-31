@@ -21,7 +21,9 @@ fn main() -> ExitCode {
         },
     };
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1120.0, 760.0]).with_min_inner_size([760.0, 480.0]),
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1120.0, 760.0])
+            .with_min_inner_size([760.0, 480.0]),
         ..eframe::NativeOptions::default()
     };
     let opened = eframe::run_native(

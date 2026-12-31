@@ -7,15 +7,17 @@
 //! hands on each object as it arrives: a read is synchronous, and may run on a runtime thread that must not start
 //! another runtime inside its own. Requests from several reading threads run at once.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use forklift_core::error::CoreError;
 use forklift_core::model::remote::MAX_MISSING_BATCH;
 use forklift_core::util::cache_miss::{self, Deliver, Fetched};
 use forklift_core::util::origin_utils;
-use forklift_core::util::remote_utils::{BatchOutcome, ObjectFetch, RemoteClient, TorMode, TorSettings};
+use forklift_core::util::remote_utils::{
+    BatchOutcome, ObjectFetch, RemoteClient, TorMode, TorSettings,
+};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// How many objects are fetched on their own at once.
 const LOOSE_FETCHES: usize = 8;
@@ -56,13 +58,7 @@ fn fetch(hashes: &[String], deliver: Deliver) -> Fetched {
     };
 
     let (reply, replies) = mpsc::sync_channel(QUEUED_OBJECTS);
-    let sent = fetch_thread().send(Request {
-        url,
-        token,
-        tor,
-        hashes: hashes.to_vec(),
-        reply,
-    });
+    let sent = fetch_thread().send(Request { url, token, tor, hashes: hashes.to_vec(), reply });
 
     if sent.is_err() {
         return Fetched::Failed("the fetch thread has stopped".to_string());
@@ -117,7 +113,10 @@ fn serve(requests: mpsc::Receiver<Request>) {
         Ok(runtime) => runtime,
         Err(e) => {
             for request in requests {
-                let _ = request.reply.send(Reply::End(Fetched::Failed(format!("could not start the fetch runtime: {}", e))));
+                let _ = request.reply.send(Reply::End(Fetched::Failed(format!(
+                    "could not start the fetch runtime: {}",
+                    e
+                ))));
             }
 
             return;
@@ -127,10 +126,19 @@ fn serve(requests: mpsc::Receiver<Request>) {
     let mut client: Option<((String, Option<String>, TorMode, String), RemoteClient)> = None;
 
     for request in requests {
-        let key = (request.url.clone(), request.token.clone(), request.tor.mode.clone(), request.tor.proxy.clone());
+        let key = (
+            request.url.clone(),
+            request.token.clone(),
+            request.tor.mode.clone(),
+            request.tor.proxy.clone(),
+        );
 
         if client.as_ref().is_none_or(|(held, _)| *held != key) {
-            match RemoteClient::new_with_tor(&request.url, request.token.clone(), request.tor.clone()) {
+            match RemoteClient::new_with_tor(
+                &request.url,
+                request.token.clone(),
+                request.tor.clone(),
+            ) {
                 Ok(built) => client = Some((key, built)),
                 Err(why) => {
                     let _ = request.reply.send(Reply::End(Fetched::Failed(why)));
@@ -154,7 +162,12 @@ fn serve(requests: mpsc::Receiver<Request>) {
 /// own. A failed batch is followed by one object fetched on its own, and an origin that cannot be
 /// reached ends the fetch there, so a reading thread offline learns so from two requests, not one
 /// per object, while an origin that answers goes on in batches.
-async fn fetch_all(remote: &RemoteClient, origin: &str, hashes: Vec<String>, reply: &mpsc::SyncSender<Reply>) -> Fetched {
+async fn fetch_all(
+    remote: &RemoteClient,
+    origin: &str,
+    hashes: Vec<String>,
+    reply: &mpsc::SyncSender<Reply>,
+) -> Fetched {
     let sent: Arc<Mutex<HashSet<String>>> = Default::default();
     let stopped = Arc::new(AtomicBool::new(false));
     let mut pending = hashes;
@@ -169,13 +182,18 @@ async fn fetch_all(remote: &RemoteClient, origin: &str, hashes: Vec<String>, rep
         let batch = std::mem::replace(&mut pending, rest);
         let (to, sent_here, stopped_here) = (reply.clone(), sent.clone(), stopped.clone());
 
-        let outcome = remote.fetch_batch_delivering(&batch, move |hash, bytes| {
-            sent_here.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(hash.clone());
-            to.send(Reply::Object(hash, bytes)).map_err(|_| {
-                stopped_here.store(true, Ordering::SeqCst);
-                "the read stopped taking objects".to_string()
+        let outcome = remote
+            .fetch_batch_delivering(&batch, move |hash, bytes| {
+                sent_here
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(hash.clone());
+                to.send(Reply::Object(hash, bytes)).map_err(|_| {
+                    stopped_here.store(true, Ordering::SeqCst);
+                    "the read stopped taking objects".to_string()
+                })
             })
-        }).await;
+            .await;
 
         if stopped.load(Ordering::SeqCst) {
             return Fetched::Failed("the read stopped taking objects".to_string());
@@ -187,7 +205,9 @@ async fn fetch_all(remote: &RemoteClient, origin: &str, hashes: Vec<String>, rep
         match outcome {
             // A remote cut at its byte budget sent what fit: ask again for the rest, while it
             // sends something.
-            Ok(BatchOutcome::Partial(_)) if left.len() < before => pending.splice(0..0, left).for_each(drop),
+            Ok(BatchOutcome::Partial(_)) if left.len() < before => {
+                pending.splice(0..0, left).for_each(drop)
+            }
             // What this batch did not bring is fetched on its own below; the next batch is asked
             // for only if this outcome left the lane open.
             Ok(_) => loose.extend(left),
@@ -202,11 +222,15 @@ async fn fetch_all(remote: &RemoteClient, origin: &str, hashes: Vec<String>, rep
                     ObjectFetch::Fetched(bytes) => {
                         let to = reply.clone();
 
-                        if tokio::task::block_in_place(move || to.send(Reply::Object(probe, bytes))).is_err() {
+                        if tokio::task::block_in_place(move || to.send(Reply::Object(probe, bytes)))
+                            .is_err()
+                        {
                             return Fetched::Failed("the read stopped taking objects".to_string());
                         }
                     }
-                    ObjectFetch::Unreachable(why) => return Fetched::Unreachable { origin: origin.to_string(), why },
+                    ObjectFetch::Unreachable(why) => {
+                        return Fetched::Unreachable { origin: origin.to_string(), why };
+                    }
                     ObjectFetch::Refused(why) => return Fetched::Failed(why),
                 }
 
@@ -257,7 +281,9 @@ async fn fetch_all(remote: &RemoteClient, origin: &str, hashes: Vec<String>, rep
                 }
             }
             // Dropping `fetches` stops the rest.
-            ObjectFetch::Unreachable(why) => return Fetched::Unreachable { origin: origin.to_string(), why },
+            ObjectFetch::Unreachable(why) => {
+                return Fetched::Unreachable { origin: origin.to_string(), why };
+            }
             ObjectFetch::Refused(why) => return Fetched::Failed(why),
         }
     }

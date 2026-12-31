@@ -21,7 +21,11 @@ struct Warehouse {
 
 impl Warehouse {
     fn new(name: &str) -> Warehouse {
-        let base = std::env::temp_dir().join(format!("forklift-rollup-hash-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-rollup-hash-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -48,8 +52,12 @@ impl Warehouse {
 
     fn run_ok(&self, args: &[&str]) -> Output {
         let output = self.command(args).output().unwrap();
-        assert!(output.status.success(),
-            "`{}` failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "`{}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
         output
     }
 
@@ -60,7 +68,9 @@ impl Warehouse {
 
     fn head(&self, pallet: &str) -> String {
         std::fs::read_to_string(self.root.join(".forklift").join("pallets").join(pallet))
-            .unwrap().trim().to_string()
+            .unwrap()
+            .trim()
+            .to_string()
     }
 
     /// The pallet head's tree hash (deterministic content, no wall clock).
@@ -94,9 +104,11 @@ fn populate(warehouse: &Warehouse) {
 fn shard_rollup(warehouse: &Warehouse, key: &str) -> Option<String> {
     let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
 
-    let (_, bytes) = forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
+    let (_, bytes) =
+        forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
     let bytes = bytes?;
-    let inventory = forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes).unwrap();
+    let inventory =
+        forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes).unwrap();
 
     inventory.get_rollup_hash().cloned()
 }
@@ -105,9 +117,12 @@ fn shard_rollup(warehouse: &Warehouse, key: &str) -> Option<String> {
 fn registered_shard_keys(warehouse: &Warehouse) -> Vec<String> {
     let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
 
-    let (_, metadata) = forklift_core::util::file_utils::retrieve_inventory_metadata_or_none().unwrap();
+    let (_, metadata) =
+        forklift_core::util::file_utils::retrieve_inventory_metadata_or_none().unwrap();
 
-    metadata.unwrap_or_default().iter()
+    metadata
+        .unwrap_or_default()
+        .iter()
         .map(|entry| forklift_core::util::inventory_utils::metadata_entry_to_key(entry).to_string())
         .collect()
 }
@@ -122,9 +137,12 @@ fn assert_rollups_match_head(warehouse: &Warehouse, head_tree_hash: &str) {
         let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
         let expected = forklift_core::util::tree_utils::resolve_subtree_hash(head_tree_hash, &key)
             .unwrap()
-            .unwrap_or_else(|| panic!(
-                "shard \"{}\" carries a rollup but the head has no matching subtree there", key
-            ));
+            .unwrap_or_else(|| {
+                panic!(
+                    "shard \"{}\" carries a rollup but the head has no matching subtree there",
+                    key
+                )
+            });
 
         assert_eq!(rollup, expected, "shard \"{}\" rollup disagrees with the head", key);
     }
@@ -145,8 +163,10 @@ fn stack_stamps_every_shard_rollup_to_exactly_match_the_new_head() {
     // At least the deep and root shards actually got a rollup — the assertion above would
     // vacuously pass if nothing were ever stamped.
     assert!(shard_rollup(&warehouse, "").is_some(), "the root shard must be stamped after a stack");
-    assert!(shard_rollup(&warehouse, "dir0/sub0/deep").is_some(),
-        "a deep, non-empty shard must be stamped after a stack");
+    assert!(
+        shard_rollup(&warehouse, "dir0/sub0/deep").is_some(),
+        "a deep, non-empty shard must be stamped after a stack"
+    );
 }
 
 #[test]
@@ -171,13 +191,28 @@ fn load_after_a_deep_change_clears_ancestors_but_spares_an_unrelated_sibling() {
     warehouse.run_ok(&["load", "dir0/sub0/deep/file0.txt"]);
 
     assert_eq!(shard_rollup(&warehouse, ""), None, "the root's rollup must be invalidated");
-    assert_eq!(shard_rollup(&warehouse, "dir0"), None, "an intermediate ancestor must be invalidated");
-    assert_eq!(shard_rollup(&warehouse, "dir0/sub0"), None, "the immediate parent must be invalidated");
-    assert_eq!(shard_rollup(&warehouse, "dir0/sub0/deep"), None, "the mutated shard itself must be cleared");
+    assert_eq!(
+        shard_rollup(&warehouse, "dir0"),
+        None,
+        "an intermediate ancestor must be invalidated"
+    );
+    assert_eq!(
+        shard_rollup(&warehouse, "dir0/sub0"),
+        None,
+        "the immediate parent must be invalidated"
+    );
+    assert_eq!(
+        shard_rollup(&warehouse, "dir0/sub0/deep"),
+        None,
+        "the mutated shard itself must be cleared"
+    );
 
     // An unrelated sibling subtree keeps its (still-valid) rollup — nothing changed under it.
-    assert_eq!(shard_rollup(&warehouse, "sibling"), sibling_rollup_before,
-        "an untouched sibling subtree's rollup must survive an unrelated deep change");
+    assert_eq!(
+        shard_rollup(&warehouse, "sibling"),
+        sibling_rollup_before,
+        "an untouched sibling subtree's rollup must survive an unrelated deep change"
+    );
 }
 
 #[test]
@@ -194,7 +229,11 @@ fn single_file_unload_leaves_every_shard_matching_head_or_unstamped() {
     // staged state ends up matching head exactly.
     warehouse.write_file("dir0/sub1/file0.txt", "changed then unloaded\n");
     warehouse.run_ok(&["load", "dir0/sub1/file0.txt"]);
-    assert_eq!(shard_rollup(&warehouse, "dir0/sub1"), None, "the load must have invalidated this shard");
+    assert_eq!(
+        shard_rollup(&warehouse, "dir0/sub1"),
+        None,
+        "the load must have invalidated this shard"
+    );
 
     warehouse.run_ok(&["unload", "dir0/sub1/file0.txt"]);
 
@@ -223,18 +262,26 @@ fn park_materializes_a_stamped_reset_and_pop_reinvalidates_only_the_touched_chai
     // resulting shard is either stamped exactly right or left unstamped.
     warehouse.run_ok(&["park"]);
     assert_rollups_match_head(&warehouse, &head_tree);
-    assert!(shard_rollup(&warehouse, "dir0/sub0/deep").is_some(),
-        "park's reset-to-head must re-stamp the previously invalidated shard");
-    assert_eq!(shard_rollup(&warehouse, "sibling"), sibling_rollup_before,
-        "an untouched sibling subtree's rollup survives the reset unchanged");
+    assert!(
+        shard_rollup(&warehouse, "dir0/sub0/deep").is_some(),
+        "park's reset-to-head must re-stamp the previously invalidated shard"
+    );
+    assert_eq!(
+        shard_rollup(&warehouse, "sibling"),
+        sibling_rollup_before,
+        "an untouched sibling subtree's rollup survives the reset unchanged"
+    );
 
     // `park pop` re-stages the parked change through the ordinary mutation funnel: only its own
     // ancestor chain is invalidated again.
     warehouse.run_ok(&["park", "pop"]);
     assert_eq!(shard_rollup(&warehouse, ""), None);
     assert_eq!(shard_rollup(&warehouse, "dir0/sub0/deep"), None);
-    assert_eq!(shard_rollup(&warehouse, "sibling"), sibling_rollup_before,
-        "an untouched sibling subtree's rollup survives popping an unrelated parked change");
+    assert_eq!(
+        shard_rollup(&warehouse, "sibling"),
+        sibling_rollup_before,
+        "an untouched sibling subtree's rollup survives popping an unrelated parked change"
+    );
 }
 
 #[test]
@@ -258,11 +305,16 @@ fn consolidate_fast_forward_materializes_a_stamped_tree() {
     warehouse.run_ok(&["consolidate", "feature"]);
 
     let main_tree = warehouse.head_tree_hash("main");
-    assert_eq!(main_tree, feature_tree, "a clean consolidate must fast-forward main to feature's tree");
+    assert_eq!(
+        main_tree, feature_tree,
+        "a clean consolidate must fast-forward main to feature's tree"
+    );
 
     // The fast-forward rebuilds the inventory from the target tree (a materializer): every
     // shard is either stamped exactly right or left unstamped.
     assert_rollups_match_head(&warehouse, &main_tree);
-    assert!(shard_rollup(&warehouse, "dir0/sub1").is_some(),
-        "the fast-forwarded shard must be re-stamped from the target tree");
+    assert!(
+        shard_rollup(&warehouse, "dir0/sub1").is_some(),
+        "the fast-forwarded shard must be re-stamped from the target tree"
+    );
 }

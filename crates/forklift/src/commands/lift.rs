@@ -1,14 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Serialize;
-use forklift_core::util::progress_utils::Progress;
-use forklift_core::util::remote_utils::{AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift};
-use forklift_core::util::{
-    audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils, tag_utils,
-    remote_utils, take_utils,
-};
-use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
-use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use crate::commands::consolidate::{self, MergeStatus};
 use crate::commands::landed::{self, Exit, Landed};
 use crate::commands::lower::{self, HeldDrop, MetaPalletFailure, ReplayRefusal};
@@ -16,6 +7,17 @@ use crate::commands::mirror::{self, LiftMirror};
 use crate::commands::shift;
 use crate::events;
 use crate::output::{self, CommandOutput};
+use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
+use forklift_core::util::progress_utils::Progress;
+use forklift_core::util::remote_utils::{
+    AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift,
+};
+use forklift_core::util::take_utils::{FetchAt, TakeTrust};
+use forklift_core::util::{
+    audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils,
+    remote_utils, tag_utils, take_utils,
+};
+use serde::Serialize;
 
 /// The most times a single lift will auto-merge a diverged remote before giving up (a
 /// safety bound on a pathological fleet where the pallet keeps moving under us).
@@ -109,7 +111,9 @@ impl Lift {
         // pallet uploads, unless it is acknowledged; the remote refuses an unacknowledged creation
         // of a deleted pallet all the same.
         let tombstone = match &local_head {
-            Some(head) => remote_utils::acknowledged_tombstone(&info, &pallet, head, self.recreate)?,
+            Some(head) => {
+                remote_utils::acknowledged_tombstone(&info, &pallet, head, self.recreate)?
+            }
             None => None,
         };
 
@@ -154,8 +158,13 @@ impl Lift {
 
             // "Nothing to lift" only where nothing else went through or failed to.
             return Err(Exit::from(match self.landed.is_empty() {
-                true => format!("Pallet \"{}\" has nothing stacked yet; there is nothing to lift.", pallet),
-                false => format!("Pallet \"{}\" has nothing stacked yet, so it was not lifted.", pallet),
+                true => format!(
+                    "Pallet \"{}\" has nothing stacked yet; there is nothing to lift.",
+                    pallet
+                ),
+                false => {
+                    format!("Pallet \"{}\" has nothing stacked yet, so it was not lifted.", pallet)
+                }
             }));
         };
 
@@ -167,7 +176,15 @@ impl Lift {
             if remote != &head && self.auto_merged < MAX_AUTO_MERGES {
                 // The auto-merge takes their history without content the remote's host withholds,
                 // as a lower does: the handshake set the client to leave it out.
-                let merged = try_auto_merge(&client, &pallet, position.base.as_deref(), &head, remote, &self.progress).await;
+                let merged = try_auto_merge(
+                    &client,
+                    &pallet,
+                    position.base.as_deref(),
+                    &head,
+                    remote,
+                    &self.progress,
+                )
+                .await;
                 self.batch_lane = self.batch_lane.or(client.batch_lane_closure());
 
                 match merged {
@@ -185,8 +202,15 @@ impl Lift {
         }
 
         let lifted = remote_utils::lift_pallet(
-            &client, &pallet, &head, remote_head.as_deref(), tombstone.as_deref(), &info, &self.progress
-        ).await;
+            &client,
+            &pallet,
+            &head,
+            remote_head.as_deref(),
+            tombstone.as_deref(),
+            &info,
+            &self.progress,
+        )
+        .await;
 
         let landed = lifted.is_ok().then_some((pallet.as_str(), head.as_str()));
         lift_late_meta(&client, &info, landed, &mut self.landed).await;
@@ -247,12 +271,19 @@ impl Lift {
 
 /// The withheld content a lift left out (`hashes`), each beside the statement the remote's
 /// handshake (`info`) gives for it, if it lists it.
-fn lift_withheld(hashes: Vec<String>, info: &forklift_core::model::remote::WarehouseInfo) -> Vec<LiftWithheld> {
-    let statements: HashMap<&str, &str> = info.withheld.iter().flatten()
+fn lift_withheld(
+    hashes: Vec<String>,
+    info: &forklift_core::model::remote::WarehouseInfo,
+) -> Vec<LiftWithheld> {
+    let statements: HashMap<&str, &str> = info
+        .withheld
+        .iter()
+        .flatten()
         .map(|item| (item.hash.as_str(), item.statement.as_str()))
         .collect();
 
-    hashes.into_iter()
+    hashes
+        .into_iter()
         .map(|hash| {
             let statement = statements.get(hash.as_str()).map(|statement| statement.to_string());
 
@@ -268,10 +299,12 @@ const LATE_META_PALLETS: [&str; 2] = [tag_utils::TAGS_PALLET_NAME, haul_utils::H
 /// Lift the [`LATE_META_PALLETS`], `landed` when the working pallet's lift went through. They are
 /// the last meta pallets an attempt tries, so the refusals of every pallet held in it are told
 /// here: one drop for all of them when more than one is held ([`Landed::settle_held`]).
-async fn lift_late_meta(client: &RemoteClient,
-                        info: &forklift_core::model::remote::WarehouseInfo,
-                        landed: Option<(&str, &str)>,
-                        meta: &mut Landed) {
+async fn lift_late_meta(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    landed: Option<(&str, &str)>,
+    meta: &mut Landed,
+) {
     for name in LATE_META_PALLETS {
         lift_meta(client, info, name, landed, meta).await;
     }
@@ -286,11 +319,13 @@ async fn lift_late_meta(client: &RemoteClient,
 /// the anchor's boundary — would be refused as it is, so its local net change is replayed under
 /// the current key instead and lifted ([`lower::replay`]): as a root parcel when the remote holds
 /// no head, re-signing the operator's own cells.
-async fn lift_meta(client: &RemoteClient,
-                   info: &forklift_core::model::remote::WarehouseInfo,
-                   name: &str,
-                   landed: Option<(&str, &str)>,
-                   meta: &mut Landed) {
+async fn lift_meta(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    name: &str,
+    landed: Option<(&str, &str)>,
+    meta: &mut Landed,
+) {
     let wire = pallet_utils::PalletRef::meta(name).to_wire();
     let remote_head = info.pallets.get(&wire).map(String::as_str);
 
@@ -303,15 +338,25 @@ async fn lift_meta(client: &RemoteClient,
         Ok(Some(rules)) => {
             replaying = true;
             let replayed = lower::replay(
-                client, info, name, rules, remote_head, landed, "lift", &Default::default(), meta,
-            ).await;
+                client,
+                info,
+                name,
+                rules,
+                remote_head,
+                landed,
+                "lift",
+                &Default::default(),
+                meta,
+            )
+            .await;
 
             match replayed {
                 Ok(lower::Reconciled::Replayed) => Ok(true),
                 Ok(lower::Reconciled::Adopted) => Ok(false),
                 // The remote head is an ancestor of the local one, so no path changed on both sides.
                 Ok(lower::Reconciled::Conflicts(_)) => Err(format!(
-                    "{} changed differently here and on the remote; run \"forklift lower\" first.", wire
+                    "{} changed differently here and on the remote; run \"forklift lower\" first.",
+                    wire
                 )),
                 Err(ReplayRefusal::Refused(why)) => Err(why),
                 Err(ReplayRefusal::Held(drop)) => return meta.held(wire, drop),
@@ -320,17 +365,27 @@ async fn lift_meta(client: &RemoteClient,
         Ok(None) => match pallet_utils::get_meta_pallet_head(name) {
             Err(why) => Err(why),
             Ok(None) => return,
-            Ok(Some(local_head)) => match held_back(client, info, name, &local_head, remote_head, landed).await {
-                Err(why) => Err(why),
-                Ok(Some(drop)) => {
-                    let hint = drop_hint(info, &wire);
-                    return meta.held(wire, drop.then(hint));
-                }
-                // The handshake also says whether chunked files are taken, which never gates a meta pallet.
-                Ok(None) => remote_utils::lift_pallet(client, &wire, &local_head, remote_head, None, info, &Progress::NONE)
+            Ok(Some(local_head)) => {
+                match held_back(client, info, name, &local_head, remote_head, landed).await {
+                    Err(why) => Err(why),
+                    Ok(Some(drop)) => {
+                        let hint = drop_hint(info, &wire);
+                        return meta.held(wire, drop.then(hint));
+                    }
+                    // The handshake also says whether chunked files are taken, which never gates a meta pallet.
+                    Ok(None) => remote_utils::lift_pallet(
+                        client,
+                        &wire,
+                        &local_head,
+                        remote_head,
+                        None,
+                        info,
+                        &Progress::NONE,
+                    )
                     .await
                     .map(|result| matches!(result, LiftResult::Lifted(_))),
-            },
+                }
+            }
         },
     };
 
@@ -353,12 +408,14 @@ async fn lift_meta(client: &RemoteClient,
 /// remote is not known to hold ([`remote_utils::held_tags`]). `landed` is `(pallet, head)` when the
 /// working pallet's lift went through, and stands in for the handshake's head of that pallet.
 /// `None` when nothing holds the lift back, as for every other meta pallet.
-async fn held_back(client: &RemoteClient,
-                   info: &forklift_core::model::remote::WarehouseInfo,
-                   name: &str,
-                   local_head: &str,
-                   remote_head: Option<&str>,
-                   landed: Option<(&str, &str)>) -> Result<Option<Box<HeldDrop>>, String> {
+async fn held_back(
+    client: &RemoteClient,
+    info: &forklift_core::model::remote::WarehouseInfo,
+    name: &str,
+    local_head: &str,
+    remote_head: Option<&str>,
+    landed: Option<(&str, &str)>,
+) -> Result<Option<Box<HeldDrop>>, String> {
     let no_keeps = BTreeMap::new();
 
     if name == haul_utils::HAUL_PALLET_NAME {
@@ -405,8 +462,13 @@ async fn held_back(client: &RemoteClient,
 /// here, the local head is ahead of the remote's (or the remote holds none), and a new parcel is
 /// unvouched. `None` when it lifts as it is — including when it has diverged, which the lift
 /// itself refuses with the way out.
-fn needs_re_signing(name: &str, remote_head: Option<&str>) -> Result<Option<&'static dyn meta_tree::PalletRules>, String> {
-    let (Some(local), Some(rules)) = (pallet_utils::get_meta_pallet_head(name)?, meta_tree::meta_rules(name)) else {
+fn needs_re_signing(
+    name: &str,
+    remote_head: Option<&str>,
+) -> Result<Option<&'static dyn meta_tree::PalletRules>, String> {
+    let (Some(local), Some(rules)) =
+        (pallet_utils::get_meta_pallet_head(name)?, meta_tree::meta_rules(name))
+    else {
         return Ok(None);
     };
 
@@ -436,7 +498,8 @@ fn drop_hint(info: &forklift_core::model::remote::WarehouseInfo, wire: &str) -> 
     }
 
     Some(format!(
-        "If the remote refuses a local change, \"forklift lower --keep {}:<path>=theirs --confirm\" drops it.", wire
+        "If the remote refuses a local change, \"forklift lower --keep {}:<path>=theirs --confirm\" drops it.",
+        wire
     ))
 }
 
@@ -446,12 +509,14 @@ fn drop_hint(info: &forklift_core::model::remote::WarehouseInfo, wire: &str) -> 
 /// ancestor or descendant — the ordinary lift handles those), the warehouse is dirty, or
 /// the merge would conflict — so the caller falls through to the ordinary lift, which
 /// reports the diverged error for a true overlap.
-async fn try_auto_merge(client: &RemoteClient,
-                        pallet: &str,
-                        base: Option<&str>,
-                        head: &str,
-                        remote_head: &str,
-                        progress: &Progress) -> Result<bool, String> {
+async fn try_auto_merge(
+    client: &RemoteClient,
+    pallet: &str,
+    base: Option<&str>,
+    head: &str,
+    remote_head: &str,
+    progress: &Progress,
+) -> Result<bool, String> {
     // Their work must be local before we can compare ancestry or merge it. Path-pruned in a
     // sparse workspace (a full fetch scope makes this the whole closure, as before), so an
     // optimistic auto-merge stays as sparse as the workspace it runs in. A cache fetches only
@@ -461,7 +526,7 @@ async fn try_auto_merge(client: &RemoteClient,
     }
 
     let diverged = !merge_utils::is_ancestor(remote_head, head)?   // we do not already contain them
-        && !merge_utils::is_ancestor(head, remote_head)?;          // they do not already contain us
+        && !merge_utils::is_ancestor(head, remote_head)?; // they do not already contain us
 
     if !diverged {
         return Ok(false);
@@ -482,13 +547,24 @@ async fn try_auto_merge(client: &RemoteClient,
     // another bay or process left behind its pallet is told so instead of attempting it.
     if base != Some(head) {
         return Err(pallet_utils::behind_refusal(
-            pallet, base, Some(head), "lifted: the remote diverged, and only a bay at its pallet's head can merge it in",
-        ).into());
+            pallet,
+            base,
+            Some(head),
+            "lifted: the remote diverged, and only a bay at its pallet's head can merge it in",
+        )
+        .into());
     }
 
     // Their work becomes a parent of the merge parcel, so it is verified before anything is
     // merged. The merge's own write is conditioned by `stack`, which judges it again.
-    take_utils::verify_take(Some(client), &TakeTrust::local()?, remote_head, pallet, FetchAt::Warehouse).await?;
+    take_utils::verify_take(
+        Some(client),
+        &TakeTrust::local()?,
+        remote_head,
+        pallet,
+        FetchAt::Warehouse,
+    )
+    .await?;
 
     // The merge reads their head's content, and so does the diverged refusal's next step when no
     // merge happens here. In a cache it may be absent even when the parcel was already here: a
@@ -512,7 +588,17 @@ async fn try_auto_merge(client: &RemoteClient,
     // A merge that would have to read content the remote's host withholds refuses with
     // `content_withheld` before it changes a file, and that refusal stands: the diverged error's
     // way out, a lower, would make the same merge and meet the same refusal.
-    match consolidate::merge_head_into_current(pallet, head, remote_head, lower::REMOTE_LABEL, Some(pallet), false, anchor).await? {
+    match consolidate::merge_head_into_current(
+        pallet,
+        head,
+        remote_head,
+        lower::REMOTE_LABEL,
+        Some(pallet),
+        false,
+        anchor,
+    )
+    .await?
+    {
         MergeStatus::Merged(_) => Ok(true),
         MergeStatus::Conflicts(_) => Ok(false),
     }
@@ -601,7 +687,12 @@ fn is_zero(count: &usize) -> bool {
 
 impl CommandOutput for LiftReport {
     fn render_human(&self) {
-        landed::print_lift_lines(self.anchor_sent, self.office_new_parcels, &self.meta_pallets, &self.meta_resigned);
+        landed::print_lift_lines(
+            self.anchor_sent,
+            self.office_new_parcels,
+            &self.meta_pallets,
+            &self.meta_resigned,
+        );
         self.render_pallet();
     }
 }
@@ -617,12 +708,18 @@ impl LiftReport {
         }
 
         if self.up_to_date {
-            println!("Already up to date: the remote has pallet \"{}\" at {}.", self.pallet, self.head);
+            println!(
+                "Already up to date: the remote has pallet \"{}\" at {}.",
+                self.pallet, self.head
+            );
         } else {
             println!(
                 "Lifted pallet \"{}\" to {}: {} new parcel(s), {} object(s) and {} \
                 signature(s) uploaded.",
-                self.pallet, self.head, self.new_parcels, self.uploaded_objects,
+                self.pallet,
+                self.head,
+                self.new_parcels,
+                self.uploaded_objects,
                 self.uploaded_signatures
             );
         }
@@ -654,11 +751,8 @@ impl LiftReport {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<LiftReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<LiftReport>()]
 }

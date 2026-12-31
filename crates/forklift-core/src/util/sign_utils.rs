@@ -1,13 +1,13 @@
-use std::collections::HashMap;
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use crate::util::taint_utils::DurablePath;
+use crate::util::{file_utils, pack_utils};
 use argon2::Argon2;
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{ChaCha20Poly1305, Key, KeyInit, Nonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use crate::util::{file_utils, pack_utils};
-use crate::util::taint_utils::DurablePath;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 /// The environment variable that overrides the private key directory. Its main purpose
 /// is to keep tests away from the developer's real keys (like `FORKLIFT_GLOBAL_CONFIG`).
@@ -89,7 +89,8 @@ fn get_keys_dir() -> Result<PathBuf, String> {
         }
     }
 
-    #[allow(deprecated)] // The home_dir deprecation was reverted; it is correct on modern platforms.
+    #[allow(deprecated)]
+    // The home_dir deprecation was reverted; it is correct on modern platforms.
     std::env::home_dir()
         .filter(|home| !home.as_os_str().is_empty())
         .map(|home| home.join(FOLDER_NAME_KEYS))
@@ -140,12 +141,18 @@ pub fn generate_keypair(owner: &str) -> Result<(String, String), String> {
 /// # Returns
 /// * `Ok((String, String))` - The key id and the public key (hex).
 /// * `Err(String)`          - If the key could not be encrypted or stored.
-pub fn generate_keypair_encrypted(owner: &str, passphrase: &str) -> Result<(String, String), String> {
+pub fn generate_keypair_encrypted(
+    owner: &str,
+    passphrase: &str,
+) -> Result<(String, String), String> {
     generate_keypair_inner(owner, Some(passphrase))
 }
 
 /// Generate and store a keypair, encrypting the private key when a passphrase is given.
-fn generate_keypair_inner(owner: &str, passphrase: Option<&str>) -> Result<(String, String), String> {
+fn generate_keypair_inner(
+    owner: &str,
+    passphrase: Option<&str>,
+) -> Result<(String, String), String> {
     let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
     let public_key = signing_key.verifying_key();
 
@@ -175,8 +182,9 @@ fn generate_keypair_inner(owner: &str, passphrase: Option<&str>) -> Result<(Stri
         options.mode(0o600);
     }
 
-    let mut file = options.open(&path)
-        .map_err(|e| format!("Error while creating the private key file \"{}\": {}", path.to_string_lossy(), e))?;
+    let mut file = options.open(&path).map_err(|e| {
+        format!("Error while creating the private key file \"{}\": {}", path.to_string_lossy(), e)
+    })?;
 
     file.write_all(content.as_bytes())
         .map_err(|e| format!("Error while writing the private key file: {}", e))?;
@@ -207,7 +215,8 @@ fn record_key_owner(key_id: &str, owner: &str) -> Result<(), String> {
     let path = get_keys_dir()?.join(FILE_NAME_KEY_OWNERS);
 
     let mut document: toml_edit::DocumentMut = match std::fs::read_to_string(&path) {
-        Ok(content) => content.parse()
+        Ok(content) => content
+            .parse()
             .map_err(|e| format!("The key-owner manifest is not valid TOML: {}", e))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml_edit::DocumentMut::default(),
         Err(e) => return Err(format!("Error while reading the key-owner manifest: {}", e)),
@@ -215,7 +224,10 @@ fn record_key_owner(key_id: &str, owner: &str) -> Result<(), String> {
 
     document[key_id] = toml_edit::value(owner);
 
-    file_utils::write_file_atomically(&DurablePath::outside_warehouse(path), document.to_string().as_bytes())
+    file_utils::write_file_atomically(
+        &DurablePath::outside_warehouse(path),
+        document.to_string().as_bytes(),
+    )
 }
 
 /// The key ids this machine holds for the given owner, per the local manifest.
@@ -237,10 +249,11 @@ pub fn keys_owned_by(owner: &str) -> Result<Vec<String>, String> {
         Err(e) => return Err(format!("Error while reading the key-owner manifest: {}", e)),
     };
 
-    let document: toml_edit::DocumentMut = content.parse()
-        .map_err(|e| format!("The key-owner manifest is not valid TOML: {}", e))?;
+    let document: toml_edit::DocumentMut =
+        content.parse().map_err(|e| format!("The key-owner manifest is not valid TOML: {}", e))?;
 
-    Ok(document.iter()
+    Ok(document
+        .iter()
         .filter(|(_, item)| item.as_str() == Some(owner))
         .map(|(key_id, _)| key_id.to_string())
         .collect())
@@ -261,11 +274,13 @@ fn load_signing_key(key_id: &str) -> Result<SigningKey, String> {
 
     let path = get_private_key_path(key_id)?;
 
-    let content = std::fs::read_to_string(&path).map_err(|_| format!(
-        "The private key {} is not present on this machine (looked for \"{}\").",
-        key_id,
-        path.to_string_lossy()
-    ))?;
+    let content = std::fs::read_to_string(&path).map_err(|_| {
+        format!(
+            "The private key {} is not present on this machine (looked for \"{}\").",
+            key_id,
+            path.to_string_lossy()
+        )
+    })?;
 
     let trimmed = content.trim();
 
@@ -275,11 +290,16 @@ fn load_signing_key(key_id: &str) -> Result<SigningKey, String> {
         decrypt_seed(trimmed, &passphrase)?
     } else {
         // Plaintext (bare hex seed) — the historical, unprotected form.
-        let bytes = from_hex_any_case(trimmed)
-            .map_err(|_| format!("The private key file \"{}\" is not valid hex.", path.to_string_lossy()))?;
+        let bytes = from_hex_any_case(trimmed).map_err(|_| {
+            format!("The private key file \"{}\" is not valid hex.", path.to_string_lossy())
+        })?;
 
-        bytes.try_into()
-            .map_err(|_| format!("The private key file \"{}\" does not hold a 32-byte key.", path.to_string_lossy()))?
+        bytes.try_into().map_err(|_| {
+            format!(
+                "The private key file \"{}\" does not hold a 32-byte key.",
+                path.to_string_lossy()
+            )
+        })?
     };
 
     cache_seed(key_id, seed);
@@ -289,7 +309,8 @@ fn load_signing_key(key_id: &str) -> Result<SigningKey, String> {
 
 /// The process-local decrypted-seed cache (unlock once, sign many times per command).
 fn cached_seed(key_id: &str) -> Option<[u8; 32]> {
-    SEED_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    SEED_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .ok()
         .and_then(|cache| cache.get(key_id).copied())
@@ -326,18 +347,21 @@ fn obtain_passphrase(key_id: &str) -> Result<String, String> {
 
 /// Derive a 32-byte symmetric key from a passphrase with Argon2id (memory-hard, so a
 /// stolen key file resists offline brute force).
-fn derive_key(passphrase: &str,
-              salt: &[u8],
-              memory: u32,
-              iterations: u32,
-              parallelism: u32) -> Result<[u8; 32], String> {
+fn derive_key(
+    passphrase: &str,
+    salt: &[u8],
+    memory: u32,
+    iterations: u32,
+    parallelism: u32,
+) -> Result<[u8; 32], String> {
     let params = argon2::Params::new(memory, iterations, parallelism, Some(32))
         .map_err(|e| format!("Invalid Argon2 parameters: {}", e))?;
 
     let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
 
     let mut key = [0u8; 32];
-    argon2.hash_password_into(passphrase.as_bytes(), salt, &mut key)
+    argon2
+        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
         .map_err(|e| format!("Error while deriving the key from the passphrase: {}", e))?;
 
     Ok(key)
@@ -353,17 +377,24 @@ fn encrypt_seed(seed: &[u8; 32], passphrase: &str) -> Result<String, String> {
     rand::rngs::OsRng.fill_bytes(&mut salt);
     rand::rngs::OsRng.fill_bytes(&mut nonce);
 
-    let key = derive_key(passphrase, &salt, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM)?;
+    let key =
+        derive_key(passphrase, &salt, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM)?;
 
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    let ciphertext = cipher.encrypt(Nonce::from_slice(&nonce), seed.as_slice())
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), seed.as_slice())
         .map_err(|_| "Error while encrypting the private key.".to_string())?;
 
     Ok(format!(
         "{}\nkdf = argon2id\nmemory = {}\niterations = {}\nparallelism = {}\n\
         salt = {}\nnonce = {}\nciphertext = {}\n",
-        KEY_FILE_MAGIC, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM,
-        to_hex(&salt), to_hex(&nonce), to_hex(&ciphertext)
+        KEY_FILE_MAGIC,
+        ARGON2_MEMORY_KIB,
+        ARGON2_ITERATIONS,
+        ARGON2_PARALLELISM,
+        to_hex(&salt),
+        to_hex(&nonce),
+        to_hex(&ciphertext)
     ))
 }
 
@@ -406,7 +437,8 @@ fn decrypt_seed(content: &str, passphrase: &str) -> Result<[u8; 32], String> {
 
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
 
-    let seed = cipher.decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice())
+    let seed = cipher
+        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice())
         .map_err(|_| "The passphrase is incorrect (or the key file is corrupt).".to_string())?;
 
     seed.try_into().map_err(|_| corrupt())
@@ -458,9 +490,11 @@ pub fn sign_message(key_id: &str, message: &[u8]) -> Result<Vec<u8>, String> {
 /// * `Ok(true)`    - If the signature is valid.
 /// * `Ok(false)`   - If it is not.
 /// * `Err(String)` - If the public key or signature bytes are malformed.
-pub fn verify_message(public_key_hex: &str,
-                      message: &[u8],
-                      signature: &[u8]) -> Result<bool, String> {
+pub fn verify_message(
+    public_key_hex: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<bool, String> {
     let key_bytes: [u8; 32] = from_hex(public_key_hex)
         .map_err(|_| "The public key is not lower-case hex.".to_string())?
         .try_into()
@@ -469,8 +503,8 @@ pub fn verify_message(public_key_hex: &str,
     let verifying_key = VerifyingKey::from_bytes(&key_bytes)
         .map_err(|_| "The public key is not a valid Ed25519 key.".to_string())?;
 
-    let signature_bytes: [u8; 64] = signature.to_vec().try_into()
-        .map_err(|_| "The signature is not 64 bytes.".to_string())?;
+    let signature_bytes: [u8; 64] =
+        signature.to_vec().try_into().map_err(|_| "The signature is not 64 bytes.".to_string())?;
 
     Ok(verifying_key.verify(message, &Signature::from_bytes(&signature_bytes)).is_ok())
 }
@@ -486,9 +520,11 @@ pub fn verify_message(public_key_hex: &str,
 /// * `Ok(true)`    - If the signature is valid.
 /// * `Ok(false)`   - If it is not.
 /// * `Err(String)` - If the public key or signature bytes are malformed.
-pub fn verify_parcel_signature(public_key_hex: &str,
-                               hash: &str,
-                               signature: &[u8]) -> Result<bool, String> {
+pub fn verify_parcel_signature(
+    public_key_hex: &str,
+    hash: &str,
+    signature: &[u8],
+) -> Result<bool, String> {
     verify_message(public_key_hex, hash.as_bytes(), signature)
 }
 
@@ -514,8 +550,10 @@ pub(crate) fn get_signature_path(parcel_hash: &str) -> Result<PathBuf, String> {
 /// # Returns
 /// * `Ok(())`      - If the sidecar was written, or the parcel already carried this signature.
 /// * `Err(String)` - If the parcel carries a different signature, or the write failed.
-pub fn store_parcel_signature(parcel_hash: &str,
-                              signature: &ParcelSignature) -> Result<(), String> {
+pub fn store_parcel_signature(
+    parcel_hash: &str,
+    signature: &ParcelSignature,
+) -> Result<(), String> {
     store_signature_once(parcel_hash, &encode_parcel_signature(signature))
 }
 
@@ -552,13 +590,19 @@ fn encode_parcel_signature(signature: &ParcelSignature) -> Vec<u8> {
 ///                                   signature cannot be read or does not parse, which for a newer
 ///                                   format version also says an upgrade may read it.
 pub fn load_parcel_signature(parcel_hash: &str) -> Result<Option<ParcelSignature>, String> {
-    load_raw_parcel_signature(parcel_hash)?.map(|bytes| decode_stored_parcel_signature(&bytes, parcel_hash)).transpose()
+    load_raw_parcel_signature(parcel_hash)?
+        .map(|bytes| decode_stored_parcel_signature(&bytes, parcel_hash))
+        .transpose()
 }
 
 /// Parse the stored signature `bytes` of parcel `parcel_hash`, which
 /// [`load_raw_parcel_signature`] read, refusing as [`load_parcel_signature`] does.
-pub(crate) fn decode_stored_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSignature, String> {
-    decode_stored_parcel_signature_classified(bytes, parcel_hash).map_err(SignatureDecode::into_message)
+pub(crate) fn decode_stored_parcel_signature(
+    bytes: &[u8],
+    parcel_hash: &str,
+) -> Result<ParcelSignature, String> {
+    decode_stored_parcel_signature_classified(bytes, parcel_hash)
+        .map_err(SignatureDecode::into_message)
 }
 
 /// Why a stored signature that reads whole does not parse, each with its refusal.
@@ -584,7 +628,10 @@ impl SignatureDecode {
 }
 
 /// [`decode_stored_parcel_signature`], telling a newer format version from damage.
-pub(crate) fn decode_stored_parcel_signature_classified(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSignature, SignatureDecode> {
+pub(crate) fn decode_stored_parcel_signature_classified(
+    bytes: &[u8],
+    parcel_hash: &str,
+) -> Result<ParcelSignature, SignatureDecode> {
     parse_parcel_signature(bytes, parcel_hash).map_err(|why| stored_signature_refusal(bytes, why))
 }
 
@@ -594,11 +641,14 @@ pub(crate) fn decode_stored_parcel_signature_classified(bytes: &[u8], parcel_has
 fn stored_signature_refusal(bytes: &[u8], why: String) -> SignatureDecode {
     match crate::util::byte_utils::number_from_vlq_bytes(0, bytes) {
         // Format version 1 is the only one this Forklift reads (see `parse_parcel_signature`).
-        Ok((version, _)) if version > 1 => SignatureDecode::Newer(signature_damaged_saying(format!(
-            "{} This Forklift reads signatures up to format version 1, so if a newer Forklift wrote it, \
+        Ok((version, _)) if version > 1 => SignatureDecode::Newer(signature_damaged_saying(
+            format!(
+                "{} This Forklift reads signatures up to format version 1, so if a newer Forklift wrote it, \
             upgrading Forklift reads it",
-            why.trim_end()
-        ), "Otherwise that stored signature is damaged")),
+                why.trim_end()
+            ),
+            "Otherwise that stored signature is damaged",
+        )),
         _ => SignatureDecode::Damaged(signature_damaged(why)),
     }
 }
@@ -624,7 +674,8 @@ pub fn signature_missing(why: String) -> String {
             why.trim_end().trim_end_matches('.')
         ),
         "",
-    ).into()
+    )
+    .into()
 }
 
 /// [`signature_damaged`], `so` saying what follows from `why`.
@@ -659,7 +710,9 @@ fn signature_damaged_saying(why: String, so: &str) -> String {
 /// * `Err(String)`       - A [`RefusalCode::SignatureDamaged`] refusal when the sidecar could not
 ///                         be read, or an unreadable table might hold the signature.
 pub fn load_raw_parcel_signature(parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
-    if let pack_utils::TabledSignature::Found(bytes) = pack_utils::tabled_signature(parcel_hash, false)? {
+    if let pack_utils::TabledSignature::Found(bytes) =
+        pack_utils::tabled_signature(parcel_hash, false)?
+    {
         return Ok(Some(bytes));
     }
 
@@ -671,7 +724,8 @@ pub fn load_raw_parcel_signature(parcel_hash: &str) -> Result<Option<Vec<u8>>, S
         pack_utils::TabledSignature::Found(bytes) => Ok(Some(bytes)),
         pack_utils::TabledSignature::Missing => Ok(None),
         pack_utils::TabledSignature::Unreadable(message) => Err(signature_damaged(format!(
-            "The signature of parcel {} cannot be read: {}", parcel_hash, message
+            "The signature of parcel {} cannot be read: {}",
+            parcel_hash, message
         ))),
     }
 }
@@ -684,7 +738,8 @@ fn load_loose_signature(parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(signature_damaged(format!(
-            "Error while reading the signature of parcel {}: {}", parcel_hash, e
+            "Error while reading the signature of parcel {}: {}",
+            parcel_hash, e
         ))),
     }
 }
@@ -754,7 +809,13 @@ impl SignatureBatch {
 
     /// A batch that publishes tables of at most `bound` entries.
     pub(crate) fn with_bound(on_conflict: OnConflict, bound: usize) -> SignatureBatch {
-        SignatureBatch { pending: Vec::new(), pending_bytes: 0, bound: bound.max(1), on_conflict, counts: StoredSignatures::default() }
+        SignatureBatch {
+            pending: Vec::new(),
+            pending_bytes: 0,
+            bound: bound.max(1),
+            on_conflict,
+            counts: StoredSignatures::default(),
+        }
     }
 
     /// Add `bytes` as `parcel_hash`'s signature, publishing the batch if it is now full.
@@ -783,10 +844,14 @@ impl SignatureBatch {
         let pending = std::mem::take(&mut self.pending);
         self.pending_bytes = 0;
 
-        let conflict = |parcel_hash: &str| format!(
-            "Parcel {} already carries a different signature; signatures are immutable.", parcel_hash
-        );
-        let mut admitted: std::collections::BTreeMap<[u8; pack_utils::HASH_LEN], Vec<u8>> = std::collections::BTreeMap::new();
+        let conflict = |parcel_hash: &str| {
+            format!(
+                "Parcel {} already carries a different signature; signatures are immutable.",
+                parcel_hash
+            )
+        };
+        let mut admitted: std::collections::BTreeMap<[u8; pack_utils::HASH_LEN], Vec<u8>> =
+            std::collections::BTreeMap::new();
         let mut skipped = 0;
 
         for (parcel_hash, bytes) in pending {
@@ -875,18 +940,19 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
 
     let mut cursor = 0usize;
 
-    let (version, read) = crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes)
-        .map_err(|_| malformed())?;
+    let (version, read) =
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
     cursor += read;
 
     if version != 1 {
         return Err(format!(
-            "The signature of parcel {} uses unknown format version {}.", parcel_hash, version
+            "The signature of parcel {} uses unknown format version {}.",
+            parcel_hash, version
         ));
     }
 
-    let (key_id_length, read) = crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes)
-        .map_err(|_| malformed())?;
+    let (key_id_length, read) =
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
     cursor += read;
 
     let key_id_end = cursor + key_id_length as usize;
@@ -898,8 +964,8 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
     let key_id = String::from_utf8(bytes[cursor..key_id_end].to_vec()).map_err(|_| malformed())?;
     cursor = key_id_end;
 
-    let (signature_length, read) = crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes)
-        .map_err(|_| malformed())?;
+    let (signature_length, read) =
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
     cursor += read;
 
     let signature_end = cursor + signature_length as usize;
@@ -958,7 +1024,11 @@ mod tests {
         assert!(from_hex("0g").is_err());
         assert!(from_hex("abc").is_err());
         assert!(from_hex("0A").is_err(), "upper-case hex is a second spelling of the same bytes");
-        assert_eq!(from_hex_any_case("0A").unwrap(), vec![10], "a local key file may use either case");
+        assert_eq!(
+            from_hex_any_case("0A").unwrap(),
+            vec![10],
+            "a local key file may use either case"
+        );
     }
 
     /// A stored signature that does not parse is refused as damaged, whatever version it names;
@@ -974,13 +1044,34 @@ mod tests {
         let mut zero = crate::util::byte_utils::number_to_vlq_bytes(0);
         zero.extend([0u8, 0u8]);
 
-        for (name, bytes, newer) in [("newer", newer, true), ("version 0", zero, false), ("malformed", vec![0xffu8], false)] {
-            let Err(why) = parse_parcel_signature(&bytes, &parcel) else { panic!("{}: parsed", name) };
+        for (name, bytes, newer) in
+            [("newer", newer, true), ("version 0", zero, false), ("malformed", vec![0xffu8], false)]
+        {
+            let Err(why) = parse_parcel_signature(&bytes, &parcel) else {
+                panic!("{}: parsed", name)
+            };
             let classified = stored_signature_refusal(&bytes, why);
-            assert_eq!(matches!(classified, SignatureDecode::Newer(_)), newer, "{}: {:?}", name, classified);
+            assert_eq!(
+                matches!(classified, SignatureDecode::Newer(_)),
+                newer,
+                "{}: {:?}",
+                name,
+                classified
+            );
             let refused = classified.into_message();
-            assert!(crate::error::frames_code(&refused, crate::error::RefusalCode::SignatureDamaged), "{}: {}", name, refused);
-            assert_eq!(refused.contains("upgrading Forklift reads it"), newer, "{}: {}", name, refused);
+            assert!(
+                crate::error::frames_code(&refused, crate::error::RefusalCode::SignatureDamaged),
+                "{}: {}",
+                name,
+                refused
+            );
+            assert_eq!(
+                refused.contains("upgrading Forklift reads it"),
+                newer,
+                "{}: {}",
+                name,
+                refused
+            );
         }
     }
 

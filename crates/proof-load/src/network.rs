@@ -40,14 +40,19 @@ pub fn points(requests: usize, seed: u64, scenario: &str) -> Vec<Point> {
     if requests == 0 {
         return Vec::new();
     }
-    Fault::ALL.iter().map(|&fault| {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&seed.to_le_bytes());
-        hasher.update(scenario.as_bytes());
-        hasher.update(fault.label().as_bytes());
-        let drawn = u64::from_le_bytes(hasher.finalize().as_bytes()[..8].try_into().expect("eight bytes"));
-        Point { fault, at: (drawn % requests as u64) as usize }
-    }).collect()
+    Fault::ALL
+        .iter()
+        .map(|&fault| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&seed.to_le_bytes());
+            hasher.update(scenario.as_bytes());
+            hasher.update(fault.label().as_bytes());
+            let drawn = u64::from_le_bytes(
+                hasher.finalize().as_bytes()[..8].try_into().expect("eight bytes"),
+            );
+            Point { fault, at: (drawn % requests as u64) as usize }
+        })
+        .collect()
 }
 
 /// One network fault and what grading it established.
@@ -72,51 +77,124 @@ pub struct Restart {
 impl Networked {
     /// The row label: the scenario, the fault and the request it fired on.
     pub fn label(&self) -> String {
-        format!("{} {} at request {} ({} {})", self.scenario, self.point.fault.label(), self.point.at, self.exchange.method, self.exchange.path)
+        format!(
+            "{} {} at request {} ({} {})",
+            self.scenario,
+            self.point.fault.label(),
+            self.point.at,
+            self.exchange.method,
+            self.exchange.path
+        )
     }
 }
 
 fn host_of<'a>(scenario: &Scenario, built: &'a runner::Built) -> Result<&'a Host, RunError> {
-    built.host.as_ref().ok_or_else(|| RunError::Io(format!("scenario {} hosts no warehouse, so its faulted command crosses no network", scenario.id)))
+    built.host.as_ref().ok_or_else(|| {
+        RunError::Io(format!(
+            "scenario {} hosts no warehouse, so its faulted command crosses no network",
+            scenario.id
+        ))
+    })
 }
 
 /// Builds `scenario` and runs its faulted command once with nothing armed, counting the requests
 /// it makes through the proxy. A faulted command that refuses, or makes none, is an error: there
 /// is no fault to place in it.
-pub fn count(scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<usize, RunError> {
-    let built = runner::build(scenario, corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), scratch, environment, limit, None)?;
+pub fn count(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Result<usize, RunError> {
+    let built = runner::build(
+        scenario,
+        corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        scratch,
+        environment,
+        limit,
+        None,
+    )?;
     let host = host_of(scenario, &built)?;
     host.proxy.set_serial(true);
     let corpus = &scenario.corpus(corpus);
     let (_, index) = faulted::expected(scenario, corpus, &built, Warehouse::Host)?;
     let context = Context {
-        tool: Tool::Forklift, corpus, programs, scratch, environment, limit, then: &scenario.then, url: Some(host.url.as_str()), host: Some(host),
-        scope: scenario.scope(), via_host: true, history: None,
+        tool: Tool::Forklift,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        then: &scenario.then,
+        url: Some(host.url.as_str()),
+        host: Some(host),
+        scope: scenario.scope(),
+        via_host: true,
+        history: None,
     };
     let before = host.proxy.requests();
     let mut steps = Vec::new();
     if !context.record(index, &mut steps)? {
         let refused = steps.last().map(|outcome| outcome.arguments.join(" ")).unwrap_or_default();
-        return Err(RunError::Io(format!("the faulted command refused with no fault armed: {}", refused)));
+        return Err(RunError::Io(format!(
+            "the faulted command refused with no fault armed: {}",
+            refused
+        )));
     }
     let requests = host.proxy.requests() - before;
     if requests == 0 {
-        return Err(RunError::Io(format!("the faulted command of {} made no request through the host", scenario.id)));
+        return Err(RunError::Io(format!(
+            "the faulted command of {} made no request through the host",
+            scenario.id
+        )));
     }
     Ok(requests)
 }
 
 /// Builds `scenario` and grades its faulted command with `point` armed: the fault fires once, on
 /// the request it names, and a server it killed is restarted before the readback.
-pub fn network(scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration, point: Point) -> Result<Networked, RunError> {
-    let built = runner::build(scenario, corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), scratch, environment, limit, None)?;
+pub fn network(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+    point: Point,
+) -> Result<Networked, RunError> {
+    let built = runner::build(
+        scenario,
+        corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        scratch,
+        environment,
+        limit,
+        None,
+    )?;
     let host = host_of(scenario, &built)?;
     host.proxy.set_serial(true);
     let corpus = &scenario.corpus(corpus);
     let (expected, index) = faulted::expected(scenario, corpus, &built, Warehouse::Host)?;
     let context = Context {
-        tool: Tool::Forklift, corpus, programs, scratch, environment, limit, then: &scenario.then, url: Some(host.url.as_str()), host: Some(host),
-        scope: scenario.scope(), via_host: true, history: None,
+        tool: Tool::Forklift,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        then: &scenario.then,
+        url: Some(host.url.as_str()),
+        host: Some(host),
+        scope: scenario.scope(),
+        via_host: true,
+        history: None,
     };
     let mut fired = None;
     let mut restarted = None;
@@ -135,8 +213,11 @@ pub fn network(scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratc
         fired = host.proxy.fired();
         Ok(())
     })?;
-    let exchange = fired.ok_or_else(|| RunError::Io("the armed fault was disarmed and never fired".to_string()))?;
-    let restart = restarted.as_ref().map(|restarted: &Restarted| Restart { refused: restarted.refused.clone() });
+    let exchange = fired
+        .ok_or_else(|| RunError::Io("the armed fault was disarmed and never fired".to_string()))?;
+    let restart = restarted
+        .as_ref()
+        .map(|restarted: &Restarted| Restart { refused: restarted.refused.clone() });
     if let Some(Restarted { outside_knowledge, unextractable, .. }) = restarted {
         for (at, step) in outside_knowledge.into_iter().enumerate() {
             graded.recoverability.outside_knowledge.insert(at, step);

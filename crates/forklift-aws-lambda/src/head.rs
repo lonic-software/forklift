@@ -41,31 +41,35 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use forklift_core::error::{CoreError, RefusalCode};
-use forklift_core::model::remote::{
-    HoldAnswer, RefUpdateRequest, TrustAnchorDto, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
-    BATCH_BYTE_BUDGET, MAX_MISSING_BATCH,
-    PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
-};
 use forklift_core::model::parcel::Parcel;
+use forklift_core::model::remote::{
+    BATCH_BYTE_BUDGET, HoldAnswer, MAX_MISSING_BATCH, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
+    RefUpdateRequest, TrustAnchorDto, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
+};
 use forklift_core::model::tree_item::TreeItem;
+use forklift_core::util::audit_utils::{ChunkProbe, ObjectProbe};
 use forklift_core::util::authority_utils::{self, Denied, Principal};
-use forklift_core::util::office_utils::{self, OfficeState, TrustAnchor, OFFICE_PALLET_NAME};
+use forklift_core::util::haul_utils::{self, HAUL_PALLET_NAME};
+use forklift_core::util::office_utils::{self, OFFICE_PALLET_NAME, OfficeState, TrustAnchor};
 use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef, RefUpdateError};
 use forklift_core::util::redaction_utils::{self, REDACTIONS_PALLET_NAME};
 use forklift_core::util::sealed_utils::Tolerated;
-use forklift_core::util::audit_utils::{ChunkProbe, ObjectProbe};
-use forklift_core::util::haul_utils::{self, HAUL_PALLET_NAME};
 use forklift_core::util::{
-    audit_utils, bundle_utils, file_utils, merge_utils, meta_tree, object_utils, pallet_utils, sign_utils,
+    audit_utils, bundle_utils, file_utils, merge_utils, meta_tree, object_utils, pallet_utils,
+    sign_utils,
 };
 
 use crate::error::{HeadError, HeadResult};
 use crate::format::fenced;
 use crate::reissue::{affords_attempt, reissue};
-use crate::scratch::{forget_unreadable, is_unreadable, materialize, materialize_state, MirroredObjects, Mirror, Scratch};
+use crate::scratch::{
+    Mirror, MirroredObjects, Scratch, forget_unreadable, is_unreadable, materialize,
+    materialize_state,
+};
 use crate::store::{
-    CasOutcome, ExpectedHead, ObjectAccess, ObjectStore, OffloadedResponse, OfficePrecondition, PromoteOutcome, PutTarget,
-    RedactionsPrecondition, RefHead, RefStore, SealLift, SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
+    CasOutcome, ExpectedHead, ObjectAccess, ObjectStore, OfficePrecondition, OffloadedResponse,
+    PromoteOutcome, PutTarget, RedactionsPrecondition, RefHead, RefStore, SealLift,
+    SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
 };
 
 mod chunks;
@@ -76,11 +80,18 @@ mod withholding;
 
 use read_ahead::ReadAhead;
 
-pub use chunks::{fixture_items as chunk_fixture_items, items_read as chunk_items_read, refuses_promotion as chunk_promotion_refused, Withheld, ROUND_RETRY_AFTER_SECONDS};
-pub use redaction::{delete_if_applied_served as delete_if_redaction_applied, AppliedCopies, is_applied as redaction_applied, record_state as redaction_record};
+pub use chunks::{
+    ROUND_RETRY_AFTER_SECONDS, Withheld, fixture_items as chunk_fixture_items,
+    items_read as chunk_items_read, refuses_promotion as chunk_promotion_refused,
+};
+pub use redaction::{
+    AppliedCopies, delete_if_applied_served as delete_if_redaction_applied,
+    is_applied as redaction_applied, record_state as redaction_record,
+};
 pub use seal::{
-    fixture_item as trust_seal_fixture_item, reads_lifted as trust_seal_reads_lifted, sealed_item as trust_seal_sealed_item,
     SEAL_CLOCK_SKEW_SECONDS, SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE, TRUST_SEAL_LEASE_SECONDS,
+    fixture_item as trust_seal_fixture_item, reads_lifted as trust_seal_reads_lifted,
+    sealed_item as trust_seal_sealed_item,
 };
 
 /// The `genesis` of a stored anchor's bytes.
@@ -272,7 +283,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// The same head, with its `batch` answers bounded by `byte_budget` object bytes and stopping
     /// `answer_reserve` before the invocation deadline, in place of [`BATCH_BYTE_BUDGET`] and
     /// [`BATCH_ANSWER_RESERVE`].
-    pub fn with_batch_limits(self, byte_budget: u64, answer_reserve: std::time::Duration) -> Head<O, R> {
+    pub fn with_batch_limits(
+        self,
+        byte_budget: u64,
+        answer_reserve: std::time::Duration,
+    ) -> Head<O, R> {
         Head { batch_byte_budget: byte_budget, batch_answer_reserve: answer_reserve, ..self }
     }
 
@@ -301,7 +316,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// audit verifies the chain it commits on), then kept in [`OFFICE_STATES`]. An unborn
     /// office, and an untrusted warehouse (whose office the rules never consult), are the empty
     /// state.
-    fn office_state_at(&self, anchor: &Option<TrustAnchor>, office_head: Option<&str>) -> HeadResult<OfficeState> {
+    fn office_state_at(
+        &self,
+        anchor: &Option<TrustAnchor>,
+        office_head: Option<&str>,
+    ) -> HeadResult<OfficeState> {
         let empty = OfficeState { users: Vec::new(), keys: Vec::new() };
 
         let (Some(_), Some(office_head)) = (anchor, office_head) else {
@@ -310,7 +329,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let states = OFFICE_STATES.get_or_init(|| Mutex::new(HashMap::new()));
 
-        if let Some(state) = states.lock().map_err(|e| HeadError::internal(e.to_string()))?.get(office_head) {
+        if let Some(state) =
+            states.lock().map_err(|e| HeadError::internal(e.to_string()))?.get(office_head)
+        {
             return Ok(state.clone());
         }
 
@@ -366,10 +387,16 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         let listing = self.refs.list_refs().map_err(HeadError::internal)?;
-        let pallets: BTreeMap<String, String> =
-            listing.live.into_iter().map(|(pallet_ref, head)| (pallet_ref.to_wire(), head)).collect();
-        let tombstones: BTreeMap<String, String> =
-            listing.tombstones.into_iter().map(|(pallet_ref, head)| (pallet_ref.to_wire(), head)).collect();
+        let pallets: BTreeMap<String, String> = listing
+            .live
+            .into_iter()
+            .map(|(pallet_ref, head)| (pallet_ref.to_wire(), head))
+            .collect();
+        let tombstones: BTreeMap<String, String> = listing
+            .tombstones
+            .into_iter()
+            .map(|(pallet_ref, head)| (pallet_ref.to_wire(), head))
+            .collect();
 
         Ok(WarehouseInfo {
             protocol: PROTOCOL_VERSION.to_string(),
@@ -418,15 +445,26 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let withholding = self.withholding()?;
         let withheld_content = withholding.applying();
 
-        let mut absent: HashSet<String> =
-            self.objects.objects_missing(hashes).map_err(HeadError::internal)?.into_iter().collect();
+        let mut absent: HashSet<String> = self
+            .objects
+            .objects_missing(hashes)
+            .map_err(HeadError::internal)?
+            .into_iter()
+            .collect();
 
         // A chunk only an applied recipe names reads as absent once a round's census found so,
         // though its delete may not have landed yet.
-        let withheld = chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
-        absent.extend(withheld.into_iter().filter(|(_, withheld)| *withheld == Withheld::Absent).map(|(hash, _)| hash));
+        let withheld =
+            chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
+        absent.extend(
+            withheld
+                .into_iter()
+                .filter(|(_, withheld)| *withheld == Withheld::Absent)
+                .map(|(hash, _)| hash),
+        );
 
-        Ok(hashes.iter()
+        Ok(hashes
+            .iter()
             .filter(|hash| absent.contains(hash.as_str()) && !withheld_content.contains(hash))
             .cloned()
             .collect())
@@ -439,14 +477,22 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// It stops [`HOLDS_ANSWER_RESERVE`] before this invocation's deadline when that comes sooner
     /// than the walk's own time bound, so a short configured timeout still gets an answer; a
     /// candidate it could not settle is `unknown`, never `not_held`.
-    pub fn holds(&self, name: &str, candidates: &[String]) -> HeadResult<BTreeMap<String, HoldAnswer>> {
+    pub fn holds(
+        &self,
+        name: &str,
+        candidates: &[String],
+    ) -> HeadResult<BTreeMap<String, HoldAnswer>> {
         merge_utils::check_holds_candidates(candidates).map_err(HeadError::unprocessable)?;
         candidates.iter().try_for_each(|hash| require_object_hash(hash))?;
 
         let pallet_ref = PalletRef::parse(name).map_err(HeadError::unprocessable)?;
         // A deleted pallet still holds the history its tombstone names: a client restoring it, or
         // re-creating it from work that descends from it, asks what it holds.
-        let head = match self.refs.get_head(pallet_ref.namespace, &pallet_ref.name).map_err(HeadError::internal)? {
+        let head = match self
+            .refs
+            .get_head(pallet_ref.namespace, &pallet_ref.name)
+            .map_err(HeadError::internal)?
+        {
             RefHead::Live(head) | RefHead::Deleted(head) => Some(head),
             RefHead::Absent => None,
         };
@@ -458,12 +504,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         });
 
         merge_utils::holds(head.as_deref(), candidates, deadline, |round| {
-            self.objects.get_many(round).into_iter().zip(round).map(|(bytes, hash)| {
-                let bytes = bytes?.ok_or_else(|| format!("Parcel {} is missing.", hash))?;
+            self.objects
+                .get_many(round)
+                .into_iter()
+                .zip(round)
+                .map(|(bytes, hash)| {
+                    let bytes = bytes?.ok_or_else(|| format!("Parcel {} is missing.", hash))?;
 
-                object_utils::parse_parcel_bytes(hash, &bytes).map(|parcel| parcel.parents)
-            }).collect()
-        }).map_err(HeadError::unprocessable)
+                    object_utils::parse_parcel_bytes(hash, &bytes).map(|parcel| parcel.parents)
+                })
+                .collect()
+        })
+        .map_err(HeadError::unprocessable)
     }
 
     /// `POST /v1/objects/upload-targets` — the body-less upload negotiation (additive).
@@ -538,7 +590,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         "The object store refused a staging target for {} despite a named lift \
                         session.",
                         hash
-                    )))
+                    )));
                 }
             }
         }
@@ -591,7 +643,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     .to_string(),
             )),
             PutTarget::Direct => {
-                if chunks::refuses_promotion(&self.objects, &self.refs, &[hash.to_string()]).map_err(HeadError::internal)?.is_some() {
+                if chunks::refuses_promotion(&self.objects, &self.refs, &[hash.to_string()])
+                    .map_err(HeadError::internal)?
+                    .is_some()
+                {
                     return Err(chunks::promotion_refused(hash));
                 }
 
@@ -619,7 +674,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// `PUT /v1/signatures/{hash}` — store a signature sidecar. The structure is validated
     /// here (`422` when malformed); whether it *verifies* is decided at ref-update time.
     /// A conflicting sidecar for an already-signed parcel is refused (`409`).
-    pub fn signature_put(&self, caller: &Principal, parcel_hash: &str, bytes: &[u8]) -> HeadResult<SignatureOutcome> {
+    pub fn signature_put(
+        &self,
+        caller: &Principal,
+        parcel_hash: &str,
+        bytes: &[u8],
+    ) -> HeadResult<SignatureOutcome> {
         self.require_uploader(caller)?;
         require_object_hash(parcel_hash)?;
 
@@ -649,7 +709,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// (`seal.rs`), which this install sets once every check that reads no pallet head has passed,
     /// and its anchor write lifts the seal in the same transaction, on condition that the seal is
     /// still its own. So no head moves between the listing and the anchor.
-    pub fn put_trust(&self, caller: &Principal, anchor: &TrustAnchorDto) -> HeadResult<TrustResult> {
+    pub fn put_trust(
+        &self,
+        caller: &Principal,
+        anchor: &TrustAnchorDto,
+    ) -> HeadResult<TrustResult> {
         // Clients refuse a malformed anchor at the handshake, and trust here is a one-way door:
         // one stored would lock every client out of this warehouse for good.
         anchor.validate().map_err(HeadError::unprocessable)?;
@@ -771,11 +835,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         deadline,
                         |token| self.refs.put_trust_if_absent(&planted, seal, fence, token),
                         |outcome| match outcome {
-                            TrustOutcome::Transient(cause) => Some(noting_uncertainty(&uncertain, *cause)),
+                            TrustOutcome::Transient(cause) => {
+                                Some(noting_uncertainty(&uncertain, *cause))
+                            }
                             _ => None,
                         },
                     )
-                    .or_else(|error| settled_as_transient(&uncertain, error, TrustOutcome::Transient))
+                    .or_else(|error| {
+                        settled_as_transient(&uncertain, error, TrustOutcome::Transient)
+                    })
                 },
                 |outcome| *outcome == TrustOutcome::FormatMoved,
             )?;
@@ -823,14 +891,25 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 reissue(
                     deadline,
                     |token| {
-                        self.refs.replace_trust(&replacement, existing_bytes, office_head.as_deref(), seal, fence, token)
+                        self.refs.replace_trust(
+                            &replacement,
+                            existing_bytes,
+                            office_head.as_deref(),
+                            seal,
+                            fence,
+                            token,
+                        )
                     },
                     |outcome| match outcome {
-                        TrustWriteOutcome::Transient(cause) => Some(noting_uncertainty(&uncertain, *cause)),
+                        TrustWriteOutcome::Transient(cause) => {
+                            Some(noting_uncertainty(&uncertain, *cause))
+                        }
                         _ => None,
                     },
                 )
-                .or_else(|error| settled_as_transient(&uncertain, error, TrustWriteOutcome::Transient))
+                .or_else(|error| {
+                    settled_as_transient(&uncertain, error, TrustWriteOutcome::Transient)
+                })
             },
             |outcome| *outcome == TrustWriteOutcome::FormatMoved,
         )?;
@@ -858,7 +937,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             }
             TrustWriteOutcome::SealMoved => Err(self.install_seal_moved()),
             TrustWriteOutcome::Transient(_) => Err(self.anchor_write_contention(uncertain.get())),
-            TrustWriteOutcome::FormatMoved => unreachable!("`fenced` answers a moved format itself"),
+            TrustWriteOutcome::FormatMoved => {
+                unreachable!("`fenced` answers a moved format itself")
+            }
         }
     }
 
@@ -871,7 +952,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let boundary: HashSet<&str> = anchor.boundary.iter().map(String::as_str).collect();
 
         let outside = listing.live.iter().find(|(pallet, head)| {
-            let office = pallet.namespace == PalletNamespace::Meta && pallet.name == OFFICE_PALLET_NAME;
+            let office =
+                pallet.namespace == PalletNamespace::Meta && pallet.name == OFFICE_PALLET_NAME;
 
             !office && !boundary.contains(head.as_str())
         });
@@ -1025,7 +1107,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// the office head, and the commit refuses it. The audit runs against a scratch warehouse
     /// mirrored from the object store; the atomic CAS is the DynamoDB conditional write of
     /// [`RefStore::compare_and_set_head`].
-    pub fn ref_update(&self, caller: &Principal, name: &str, request: &RefUpdateRequest) -> HeadResult<()> {
+    pub fn ref_update(
+        &self,
+        caller: &Principal,
+        name: &str,
+        request: &RefUpdateRequest,
+    ) -> HeadResult<()> {
         let pallet_ref = PalletRef::parse(name).map_err(HeadError::unprocessable)?;
         let namespace = pallet_ref.namespace;
         let bare = pallet_ref.name.clone();
@@ -1068,7 +1155,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         if matches!(caller, Principal::Operator(_)) {
             let office_state = self.office_state_at(&anchor, office_head.as_deref())?;
 
-            authority_utils::may_move(caller, &anchor, &office_state, &pallet_ref).map_err(forbidden)?;
+            authority_utils::may_move(caller, &anchor, &office_state, &pallet_ref)
+                .map_err(forbidden)?;
         }
 
         // Fail fast on an obviously stale request; the conditional write below is the
@@ -1088,7 +1176,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // answer the self-hosted server gives, before presence decides it by S3's key casing.
         if !object_utils::is_object_hash(&request.new_head) {
             return Err(HeadError::unprocessable(
-                "The new head is not an object hash (64 lowercase hex characters)."
+                "The new head is not an object hash (64 lowercase hex characters).",
             ));
         }
 
@@ -1098,12 +1186,16 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // only on this refusal; a listing that fails leaves the plain one, logged, but for a
             // damaged item, which is the answer: the plain refusal would hide it.
             let why = match self.withheld_listing() {
-                Ok(listed) if withholding::applying(&listed).contains(&request.new_head) =>
-                    " This warehouse's host withholds it, so it never takes it.",
+                Ok(listed) if withholding::applying(&listed).contains(&request.new_head) => {
+                    " This warehouse's host withholds it, so it never takes it."
+                }
                 Ok(_) => "",
                 Err(error) if is_withheld_damage(&error.message) => return Err(error),
                 Err(error) => {
-                    eprintln!("ref update: the withheld items could not be listed for a refusal: {}", error);
+                    eprintln!(
+                        "ref update: the withheld items could not be listed for a refusal: {}",
+                        error
+                    );
                     ""
                 }
             };
@@ -1165,7 +1257,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // A meta pallet's content check diffs each new parcel against its parent, so
             // the current head's state is read too.
             if let (Some(_), Some(old_head)) = (pallet_rules, &request.old_head) {
-                materialize_state(&self.objects, old_head, &mut mirror).map_err(HeadError::internal)?;
+                materialize_state(&self.objects, old_head, &mut mirror)
+                    .map_err(HeadError::internal)?;
             }
 
             // 1. Closure presence and kind. A working blob and a chunked file's recipe are probed
@@ -1222,10 +1315,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // the very asymmetry the prune closes. There is no environment class that reliably
             // catches it, which is why the rule is the seam and not a test.
             let load_base_tree = |hash: &str| -> Result<TreeItem, String> {
-                let bytes = self
-                    .objects
-                    .get(hash)?
-                    .ok_or_else(|| format!("Tree {} is missing.", hash))?;
+                let bytes =
+                    self.objects.get(hash)?.ok_or_else(|| format!("Tree {} is missing.", hash))?;
 
                 object_utils::parse_tree_bytes(hash, &bytes)
             };
@@ -1241,11 +1332,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 // first. Settling that does not finish within the request is its own `503`, never
                 // the walk's `422`.
                 &|| {
-                    let withholding = self.settled_withholding(&mut self.scan_budget()).map_err(|error| {
-                        let message = error.message.clone();
-                        unsettled.replace(Some(error));
-                        message
-                    })?;
+                    let withholding =
+                        self.settled_withholding(&mut self.scan_budget()).map_err(|error| {
+                            let message = error.message.clone();
+                            unsettled.replace(Some(error));
+                            message
+                        })?;
 
                     Ok(Tolerated::removed_only(self.applied_set()?, withholding.applying()))
                 },
@@ -1263,7 +1355,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 },
             )
             // An incomplete history is classified, so a lift can tell it apart and upload again.
-            .map_err(|refusal| unsettled.take().unwrap_or_else(|| HeadError::unprocessable(refusal.for_ref_update())))?;
+            .map_err(|refusal| {
+                unsettled
+                    .take()
+                    .unwrap_or_else(|| HeadError::unprocessable(refusal.for_ref_update()))
+            })?;
 
             // A creation over a tombstone lifts only when it acknowledged the deletion and its
             // new head descends from the deleted one. Checked after the closure, so the walk of
@@ -1272,7 +1368,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             if let ExpectedHead::Deleted(tombstone) = expected {
                 let acknowledged = request.tombstone.as_deref() == Some(tombstone);
                 let descends = acknowledged
-                    && merge_utils::is_ancestor(tombstone, &request.new_head).map_err(HeadError::internal)?;
+                    && merge_utils::is_ancestor(tombstone, &request.new_head)
+                        .map_err(HeadError::internal)?;
 
                 if !descends {
                     return Err(self.recreation_refused(&bare, tombstone, acknowledged));
@@ -1330,7 +1427,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 )
                 .map_err(HeadError::internal)?
                 {
-                    return Err(HeadError::unprocessable(audit_utils::head_not_materializable_message(&path)));
+                    return Err(HeadError::unprocessable(
+                        audit_utils::head_not_materializable_message(&path),
+                    ));
                 }
             }
 
@@ -1367,8 +1466,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         )
                     })?;
 
-                    let office_state = audit_utils::verify_office_chain_memoized(anchor, office_head)
-                        .map_err(HeadError::unprocessable)?;
+                    let office_state =
+                        audit_utils::verify_office_chain_memoized(anchor, office_head)
+                            .map_err(HeadError::unprocessable)?;
 
                     audit_utils::verify_pallet_history(
                         &request.new_head,
@@ -1383,7 +1483,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // 4. A meta pallet's update newly names no withheld content its late step may delete:
             // after the trust and rules checks, so an update they refuse is answered by them.
             if is_meta {
-                self.refuse_meta_naming_withheld(&request.new_head, request.old_head.as_deref(), &MirroredObjects::new(&self.objects))?;
+                self.refuse_meta_naming_withheld(
+                    &request.new_head,
+                    request.old_head.as_deref(),
+                    &MirroredObjects::new(&self.objects),
+                )?;
             }
 
             Ok(())
@@ -1443,7 +1547,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     &MirroredObjects::new(&self.objects),
                 )
                 .map_err(|error| match error {
-                    RefUpdateError::Redacted { .. } => HeadError::unprocessable(String::from(error)),
+                    RefUpdateError::Redacted { .. } => {
+                        HeadError::unprocessable(String::from(error))
+                    }
                     other => HeadError::internal(String::from(other)),
                 })
             })?;
@@ -1467,19 +1573,23 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             )?;
 
             match outcome {
-                CasOutcome::RedactionsMoved if attempt < REDACTION_ATTEMPTS && self.affords_another(started.elapsed()) => continue,
+                CasOutcome::RedactionsMoved
+                    if attempt < REDACTION_ATTEMPTS && self.affords_another(started.elapsed()) =>
+                {
+                    continue;
+                }
                 CasOutcome::RedactionsMoved => {
                     return Err(HeadError::conflict(
                         "A redaction was recorded while this update was checked; retry it."
                             .to_string(),
-                    ))
+                    ));
                 }
                 CasOutcome::Committed => {
                     self.judge_after_write();
                     return Ok(());
                 }
                 CasOutcome::Conflict { current } => {
-                    return Err(self.moved_or_deleted(&bare, &current, &request.old_head))
+                    return Err(self.moved_or_deleted(&bare, &current, &request.old_head));
                 }
                 CasOutcome::OfficeMoved { current } => return Err(self.office_moved(&current)),
                 CasOutcome::AnchorMoved => return Err(self.anchor_moved()),
@@ -1502,7 +1612,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// not-ready, rather than run out of time with no answer. Without a deadline, always.
     fn affords_another(&self, attempt: std::time::Duration) -> bool {
         self.deadline.is_none_or(|deadline| {
-            deadline.duration_since(SystemTime::now()).unwrap_or_default() > attempt * 2 + REDACTION_ANSWER_RESERVE
+            deadline.duration_since(SystemTime::now()).unwrap_or_default()
+                > attempt * 2 + REDACTION_ANSWER_RESERVE
         })
     }
 
@@ -1550,7 +1661,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         )
                     },
                     |outcome| match outcome {
-                        CasOutcome::Transient(cause) => Some(noting_uncertainty(&uncertain, *cause)),
+                        CasOutcome::Transient(cause) => {
+                            Some(noting_uncertainty(&uncertain, *cause))
+                        }
                         _ => None,
                     },
                 )
@@ -1605,14 +1718,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             if matches!(caller, Principal::Operator(_)) {
                 let office_state = self.office_state_at(&anchor, office_head.as_deref())?;
 
-                authority_utils::may_move(caller, &anchor, &office_state, &pallet_ref).map_err(forbidden)?;
+                authority_utils::may_move(caller, &anchor, &office_state, &pallet_ref)
+                    .map_err(forbidden)?;
             }
 
             match self.refs.get_head(PalletNamespace::User, &bare).map_err(HeadError::internal)? {
                 RefHead::Live(head) if head == old_head => {}
                 RefHead::Deleted(tombstone) if tombstone == old_head => return Ok(()),
                 RefHead::Deleted(tombstone) => return Err(self.deleted(&bare, &tombstone)),
-                current => return Err(self.moved(&current.live().map(str::to_string), &Some(old_head.to_string()))),
+                current => {
+                    return Err(self
+                        .moved(&current.live().map(str::to_string), &Some(old_head.to_string())));
+                }
             }
 
             if bare == self.refs.default_pallet().map_err(HeadError::internal)? {
@@ -1623,7 +1740,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 )));
             }
 
-            haul_utils::refuse_an_open_haul(&bare, &self.read_hauls()?).map_err(HeadError::conflict)?;
+            haul_utils::refuse_an_open_haul(&bare, &self.read_hauls()?)
+                .map_err(HeadError::conflict)?;
 
             let office_precondition = match office_head.as_deref() {
                 Some(head) => OfficePrecondition::At(head),
@@ -1648,7 +1766,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             )
                         },
                         |outcome| match outcome {
-                            CasOutcome::Transient(cause) => Some(noting_uncertainty(&uncertain, *cause)),
+                            CasOutcome::Transient(cause) => {
+                                Some(noting_uncertainty(&uncertain, *cause))
+                            }
                             _ => None,
                         },
                     )
@@ -1665,26 +1785,38 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 CasOutcome::OfficeMoved { .. } | CasOutcome::AnchorMoved if !last => continue,
                 // Two deletes racing from the same head: the loser finds the tombstone the winner
                 // wrote, which is what it asked for.
-                CasOutcome::Conflict { current: RefHead::Deleted(tombstone) } if tombstone == old_head => {
-                    return Ok(())
+                CasOutcome::Conflict { current: RefHead::Deleted(tombstone) }
+                    if tombstone == old_head =>
+                {
+                    return Ok(());
                 }
                 CasOutcome::Conflict { current } => {
-                    return Err(self.moved_or_deleted(&bare, &current, &Some(old_head.to_string())))
+                    return Err(self.moved_or_deleted(
+                        &bare,
+                        &current,
+                        &Some(old_head.to_string()),
+                    ));
                 }
                 CasOutcome::OfficeMoved { current } => return Err(self.office_moved(&current)),
                 CasOutcome::AnchorMoved => return Err(self.anchor_moved()),
                 CasOutcome::FormatMoved => unreachable!("`fenced` answers a moved format itself"),
                 CasOutcome::ChunkFenceMoved => {
-                    return Err(HeadError::internal("A pallet delete was refused on a chunk fence \
-                        precondition it never built."))
+                    return Err(HeadError::internal(
+                        "A pallet delete was refused on a chunk fence \
+                        precondition it never built.",
+                    ));
                 }
                 CasOutcome::RedactionsMoved => {
-                    return Err(HeadError::internal("A pallet delete was refused on a @redactions \
-                        precondition it never built."))
+                    return Err(HeadError::internal(
+                        "A pallet delete was refused on a @redactions \
+                        precondition it never built.",
+                    ));
                 }
                 CasOutcome::TrustSealMoved => {
-                    return Err(HeadError::internal("A pallet delete was refused on a trust seal \
-                        precondition it never built."))
+                    return Err(HeadError::internal(
+                        "A pallet delete was refused on a trust seal \
+                        precondition it never built.",
+                    ));
                 }
                 CasOutcome::Transient(_) => {
                     // Under one token an earlier attempt may still have landed: the ref decides.
@@ -1693,9 +1825,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     // A read that fails too leaves the fate where the attempts left it.
                     return match self.refs.get_head(PalletNamespace::User, &bare) {
                         Ok(RefHead::Deleted(tombstone)) if tombstone == old_head => Ok(()),
-                        Ok(RefHead::Live(head)) if head == old_head => Err(self.delete_contention(&bare, old_head, uncertain.get(), None)),
-                        Ok(current) => Err(self.moved_or_deleted(&bare, &current, &Some(old_head.to_string()))),
-                        Err(error) => Err(self.delete_contention(&bare, old_head, uncertain.get(), Some(&error))),
+                        Ok(RefHead::Live(head)) if head == old_head => {
+                            Err(self.delete_contention(&bare, old_head, uncertain.get(), None))
+                        }
+                        Ok(current) => {
+                            Err(self.moved_or_deleted(&bare, &current, &Some(old_head.to_string())))
+                        }
+                        Err(error) => Err(self.delete_contention(
+                            &bare,
+                            old_head,
+                            uncertain.get(),
+                            Some(&error),
+                        )),
                     };
                 }
             }
@@ -1708,8 +1849,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// while `@haul` is unborn. A delete needs only each haul's source, target and status, so no
     /// signer is attributed.
     fn read_hauls(&self) -> HeadResult<haul_utils::HaulsRead> {
-        let Some(haul_head) =
-            self.refs.get_head(PalletNamespace::Meta, HAUL_PALLET_NAME).map_err(HeadError::internal)?.live().map(str::to_string)
+        let Some(haul_head) = self
+            .refs
+            .get_head(PalletNamespace::Meta, HAUL_PALLET_NAME)
+            .map_err(HeadError::internal)?
+            .live()
+            .map(str::to_string)
         else {
             return Ok(haul_utils::HaulsRead::default());
         };
@@ -1755,10 +1900,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // recipe's chunks are gated.
         let verdicts = self.judge_hashes(hashes)?;
         let host_withheld = self.withholding()?.applying();
-        let chunks_withheld = chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
+        let chunks_withheld =
+            chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
         let withheld = |hash: &str| {
-            matches!(verdicts.get(hash), Some(redaction::Verdict::Applied { .. } | redaction::Verdict::Undecided(_)))
-                || host_withheld.contains(hash)
+            matches!(
+                verdicts.get(hash),
+                Some(redaction::Verdict::Applied { .. } | redaction::Verdict::Undecided(_))
+            ) || host_withheld.contains(hash)
                 || chunks_withheld.contains_key(hash)
         };
 
@@ -1767,7 +1915,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let (bundle, cut) = scratch.scoped(|| -> HeadResult<(Vec<u8>, Option<BatchCut>)> {
             let mut bundle = bundle_utils::BundleWriter::new().map_err(HeadError::internal)?;
             let mut seen: HashSet<&str> = HashSet::new();
-            let wanted: Vec<&String> = hashes.iter()
+            let wanted: Vec<&String> = hashes
+                .iter()
                 .filter(|hash| seen.insert(hash.as_str()) && !withheld(hash))
                 .collect();
             let mut unread = VecDeque::new();
@@ -1789,17 +1938,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 // the bytes are verified against the hash before they enter the bundle: the scratch
                 // verified them when it stored them. A copy there that no longer reads is dropped,
                 // and the object is read from the store as one never mirrored.
-                let mirrored = if file_utils::does_object_exist(hash).map_err(HeadError::internal)? {
-                    match file_utils::retrieve_object_by_hash_uncached(hash) {
-                        Err(error) if is_unreadable(&error) => {
-                            forget_unreadable(hash, &error).map_err(HeadError::internal)?;
-                            None
+                let mirrored =
+                    if file_utils::does_object_exist(hash).map_err(HeadError::internal)? {
+                        match file_utils::retrieve_object_by_hash_uncached(hash) {
+                            Err(error) if is_unreadable(&error) => {
+                                forget_unreadable(hash, &error).map_err(HeadError::internal)?;
+                                None
+                            }
+                            read => Some(read.map_err(HeadError::internal)?),
                         }
-                        read => Some(read.map_err(HeadError::internal)?),
-                    }
-                } else {
-                    None
-                };
+                    } else {
+                        None
+                    };
 
                 // Neither in the scratch nor in hand, so it takes another read from the store.
                 if mirrored.is_none() && index > 0 && !ahead.holds(hash) {
@@ -1820,10 +1970,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             // name, not answered as a failure of this head's own. Told apart only
                             // once the store has refused them, so each object is checked once.
                             if let Err(error) = object_utils::store_object_bytes(hash, &bytes) {
-                                return Err(match object_utils::validate_imported_object(hash, &bytes) {
-                                    Err(refusal) => held_object_refused(refusal),
-                                    Ok(()) => HeadError::internal(error),
-                                });
+                                return Err(
+                                    match object_utils::validate_imported_object(hash, &bytes) {
+                                        Err(refusal) => held_object_refused(refusal),
+                                        Ok(()) => HeadError::internal(error),
+                                    },
+                                );
                             }
                             Some(bytes)
                         }
@@ -1855,9 +2007,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// lacks too, since on a slow store those spend the time as surely as reads do. An answer that
     /// meets both bounds says it ran short of time — the cut that tells the client not to ask
     /// again.
-    fn batch_answer_cut(&self, bundle: &bundle_utils::BundleWriter, needs_read: bool) -> Option<BatchCut> {
+    fn batch_answer_cut(
+        &self,
+        bundle: &bundle_utils::BundleWriter,
+        needs_read: bool,
+    ) -> Option<BatchCut> {
         let short_of_time = self.deadline.is_some_and(|deadline| {
-            deadline.duration_since(SystemTime::now()).unwrap_or_default() < self.batch_answer_reserve
+            deadline.duration_since(SystemTime::now()).unwrap_or_default()
+                < self.batch_answer_reserve
         });
 
         match (bundle.is_full(self.batch_byte_budget), short_of_time) {
@@ -1920,7 +2077,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         self.refuse_applied_staged(session, &named, &withholding)?;
 
         // While a redacted-chunk round runs, none of its recipes' chunks is promoted.
-        if let Some(hash) = chunks::refuses_promotion(&self.objects, &self.refs, control_plane).map_err(HeadError::internal)? {
+        if let Some(hash) = chunks::refuses_promotion(&self.objects, &self.refs, control_plane)
+            .map_err(HeadError::internal)?
+        {
             return Err(chunks::promotion_refused(&hash));
         }
 
@@ -1948,7 +2107,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             slowest = slowest.max(started.elapsed().unwrap_or_default());
 
             match outcome {
-                PromoteOutcome::Promoted | PromoteOutcome::AlreadyPresent => promoted.push(hash.clone()),
+                PromoteOutcome::Promoted | PromoteOutcome::AlreadyPresent => {
+                    promoted.push(hash.clone())
+                }
                 PromoteOutcome::Missing => {
                     // Not "never arrived": an earlier attempt of this commit whose answer was
                     // lost may have discarded it as corrupt or too large.
@@ -1956,14 +2117,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         "Object {} is not on the remote: its upload was discarded (rejected as \
                         corrupt, malformed or too large) or never arrived. The lift session cannot commit.",
                         hash
-                    )))
+                    )));
                 }
                 PromoteOutcome::Corrupt { actual } => {
                     return Err(upload_discarded(format!(
                         "Staged object {} is corrupt (it hashes to {}); it was discarded, not \
                         promoted, and the lift session cannot commit.",
                         hash, actual
-                    )))
+                    )));
                 }
                 // Not `upload_discarded`: the same client would upload the same bytes again. The
                 // refusal is the one a native head gives these bytes on upload.
@@ -1971,14 +2132,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     return Err(HeadError::unprocessable(format!(
                         "{} The staged copy was discarded, and the lift session cannot commit.",
                         reason
-                    )))
+                    )));
                 }
                 // The head's store holds every object it promotes; only the verifier's leaves one.
                 PromoteOutcome::LeftStaged => {
                     return Err(HeadError::internal(format!(
                         "The object store left staged object {} unpromoted.",
                         hash
-                    )))
+                    )));
                 }
             }
         }
@@ -2038,8 +2199,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let unstaged: Vec<String> =
             missing.into_iter().filter(|hash| !staged.contains(hash)).collect();
 
-        let gone: HashSet<String> =
-            self.objects.objects_missing(&unstaged).map_err(HeadError::internal)?.into_iter().collect();
+        let gone: HashSet<String> = self
+            .objects
+            .objects_missing(&unstaged)
+            .map_err(HeadError::internal)?
+            .into_iter()
+            .collect();
 
         if let Some(hash) = blobs.iter().find(|hash| gone.contains(hash.as_str())) {
             return Err(upload_discarded(format!(
@@ -2076,25 +2241,38 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// The `409` for a ref that is not where the client expected it.
     fn moved(&self, current: &Option<String>, expected: &Option<String>) -> HeadError {
-        HeadError::conflict(String::from(
-            forklift_core::util::pallet_utils::pallet_moved_refusal(current.as_deref(), expected.as_deref())
-        ))
+        HeadError::conflict(String::from(forklift_core::util::pallet_utils::pallet_moved_refusal(
+            current.as_deref(),
+            expected.as_deref(),
+        )))
     }
 
     /// The `409` for a creation over the tombstone at `tombstone` that did not acknowledge it
     /// (`acknowledged` false), or whose new head does not descend from it.
     fn recreation_refused(&self, bare: &str, tombstone: &str, acknowledged: bool) -> HeadError {
-        HeadError::conflict(String::from(pallet_utils::pallet_recreation_refusal(bare, tombstone, acknowledged, false)))
+        HeadError::conflict(String::from(pallet_utils::pallet_recreation_refusal(
+            bare,
+            tombstone,
+            acknowledged,
+            false,
+        )))
     }
 
     /// The `409` for a ref found deleted at `tombstone` by a request that expected it live.
     fn deleted(&self, bare: &str, tombstone: &str) -> HeadError {
-        HeadError::conflict(String::from(pallet_utils::pallet_deleted_refusal(bare, tombstone, false)))
+        HeadError::conflict(String::from(pallet_utils::pallet_deleted_refusal(
+            bare, tombstone, false,
+        )))
     }
 
     /// The `409` for a commit whose pallet precondition failed: [`Self::deleted`] when the ref
     /// is now a tombstone, else [`Self::moved`].
-    fn moved_or_deleted(&self, bare: &str, current: &RefHead, expected: &Option<String>) -> HeadError {
+    fn moved_or_deleted(
+        &self,
+        bare: &str,
+        current: &RefHead,
+        expected: &Option<String>,
+    ) -> HeadError {
         match current {
             RefHead::Deleted(tombstone) => self.deleted(bare, tombstone),
             RefHead::Live(head) => self.moved(&Some(head.clone()), expected),
@@ -2110,7 +2288,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// head it was for and, when it read the pallet back, that it was still live there — and send
     /// the caller to look before deleting again. What a listing then means is the protocol's to
     /// say, not this message's.
-    fn delete_contention(&self, bare: &str, old_head: &str, uncertain: bool, read_fault: Option<&str>) -> HeadError {
+    fn delete_contention(
+        &self,
+        bare: &str,
+        old_head: &str,
+        uncertain: bool,
+        read_fault: Option<&str>,
+    ) -> HeadError {
         let what = match uncertain {
             true => format!("The delete could not be confirmed: {}", UNCONFIRMED),
             false => "The delete could not complete: the warehouse's storage stayed busy through \
@@ -2127,7 +2311,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let fault = read_fault.map(|fault| fault.split_whitespace().collect::<Vec<_>>().join(" "));
         let read = match fault.as_deref().map(|fault| fault.strip_suffix('.').unwrap_or(fault)) {
-            Some(fault) if !fault.is_empty() => format!(" Reading the pallet back failed too ({}).", fault),
+            Some(fault) if !fault.is_empty() => {
+                format!(" Reading the pallet back failed too ({}).", fault)
+            }
             Some(_) => " Reading the pallet back failed too.".to_string(),
             None => format!(" It was still live at {} when this request read it back.", old_head),
         };
@@ -2138,10 +2324,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// The `409` for an office lift landing between the audit and the commit: the pallet
     /// itself did not move, but the office state the audit trusted did.
     fn office_moved(&self, current: &Option<String>) -> HeadError {
-        HeadError::conflict(String::from(forklift_core::util::pallet_utils::remote_ahead_refusal(format!(
-            "The office pallet moved during the audit: its head is now {}. Lower and retry.",
-            current.as_deref().unwrap_or("unborn")
-        ))))
+        HeadError::conflict(String::from(forklift_core::util::pallet_utils::remote_ahead_refusal(
+            format!(
+                "The office pallet moved during the audit: its head is now {}. Lower and retry.",
+                current.as_deref().unwrap_or("unborn")
+            ),
+        )))
     }
 
     /// The `409` for the trust anchor changing between the audit and the commit (established,
@@ -2204,7 +2392,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         scratch.scoped(|| -> HeadResult<()> {
             let mut mirror = Mirror::default();
-            materialize(&self.objects, adopts, true, None, &mut mirror).map_err(HeadError::internal)?;
+            materialize(&self.objects, adopts, true, None, &mut mirror)
+                .map_err(HeadError::internal)?;
 
             let verify_closure = |head: &str| {
                 audit_utils::verify_parcel_closure_with(
@@ -2225,14 +2414,24 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             .collect())
                     },
                     // A creation (`known_complete: None`) takes no prune candidates.
-                    &|hash| Err(format!("Tree {} was read as a prune base, but nothing bounds this walk.", hash)),
+                    &|hash| {
+                        Err(format!(
+                            "Tree {} was read as a prune base, but nothing bounds this walk.",
+                            hash
+                        ))
+                    },
                     // Strictly, nothing tolerated, as on the served root: a pin is served whole to
                     // every adopter, so one naming content this head redacted or withholds is a pin
                     // it can never serve.
                     &|| Ok(Tolerated::default()),
                     // Nothing is tolerated, so no withheld content is judged and no expected head
                     // is read.
-                    &|hash| Err(format!("Parcel {} was read as an expected head, but this walk has none.", hash)),
+                    &|hash| {
+                        Err(format!(
+                            "Parcel {} was read as an expected head, but this walk has none.",
+                            hash
+                        ))
+                    },
                 )
                 .map_err(String::from)
             };
@@ -2242,10 +2441,16 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // plain refusal, logged, but for a damaged item, which is the answer.
             audit_utils::require_adopted_history(Some(adopts), &verify_closure).map_err(|refusal| {
                 match self.withheld_listing() {
-                    Ok(listed) => HeadError::unprocessable(audit_utils::withheld_beyond_files(refusal, &withholding::applying(&listed))),
+                    Ok(listed) => HeadError::unprocessable(audit_utils::withheld_beyond_files(
+                        refusal,
+                        &withholding::applying(&listed),
+                    )),
                     Err(error) if is_withheld_damage(&error.message) => error,
                     Err(error) => {
-                        eprintln!("trust: the withheld items could not be listed for a refusal: {}", error);
+                        eprintln!(
+                            "trust: the withheld items could not be listed for a refusal: {}",
+                            error
+                        );
                         HeadError::unprocessable(refusal)
                     }
                 }

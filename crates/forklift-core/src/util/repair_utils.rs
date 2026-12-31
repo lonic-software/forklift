@@ -7,8 +7,6 @@
 //! subtree that held a bad name differs from the head's and is checked, and every subtree the two
 //! share held none.
 
-use std::path::Path;
-use chrono::Utc;
 use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::parcel_action_type::ParcelActionType;
@@ -17,6 +15,8 @@ use crate::model::parcel_action::ParcelAction;
 use crate::model::tree_item::TreeItem;
 use crate::util::stack_utils;
 use crate::util::{audit_utils, config_utils, object_utils, office_utils, sign_utils};
+use chrono::Utc;
+use std::path::Path;
 
 /// A repair parcel, stored (and signed when trust is established) but on no pallet yet.
 pub struct Repair {
@@ -50,7 +50,9 @@ pub fn repair_head(head: &str) -> Result<Option<Repair>, String> {
     let tree = match strip(&tree_hash, "", &mut removed)? {
         Stripped::Unchanged => return Ok(None),
         Stripped::Changed(hash) => hash,
-        Stripped::Emptied => store_tree(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree))?,
+        Stripped::Emptied => {
+            store_tree(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree))?
+        }
     };
     removed.sort();
 
@@ -61,8 +63,14 @@ pub fn repair_head(head: &str) -> Result<Option<Repair>, String> {
     let parcel = Parcel {
         tree_hash: tree.clone(),
         parents: vec![head.to_string()],
-        actions: [ParcelActionType::Author, ParcelActionType::Stack].into_iter()
-            .map(|action| ParcelAction { operator: operator.clone(), action, description: None, timestamp })
+        actions: [ParcelActionType::Author, ParcelActionType::Stack]
+            .into_iter()
+            .map(|action| ParcelAction {
+                operator: operator.clone(),
+                action,
+                description: None,
+                timestamp,
+            })
             .collect(),
         description: Some(format!(
             "Repair: remove {}, which no client can check out.",
@@ -95,7 +103,11 @@ pub fn first_repairable_path(head: &str) -> Result<Option<String>, String> {
             }
         }
 
-        pending.extend(tree.get_subtrees().map(|(name, subtree)| (audit_utils::child_path(&prefix, name), subtree.hash.clone())));
+        pending.extend(
+            tree.get_subtrees().map(|(name, subtree)| {
+                (audit_utils::child_path(&prefix, name), subtree.hash.clone())
+            }),
+        );
     }
 
     Ok(None)

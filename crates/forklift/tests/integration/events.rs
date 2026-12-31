@@ -24,10 +24,13 @@ struct TestWarehouse {
 
 impl TestWarehouse {
     fn new(name: &str) -> TestWarehouse {
-        let root = std::env::temp_dir()
-            .join(format!("forklift-events-{}-{}", name, std::process::id()));
-        let home = std::env::temp_dir()
-            .join(format!("forklift-events-{}-{}-home", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-events-{}-{}", name, std::process::id()));
+        let home = std::env::temp_dir().join(format!(
+            "forklift-events-{}-{}-home",
+            name,
+            std::process::id()
+        ));
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         let _ = forklift_core::util::file_utils::remove_dir_all(&home);
@@ -46,7 +49,8 @@ impl TestWarehouse {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = forklift_command();
 
-        command.args(args)
+        command
+            .args(args)
             .current_dir(&self.root)
             .env("FORKLIFT_GLOBAL_CONFIG", self.home.join("global-config.toml"))
             .env("FORKLIFT_KEYS_DIR", self.home.join("test-keys"))
@@ -69,7 +73,13 @@ impl TestWarehouse {
     /// to compact.
     fn prepare_with_a_parcel(&self) {
         assert_success(&self.run(&["prepare"]));
-        assert_success(&self.run(&["config", "set", "--global", "operator.identifier", "test@forklift"]));
+        assert_success(&self.run(&[
+            "config",
+            "set",
+            "--global",
+            "operator.identifier",
+            "test@forklift",
+        ]));
 
         for index in 0..20 {
             self.write_file(&format!("src/file-{}.txt", index), &format!("content {}\n", index));
@@ -117,8 +127,11 @@ fn assert_protocol(lines: &[String]) {
             assert!(!rest.trim().is_empty(), "a status names its phase: {:?}", line);
         } else if let Some(rest) = line.strip_prefix("progress ") {
             let value = rest.split(' ').next().unwrap();
-            assert!(value == "?" || value.parse::<u8>().is_ok_and(|percent| percent <= 100),
-                    "not a progress value: {:?}", line);
+            assert!(
+                value == "?" || value.parse::<u8>().is_ok_and(|percent| percent <= 100),
+                "not a progress value: {:?}",
+                line
+            );
         } else {
             panic!("not a status or progress event: {:?}", line);
         }
@@ -133,9 +146,16 @@ fn assert_monotonic_within_phases(lines: &[String]) {
     for line in lines {
         if line.starts_with("status ") {
             high = 0;
-        } else if let Some(Ok(percent)) = line.strip_prefix("progress ")
-            .map(|rest| rest.split(' ').next().unwrap().parse::<u8>()) {
-            assert!(percent >= high, "progress went from {} down to {} within a phase: {:?}", high, percent, lines);
+        } else if let Some(Ok(percent)) =
+            line.strip_prefix("progress ").map(|rest| rest.split(' ').next().unwrap().parse::<u8>())
+        {
+            assert!(
+                percent >= high,
+                "progress went from {} down to {} within a phase: {:?}",
+                high,
+                percent,
+                lines
+            );
             high = percent;
         }
     }
@@ -151,9 +171,13 @@ fn assert_phases(lines: &[String], known: &[&str], kept: &[&str]) {
 
     let mut remaining = known.iter();
     for phase in &seen {
-        assert!(remaining.any(|known| known == phase),
-                "status {:?} is unknown or out of order; expected a subsequence of {:?}, saw {:?}",
-                phase, known, seen);
+        assert!(
+            remaining.any(|known| known == phase),
+            "status {:?} is unknown or out of order; expected a subsequence of {:?}, saw {:?}",
+            phase,
+            known,
+            seen
+        );
     }
 
     for phase in kept {
@@ -172,14 +196,26 @@ fn compact_reports_its_phases_on_the_channel() {
     assert_protocol(&lines);
     assert_monotonic_within_phases(&lines);
 
-    assert_phases(&lines,
-                  &["Collecting objects", "Packing objects", "Removing packed originals", "Packing signatures"],
-                  &["Packing objects", "Packing signatures"]);
+    assert_phases(
+        &lines,
+        &[
+            "Collecting objects",
+            "Packing objects",
+            "Removing packed originals",
+            "Packing signatures",
+        ],
+        &["Packing objects", "Packing signatures"],
+    );
 
     // The channel is separate from stdout, which stays exactly one JSON document.
-    let document: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|error| panic!("stdout is not one JSON document ({}): {}",
-                                       error, String::from_utf8_lossy(&output.stdout)));
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "stdout is not one JSON document ({}): {}",
+                error,
+                String::from_utf8_lossy(&output.stdout)
+            )
+        });
     assert_eq!(document["ok"], true, "{}", document);
 }
 
@@ -191,11 +227,18 @@ fn import_git_reports_its_phases_on_the_channel() {
         let output = Command::new("git")
             .args(args)
             .current_dir(&warehouse.root)
-            .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .output()
             .expect("git must be installed to run this test");
-        assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "git {:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
 
     git(&["init", "-q", "-b", "main"]);
@@ -207,7 +250,13 @@ fn import_git_reports_its_phases_on_the_channel() {
     git(&["commit", "-qm", "second commit"]);
 
     assert_success(&warehouse.run(&["prepare"]));
-    assert_success(&warehouse.run(&["config", "set", "--global", "operator.identifier", "test@forklift"]));
+    assert_success(&warehouse.run(&[
+        "config",
+        "set",
+        "--global",
+        "operator.identifier",
+        "test@forklift",
+    ]));
 
     let (output, lines) = run_and_collect(&warehouse, &["git", "import", "."]);
     assert_success(&output);
@@ -215,9 +264,11 @@ fn import_git_reports_its_phases_on_the_channel() {
     assert_protocol(&lines);
     assert_monotonic_within_phases(&lines);
 
-    assert_phases(&lines,
-                  &["Converting commits", "Publishing objects", "Building the inventory"],
-                  &["Converting commits"]);
+    assert_phases(
+        &lines,
+        &["Converting commits", "Publishing objects", "Building the inventory"],
+        &["Converting commits"],
+    );
 }
 
 #[test]
@@ -231,7 +282,12 @@ fn a_reader_that_has_gone_away_never_kills_the_operation() {
 
     let output = warehouse.run_with_channel(&["--json", "store", "compact"], write_end);
 
-    assert_eq!(output.status.signal(), None, "the process was killed by a signal: {:?}", output.status);
+    assert_eq!(
+        output.status.signal(),
+        None,
+        "the process was killed by a signal: {:?}",
+        output.status
+    );
     assert_success(&output);
     serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .unwrap_or_else(|error| panic!("stdout is not one JSON document ({})", error));
@@ -247,7 +303,12 @@ fn a_socket_whose_peer_has_gone_never_kills_the_operation() {
 
     let output = warehouse.run_with_channel(&["--json", "store", "compact"], OwnedFd::from(ours));
 
-    assert_eq!(output.status.signal(), None, "the process was killed by a signal: {:?}", output.status);
+    assert_eq!(
+        output.status.signal(),
+        None,
+        "the process was killed by a signal: {:?}",
+        output.status
+    );
     assert_success(&output);
 }
 
@@ -270,7 +331,8 @@ fn children_never_write_into_the_channel() {
     let (output, text) = channel::run_and_collect(&mut command);
     assert_success(&output);
 
-    let reply = String::from_utf8_lossy(&output.stdout).lines()
+    let reply = String::from_utf8_lossy(&output.stdout)
+        .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|message| message["id"] == 2)
         .expect("a reply to the compact call");
@@ -295,21 +357,37 @@ fn mcp_compact(warehouse: &TestWarehouse, protocol: &str, meta: &str) -> Vec<ser
     let output = command.output().unwrap();
     assert_success(&output);
 
-    String::from_utf8_lossy(&output.stdout).lines()
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
 
 /// The `notifications/progress` messages, after checking that they all come before the call's
 /// response and carry `token`.
-fn progress_before_the_response(messages: &[serde_json::Value], token: &serde_json::Value) -> Vec<serde_json::Value> {
-    let response = messages.iter().position(|message| message["id"] == 2).expect("a reply to the compact call");
-    assert_eq!(messages[response]["result"]["isError"], false, "compact failed: {}", messages[response]);
+fn progress_before_the_response(
+    messages: &[serde_json::Value],
+    token: &serde_json::Value,
+) -> Vec<serde_json::Value> {
+    let response = messages
+        .iter()
+        .position(|message| message["id"] == 2)
+        .expect("a reply to the compact call");
+    assert_eq!(
+        messages[response]["result"]["isError"], false,
+        "compact failed: {}",
+        messages[response]
+    );
 
     let is_progress = |message: &&serde_json::Value| message["method"] == "notifications/progress";
-    assert!(!messages[response..].iter().any(|message| is_progress(&message)), "progress after the response: {:?}", messages);
+    assert!(
+        !messages[response..].iter().any(|message| is_progress(&message)),
+        "progress after the response: {:?}",
+        messages
+    );
 
-    let notifications: Vec<serde_json::Value> = messages[..response].iter().filter(is_progress).cloned().collect();
+    let notifications: Vec<serde_json::Value> =
+        messages[..response].iter().filter(is_progress).cloned().collect();
     for notification in &notifications {
         assert_eq!(&notification["params"]["progressToken"], token, "{}", notification);
     }
@@ -327,15 +405,32 @@ fn an_mcp_call_with_a_progress_token_gets_progress_notifications() {
 
     // The first goes out at the first event and the last when the run ends, in another phase, so
     // there are always two to compare.
-    assert!(notifications.len() >= 2, "one notification leaves nothing to compare: {:?}", notifications);
+    assert!(
+        notifications.len() >= 2,
+        "one notification leaves nothing to compare: {:?}",
+        notifications
+    );
 
     // `progress` strictly increases and there is never a `total`.
-    let values: Vec<f64> = notifications.iter().map(|n| n["params"]["progress"].as_f64().unwrap()).collect();
-    assert!(values.windows(2).all(|pair| pair[0] < pair[1]), "not strictly increasing: {:?}", values);
-    assert!(notifications.iter().all(|n| n["params"].get("total").is_none()), "a total was sent: {:?}", notifications);
+    let values: Vec<f64> =
+        notifications.iter().map(|n| n["params"]["progress"].as_f64().unwrap()).collect();
+    assert!(
+        values.windows(2).all(|pair| pair[0] < pair[1]),
+        "not strictly increasing: {:?}",
+        values
+    );
+    assert!(
+        notifications.iter().all(|n| n["params"].get("total").is_none()),
+        "a total was sent: {:?}",
+        notifications
+    );
 
     // Under 2025-06-18 every notification has a `message`, and the last names the last phase.
-    assert!(notifications.iter().all(|n| n["params"]["message"].is_string()), "{:?}", notifications);
+    assert!(
+        notifications.iter().all(|n| n["params"]["message"].is_string()),
+        "{:?}",
+        notifications
+    );
     let last = notifications.last().unwrap()["params"]["message"].as_str().unwrap().to_string();
     assert!(last.starts_with("Packing signatures"), "last message: {:?}", last);
 }
@@ -348,7 +443,11 @@ fn an_mcp_progress_notification_has_no_message_before_protocol_2025_06_18() {
     let messages = mcp_compact(&warehouse, "2024-11-05", r#","_meta":{"progressToken":7}"#);
     let notifications = progress_before_the_response(&messages, &serde_json::json!(7));
     assert!(!notifications.is_empty(), "no progress notifications: {:?}", messages);
-    assert!(notifications.iter().all(|n| n["params"].get("message").is_none()), "{:?}", notifications);
+    assert!(
+        notifications.iter().all(|n| n["params"].get("message").is_none()),
+        "{:?}",
+        notifications
+    );
 }
 
 #[test]
@@ -357,12 +456,21 @@ fn an_mcp_call_without_a_progress_token_gets_no_notifications() {
     warehouse.prepare_with_a_parcel();
 
     let messages = mcp_compact(&warehouse, "2025-06-18", "");
-    assert!(progress_before_the_response(&messages, &serde_json::Value::Null).is_empty(), "{:?}", messages);
+    assert!(
+        progress_before_the_response(&messages, &serde_json::Value::Null).is_empty(),
+        "{:?}",
+        messages
+    );
 
     // Nor with a token MCP does not allow: only a string or an integer names a request.
     for token in ["null", "{}", "[1]", "1.5", "true"] {
-        let messages = mcp_compact(&warehouse, "2025-06-18", &format!(r#","_meta":{{"progressToken":{}}}"#, token));
-        let notifications: Vec<_> = messages.iter().filter(|m| m["method"] == "notifications/progress").collect();
+        let messages = mcp_compact(
+            &warehouse,
+            "2025-06-18",
+            &format!(r#","_meta":{{"progressToken":{}}}"#, token),
+        );
+        let notifications: Vec<_> =
+            messages.iter().filter(|m| m["method"] == "notifications/progress").collect();
         assert!(notifications.is_empty(), "token {}: {:?}", token, notifications);
     }
 }
@@ -387,20 +495,30 @@ fn a_standard_stream_is_never_used_as_a_channel() {
     warehouse.prepare_with_a_parcel();
 
     for value in ["0", "1", "2"] {
-        let output = warehouse.command(&["--json", "store", "compact"])
+        let output = warehouse
+            .command(&["--json", "store", "compact"])
             .env("PULT_EVENTS", value)
             .output()
             .unwrap();
         assert_success(&output);
 
         // A stray event on stdout would break the single document.
-        let document: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|error| panic!("PULT_EVENTS={}: stdout is not one JSON document ({}): {}",
-                                           value, error, String::from_utf8_lossy(&output.stdout)));
+        let document: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                panic!(
+                    "PULT_EVENTS={}: stdout is not one JSON document ({}): {}",
+                    value,
+                    error,
+                    String::from_utf8_lossy(&output.stdout)
+                )
+            });
         assert_eq!(document["ok"], true);
 
-        assert!(!String::from_utf8_lossy(&output.stderr).contains("status "),
-                "PULT_EVENTS={}: an event reached stderr", value);
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("status "),
+            "PULT_EVENTS={}: an event reached stderr",
+            value
+        );
     }
 }
 
@@ -411,14 +529,16 @@ fn an_unusable_variable_leaves_the_command_unaffected() {
 
     // Not digits, a sign, whitespace, and a number with nothing open behind it.
     for value in ["", "seven", "+7", " 7", "7 ", "-1", "99999999999999999999", "200"] {
-        let output = warehouse.command(&["--json", "store", "compact"])
+        let output = warehouse
+            .command(&["--json", "store", "compact"])
             .env("PULT_EVENTS", value)
             .output()
             .unwrap();
 
         assert_success(&output);
-        serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .unwrap_or_else(|error| panic!("PULT_EVENTS={:?}: stdout is not one JSON document ({})", value, error));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap_or_else(|error| {
+            panic!("PULT_EVENTS={:?}: stdout is not one JSON document ({})", value, error)
+        });
     }
 }
 
@@ -431,7 +551,8 @@ fn an_mcp_call_reporting_progress_finishes_after_its_client_has_gone() {
     let pack = warehouse.root.join(".forklift/objects/pack");
     assert!(!pack.exists(), "packed before the call");
 
-    let mut child = warehouse.command(&["mcp"])
+    let mut child = warehouse
+        .command(&["mcp"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -452,6 +573,11 @@ fn an_mcp_call_reporting_progress_finishes_after_its_client_has_gone() {
 
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.signal(), None, "killed by a signal: {:?}", output.status);
-    assert!(output.status.success(), "{:?}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{:?}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(pack.is_dir(), "the call did not run to the end");
 }

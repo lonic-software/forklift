@@ -8,8 +8,6 @@
 
 use std::collections::HashSet;
 
-use chrono::Utc;
-use toml_edit::{value, DocumentMut};
 use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::parcel_action_type::ParcelActionType;
@@ -20,9 +18,15 @@ use crate::model::operator::Operator;
 use crate::model::parcel::Parcel;
 use crate::model::parcel_action::ParcelAction;
 use crate::model::tree_item::TreeItem;
-use crate::util::{alias_utils, cell_value, file_utils, object_utils, pallet_utils, sign_utils, toml_spelling};
-use crate::util::pallet_utils::{AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions, RefUpdateError};
+use crate::util::pallet_utils::{
+    AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions, RefUpdateError,
+};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{
+    alias_utils, cell_value, file_utils, object_utils, pallet_utils, sign_utils, toml_spelling,
+};
+use chrono::Utc;
+use toml_edit::{DocumentMut, value};
 
 /// The name of the office meta pallet — the tracked-metadata pallet holding users and
 /// keys. It lives in the meta namespace (`.forklift/meta/office`, not `.forklift/pallets/`),
@@ -302,9 +306,7 @@ impl OfficeState {
 
     /// The active keys of an operator.
     pub fn active_keys_of(&self, identifier: &str) -> Vec<&KeyRecord> {
-        self.keys.iter()
-            .filter(|key| key.operator == identifier && key.is_active())
-            .collect()
+        self.keys.iter().filter(|key| key.operator == identifier && key.is_active()).collect()
     }
 
     /// The key an operator can sign with right now: an active key of theirs whose
@@ -314,7 +316,6 @@ impl OfficeState {
             .into_iter()
             .find(|key| sign_utils::has_private_key(&key.key_id))
     }
-
 }
 
 /// The message a new key's authorizer signs (§8.6 of the design): the key, who it
@@ -328,14 +329,17 @@ impl OfficeState {
 ///
 /// # Returns
 /// * `Vec<u8>` - The canonical payload bytes.
-pub fn key_endorsement_payload(public_key_hex: &str,
-                               operator: &str,
-                               authorized_by: &str,
-                               issued_at: i64) -> Vec<u8> {
+pub fn key_endorsement_payload(
+    public_key_hex: &str,
+    operator: &str,
+    authorized_by: &str,
+    issued_at: i64,
+) -> Vec<u8> {
     format!(
         "forklift key endorsement v1\nkey: {}\noperator: {}\nauthorized_by: {}\nissued_at: {}\n",
         public_key_hex, operator, authorized_by, issued_at
-    ).into_bytes()
+    )
+    .into_bytes()
 }
 
 /// The message a new key signs about itself: the proof-of-possession (§8.6). It binds
@@ -352,7 +356,8 @@ pub fn key_pop_payload(public_key_hex: &str, operator: &str) -> Vec<u8> {
     format!(
         "forklift key proof-of-possession v1\nkey: {}\noperator: {}\n",
         public_key_hex, operator
-    ).into_bytes()
+    )
+    .into_bytes()
 }
 
 /// Sign a proof-of-possession for a locally held key.
@@ -384,18 +389,20 @@ pub fn sign_key_pop(key_id: &str, public_key_hex: &str, operator: &str) -> Resul
 /// # Returns
 /// * `Ok(KeyRecord)`  - The endorsed record (active).
 /// * `Err(String)`    - If the proof-of-possession does not verify, or signing failed.
-pub fn endorse_key(public_key_hex: &str,
-                   operator: &str,
-                   authorized_by: &str,
-                   pop_hex: &str,
-                   issued_at: i64) -> Result<KeyRecord, String> {
+pub fn endorse_key(
+    public_key_hex: &str,
+    operator: &str,
+    authorized_by: &str,
+    pop_hex: &str,
+    issued_at: i64,
+) -> Result<KeyRecord, String> {
     let pop_signature = sign_utils::from_hex(pop_hex)
         .map_err(|_| "The proof-of-possession is not lower-case hex.".to_string())?;
 
     let pop_valid = sign_utils::verify_message(
         public_key_hex,
         &key_pop_payload(public_key_hex, operator),
-        &pop_signature
+        &pop_signature,
     )?;
 
     if !pop_valid {
@@ -409,7 +416,7 @@ pub fn endorse_key(public_key_hex: &str,
 
     let endorsement = sign_utils::sign_message(
         authorized_by,
-        &key_endorsement_payload(public_key_hex, operator, authorized_by, issued_at)
+        &key_endorsement_payload(public_key_hex, operator, authorized_by, issued_at),
     )?;
 
     Ok(KeyRecord {
@@ -477,7 +484,10 @@ impl TrustAnchor {
     /// What the re-genesis that replaces this anchor lists as [`TrustAnchor::replaced`]: this
     /// anchor's list, then the anchor it replaced itself.
     pub fn replaced_before(&self) -> Vec<ReplacedAnchor> {
-        let direct = self.prior_genesis.clone().zip(self.adopts.clone())
+        let direct = self
+            .prior_genesis
+            .clone()
+            .zip(self.adopts.clone())
             .map(|(genesis, adopted)| ReplacedAnchor { genesis, adopted });
 
         self.replaced.iter().cloned().chain(direct).collect()
@@ -496,7 +506,9 @@ impl TrustAnchor {
         }
 
         let passed_over = self.replaced.iter().find(|replaced| replaced.genesis == genesis)?;
-        let mut boundary: Vec<String> = self.boundary.iter()
+        let mut boundary: Vec<String> = self
+            .boundary
+            .iter()
             .filter(|head| Some(*head) != self.adopts.as_ref())
             .cloned()
             .collect();
@@ -547,7 +559,9 @@ pub fn is_metadata_folder_name(name: &str) -> bool {
     let name = name.trim_end_matches(['.', ' ']).to_lowercase();
 
     name == TREE_NAME_FORKLIFT
-        || name.strip_prefix("forkli~").is_some_and(|ordinal| matches!(ordinal, "1" | "2" | "3" | "4"))
+        || name
+            .strip_prefix("forkli~")
+            .is_some_and(|ordinal| matches!(ordinal, "1" | "2" | "3" | "4"))
         || is_hashed_short_name(&name)
 }
 
@@ -646,7 +660,9 @@ pub fn metadata_folder_component(path: &str) -> Result<Option<(usize, &str)>, St
 /// * `Ok(())`      - If no top-level entry names the metadata folder.
 /// * `Err(String)` - The refusal, naming the entry Debug-quoted.
 pub fn ensure_not_metadata_root(root: &TreeItem) -> Result<(), String> {
-    let found = root.get_subtrees().chain(root.get_files())
+    let found = root
+        .get_subtrees()
+        .chain(root.get_files())
         .map(|(name, _)| name)
         .find_map(|name| match opens_metadata_folder(std::path::Path::new(""), name) {
             Ok(true) => Some(Ok(name)),
@@ -734,20 +750,26 @@ pub(crate) enum TrustReadError {
 impl From<TrustReadError> for String {
     fn from(error: TrustReadError) -> String {
         match error {
-            TrustReadError::Refused(message) | TrustReadError::Newer(message) | TrustReadError::Unread(message) => message,
+            TrustReadError::Refused(message)
+            | TrustReadError::Newer(message)
+            | TrustReadError::Unread(message) => message,
         }
     }
 }
 
 /// [`read_trust_anchor_in`], its refusal typed by what it says of the trust state.
-pub(crate) fn read_trust_anchor_judged(mode: TrustReadMode) -> Result<Option<(TrustAnchor, Vec<u8>)>, TrustReadError> {
+pub(crate) fn read_trust_anchor_judged(
+    mode: TrustReadMode,
+) -> Result<Option<(TrustAnchor, Vec<u8>)>, TrustReadError> {
     if let Some(bytes) = read_trust_anchor_bytes_judged()? {
         return decode_trust_file_judged(&bytes).map(|anchor| Some((anchor, bytes)));
     }
 
     let copy = trust_copy_stands().map_err(TrustReadError::Unread)?;
     let office = match mode {
-        TrustReadMode::Checked if !copy => pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(TrustReadError::Unread)?.is_some(),
+        TrustReadMode::Checked if !copy => pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
+            .map_err(TrustReadError::Unread)?
+            .is_some(),
         _ => false,
     };
 
@@ -787,11 +809,14 @@ pub(crate) fn read_trust_anchor_judged(mode: TrustReadMode) -> Result<Option<(Tr
             trust_path.to_string_lossy()
         ),
     };
-    Err(TrustReadError::Refused(CoreError::refusal(
-        RefusalCode::TrustDamaged,
-        format!("{} Nothing was changed. {}", said, ways_out.ways_out()),
-        ways_out.next_step(),
-    ).into()))
+    Err(TrustReadError::Refused(
+        CoreError::refusal(
+            RefusalCode::TrustDamaged,
+            format!("{} Nothing was changed. {}", said, ways_out.ways_out()),
+            ways_out.next_step(),
+        )
+        .into(),
+    ))
 }
 
 /// The ways out of a trust anchor no repair restores, on a client's root.
@@ -815,18 +840,27 @@ fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError>
         let (why, said) = match error {
             TrustDecodeError::Newer(message) => return TrustReadError::Newer(message),
             TrustDecodeError::Damaged(why) => (why, "does not read as an anchor"),
-            TrustDecodeError::Older(why) => (why, "was written by an older version of Forklift, which this version does not read"),
+            TrustDecodeError::Older(why) => (
+                why,
+                "was written by an older version of Forklift, which this version does not read",
+            ),
         };
         let ways_out = heal_trust_verdict();
-        TrustReadError::Refused(CoreError::refusal(
-            RefusalCode::TrustDamaged,
-            format!(
-                "{}. So the warehouse's trust file (\"{}\") {}.{} Nothing was changed. {}",
-                why.trim_end().trim_end_matches('.'), forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
-                said, ways_out.copy_said(), ways_out.ways_out()
-            ),
-            ways_out.next_step(),
-        ).into())
+        TrustReadError::Refused(
+            CoreError::refusal(
+                RefusalCode::TrustDamaged,
+                format!(
+                    "{}. So the warehouse's trust file (\"{}\") {}.{} Nothing was changed. {}",
+                    why.trim_end().trim_end_matches('.'),
+                    forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
+                    said,
+                    ways_out.copy_said(),
+                    ways_out.ways_out()
+                ),
+                ways_out.next_step(),
+            )
+            .into(),
+        )
     })
 }
 
@@ -881,7 +915,8 @@ fn read_trust_anchor_bytes_judged() -> Result<Option<Vec<u8>>, TrustReadError> {
 ///
 /// # Returns
 /// * `Err` - If either could not be read.
-pub(crate) fn observe_trust_files() -> Result<(pallet_utils::TrustEntryState, pallet_utils::TrustEntryState), String> {
+pub(crate) fn observe_trust_files()
+-> Result<(pallet_utils::TrustEntryState, pallet_utils::TrustEntryState), String> {
     let observe = |name: &str| -> Result<pallet_utils::TrustEntryState, String> {
         Ok(match read_trust_entry(name)? {
             None => pallet_utils::TrustEntryState::Absent,
@@ -906,10 +941,22 @@ pub(crate) fn observe_trust_files() -> Result<(pallet_utils::TrustEntryState, pa
 ///                                     verified against.
 /// * `Err((String, AnchorRefusal))`  - Why the head is not written, as a refusal's reason, and
 ///                                     whose that is ([`AnchorRefusal`]).
-pub(crate) fn office_rebuild_anchor(head: &str) -> Result<(pallet_utils::AnchorPrecondition, TrustAnchor), (String, AnchorRefusal)> {
-    let unjudged = |why: String| (format!("parcel {} could not be verified against the anchor: {}", head, why.trim_end_matches('.')), AnchorRefusal::Unread);
+pub(crate) fn office_rebuild_anchor(
+    head: &str,
+) -> Result<(pallet_utils::AnchorPrecondition, TrustAnchor), (String, AnchorRefusal)> {
+    let unjudged = |why: String| {
+        (
+            format!(
+                "parcel {} could not be verified against the anchor: {}",
+                head,
+                why.trim_end_matches('.')
+            ),
+            AnchorRefusal::Unread,
+        )
+    };
     let (trust, copy) = observe_trust_files().map_err(unjudged)?;
-    let served = crate::util::tombstone_utils::served_state().map_err(unjudged)? != crate::util::tombstone_utils::ServedState::Never;
+    let served = crate::util::tombstone_utils::served_state().map_err(unjudged)?
+        != crate::util::tombstone_utils::ServedState::Never;
     // What each file says of the head, and whose that is.
     let mut said: Vec<(String, AnchorRefusal)> = Vec::new();
 
@@ -918,10 +965,13 @@ pub(crate) fn office_rebuild_anchor(head: &str) -> Result<(pallet_utils::AnchorP
     for (entry, name) in [(&trust, FILE_NAME_TRUST), (&copy, FILE_NAME_TRUST_COPY)] {
         if let pallet_utils::TrustEntryState::Bytes(bytes) = entry {
             if newer_refusal_in(bytes).is_some() {
-                return Err((format!(
-                    "\"{}\" was written by a newer version of Forklift, so heal does not verify the office against it",
-                    forklift_root().join(name).to_string_lossy()
-                ), AnchorRefusal::Newer));
+                return Err((
+                    format!(
+                        "\"{}\" was written by a newer version of Forklift, so heal does not verify the office against it",
+                        forklift_root().join(name).to_string_lossy()
+                    ),
+                    AnchorRefusal::Newer,
+                ));
             }
         }
     }
@@ -986,16 +1036,27 @@ pub(crate) fn office_rebuild_anchor(head: &str) -> Result<(pallet_utils::AnchorP
     };
     let trust_path = forklift_root().join(FILE_NAME_TRUST);
     let copy_path = forklift_root().join(FILE_NAME_TRUST_COPY);
-    Err((match refusal == AnchorRefusal::Refused {
-        true => format!(
-            "parcel {} does not verify as the office's history against an anchor heal can read: the trust file (\"{}\") {}, and its copy (\"{}\") {}",
-            head, trust_path.to_string_lossy(), said[0].0, copy_path.to_string_lossy(), said[1].0
-        ),
-        false => format!(
-            "parcel {} could not be verified as the office's history: the trust file (\"{}\") {}, and its copy (\"{}\") {}",
-            head, trust_path.to_string_lossy(), said[0].0, copy_path.to_string_lossy(), said[1].0
-        ),
-    }, refusal))
+    Err((
+        match refusal == AnchorRefusal::Refused {
+            true => format!(
+                "parcel {} does not verify as the office's history against an anchor heal can read: the trust file (\"{}\") {}, and its copy (\"{}\") {}",
+                head,
+                trust_path.to_string_lossy(),
+                said[0].0,
+                copy_path.to_string_lossy(),
+                said[1].0
+            ),
+            false => format!(
+                "parcel {} could not be verified as the office's history: the trust file (\"{}\") {}, and its copy (\"{}\") {}",
+                head,
+                trust_path.to_string_lossy(),
+                said[0].0,
+                copy_path.to_string_lossy(),
+                said[1].0
+            ),
+        },
+        refusal,
+    ))
 }
 
 /// Whose an [`office_rebuild_anchor`] refusal is.
@@ -1027,7 +1088,12 @@ const UNVERIFIED_ANCHOR: &str = "holds an anchor it does not verify against";
 /// * `Ok(bool)`             - Whether it serves.
 /// * `Err(ChainUnjudged)`   - The office chain could not be judged ([`judge_trust_bytes`]),
 ///                            which says nothing of the anchor.
-fn anchor_serves(bytes: &Result<Vec<u8>, String>, anchor: &TrustAnchor, office_head: Option<&str>, served: bool) -> Result<bool, ChainUnjudged> {
+fn anchor_serves(
+    bytes: &Result<Vec<u8>, String>,
+    anchor: &TrustAnchor,
+    office_head: Option<&str>,
+    served: bool,
+) -> Result<bool, ChainUnjudged> {
     match office_head {
         None => Ok(served),
         Some(head) if served && is_server_regenesis_of(anchor, head) => Ok(true),
@@ -1049,8 +1115,13 @@ fn is_server_regenesis_of(anchor: &TrustAnchor, office_head: &str) -> bool {
 /// head as it stands ([`is_server_regenesis_of`]). A finished re-genesis wrote its copy too, and a
 /// client's moves the office before it writes its copy, so this is a served root whose served mark
 /// and tombstone list were lost. Both the first serve and heal judge it so ([`TrustWaysOut::LostWitness`]).
-fn lost_served_witnesses(trust: &[u8], copy: Option<&Result<Vec<u8>, String>>, office_head: &str) -> bool {
-    let anchor = std::str::from_utf8(trust).ok().and_then(|text| parse_trust_anchor_classified(text).ok());
+fn lost_served_witnesses(
+    trust: &[u8],
+    copy: Option<&Result<Vec<u8>, String>>,
+    office_head: &str,
+) -> bool {
+    let anchor =
+        std::str::from_utf8(trust).ok().and_then(|text| parse_trust_anchor_classified(text).ok());
     anchor.is_some_and(|anchor| is_server_regenesis_of(&anchor, office_head))
         && copy.is_some_and(|copy| copy.as_ref().is_ok_and(|copy| copy == trust))
 }
@@ -1089,7 +1160,11 @@ fn read_trust_file(name: &str) -> Result<Option<Vec<u8>>, TrustFileError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => match std::fs::symlink_metadata(&path) {
             Ok(meta) if !meta.is_file() => Err(not_a_file()),
-            _ => Err(TrustFileError::Unreadable(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e))),
+            _ => Err(TrustFileError::Unreadable(format!(
+                "Error while reading \"{}\": {}",
+                path.to_string_lossy(),
+                e
+            ))),
         },
     }
 }
@@ -1111,13 +1186,15 @@ enum TrustDecodeError {
 /// [`parse_trust_anchor`], telling a file a newer version wrote, and one an older version wrote,
 /// from a damaged one. A file with no version entry names no version, so it is damage.
 fn parse_trust_anchor_classified(content: &str) -> Result<TrustAnchor, TrustDecodeError> {
-    let doc: DocumentMut = content.parse()
-        .map_err(|e| TrustDecodeError::Damaged(format!("The trust file is not valid TOML: {}", e)))?;
+    let doc: DocumentMut = content.parse().map_err(|e| {
+        TrustDecodeError::Damaged(format!("The trust file is not valid TOML: {}", e))
+    })?;
 
     if let Some(Some(version)) = doc.get("version").map(|item| item.as_integer()) {
         if version > TRUST_VERSION {
             return Err(TrustDecodeError::Newer(format!(
-                "The trust file has version {}, which this version of Forklift does not read.", version
+                "The trust file has version {}, which this version of Forklift does not read.",
+                version
             )));
         }
         if (1..TRUST_VERSION).contains(&version) {
@@ -1130,16 +1207,23 @@ fn parse_trust_anchor_classified(content: &str) -> Result<TrustAnchor, TrustDeco
 }
 
 fn parse_trust_anchor(content: &str) -> Result<TrustAnchor, String> {
-    let doc: DocumentMut = content.parse()
-        .map_err(|e| format!("The trust file is not valid TOML: {}", e))?;
+    let doc: DocumentMut =
+        content.parse().map_err(|e| format!("The trust file is not valid TOML: {}", e))?;
 
     match doc.get("version").map(|item| item.as_integer()) {
         Some(Some(TRUST_VERSION)) => {}
         None => return Err("The trust file has no version entry.".to_string()),
-        Some(Some(version)) => return Err(format!(
-            "The trust file has version {}, which this version of Forklift does not read.", version
-        )),
-        Some(None) => return Err("The trust file's version entry is present but is not an integer.".to_string()),
+        Some(Some(version)) => {
+            return Err(format!(
+                "The trust file has version {}, which this version of Forklift does not read.",
+                version
+            ));
+        }
+        Some(None) => {
+            return Err(
+                "The trust file's version entry is present but is not an integer.".to_string()
+            );
+        }
     }
 
     let genesis = read_string(&doc, "genesis", "trust file")?;
@@ -1164,33 +1248,34 @@ fn parse_trust_anchor(content: &str) -> Result<TrustAnchor, String> {
     let adopts = read_optional_string(&doc, "adopts", "trust file")?;
     let replaced = read_replaced_anchors(&doc)?;
 
-    Ok(TrustAnchor {
-        genesis,
-        enabled_at,
-        boundary,
-        prior_genesis,
-        adopts,
-        replaced,
-    })
+    Ok(TrustAnchor { genesis, enabled_at, boundary, prior_genesis, adopts, replaced })
 }
 
 /// Read the trust file's `replaced`: an array of `[genesis, adopted office head]` pairs, strictly, as
 /// its heads are gc roots. An absent key is an empty list, as [`encode_trust_anchor`] writes one.
 fn read_replaced_anchors(doc: &DocumentMut) -> Result<Vec<ReplacedAnchor>, String> {
-    let Some(item) = doc.get("replaced") else { return Ok(Vec::new()); };
-    let array = item.as_array()
+    let Some(item) = doc.get("replaced") else {
+        return Ok(Vec::new());
+    };
+    let array = item
+        .as_array()
         .ok_or("The trust file's \"replaced\" entry is present but is not an array.")?;
 
-    array.iter()
+    array
+        .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let pair: Option<Vec<&str>> = entry.as_array()
-                .and_then(|pair| pair.iter().map(|value| value.as_str()).collect());
+            let pair: Option<Vec<&str>> =
+                entry.as_array().and_then(|pair| pair.iter().map(|value| value.as_str()).collect());
 
             match pair.as_deref() {
-                Some([genesis, adopted]) => Ok(ReplacedAnchor { genesis: genesis.to_string(), adopted: adopted.to_string() }),
+                Some([genesis, adopted]) => Ok(ReplacedAnchor {
+                    genesis: genesis.to_string(),
+                    adopted: adopted.to_string(),
+                }),
                 _ => Err(format!(
-                    "The trust file's \"replaced\" entry at index {} is not a pair of strings.", index
+                    "The trust file's \"replaced\" entry at index {} is not a pair of strings.",
+                    index
                 )),
             }
         })
@@ -1311,7 +1396,9 @@ pub fn collect_trust_pin_roots(policy: TrustPinReadPolicy) -> Result<TrustPinRoo
         roots.push((adopts, PinAbsencePolicy::Loss));
     }
 
-    roots.extend(anchor.replaced.into_iter().map(|replaced| (replaced.adopted, PinAbsencePolicy::Loss)));
+    roots.extend(
+        anchor.replaced.into_iter().map(|replaced| (replaced.adopted, PinAbsencePolicy::Loss)),
+    );
 
     roots.extend(anchor.boundary.into_iter().map(|hash| (hash, PinAbsencePolicy::Gap)));
 
@@ -1319,7 +1406,7 @@ pub fn collect_trust_pin_roots(policy: TrustPinReadPolicy) -> Result<TrustPinRoo
         Ok(keys) => {
             for key in &keys {
                 roots.extend(
-                    key.distrust_boundary.iter().cloned().map(|hash| (hash, PinAbsencePolicy::Gap))
+                    key.distrust_boundary.iter().cloned().map(|hash| (hash, PinAbsencePolicy::Gap)),
                 );
             }
 
@@ -1346,7 +1433,9 @@ pub fn collect_trust_pin_roots(policy: TrustPinReadPolicy) -> Result<TrustPinRoo
 /// # Returns
 /// * `Ok((Parcel, OfficeState))` - The parcel and the state its records hold.
 /// * `Err(String)`               - The refusal, or why an object could not be read.
-pub fn check_office_parcel_shape(office_parcel_hash: &str) -> Result<(Parcel, OfficeState), String> {
+pub fn check_office_parcel_shape(
+    office_parcel_hash: &str,
+) -> Result<(Parcel, OfficeState), String> {
     check_office_parcel_shape_faulted(office_parcel_hash).map_err(String::from)
 }
 
@@ -1378,13 +1467,18 @@ impl From<OfficeShapeError> for String {
 
 /// [`check_office_parcel_shape`], telling a refusal of what the store gave from a read it could
 /// not make.
-pub(crate) fn check_office_parcel_shape_faulted(office_parcel_hash: &str) -> Result<(Parcel, OfficeState), OfficeShapeError> {
+pub(crate) fn check_office_parcel_shape_faulted(
+    office_parcel_hash: &str,
+) -> Result<(Parcel, OfficeState), OfficeShapeError> {
     use OfficeShapeError::NotOffice;
 
     let parcel = object_utils::load_parcel_faulted(office_parcel_hash)?;
 
     if parcel.parents.len() > 1 {
-        return Err(NotOffice(not_office_shape(office_parcel_hash, &format!("has {} parents", parcel.parents.len()))));
+        return Err(NotOffice(not_office_shape(
+            office_parcel_hash,
+            &format!("has {} parents", parcel.parents.len()),
+        )));
     }
 
     let mut tree_hash = parcel.tree_hash.clone();
@@ -1397,16 +1491,27 @@ pub(crate) fn check_office_parcel_shape_faulted(office_parcel_hash: &str) -> Res
         let tree = object_utils::load_tree_faulted(&tree_hash)?;
 
         if let Some((file, _)) = tree.get_files().next() {
-            return Err(NotOffice(not_office_shape(office_parcel_hash, &format!("holds a file {} in {}", file, at))));
+            return Err(NotOffice(not_office_shape(
+                office_parcel_hash,
+                &format!("holds a file {} in {}", file, at),
+            )));
         }
 
-        if let Some((other, _)) = tree.get_subtrees().find(|(name, _)| !expected.contains(&name.as_str())) {
-            return Err(NotOffice(not_office_shape(office_parcel_hash, &format!("holds a folder {} in {}", other, at))));
+        if let Some((other, _)) =
+            tree.get_subtrees().find(|(name, _)| !expected.contains(&name.as_str()))
+        {
+            return Err(NotOffice(not_office_shape(
+                office_parcel_hash,
+                &format!("holds a folder {} in {}", other, at),
+            )));
         }
 
         for wanted in expected {
             let Some((_, subtree)) = tree.get_subtrees().find(|(name, _)| name == wanted) else {
-                return Err(NotOffice(not_office_shape(office_parcel_hash, &format!("has no folder {} in {}", wanted, at))));
+                return Err(NotOffice(not_office_shape(
+                    office_parcel_hash,
+                    &format!("has no folder {} in {}", wanted, at),
+                )));
             };
 
             tree_hash = subtree.hash.clone();
@@ -1517,12 +1622,16 @@ fn load_object_classified<T>(
     parse: impl FnOnce(&str, &[u8]) -> Result<T, String>,
 ) -> Result<T, OfficeReadError> {
     match file_utils::read_object_classified(hash) {
-        Ok(file_utils::StoreReadOutcome::Verified(bytes)) => parse(hash, &bytes).map_err(OfficeReadError::other),
+        Ok(file_utils::StoreReadOutcome::Verified(bytes)) => {
+            parse(hash, &bytes).map_err(OfficeReadError::other)
+        }
         Ok(file_utils::StoreReadOutcome::Absent) => Err(OfficeReadError {
             kind: OfficeReadErrorKind::AbsentObject,
             message: format!("object {} is not present", hash),
         }),
-        Ok(file_utils::StoreReadOutcome::Unverifiable(reason, _)) => Err(OfficeReadError::other(reason)),
+        Ok(file_utils::StoreReadOutcome::Unverifiable(reason, _)) => {
+            Err(OfficeReadError::other(reason))
+        }
         Err(e) => Err(OfficeReadError::other(e)),
     }
 }
@@ -1533,8 +1642,11 @@ fn load_object_classified<T>(
 /// [`file_utils::StoreReadOutcome::Absent`]), never guessed from a deeper loader's error text.
 /// There is deliberately no separate presence check before the load: that check-then-load shape
 /// used the taint-gated predicate and had a window between the two, both of which round 3 removed.
-fn resolve_subtree_classified(office_parcel_hash: &str, root_tree_hash: &str, path: &[&str])
-    -> Result<Option<TreeItem>, OfficeReadError> {
+fn resolve_subtree_classified(
+    office_parcel_hash: &str,
+    root_tree_hash: &str,
+    path: &[&str],
+) -> Result<Option<TreeItem>, OfficeReadError> {
     let mut current = load_object_classified(root_tree_hash, object_utils::parse_local_tree_bytes)?;
 
     for (depth, component) in path.iter().enumerate() {
@@ -1545,12 +1657,15 @@ fn resolve_subtree_classified(office_parcel_hash: &str, root_tree_hash: &str, pa
             });
         }
 
-        let subtree_hash = current.get_subtrees()
+        let subtree_hash = current
+            .get_subtrees()
             .find(|(name, _)| name == component)
             .map(|(_, item)| item.hash.clone());
 
         match subtree_hash {
-            Some(hash) => current = load_object_classified(&hash, object_utils::parse_local_tree_bytes)?,
+            Some(hash) => {
+                current = load_object_classified(&hash, object_utils::parse_local_tree_bytes)?
+            }
             None => return Ok(None),
         }
     }
@@ -1577,14 +1692,20 @@ fn file_in_place_of_folder(office_parcel_hash: &str, path: &[&str]) -> String {
 /// while a file in a folder's place is refused ([`resolve_subtree_classified`]). Classified per [`OfficeReadErrorKind`] so
 /// [`collect_trust_pin_roots`]'s `Tolerate` branch can word its remedy correctly (F4, same round).
 fn read_trust_pin_keys() -> Result<Vec<KeyRecord>, OfficeReadError> {
-    let head = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(OfficeReadError::other)?;
-    let Some(head) = head else { return Ok(Vec::new()); };
+    let head =
+        pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(OfficeReadError::other)?;
+    let Some(head) = head else {
+        return Ok(Vec::new());
+    };
 
     let parcel = load_object_classified(&head, object_utils::parse_local_parcel_bytes)?;
 
     let Some(keys_tree) = resolve_subtree_classified(
-        &head, &parcel.tree_hash, &[TREE_NAME_FORKLIFT, TREE_NAME_TRACKED, TREE_NAME_KEYS],
-    )? else {
+        &head,
+        &parcel.tree_hash,
+        &[TREE_NAME_FORKLIFT, TREE_NAME_TRACKED, TREE_NAME_KEYS],
+    )?
+    else {
         return Ok(Vec::new());
     };
 
@@ -1624,17 +1745,19 @@ fn read_trust_pin_keys() -> Result<Vec<KeyRecord>, OfficeReadError> {
 /// `bay_utils::degraded_bay_note`'s shape.
 fn degraded_office_note(kind: OfficeReadErrorKind, error: &str) -> String {
     let remedy = match kind {
-        OfficeReadErrorKind::AbsentObject =>
+        OfficeReadErrorKind::AbsentObject => {
             "roll \"@office\" back to a durable head this warehouse actually holds, or fetch the \
-             missing object from a configured remote, then re-run \"forklift heal\"",
-        OfficeReadErrorKind::UnparseableRecord =>
+             missing object from a configured remote, then re-run \"forklift heal\""
+        }
+        OfficeReadErrorKind::UnparseableRecord => {
             "fix (or hand-restore a good copy of) the record itself — its bytes are exactly what \
-             was durably written, so re-running heal alone will not change them",
-        OfficeReadErrorKind::MalformedOffice =>
+             was durably written, so re-running heal alone will not change them"
+        }
+        OfficeReadErrorKind::MalformedOffice => {
             "roll \"@office\" back to a head whose office tree is well formed, then re-run \
-             \"forklift heal\"",
-        OfficeReadErrorKind::Other =>
-            "resolve that error, then re-run \"forklift heal\"",
+             \"forklift heal\""
+        }
+        OfficeReadErrorKind::Other => "resolve that error, then re-run \"forklift heal\"",
     };
 
     format!(
@@ -1703,7 +1826,8 @@ pub fn adopts_mismatch(adopts: Option<&str>, office_head: Option<&str>) -> Strin
 /// Why a re-genesis anchor that adopts no office head is refused, by [`install_trust`] and wherever
 /// an anchor is read off the wire
 /// ([`TrustAnchorDto::validate`](crate::model::remote::TrustAnchorDto::validate)).
-pub const REGENESIS_ADOPTS_NOTHING: &str = "A re-genesis anchor must pin the office head it adopts.";
+pub const REGENESIS_ADOPTS_NOTHING: &str =
+    "A re-genesis anchor must pin the office head it adopts.";
 
 /// What a successful [`install_trust`] did: a caller announcing a trust change tells its own write
 /// from one that was already in place, which another bay or request made.
@@ -1777,11 +1901,15 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // The office's move is checked against the redactions before the hold, and again (by the
     // `@redactions` head it was checked against) inside it.
     let (lock, redaction) = loop {
-        let redaction = office_write
-            .map(|new| crate::util::redaction_utils::check_head_write(
-                pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME, install.office, new,
+        let redaction = office_write.map(|new| {
+            crate::util::redaction_utils::check_head_write(
+                pallet_utils::PalletNamespace::Meta,
+                OFFICE_PALLET_NAME,
+                install.office,
+                new,
                 install.served.map(crate::util::redaction_utils::Served::chain),
-            ));
+            )
+        });
 
         let lock = crate::util::lock_utils::RefLock::acquire()?;
 
@@ -1794,14 +1922,18 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // An install already in place moves nothing, so it is answered on a served root too; one that
     // stopped before its copy was written leaves the copy to this retry.
     if read_trust_anchor_bytes()?.as_deref() == Some(bytes.as_slice())
-        && pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.as_deref() == office_target {
+        && pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.as_deref() == office_target
+    {
         return Ok(TrustInstalled::AlreadyInPlace(level_trust_copy(&lock, &bytes)?));
     }
 
     // A served root's clients take its trust from its office: an install here that moved the
     // office would hand them a chain the server never vouched for. Its own installs leave the
     // office where it stands.
-    if office_write.is_some() && crate::util::tombstone_utils::served_state()? != crate::util::tombstone_utils::ServedState::Never {
+    if office_write.is_some()
+        && crate::util::tombstone_utils::served_state()?
+            != crate::util::tombstone_utils::ServedState::Never
+    {
         return Err(RefUpdateError::Failed(SERVED_TRUST_REFUSAL.to_string()));
     }
 
@@ -1809,23 +1941,31 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // before its first.
     refuse_unwritable_copy()?;
 
-    let check_office = || pallet_utils::check_preconditions(&lock, &RefPreconditions {
-        office: OfficePrecondition::At(install.office.map(str::to_string)),
-        ..RefPreconditions::NONE
-    });
+    let check_office = || {
+        pallet_utils::check_preconditions(
+            &lock,
+            &RefPreconditions {
+                office: OfficePrecondition::At(install.office.map(str::to_string)),
+                ..RefPreconditions::NONE
+            },
+        )
+    };
 
     // A re-genesis checks the anchor, then the pallets, then the copy, and the office after
     // everything that does not depend on it. An install that replaces nothing needs there to be
     // still no anchor, read in its own mode: the checked read of `AnchorPrecondition::Absent` would
     // refuse the adoption that is the way out of a lost one. It checks the office before that
     // read, which takes an office born meanwhile with no trust file beside it for a lost one.
-    pallet_utils::check_preconditions(&lock, &RefPreconditions {
-        anchor: match install.replaces {
-            Some(replaced) => AnchorPrecondition::Bytes(replaced.to_vec()),
-            None => AnchorPrecondition::NotConsumed,
+    pallet_utils::check_preconditions(
+        &lock,
+        &RefPreconditions {
+            anchor: match install.replaces {
+                Some(replaced) => AnchorPrecondition::Bytes(replaced.to_vec()),
+                None => AnchorPrecondition::NotConsumed,
+            },
+            ..RefPreconditions::NONE
         },
-        ..RefPreconditions::NONE
-    })?;
+    )?;
 
     if install.replaces.is_none() {
         check_office()?;
@@ -1835,10 +1975,10 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
         }
     }
 
-    pallet_utils::check_preconditions(&lock, &RefPreconditions {
-        pallets: install.pallets.clone(),
-        ..RefPreconditions::NONE
-    })?;
+    pallet_utils::check_preconditions(
+        &lock,
+        &RefPreconditions { pallets: install.pallets.clone(), ..RefPreconditions::NONE },
+    )?;
 
     if let Some(TrustCopyLevel::Unread(why)) = install.replaces.and_then(judge_trust_copy) {
         return Err(copy_unread(why));
@@ -1850,7 +1990,10 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
 
     // The check's refusal, or a walk that failed, counts only once the trust install is known to be
     // still wanted and the office and anchor not to have moved.
-    let redaction = redaction.as_ref().map(crate::util::redaction_utils::HeadWriteCheck::outcome).transpose()?;
+    let redaction = redaction
+        .as_ref()
+        .map(crate::util::redaction_utils::HeadWriteCheck::outcome)
+        .transpose()?;
 
     // An earlier change that stopped before its copy write left the copy behind the anchor this one
     // replaces. Levelled first, a copy an install left is either the anchor the trust file directly
@@ -1874,19 +2017,27 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // Read back, still inside the hold: what a failed write left decides what to put back. An
     // entry that is not a file is said plainly here, not refused: this install may have written.
     let anchor_now = read_trust_file(FILE_NAME_TRUST).map_err(|why| match why {
-        TrustFileError::NotAFile(path) => format!("the trust file (\"{}\") is not a file or a link to one", path),
+        TrustFileError::NotAFile(path) => {
+            format!("the trust file (\"{}\") is not a file or a link to one", path)
+        }
         TrustFileError::Unreadable(why) => why,
     });
     let office_now = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME);
 
     let (anchor_now, office_now) = match (anchor_now, office_now) {
         (Ok(anchor_now), Ok(office_now)) => (anchor_now, office_now),
-        (anchor_now, office_now) => return Err(RefUpdateError::Failed(format!(
-            "{} The trust file and the office could not be read back ({}), so neither was put \
+        (anchor_now, office_now) => {
+            return Err(RefUpdateError::Failed(format!(
+                "{} The trust file and the office could not be read back ({}), so neither was put \
             back; the trust anchor may not match the office.",
-            error,
-            [anchor_now.err(), office_now.err()].into_iter().flatten().collect::<Vec<_>>().join("; ")
-        ))),
+                error,
+                [anchor_now.err(), office_now.err()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )));
+        }
     };
 
     let anchor_is_new = anchor_now.as_deref() == Some(bytes.as_slice());
@@ -1907,7 +2058,12 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     if anchor_is_new && office_now.as_deref() == install.office {
         return match restore_trust_file(install.replaces) {
             Ok(()) => Err(error),
-            Err(e) => Err(RefUpdateError::Failed(put_back_failed_message(&error, &e, install.replaces, &bytes))),
+            Err(e) => Err(RefUpdateError::Failed(put_back_failed_message(
+                &error,
+                &e,
+                install.replaces,
+                &bytes,
+            ))),
         };
     }
 
@@ -1924,7 +2080,12 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
 /// What [`install_trust`] says when putting the trust file back returned an error. The error can
 /// come after the put-back landed (its folder sync failed), so the trust file is read back and
 /// the message names what stands.
-fn put_back_failed_message(error: &RefUpdateError, why: &str, previous: Option<&[u8]>, new: &[u8]) -> String {
+fn put_back_failed_message(
+    error: &RefUpdateError,
+    why: &str,
+    previous: Option<&[u8]>,
+    new: &[u8],
+) -> String {
     match read_trust_file(FILE_NAME_TRUST) {
         Ok(now) if now.as_deref() == previous => match previous {
             Some(_) => format!(
@@ -1957,10 +2118,12 @@ fn put_back_failed_message(error: &RefUpdateError, why: &str, previous: Option<&
 /// own, or the next install's levelling, wrote it), and a copy
 /// standing without the trust file is loss, never an install in flight. Nothing after the copy
 /// write fails the install back, so [`restore_trust_file`] never has a copy to undo.
-fn write_trust_install(lock: &crate::util::lock_utils::RefLock,
-                       install: &TrustInstall,
-                       bytes: &[u8],
-                       redaction: Option<&crate::util::redaction_utils::RedactionCheck>) -> Result<(), RefUpdateError> {
+fn write_trust_install(
+    lock: &crate::util::lock_utils::RefLock,
+    install: &TrustInstall,
+    bytes: &[u8],
+    redaction: Option<&crate::util::redaction_utils::RedactionCheck>,
+) -> Result<(), RefUpdateError> {
     file_utils::write_file_atomically(&DurablePath::trust(), bytes)?;
 
     #[cfg(test)]
@@ -1977,24 +2140,36 @@ fn write_trust_install(lock: &crate::util::lock_utils::RefLock,
 }
 
 /// The office write of [`write_trust_install`]: the office moves to `new_office`.
-fn write_trust_office(lock: &crate::util::lock_utils::RefLock,
-                      install: &TrustInstall,
-                      new_office: &str,
-                      redaction: Option<&crate::util::redaction_utils::RedactionCheck>) -> Result<(), RefUpdateError> {
+fn write_trust_office(
+    lock: &crate::util::lock_utils::RefLock,
+    install: &TrustInstall,
+    new_office: &str,
+    redaction: Option<&crate::util::redaction_utils::RedactionCheck>,
+) -> Result<(), RefUpdateError> {
     #[cfg(test)]
-    let fault = tests::OFFICE_WRITE_FAULT.with(|fault| fault.replace(tests::OfficeWriteFault::None));
+    let fault =
+        tests::OFFICE_WRITE_FAULT.with(|fault| fault.replace(tests::OfficeWriteFault::None));
 
     #[cfg(test)]
     if fault == tests::OfficeWriteFault::Refuse {
         return Err(RefUpdateError::Failed("injected office write refusal".to_string()));
     }
 
-    let redaction = redaction.ok_or_else(|| RefUpdateError::Failed(
-        "The office's move was not checked against the redactions; nothing was written.".to_string()
-    ))?;
+    let redaction = redaction.ok_or_else(|| {
+        RefUpdateError::Failed(
+            "The office's move was not checked against the redactions; nothing was written."
+                .to_string(),
+        )
+    })?;
 
     let written = pallet_utils::update_pallet_head_locked(
-        lock, pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME, install.office, new_office, None, redaction,
+        lock,
+        pallet_utils::PalletNamespace::Meta,
+        OFFICE_PALLET_NAME,
+        install.office,
+        new_office,
+        None,
+        redaction,
     );
 
     #[cfg(test)]
@@ -2060,7 +2235,10 @@ pub enum TrustCopyLevel {
 /// # Returns
 /// * `Ok(TrustCopyLevel)` - What was done, `Unread` when what the copy is judged by did not read.
 /// * `Err(String)`        - The copy heal would write could not be written.
-pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[u8]) -> Result<TrustCopyLevel, String> {
+pub fn level_trust_copy(
+    lock: &crate::util::lock_utils::RefLock,
+    anchor_bytes: &[u8],
+) -> Result<TrustCopyLevel, String> {
     match judge_trust_copy(anchor_bytes) {
         Some(level) => Ok(level),
         None => {
@@ -2080,7 +2258,8 @@ pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &
 pub fn judge_trust_copy(anchor_bytes: &[u8]) -> Option<TrustCopyLevel> {
     // A copy that is the trust file needs nothing, whatever else does not read and whatever heal
     // would note of the anchor both hold.
-    let holds = |name: &str| matches!(read_trust_file(name), Ok(Some(bytes)) if bytes == anchor_bytes);
+    let holds =
+        |name: &str| matches!(read_trust_file(name), Ok(Some(bytes)) if bytes == anchor_bytes);
     if holds(FILE_NAME_TRUST) && holds(FILE_NAME_TRUST_COPY) {
         return Some(TrustCopyLevel::Unchanged);
     }
@@ -2106,7 +2285,8 @@ pub fn judge_trust_copy(anchor_bytes: &[u8]) -> Option<TrustCopyLevel> {
 /// [`install_trust`]'s refusal of a trust file copy that could not be judged.
 fn copy_unread(why: String) -> RefUpdateError {
     RefUpdateError::Failed(crate::error::append_to_message(
-        why, "The trust file's copy could not be checked, so nothing was written.",
+        why,
+        "The trust file's copy could not be checked, so nothing was written.",
     ))
 }
 
@@ -2180,7 +2360,8 @@ pub fn copy_written_by_newer() -> Result<Option<String>, String> {
         return Ok(None);
     };
 
-    Ok(newer_refusal_in(&bytes).map(|refusal| newer_copy_refusal(&refusal, &forklift_root().join(FILE_NAME_TRUST_COPY))))
+    Ok(newer_refusal_in(&bytes)
+        .map(|refusal| newer_copy_refusal(&refusal, &forklift_root().join(FILE_NAME_TRUST_COPY))))
 }
 
 /// The refusal of trust-file `bytes` a newer version of Forklift wrote, which only that version
@@ -2194,7 +2375,11 @@ fn newer_refusal_in(bytes: &[u8]) -> Option<String> {
 
 /// The Newer refusal `refusal`, which names the trust file, said of its copy at `path`.
 fn newer_copy_refusal(refusal: &str, path: &std::path::Path) -> String {
-    format!("{} It stands at \"{}\".", refusal.replacen("The trust file", "The trust file's copy", 1), path.to_string_lossy())
+    format!(
+        "{} It stands at \"{}\".",
+        refusal.replacen("The trust file", "The trust file's copy", 1),
+        path.to_string_lossy()
+    )
 }
 
 /// How a trust file, or its copy, stands against the current office head, as a client judges it.
@@ -2232,7 +2417,9 @@ impl ChainUnjudged {
     /// The refusal, phrased for the user.
     fn into_message(self) -> String {
         match self {
-            ChainUnjudged::Unread(message, _) | ChainUnjudged::SignatureDamaged(message) | ChainUnjudged::Newer(message) => message,
+            ChainUnjudged::Unread(message, _)
+            | ChainUnjudged::SignatureDamaged(message)
+            | ChainUnjudged::Newer(message) => message,
         }
     }
 }
@@ -2243,7 +2430,10 @@ impl ChainUnjudged {
 /// * `Ok(TrustJudged)`       - The judgement.
 /// * `Err(ChainUnjudged)`    - The office chain could not be judged, which says nothing about the
 ///                             trust file, so it is neither used nor written over.
-fn judge_trust_bytes(bytes: &Result<Vec<u8>, String>, office_head: &str) -> Result<TrustJudged, ChainUnjudged> {
+fn judge_trust_bytes(
+    bytes: &Result<Vec<u8>, String>,
+    office_head: &str,
+) -> Result<TrustJudged, ChainUnjudged> {
     let Ok(bytes) = bytes else {
         return Ok(TrustJudged::Unusable);
     };
@@ -2251,7 +2441,9 @@ fn judge_trust_bytes(bytes: &Result<Vec<u8>, String>, office_head: &str) -> Resu
     let anchor = match std::str::from_utf8(bytes).map(parse_trust_anchor_classified) {
         Ok(Ok(anchor)) => anchor,
         Ok(Err(TrustDecodeError::Newer(refusal))) => return Ok(TrustJudged::Newer(refusal)),
-        Ok(Err(TrustDecodeError::Damaged(_) | TrustDecodeError::Older(_))) | Err(_) => return Ok(TrustJudged::Unusable),
+        Ok(Err(TrustDecodeError::Damaged(_) | TrustDecodeError::Older(_))) | Err(_) => {
+            return Ok(TrustJudged::Unusable);
+        }
     };
 
     match crate::util::audit_utils::verify_office_chain_memoized(&anchor, office_head) {
@@ -2259,12 +2451,19 @@ fn judge_trust_bytes(bytes: &Result<Vec<u8>, String>, office_head: &str) -> Resu
         // An object the store could not give keeps what its read said, a damaged signature says
         // nothing of the history it signs, and a signature a newer version may have written is
         // that version's to judge; the rest is the walk's verdict on what it read.
-        Err(crate::util::audit_utils::OfficeChainError::Unreadable(why, fault)) => Err(ChainUnjudged::Unread(why, fault)),
-        Err(crate::util::audit_utils::OfficeChainError::SignatureDamaged(why)) => Err(ChainUnjudged::SignatureDamaged(why)),
-        Err(crate::util::audit_utils::OfficeChainError::Newer(why)) => Err(ChainUnjudged::Newer(why)),
-        Err(crate::util::audit_utils::OfficeChainError::Inauthentic(_) | crate::util::audit_utils::OfficeChainError::Unauthorized { .. }) => {
-            Ok(TrustJudged::Unverified(anchor))
+        Err(crate::util::audit_utils::OfficeChainError::Unreadable(why, fault)) => {
+            Err(ChainUnjudged::Unread(why, fault))
         }
+        Err(crate::util::audit_utils::OfficeChainError::SignatureDamaged(why)) => {
+            Err(ChainUnjudged::SignatureDamaged(why))
+        }
+        Err(crate::util::audit_utils::OfficeChainError::Newer(why)) => {
+            Err(ChainUnjudged::Newer(why))
+        }
+        Err(
+            crate::util::audit_utils::OfficeChainError::Inauthentic(_)
+            | crate::util::audit_utils::OfficeChainError::Unauthorized { .. },
+        ) => Ok(TrustJudged::Unverified(anchor)),
     }
 }
 
@@ -2288,13 +2487,17 @@ fn judge_trust_bytes(bytes: &Result<Vec<u8>, String>, office_head: &str) -> Resu
 ///                   [`RefusalCode::RefDamaged`] one for a trust file beside an unborn office; a
 ///                   newer version's refusal of a file it wrote; or why the store or a file could
 ///                   not be read.
-pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -> Result<(), String> {
+pub(crate) fn refuse_unsettled_trust(
+    _lock: &crate::util::lock_utils::RefLock,
+) -> Result<(), String> {
     let not_served = "So the warehouse is not served, and nothing was written.";
 
     // A missing trust file is the coded read's to judge: it refuses one lost where trust was
     // established, beside a born office or a standing copy.
     let Some(trust) = read_trust_entry(FILE_NAME_TRUST)? else {
-        read_trust_anchor().map_err(|refused| crate::error::append_to_message(refused, "The warehouse is not served."))?;
+        read_trust_anchor().map_err(|refused| {
+            crate::error::append_to_message(refused, "The warehouse is not served.")
+        })?;
         return Ok(());
     };
     let trust_path = forklift_root().join(FILE_NAME_TRUST).to_string_lossy().into_owned();
@@ -2308,7 +2511,11 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
     }
     if let Some(Ok(bytes)) = &copy {
         if let Some(refusal) = newer_refusal_in(bytes) {
-            return Err(format!("{} {}", newer_copy_refusal(&refusal, std::path::Path::new(&copy_path)), not_served));
+            return Err(format!(
+                "{} {}",
+                newer_copy_refusal(&refusal, std::path::Path::new(&copy_path)),
+                not_served
+            ));
         }
     }
 
@@ -2318,20 +2525,27 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         // the window its first anchor was put and its office not yet lifted. The office ref of a
         // finished install lost since reads the same, and nothing here tells the two apart, so
         // that loss is let through too: a lower from the remote holding the office mends it.
-        let reads = |bytes: &[u8]| std::str::from_utf8(bytes).is_ok_and(|text| parse_trust_anchor_classified(text).is_ok());
+        let reads = |bytes: &[u8]| {
+            std::str::from_utf8(bytes).is_ok_and(|text| parse_trust_anchor_classified(text).is_ok())
+        };
         if trust.as_ref().is_ok_and(|bytes| reads(bytes)) && copy.as_ref() == Some(&trust) {
             return Ok(());
         }
         // An older version's file is said to be one, and its trust file not to be damaged.
-        let older = OlderFiles::of(trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes)),
-            matches!(&copy, Some(Ok(bytes)) if older_trust_bytes(bytes)));
+        let older = OlderFiles::of(
+            trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes)),
+            matches!(&copy, Some(Ok(bytes)) if older_trust_bytes(bytes)),
+        );
         let (damaged, older_said) = match older {
             Some(files) => (
                 match files {
                     OlderFiles::Copy => " the trust file was damaged,",
                     _ => "",
                 },
-                format!(" {} written by an older version of Forklift, which this version does not read.", files.said()),
+                format!(
+                    " {} written by an older version of Forklift, which this version does not read.",
+                    files.said()
+                ),
             ),
             None => (" the trust file was damaged,", String::new()),
         };
@@ -2352,8 +2566,13 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         ).into());
     };
 
-    let trust_judged = judge_trust_bytes(&trust, &office_head).map_err(ChainUnjudged::into_message)?;
-    let copy_judged = copy.as_ref().map(|copy| judge_trust_bytes(copy, &office_head)).transpose().map_err(ChainUnjudged::into_message)?;
+    let trust_judged =
+        judge_trust_bytes(&trust, &office_head).map_err(ChainUnjudged::into_message)?;
+    let copy_judged = copy
+        .as_ref()
+        .map(|copy| judge_trust_bytes(copy, &office_head))
+        .transpose()
+        .map_err(ChainUnjudged::into_message)?;
 
     let copy_differs = copy.as_ref().is_some_and(|copy| match (copy, &trust) {
         (Ok(copy), Ok(trust)) => copy != trust,
@@ -2373,39 +2592,59 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         // still verifies, so nothing here tells which to keep.
         (TrustJudged::Usable, true) => (
             RefusalCode::TrustDamaged,
-            format!("The trust file (\"{}\") and its copy (\"{}\") both verify the office pallet, but they differ.", trust_path, copy_path),
+            format!(
+                "The trust file (\"{}\") and its copy (\"{}\") both verify the office pallet, but they differ.",
+                trust_path, copy_path
+            ),
             DIFFER_WAYS_OUT.into(),
             String::new(),
         ),
         // Heal does not write the copy over what is not a file: that is moved aside first.
         (TrustJudged::Usable, false) if matches!(copy, Some(Err(_))) => (
             RefusalCode::TrustDamaged,
-            format!("The trust file (\"{}\") verifies the office pallet, but its copy (\"{}\") is not a file or a link to one.", trust_path, copy_path),
+            format!(
+                "The trust file (\"{}\") verifies the office pallet, but its copy (\"{}\") is not a file or a link to one.",
+                trust_path, copy_path
+            ),
             MOVE_COPY_ASIDE.into(),
             String::new(),
         ),
         (TrustJudged::Usable, false) => (
             RefusalCode::TrustDamaged,
-            format!("The trust file (\"{}\") verifies the office pallet, but its copy (\"{}\") differs from it.", trust_path, copy_path),
+            format!(
+                "The trust file (\"{}\") verifies the office pallet, but its copy (\"{}\") differs from it.",
+                trust_path, copy_path
+            ),
             "".into(),
             "forklift heal".to_string(),
         ),
         // A server's re-genesis adopts the office as it stands and leaves it there, so its anchor
         // verifies no office until the office moves on: a served root whose witnesses were lost.
-        (TrustJudged::Unverified(_), false) if trust.as_ref().is_ok_and(|bytes| lost_served_witnesses(bytes, copy.as_ref(), &office_head)) => (
-            RefusalCode::TombstonesDamaged,
-            lost_witnesses_said(&trust_path),
-            "".into(),
-            TrustWaysOut::LostWitness.next_step(),
-        ),
+        (TrustJudged::Unverified(_), false)
+            if trust
+                .as_ref()
+                .is_ok_and(|bytes| lost_served_witnesses(bytes, copy.as_ref(), &office_head)) =>
+        {
+            (
+                RefusalCode::TombstonesDamaged,
+                lost_witnesses_said(&trust_path),
+                "".into(),
+                TrustWaysOut::LostWitness.next_step(),
+            )
+        }
         // A trust file heal does not keep: the ways out heal and every reader of the trust file
         // name over the same state.
         (_, copy_usable) => {
             // What the trust file is, as heal says it: only an anchor that parses can fail to verify
             // the office. A file a newer version wrote was refused above.
-            let trust_said = match (&trust_judged, trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes))) {
+            let trust_said = match (
+                &trust_judged,
+                trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes)),
+            ) {
                 (TrustJudged::Unverified(_), _) => "does not verify the office pallet",
-                (_, true) => "was written by an older version of Forklift, which this version does not read",
+                (_, true) => {
+                    "was written by an older version of Forklift, which this version does not read"
+                }
                 _ => "does not read as an anchor",
             };
             let why = match (trust.is_err(), copy_usable) {
@@ -2413,12 +2652,18 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
                     "The trust file (\"{}\") is not a file or a link to one, but its copy (\"{}\") verifies the office pallet.",
                     trust_path, copy_path
                 ),
-                (false, true) => format!("The trust file (\"{}\") {}, but its copy (\"{}\") verifies the office pallet.", trust_path, trust_said, copy_path),
+                (false, true) => format!(
+                    "The trust file (\"{}\") {}, but its copy (\"{}\") verifies the office pallet.",
+                    trust_path, trust_said, copy_path
+                ),
                 (true, false) => format!(
                     "The trust file (\"{}\") is not a file or a link to one, and no copy beside it verifies the office pallet.",
                     trust_path
                 ),
-                (false, false) => format!("The trust file (\"{}\") {}, and no copy beside it verifies the office pallet.", trust_path, trust_said),
+                (false, false) => format!(
+                    "The trust file (\"{}\") {}, and no copy beside it verifies the office pallet.",
+                    trust_path, trust_said
+                ),
             };
             let ways_out = heal_trust_verdict();
             (RefusalCode::TrustDamaged, why, ways_out.ways_out(), ways_out.next_step())
@@ -2462,11 +2707,13 @@ impl TrustRestored {
         match self.written {
             TrustFileWritten::Trust => format!(
                 "The trust file \"{}\" was missing or did not hold the anchor, and is restored from its copy \"{}\".",
-                self.path.to_string_lossy(), self.from.to_string_lossy()
+                self.path.to_string_lossy(),
+                self.from.to_string_lossy()
             ),
             TrustFileWritten::Copy => format!(
                 "The trust file's copy \"{}\" was missing or out of step, and is rewritten from the trust file \"{}\".",
-                self.path.to_string_lossy(), self.from.to_string_lossy()
+                self.path.to_string_lossy(),
+                self.from.to_string_lossy()
             ),
         }
     }
@@ -2552,21 +2799,30 @@ fn repair_trust_noting(repair: &mut TrustRepair) -> Result<(), String> {
         return Ok(());
     };
 
-    let (trust_path, copy_path) = (forklift_root().join(FILE_NAME_TRUST), forklift_root().join(FILE_NAME_TRUST_COPY));
+    let (trust_path, copy_path) =
+        (forklift_root().join(FILE_NAME_TRUST), forklift_root().join(FILE_NAME_TRUST_COPY));
     match write {
         TrustFileWritten::Trust => {
             let Some(Ok(bytes)) = &files.copy else {
                 unreachable!("only a copy that parses is written to the trust file");
             };
             file_utils::write_file_atomically(&DurablePath::trust(), bytes)?;
-            repair.restored = Some(TrustRestored { written: TrustFileWritten::Trust, path: trust_path, from: copy_path });
+            repair.restored = Some(TrustRestored {
+                written: TrustFileWritten::Trust,
+                path: trust_path,
+                from: copy_path,
+            });
         }
         TrustFileWritten::Copy => {
             let Some(Ok(bytes)) = &files.trust else {
                 unreachable!("only a trust file that parses is written to the copy");
             };
             write_trust_copy(&lock, bytes)?;
-            repair.restored = Some(TrustRestored { written: TrustFileWritten::Copy, path: copy_path, from: trust_path });
+            repair.restored = Some(TrustRestored {
+                written: TrustFileWritten::Copy,
+                path: copy_path,
+                from: trust_path,
+            });
         }
     }
 
@@ -2647,14 +2903,20 @@ impl TrustWaysOut {
     /// The ways out a refusal of the trust file names, after what it says.
     pub(crate) fn ways_out(self) -> std::borrow::Cow<'static, str> {
         match self {
-            TrustWaysOut::Restores => "The copy beside it holds an anchor heal can restore the trust file from.".into(),
+            TrustWaysOut::Restores => {
+                "The copy beside it holds an anchor heal can restore the trust file from.".into()
+            }
             TrustWaysOut::MoveAside => MOVE_TRUST_ASIDE.into(),
             TrustWaysOut::Differ => DIFFER_WAYS_OUT.into(),
-            TrustWaysOut::Settled { served } | TrustWaysOut::Unverified { served } => unverified_office_ways_out(served).into(),
+            TrustWaysOut::Settled { served } | TrustWaysOut::Unverified { served } => {
+                unverified_office_ways_out(served).into()
+            }
             TrustWaysOut::LostAnchor { served } | TrustWaysOut::Older { served, .. } => {
                 let lost = lost_anchor_ways_out(served);
                 match self {
-                    TrustWaysOut::Older { files, .. } => format!("{} {} {}", files.said(), OLDER_TRUST_WAYS_OUT, lost).into(),
+                    TrustWaysOut::Older { files, .. } => {
+                        format!("{} {} {}", files.said(), OLDER_TRUST_WAYS_OUT, lost).into()
+                    }
                     _ => lost.into(),
                 }
             }
@@ -2666,7 +2928,9 @@ impl TrustWaysOut {
     /// What a refusal of a trust file that does not parse says of its copy, before the ways out.
     fn copy_said(self) -> &'static str {
         match self {
-            TrustWaysOut::Unverified { .. } => " Its copy holds an anchor that does not verify the office pallet.",
+            TrustWaysOut::Unverified { .. } => {
+                " Its copy holds an anchor that does not verify the office pallet."
+            }
             _ => "",
         }
     }
@@ -2705,7 +2969,10 @@ impl OlderFiles {
 /// Whether `bytes`, standing as the trust file or its copy, are a file an older version of
 /// Forklift wrote: its version entry names an older version.
 fn older_trust_bytes(bytes: &[u8]) -> bool {
-    matches!(std::str::from_utf8(bytes).map(parse_trust_anchor_classified), Ok(Err(TrustDecodeError::Older(_))))
+    matches!(
+        std::str::from_utf8(bytes).map(parse_trust_anchor_classified),
+        Ok(Err(TrustDecodeError::Older(_)))
+    )
 }
 
 /// What leads the lost-anchor ways out where the trust file or its copy is one an older version
@@ -2728,7 +2995,8 @@ const MOVE_COPY_ASIDE: &str = "Move the copy aside, then run \"forklift heal\", 
     trust file.";
 
 /// The way out of two files that both serve and differ.
-const DIFFER_WAYS_OUT: &str = "Move aside whichever of the two you do not trust, then run \"forklift heal\".";
+const DIFFER_WAYS_OUT: &str =
+    "Move aside whichever of the two you do not trust, then run \"forklift heal\".";
 
 /// The way out of a served root whose served mark and tombstone list were lost
 /// ([`TrustWaysOut::LostWitness`]): their repair, named as it runs on this root, marks the root
@@ -2772,21 +3040,31 @@ enum TrustRead {
 /// * `Ok(TrustRead)` - What was read.
 /// * `Err(String)`   - A newer version's refusal of a file it wrote.
 fn read_trust_files() -> Result<TrustRead, String> {
-    let (trust, copy) = match (read_trust_entry(FILE_NAME_TRUST), read_trust_entry(FILE_NAME_TRUST_COPY)) {
-        (Ok(trust), Ok(copy)) => (trust, copy),
-        (Err(why), _) | (_, Err(why)) => return Ok(TrustRead::Unchecked(why)),
-    };
+    let (trust, copy) =
+        match (read_trust_entry(FILE_NAME_TRUST), read_trust_entry(FILE_NAME_TRUST_COPY)) {
+            (Ok(trust), Ok(copy)) => (trust, copy),
+            (Err(why), _) | (_, Err(why)) => return Ok(TrustRead::Unchecked(why)),
+        };
     let unchanged = "Nothing was changed.";
 
     // What a newer version wrote is that version's to judge.
     if let Some(Ok(bytes)) = &trust {
         if let Some(refusal) = newer_refusal_in(bytes) {
-            return Err(format!("{} It stands at \"{}\". {}", refusal, forklift_root().join(FILE_NAME_TRUST).to_string_lossy(), unchanged));
+            return Err(format!(
+                "{} It stands at \"{}\". {}",
+                refusal,
+                forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
+                unchanged
+            ));
         }
     }
     if let Some(Ok(bytes)) = &copy {
         if let Some(refusal) = newer_refusal_in(bytes) {
-            return Err(format!("{} {}", newer_copy_refusal(&refusal, &forklift_root().join(FILE_NAME_TRUST_COPY)), unchanged));
+            return Err(format!(
+                "{} {}",
+                newer_copy_refusal(&refusal, &forklift_root().join(FILE_NAME_TRUST_COPY)),
+                unchanged
+            ));
         }
     }
 
@@ -2820,7 +3098,9 @@ struct TrustPlan {
 /// `files`, and the ways out that judgement leaves; it writes nothing itself. Notes go into
 /// `notes`.
 fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
-    use TrustWaysOut::{Differ, LostAnchor, LostWitness, MoveAside, Older, Restores, Settled, Unjudged, Unverified};
+    use TrustWaysOut::{
+        Differ, LostAnchor, LostWitness, MoveAside, Older, Restores, Settled, Unjudged, Unverified,
+    };
 
     let TrustFiles { trust, copy, office_head, served } = files;
     let served = *served;
@@ -2828,10 +3108,14 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
     let copy_path = forklift_root().join(FILE_NAME_TRUST_COPY);
     let unchanged = "Nothing was changed.";
     let client_unborn = !served && office_head.is_none();
-    let plan = |ways_out: TrustWaysOut, outcome: Result<Option<TrustFileWritten>, String>| TrustPlan { ways_out, outcome };
+    let plan = |ways_out: TrustWaysOut, outcome: Result<Option<TrustFileWritten>, String>| {
+        TrustPlan { ways_out, outcome }
+    };
 
     let parsed = |file: &Option<Result<Vec<u8>, String>>| match file {
-        Some(Ok(bytes)) => std::str::from_utf8(bytes).ok().and_then(|text| parse_trust_anchor_classified(text).ok()),
+        Some(Ok(bytes)) => std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| parse_trust_anchor_classified(text).ok()),
         _ => None,
     };
     let (trust_anchor, copy_anchor) = (parsed(trust), parsed(copy));
@@ -2859,11 +3143,14 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
 
     // Whether `file`, parsed as `anchor`, is usable. A chain the store cannot read, or one a newer
     // version may have signed, says nothing of either file, so nothing is written over it.
-    let usable = |file: &Option<Result<Vec<u8>, String>>, anchor: &Option<TrustAnchor>| -> Result<bool, String> {
+    let usable = |file: &Option<Result<Vec<u8>, String>>,
+                  anchor: &Option<TrustAnchor>|
+     -> Result<bool, String> {
         let (Some(file), Some(anchor)) = (file, anchor) else {
             return Ok(false);
         };
-        anchor_serves(file, anchor, office_head.as_deref(), served).map_err(ChainUnjudged::into_message)
+        anchor_serves(file, anchor, office_head.as_deref(), served)
+            .map_err(ChainUnjudged::into_message)
     };
 
     if matches!((trust, copy), (Some(Ok(trust)), Some(Ok(copy))) if trust == copy) {
@@ -2872,9 +3159,16 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
             return match client_unborn {
                 // The note above says what stands.
                 true => plan(ways_out, Ok(None)),
-                false => plan(ways_out, Err(neither_usable_refusal(
-                    &trust_path, entry_said(trust, &trust_anchor, trust_older), &copy_path, "is the same", ways_out,
-                ))),
+                false => plan(
+                    ways_out,
+                    Err(neither_usable_refusal(
+                        &trust_path,
+                        entry_said(trust, &trust_anchor, trust_older),
+                        &copy_path,
+                        "is the same",
+                        ways_out,
+                    )),
+                ),
             };
         }
         if client_unborn {
@@ -2885,8 +3179,15 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
         return match usable(trust, &trust_anchor) {
             Ok(true) => plan(Settled { served }, Ok(None)),
             // The first serve judges the same state by the same predicate.
-            Ok(false) if !served && matches!((trust, office_head), (Some(Ok(bytes)), Some(head)) if lost_served_witnesses(bytes, copy.as_ref(), head)) => {
-                notes.push(format!("{} {}", lost_witnesses_said(&trust_path.to_string_lossy()), LostWitness.ways_out()));
+            Ok(false)
+                if !served
+                    && matches!((trust, office_head), (Some(Ok(bytes)), Some(head)) if lost_served_witnesses(bytes, copy.as_ref(), head)) =>
+            {
+                notes.push(format!(
+                    "{} {}",
+                    lost_witnesses_said(&trust_path.to_string_lossy()),
+                    LostWitness.ways_out()
+                ));
                 plan(LostWitness, Ok(None))
             }
             Ok(false) => {
@@ -2904,7 +3205,8 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
         };
     }
 
-    let differ = || -> String { CoreError::refusal(
+    let differ = || -> String {
+        CoreError::refusal(
         RefusalCode::TrustDamaged,
         format!(
             "The trust file (\"{}\") and its copy (\"{}\") differ, and both {}, so heal cannot tell which \
@@ -2917,14 +3219,17 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
             unchanged
         ),
         String::new(),
-    ).into() };
+    ).into()
+    };
 
     // Whether the trust file is a server's re-genesis of the anchor in the copy, over the office as
     // it stands: an install that stopped before its copy write left them so.
     let successor = match (&trust_anchor, &copy_anchor, office_head) {
-        (Some(trust), Some(copy), Some(head)) => served
-            && trust.prior_genesis.as_deref() == Some(copy.genesis.as_str())
-            && trust.adopts.as_deref() == Some(head.as_str()),
+        (Some(trust), Some(copy), Some(head)) => {
+            served
+                && trust.prior_genesis.as_deref() == Some(copy.genesis.as_str())
+                && trust.adopts.as_deref() == Some(head.as_str())
+        }
         _ => false,
     };
 
@@ -2941,7 +3246,8 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
         // whatever the office chain says of the copy, it is written, so the chain is not read.
         false if successor => TrustFileWritten::Copy,
         false => {
-            let judged = usable(trust, &trust_anchor).and_then(|trust_usable| Ok((trust_usable, usable(copy, &copy_anchor)?)));
+            let judged = usable(trust, &trust_anchor)
+                .and_then(|trust_usable| Ok((trust_usable, usable(copy, &copy_anchor)?)));
             let (trust_usable, copy_usable) = match judged {
                 Ok(judged) => judged,
                 Err(why) => {
@@ -2960,10 +3266,16 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
                         true => Unverified { served },
                         false => lost(served),
                     };
-                    return plan(ways_out, Err(neither_usable_refusal(
-                        &trust_path, entry_said(trust, &trust_anchor, trust_older), &copy_path, entry_said(copy, &copy_anchor, copy_older),
+                    return plan(
                         ways_out,
-                    )));
+                        Err(neither_usable_refusal(
+                            &trust_path,
+                            entry_said(trust, &trust_anchor, trust_older),
+                            &copy_path,
+                            entry_said(copy, &copy_anchor, copy_older),
+                            ways_out,
+                        )),
+                    );
                 }
             }
         }
@@ -3076,7 +3388,11 @@ fn served_or_unknown() -> bool {
 
 /// What stands of the trust file or its copy, `file`, parsed as `anchor` (`older`: one an older
 /// version wrote), that no anchor can be restored from it.
-fn entry_said(file: &Option<Result<Vec<u8>, String>>, anchor: &Option<TrustAnchor>, older: bool) -> &'static str {
+fn entry_said(
+    file: &Option<Result<Vec<u8>, String>>,
+    anchor: &Option<TrustAnchor>,
+    older: bool,
+) -> &'static str {
     match (file, anchor) {
         (None, _) => "is missing",
         (Some(Err(_)), _) => "is not a file or a link to one",
@@ -3098,7 +3414,13 @@ fn read_trust_entry(name: &str) -> Result<Option<Result<Vec<u8>, String>>, Strin
 
 /// The refusal of a trust file and a copy neither of which heal can restore the anchor from,
 /// saying of each why (`trust_said`, `copy_said`), with the ways out heal's judgement leaves.
-fn neither_usable_refusal(trust_path: &std::path::Path, trust_said: &str, copy_path: &std::path::Path, copy_said: &str, ways_out: TrustWaysOut) -> String {
+fn neither_usable_refusal(
+    trust_path: &std::path::Path,
+    trust_said: &str,
+    copy_path: &std::path::Path,
+    copy_said: &str,
+    ways_out: TrustWaysOut,
+) -> String {
     CoreError::refusal(
         RefusalCode::TrustDamaged,
         format!(
@@ -3168,7 +3490,11 @@ pub fn office_unborn_step() -> String {
         return format!(
             "On a served warehouse that is the state before the enrolling client lifts the office pallet; if it was lifted here \
             before, restore its ref (\"{}\") from a backup.",
-            pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME).to_string_lossy()
+            pallet_utils::get_pallet_ref_path(
+                pallet_utils::PalletNamespace::Meta,
+                OFFICE_PALLET_NAME
+            )
+            .to_string_lossy()
         );
     }
     match unborn_office_remedy(unchecked_remote()) {
@@ -3195,11 +3521,16 @@ fn unchecked_remote() -> Option<bool> {
 pub fn office_unborn_refusal_over(closing: &str, lowerable: Option<bool>) -> String {
     let served = match crate::util::tombstone_utils::served_state() {
         Ok(state) => state != crate::util::tombstone_utils::ServedState::Never,
-        Err(unreadable) => return crate::error::append_to_message(unreadable, &format!(
-            "The office pallet is also unborn beside the trust file, and which remedy that takes turns on \
+        Err(unreadable) => {
+            return crate::error::append_to_message(
+                unreadable,
+                &format!(
+                    "The office pallet is also unborn beside the trust file, and which remedy that takes turns on \
             whether this warehouse is served. {}",
-            closing
-        )),
+                    closing
+                ),
+            );
+        }
     };
     if served {
         return format!(
@@ -3207,7 +3538,11 @@ pub fn office_unborn_refusal_over(closing: &str, lowerable: Option<bool>) -> Str
             can be checked. {} On a served warehouse that is the state before the enrolling client lifts the office \
             pallet. If it was lifted here before, its ref (\"{}\") was lost: restore it from a backup.",
             closing,
-            pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME).to_string_lossy()
+            pallet_utils::get_pallet_ref_path(
+                pallet_utils::PalletNamespace::Meta,
+                OFFICE_PALLET_NAME
+            )
+            .to_string_lossy()
         );
     }
     let (next_step, ways_out) = match unborn_office_remedy(lowerable) {
@@ -3239,7 +3574,8 @@ fn unborn_office_remedy(lowerable: Option<bool>) -> (String, String) {
         an older head than the last re-admits any key revoked since. If an enrollment stopped before it wrote \
         the office pallet, there is no ref to restore: where no remote holds this anchor, move the trust file \
         (\"{}\") and its copy (\"{}\") aside and run \"forklift office enroll\" again.",
-        pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME).to_string_lossy(),
+        pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME)
+            .to_string_lossy(),
         forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
         forklift_root().join(FILE_NAME_TRUST_COPY).to_string_lossy()
     );
@@ -3274,7 +3610,10 @@ pub(crate) fn write_trust_anchor(anchor: &TrustAnchor) -> Result<(), String> {
     let path = DurablePath::trust();
 
     if path.as_path().exists() {
-        return Err("Trust is already established for this warehouse; it cannot be re-established.".to_string());
+        return Err(
+            "Trust is already established for this warehouse; it cannot be re-established."
+                .to_string(),
+        );
     }
 
     file_utils::write_file_atomically(&path, encode_trust_anchor(anchor).as_bytes())
@@ -3307,7 +3646,10 @@ pub fn encode_trust_anchor(anchor: &TrustAnchor) -> String {
         let mut replaced = toml_edit::Array::new();
 
         for earlier in &anchor.replaced {
-            replaced.push(toml_edit::Array::from_iter([earlier.genesis.as_str(), earlier.adopted.as_str()]));
+            replaced.push(toml_edit::Array::from_iter([
+                earlier.genesis.as_str(),
+                earlier.adopted.as_str(),
+            ]));
         }
 
         doc["replaced"] = value(replaced);
@@ -3364,17 +3706,23 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
     let mut keys: Vec<KeyRecord> = Vec::new();
 
     let Some(tracked) = resolve_subtree_faulted(
-        office_parcel_hash, &tree_hash, &[TREE_NAME_FORKLIFT, TREE_NAME_TRACKED],
-    )? else {
+        office_parcel_hash,
+        &tree_hash,
+        &[TREE_NAME_FORKLIFT, TREE_NAME_TRACKED],
+    )?
+    else {
         return Ok(OfficeState { users, keys });
     };
 
     // A `users` or `keys` file instead of a folder would otherwise read as an office with no
     // such records.
-    if let Some((name, _)) = tracked.get_files()
-        .find(|(name, _)| name.as_str() == TREE_NAME_USERS || name.as_str() == TREE_NAME_KEYS) {
+    if let Some((name, _)) = tracked
+        .get_files()
+        .find(|(name, _)| name.as_str() == TREE_NAME_USERS || name.as_str() == TREE_NAME_KEYS)
+    {
         return Err(NotOffice(file_in_place_of_folder(
-            office_parcel_hash, &[TREE_NAME_FORKLIFT, TREE_NAME_TRACKED, name.as_str()],
+            office_parcel_hash,
+            &[TREE_NAME_FORKLIFT, TREE_NAME_TRACKED, name.as_str()],
         )));
     }
 
@@ -3393,39 +3741,58 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
 
         // A record that cannot be loaded or does not parse is named by parcel and file, as a
         // misfiled one is; one the store could not give keeps what its read said.
-        let unreadable = |file_name: &str, (error, fault): (String, crate::util::file_utils::ReadFault)| {
-            OfficeShapeError::Unread(format!(
-                "The office parcel {} holds a record {}/{} that cannot be read: {}",
-                office_parcel_hash, name, file_name, error
-            ), fault)
-        };
+        let unreadable =
+            |file_name: &str, (error, fault): (String, crate::util::file_utils::ReadFault)| {
+                OfficeShapeError::Unread(
+                    format!(
+                        "The office parcel {} holds a record {}/{} that cannot be read: {}",
+                        office_parcel_hash, name, file_name, error
+                    ),
+                    fault,
+                )
+            };
         // A record the store verified that does not parse is one this build cannot read, never
         // damage.
-        let unparseable = |file_name: &str, error: String| OfficeShapeError::Unread(format!(
-            "The office parcel {} holds a record {}/{} that this Forklift cannot parse: {}",
-            office_parcel_hash, name, file_name, error
-        ), crate::util::file_utils::ReadFault::Newer);
+        let unparseable = |file_name: &str, error: String| {
+            OfficeShapeError::Unread(
+                format!(
+                    "The office parcel {} holds a record {}/{} that this Forklift cannot parse: {}",
+                    office_parcel_hash, name, file_name, error
+                ),
+                crate::util::file_utils::ReadFault::Newer,
+            )
+        };
 
         match name.as_str() {
             TREE_NAME_USERS => {
                 for (file_name, file) in subtree.get_files() {
-                    let toml = load_record_faulted(&file.hash).map_err(|e| unreadable(file_name, e))?;
+                    let toml =
+                        load_record_faulted(&file.hash).map_err(|e| unreadable(file_name, e))?;
                     let user = parse_user_record(&toml).map_err(|e| unparseable(file_name, e))?;
                     verify_record_file_name(
-                        office_parcel_hash, TREE_NAME_USERS, file_name,
-                        &user_record_file_name(&user), &format!("user {}", user.identifier),
-                    ).map_err(NotOffice)?;
+                        office_parcel_hash,
+                        TREE_NAME_USERS,
+                        file_name,
+                        &user_record_file_name(&user),
+                        &format!("user {}", user.identifier),
+                    )
+                    .map_err(NotOffice)?;
                     users.push(user);
                 }
             }
             TREE_NAME_KEYS => {
                 for (file_name, file) in subtree.get_files() {
-                    let toml = load_record_faulted(&file.hash).map_err(|e| unreadable(file_name, e))?;
+                    let toml =
+                        load_record_faulted(&file.hash).map_err(|e| unreadable(file_name, e))?;
                     let key = parse_key_record(&toml).map_err(|e| unparseable(file_name, e))?;
                     verify_record_file_name(
-                        office_parcel_hash, TREE_NAME_KEYS, file_name,
-                        &key_record_file_name(&key), &format!("key {}", key.key_id),
-                    ).map_err(NotOffice)?;
+                        office_parcel_hash,
+                        TREE_NAME_KEYS,
+                        file_name,
+                        &key_record_file_name(&key),
+                        &format!("key {}", key.key_id),
+                    )
+                    .map_err(NotOffice)?;
                     keys.push(key);
                 }
             }
@@ -3457,12 +3824,14 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
 /// * `Ok(String)`          - The hash of the new office parcel.
 /// * `Err(RefUpdateError)` - `Failed` if an object could not be built, stored or signed, or the
 ///                           office ref write's refusal or failure.
-pub fn stack_office_parcel(state: &OfficeState,
-                           actor: &Operator,
-                           description: String,
-                           signing_key_id: &str,
-                           base: Option<&str>,
-                           preconditions: &RefPreconditions) -> Result<String, RefUpdateError> {
+pub fn stack_office_parcel(
+    state: &OfficeState,
+    actor: &Operator,
+    description: String,
+    signing_key_id: &str,
+    base: Option<&str>,
+    preconditions: &RefPreconditions,
+) -> Result<String, RefUpdateError> {
     let parents: Vec<String> = base.map(str::to_string).into_iter().collect();
     let hash = build_and_sign_office_parcel(state, actor, description, signing_key_id, parents)?;
 
@@ -3479,11 +3848,13 @@ pub fn stack_office_parcel(state: &OfficeState,
 /// # Returns
 /// * `Ok(String)`  - The hash of the new (unlinked) office parcel.
 /// * `Err(String)` - If an object could not be built, stored or signed.
-pub fn build_and_sign_office_parcel(state: &OfficeState,
-                                    actor: &Operator,
-                                    description: String,
-                                    signing_key_id: &str,
-                                    parents: Vec<String>) -> Result<String, String> {
+pub fn build_and_sign_office_parcel(
+    state: &OfficeState,
+    actor: &Operator,
+    description: String,
+    signing_key_id: &str,
+    parents: Vec<String>,
+) -> Result<String, String> {
     // Refuse, before anything is stored or signed, a state no reader would accept: a key
     // whose id is not its public key's, or two records for one subject (which would also
     // collapse into one file here, silently dropping the other).
@@ -3494,7 +3865,10 @@ pub fn build_and_sign_office_parcel(state: &OfficeState,
         let file_name = user_record_file_name(user);
 
         if !user_files.insert(file_name.clone()) {
-            return Err(format!("The office state holds two records for user {}.", user.identifier));
+            return Err(format!(
+                "The office state holds two records for user {}.",
+                user.identifier
+            ));
         }
 
         user_records.push((file_name, user_record_to_toml(user)));
@@ -3508,7 +3882,8 @@ pub fn build_and_sign_office_parcel(state: &OfficeState,
 
         if key.key_id != actual_id {
             return Err(format!(
-                "The office state holds key {} with a public key whose id is {}.", key.key_id, actual_id
+                "The office state holds key {} with a public key whose id is {}.",
+                key.key_id, actual_id
             ));
         }
 
@@ -3521,13 +3896,15 @@ pub fn build_and_sign_office_parcel(state: &OfficeState,
         key_records.push((file_name, key_record_to_toml(key)));
     }
 
-    let mut users_tree = TreeItem::new(TREE_NAME_USERS.to_string(), String::new(), DirEntryType::Tree);
+    let mut users_tree =
+        TreeItem::new(TREE_NAME_USERS.to_string(), String::new(), DirEntryType::Tree);
 
     for (file_name, toml) in user_records {
         users_tree.add_child(TreeItem::new(file_name, store_record(&toml)?, DirEntryType::Normal));
     }
 
-    let mut keys_tree = TreeItem::new(TREE_NAME_KEYS.to_string(), String::new(), DirEntryType::Tree);
+    let mut keys_tree =
+        TreeItem::new(TREE_NAME_KEYS.to_string(), String::new(), DirEntryType::Tree);
 
     for (file_name, toml) in key_records {
         keys_tree.add_child(TreeItem::new(file_name, store_record(&toml)?, DirEntryType::Normal));
@@ -3536,12 +3913,14 @@ pub fn build_and_sign_office_parcel(state: &OfficeState,
     store_subtree(&mut users_tree)?;
     store_subtree(&mut keys_tree)?;
 
-    let mut tracked_tree = TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
+    let mut tracked_tree =
+        TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
     tracked_tree.add_child(users_tree);
     tracked_tree.add_child(keys_tree);
     store_subtree(&mut tracked_tree)?;
 
-    let mut forklift_tree = TreeItem::new(TREE_NAME_FORKLIFT.to_string(), String::new(), DirEntryType::Tree);
+    let mut forklift_tree =
+        TreeItem::new(TREE_NAME_FORKLIFT.to_string(), String::new(), DirEntryType::Tree);
     forklift_tree.add_child(tracked_tree);
     store_subtree(&mut forklift_tree)?;
 
@@ -3604,8 +3983,15 @@ fn store_record(toml: &str) -> Result<String, String> {
 /// not UTF-8, which the store verified, is one this build cannot read,
 /// [`ReadFault::Newer`](crate::util::file_utils::ReadFault::Newer).
 fn load_record_faulted(hash: &str) -> Result<String, (String, crate::util::file_utils::ReadFault)> {
-    String::from_utf8(object_utils::load_blob_faulted(hash)?.content)
-        .map_err(|_| (format!("The metadata record {} is not valid UTF-8, so this Forklift cannot read it.", hash), crate::util::file_utils::ReadFault::Newer))
+    String::from_utf8(object_utils::load_blob_faulted(hash)?.content).map_err(|_| {
+        (
+            format!(
+                "The metadata record {} is not valid UTF-8, so this Forklift cannot read it.",
+                hash
+            ),
+            crate::util::file_utils::ReadFault::Newer,
+        )
+    })
 }
 
 /// [`load_record_faulted`]'s bytes-in-hand sibling — parses a record blob's content as a string from an
@@ -3623,16 +4009,23 @@ fn parse_record_bytes(hash: &str, bytes: &[u8]) -> Result<String, String> {
 /// * `Ok(Some(TreeItem))`    - The resolved (loaded) subtree.
 /// * `Ok(None)`              - If a component does not exist.
 /// * `Err(OfficeShapeError)` - If a tree object could not be loaded, or a component is a file.
-fn resolve_subtree_faulted(office_parcel_hash: &str, root_tree_hash: &str, path: &[&str])
-    -> Result<Option<TreeItem>, OfficeShapeError> {
+fn resolve_subtree_faulted(
+    office_parcel_hash: &str,
+    root_tree_hash: &str,
+    path: &[&str],
+) -> Result<Option<TreeItem>, OfficeShapeError> {
     let mut current = object_utils::load_tree_faulted(root_tree_hash)?;
 
     for (depth, component) in path.iter().enumerate() {
         if current.get_files().any(|(name, _)| name == component) {
-            return Err(OfficeShapeError::NotOffice(file_in_place_of_folder(office_parcel_hash, &path[..=depth])));
+            return Err(OfficeShapeError::NotOffice(file_in_place_of_folder(
+                office_parcel_hash,
+                &path[..=depth],
+            )));
         }
 
-        let subtree_hash = current.get_subtrees()
+        let subtree_hash = current
+            .get_subtrees()
             .find(|(name, _)| name == component)
             .map(|(_, item)| item.hash.clone());
 
@@ -3666,7 +4059,11 @@ fn user_record_to_toml(user: &UserRecord) -> String {
     }
 
     if !user.pallets.is_empty() {
-        toml_spelling::write_strings_line(&mut out, "pallets", user.pallets.iter().map(String::as_str));
+        toml_spelling::write_strings_line(
+            &mut out,
+            "pallets",
+            user.pallets.iter().map(String::as_str),
+        );
     }
 
     out
@@ -3684,7 +4081,9 @@ fn parse_user_record(toml: &str) -> Result<UserRecord, String> {
 
         // Absent means a human and no supervisor. A value that is there but is no string is an error:
         // read as absent it would hide that the identity is automated, or who answers for it.
-        class: fields.optional_string("class")?.map_or(Ok(IdentityClass::Human), |class| IdentityClass::parse(&class))?,
+        class: fields
+            .optional_string("class")?
+            .map_or(Ok(IdentityClass::Human), |class| IdentityClass::parse(&class))?,
         supervisor: fields.optional_string("supervisor")?,
 
         // Absent means a writer may write every pallet (`may_write_pallet`), so a damaged list must
@@ -3714,7 +4113,11 @@ fn key_record_to_toml(key: &KeyRecord) -> String {
     }
 
     if !key.distrust_boundary.is_empty() {
-        toml_spelling::write_strings_line(&mut out, "distrust_boundary", key.distrust_boundary.iter().map(String::as_str));
+        toml_spelling::write_strings_line(
+            &mut out,
+            "distrust_boundary",
+            key.distrust_boundary.iter().map(String::as_str),
+        );
     }
 
     toml_spelling::write_string_line(&mut out, "authorized_by", &key.authorized_by);
@@ -3741,7 +4144,8 @@ fn parse_key_record(toml: &str) -> Result<KeyRecord, String> {
         // is damaged is an error: read as absent it would make a revoked key look active, its reason
         // missing, or its boundary shorter than the one that was signed.
         retired_at: fields.optional_integer("retired_at")?,
-        revocation_reason: fields.optional_string("revocation_reason")?
+        revocation_reason: fields
+            .optional_string("revocation_reason")?
             .map(|reason| RevocationReason::parse(&reason))
             .transpose()?,
         distrust_boundary: fields.optional_strings("distrust_boundary")?,
@@ -3780,7 +4184,14 @@ impl<'a> RecordReader<'a> {
 
     /// The refusal of a record whose next line is not `field`, which every record has there.
     fn missing(&mut self, field: &str) -> String {
-        self.stated_key_id().unwrap_or_else(|| format!("A {} record has no \"{}\" entry where Forklift writes it. {}", self.kind, field, not_one_spelling(self.kind)))
+        self.stated_key_id().unwrap_or_else(|| {
+            format!(
+                "A {} record has no \"{}\" entry where Forklift writes it. {}",
+                self.kind,
+                field,
+                not_one_spelling(self.kind)
+            )
+        })
     }
 
     /// The refusal of a key record whose next line states a `key_id`. The id is derived, never stored
@@ -3793,8 +4204,10 @@ impl<'a> RecordReader<'a> {
     }
 
     fn not_a(&self, field: &str, expected: &str) -> String {
-        format!("A {} record's \"{}\" entry is present but is not {}, spelled the way Forklift writes one.",
-            self.kind, field, expected)
+        format!(
+            "A {} record's \"{}\" entry is present but is not {}, spelled the way Forklift writes one.",
+            self.kind, field, expected
+        )
     }
 
     fn end_line(&mut self) -> Result<(), String> {
@@ -3871,9 +4284,12 @@ impl<'a> RecordReader<'a> {
 /// The refusal of a record that is not spelled the way Forklift writes it, whether or not it is
 /// TOML. An unknown field is one such spelling, since the writer emits none.
 fn not_one_spelling(kind: &str) -> String {
-    format!("A {} record is not in the one spelling Forklift writes (its fields in their fixed \
+    format!(
+        "A {} record is not in the one spelling Forklift writes (its fields in their fixed \
         order, its strings and numbers in their plain form, no other field and nothing else on any \
-        line). A signed record has exactly one spelling, so any other is refused.", kind)
+        line). A signed record has exactly one spelling, so any other is refused.",
+        kind
+    )
 }
 
 /// The id of a hex-encoded public key. A key record does not store its id: every lookup
@@ -3911,11 +4327,13 @@ fn user_record_file_name(user: &UserRecord) -> String {
 /// * `file_name`          - The file the record was read from.
 /// * `expected`           - The file its subject names.
 /// * `subject`            - The subject, described for the message ("key <id>").
-fn verify_record_file_name(office_parcel_hash: &str,
-                           tree_name: &str,
-                           file_name: &str,
-                           expected: &str,
-                           subject: &str) -> Result<(), String> {
+fn verify_record_file_name(
+    office_parcel_hash: &str,
+    tree_name: &str,
+    file_name: &str,
+    expected: &str,
+    subject: &str,
+) -> Result<(), String> {
     if file_name == expected {
         return Ok(());
     }
@@ -3938,11 +4356,13 @@ fn read_string(doc: &DocumentMut, field: &str, record_kind: &str) -> Result<Stri
         return Err(format!("{} has no \"{}\" entry.", record_kind_prefix(record_kind), field));
     };
 
-    item.as_str()
-        .map(|s| s.to_string())
-        .ok_or_else(|| format!(
-            "{}'s \"{}\" entry is present but is not a string.", record_kind_prefix(record_kind), field
-        ))
+    item.as_str().map(|s| s.to_string()).ok_or_else(|| {
+        format!(
+            "{}'s \"{}\" entry is present but is not a string.",
+            record_kind_prefix(record_kind),
+            field
+        )
+    })
 }
 
 /// Record kinds that exist exactly once per warehouse, so `"a {kind}"` would misleadingly
@@ -3982,15 +4402,22 @@ fn record_kind_prefix(record_kind: &str) -> String {
 /// that is not an integer — but with its own wording ("is present but is not an
 /// integer"), so a hand-edited, quoted `tagged_at = "1700000000"` is never reported as
 /// missing. For a field this record kind always writes.
-pub(crate) fn read_integer(doc: &DocumentMut, field: &str, record_kind: &str) -> Result<i64, String> {
+pub(crate) fn read_integer(
+    doc: &DocumentMut,
+    field: &str,
+    record_kind: &str,
+) -> Result<i64, String> {
     let Some(item) = doc.get(field) else {
         return Err(format!("{} has no \"{}\" entry.", record_kind_prefix(record_kind), field));
     };
 
-    item.as_integer()
-        .ok_or_else(|| format!(
-            "{}'s \"{}\" entry is present but is not an integer.", record_kind_prefix(record_kind), field
-        ))
+    item.as_integer().ok_or_else(|| {
+        format!(
+            "{}'s \"{}\" entry is present but is not an integer.",
+            record_kind_prefix(record_kind),
+            field
+        )
+    })
 }
 
 /// Read an optional string field, strictly: an absent key is `None` — a defined, expected
@@ -3998,48 +4425,76 @@ pub(crate) fn read_integer(doc: &DocumentMut, field: &str, record_kind: &str) ->
 /// this errors naming the record kind and field. Never conflates "absent" with "present but
 /// the wrong type" the way `doc.get(field).and_then(|item| item.as_str())` collapsing both
 /// cases to `None` would (FORK-81 follow-up: the same lenience `pallets` had).
-fn read_optional_string(doc: &DocumentMut, field: &str, record_kind: &str) -> Result<Option<String>, String> {
-    let Some(item) = doc.get(field) else { return Ok(None); };
+fn read_optional_string(
+    doc: &DocumentMut,
+    field: &str,
+    record_kind: &str,
+) -> Result<Option<String>, String> {
+    let Some(item) = doc.get(field) else {
+        return Ok(None);
+    };
 
-    item.as_str()
-        .map(|s| Some(s.to_string()))
-        .ok_or_else(|| format!(
-            "{}'s \"{}\" entry is present but is not a string.", record_kind_prefix(record_kind), field
-        ))
+    item.as_str().map(|s| Some(s.to_string())).ok_or_else(|| {
+        format!(
+            "{}'s \"{}\" entry is present but is not a string.",
+            record_kind_prefix(record_kind),
+            field
+        )
+    })
 }
 
 /// Read a required array-of-hashes field, strictly: the key must be present and every entry must
 /// be a string, or this errors naming the record kind, the field and (for a bad entry) its index
 /// — never silently drops an entry the way a `filter_map` would. For a field the writer always
 /// serializes (even when empty), a missing key is corruption, not an old/lenient shape.
-fn read_required_string_array(doc: &DocumentMut, field: &str, record_kind: &str) -> Result<Vec<String>, String> {
+fn read_required_string_array(
+    doc: &DocumentMut,
+    field: &str,
+    record_kind: &str,
+) -> Result<Vec<String>, String> {
     // Two arms, like every other reader here: collapsing them would report `boundary = 7` as
     // "has no boundary array entry" while the key is plainly there, sending the reader to add a
     // field that already exists. This was the last single-arm reader in the file.
     let Some(item) = doc.get(field) else {
-        return Err(format!("{} has no \"{}\" array entry.", record_kind_prefix(record_kind), field));
+        return Err(format!(
+            "{} has no \"{}\" array entry.",
+            record_kind_prefix(record_kind),
+            field
+        ));
     };
 
-    let array = item.as_array()
-        .ok_or_else(|| format!(
-            "{}'s \"{}\" entry is present but is not an array.", record_kind_prefix(record_kind), field
-        ))?;
+    let array = item.as_array().ok_or_else(|| {
+        format!(
+            "{}'s \"{}\" entry is present but is not an array.",
+            record_kind_prefix(record_kind),
+            field
+        )
+    })?;
 
     strict_string_array(array, field, record_kind)
 }
 
-
 /// Shared body: every entry of `array` must be a string, or this errors naming the record kind,
 /// the field and the offending entry's index — the strict counterpart of a `filter_map` that
 /// would otherwise silently drop a non-string entry (under-counting whatever this array roots).
-fn strict_string_array(array: &toml_edit::Array, field: &str, record_kind: &str) -> Result<Vec<String>, String> {
-    array.iter()
+fn strict_string_array(
+    array: &toml_edit::Array,
+    field: &str,
+    record_kind: &str,
+) -> Result<Vec<String>, String> {
+    array
+        .iter()
         .enumerate()
-        .map(|(index, entry)| entry.as_str()
-            .map(|s| s.to_string())
-            .ok_or_else(|| format!(
-                "{} has a non-string entry in \"{}\" at index {}.", record_kind_prefix(record_kind), field, index
-            )))
+        .map(|(index, entry)| {
+            entry.as_str().map(|s| s.to_string()).ok_or_else(|| {
+                format!(
+                    "{} has a non-string entry in \"{}\" at index {}.",
+                    record_kind_prefix(record_kind),
+                    field,
+                    index
+                )
+            })
+        })
         .collect()
 }
 
@@ -4100,7 +4555,12 @@ pub(crate) mod tests {
 
     /// A parcel on `head` holding `head`'s records in an office tree of `shape`, properly signed
     /// by `signing_key_id`, so that only its shape can refuse it.
-    pub(crate) fn odd_office_parcel(shape: OddOfficeShape, head: &str, actor: &Operator, signing_key_id: &str) -> String {
+    pub(crate) fn odd_office_parcel(
+        shape: OddOfficeShape,
+        head: &str,
+        actor: &Operator,
+        signing_key_id: &str,
+    ) -> String {
         use OddOfficeShape::*;
 
         let store_tree = |tree: &TreeItem| {
@@ -4108,14 +4568,21 @@ pub(crate) mod tests {
             object.store().unwrap();
             object.hash
         };
-        let folder = |tree: &TreeItem, name: &str| tree.get_subtrees()
-            .find(|(held, _)| held.as_str() == name)
-            .map(|(_, item)| item.hash.clone())
-            .unwrap();
-        let named = |name: &str, hash: &str| TreeItem::new(name.to_string(), hash.to_string(), DirEntryType::Tree);
-        let file = |name: &str, hash: &str| TreeItem::new(name.to_string(), hash.to_string(), DirEntryType::Normal);
+        let folder = |tree: &TreeItem, name: &str| {
+            tree.get_subtrees()
+                .find(|(held, _)| held.as_str() == name)
+                .map(|(_, item)| item.hash.clone())
+                .unwrap()
+        };
+        let named = |name: &str, hash: &str| {
+            TreeItem::new(name.to_string(), hash.to_string(), DirEntryType::Tree)
+        };
+        let file = |name: &str, hash: &str| {
+            TreeItem::new(name.to_string(), hash.to_string(), DirEntryType::Normal)
+        };
 
-        let root = object_utils::load_tree(&object_utils::load_parcel(head).unwrap().tree_hash).unwrap();
+        let root =
+            object_utils::load_tree(&object_utils::load_parcel(head).unwrap().tree_hash).unwrap();
         let metadata = object_utils::load_tree(&folder(&root, TREE_NAME_FORKLIFT)).unwrap();
         let tracked = object_utils::load_tree(&folder(&metadata, TREE_NAME_TRACKED)).unwrap();
         let keys = folder(&tracked, TREE_NAME_KEYS);
@@ -4158,8 +4625,18 @@ pub(crate) mod tests {
             tree_hash: store_tree(&new_root),
             parents: vec![head.to_string()],
             actions: vec![
-                ParcelAction { operator: actor.clone(), action: ParcelActionType::Author, description: None, timestamp },
-                ParcelAction { operator: actor.clone(), action: ParcelActionType::Stack, description: None, timestamp },
+                ParcelAction {
+                    operator: actor.clone(),
+                    action: ParcelActionType::Author,
+                    description: None,
+                    timestamp,
+                },
+                ParcelAction {
+                    operator: actor.clone(),
+                    action: ParcelActionType::Stack,
+                    description: None,
+                    timestamp,
+                },
             ],
             description: Some(format!("{:?}", shape)),
         });
@@ -4204,7 +4681,8 @@ pub(crate) mod tests {
     #[test]
     fn a_record_without_a_class_defaults_to_human() {
         // Any record predating the class field (or a hand-written one) is a human.
-        let toml = "identifier = \"op@x\"\nenrolled_at = 1\nrole = \"admin\"\nidentity_root = \"r\"\n";
+        let toml =
+            "identifier = \"op@x\"\nenrolled_at = 1\nrole = \"admin\"\nidentity_root = \"r\"\n";
         let parsed = parse_user_record(toml).unwrap();
         assert_eq!(parsed.class, IdentityClass::Human);
     }
@@ -4263,7 +4741,8 @@ pub(crate) mod tests {
         for (index, variant) in variants.iter().enumerate() {
             assert_ne!(
                 &base, variant,
-                "field at index {} does not affect UserRecord equality", index
+                "field at index {} does not affect UserRecord equality",
+                index
             );
         }
     }
@@ -4280,10 +4759,13 @@ pub(crate) mod tests {
 
         let error = match read_required_string_array(&doc, "boundary", "trust file") {
             Err(error) => error,
-            Ok(value) => panic!("a present, non-array boundary must error, not read as {:?}", value),
+            Ok(value) => {
+                panic!("a present, non-array boundary must error, not read as {:?}", value)
+            }
         };
 
-        assert!(error.contains("present but is not an array"),
+        assert!(
+            error.contains("present but is not an array"),
             "the error must say the key is present and wrongly typed, not that it is missing: {}",
             error
         );
@@ -4293,8 +4775,11 @@ pub(crate) mod tests {
         let empty: DocumentMut = "".parse().unwrap();
         let absent = read_required_string_array(&empty, "boundary", "trust file").unwrap_err();
 
-        assert!(absent.contains("has no"),
-            "an absent required array must still report absence: {}", absent);
+        assert!(
+            absent.contains("has no"),
+            "an absent required array must still report absence: {}",
+            absent
+        );
     }
 
     /// After putting the trust file back returned an error, the message names what the trust
@@ -4318,8 +4803,16 @@ pub(crate) mod tests {
 
         // (previous, what the trust file holds, the words the message must carry)
         let cases: [(Option<&[u8]>, Option<&[u8]>, &str); 4] = [
-            (Some(previous), Some(previous), "The previous trust anchor was put back, but it may not be on disk durably yet (sync failed)"),
-            (None, None, "The trust file this install created was removed again, but the removal may not be on disk durably yet (sync failed)"),
+            (
+                Some(previous),
+                Some(previous),
+                "The previous trust anchor was put back, but it may not be on disk durably yet (sync failed)",
+            ),
+            (
+                None,
+                None,
+                "The trust file this install created was removed again, but the removal may not be on disk durably yet (sync failed)",
+            ),
             (Some(previous), Some(new), "the trust anchor is the new one while the office is not"),
             (Some(previous), Some(other), "holds neither the previous anchor nor the new one"),
         ];
@@ -4327,7 +4820,9 @@ pub(crate) mod tests {
         for (previous, holds, words) in cases {
             match holds {
                 Some(bytes) => std::fs::write(&path, bytes).unwrap(),
-                None => { let _ = file_utils::remove_file(&path); }
+                None => {
+                    let _ = file_utils::remove_file(&path);
+                }
             }
 
             let message = put_back_failed_message(&error, "sync failed", previous, new);
@@ -4355,12 +4850,14 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&dir);
 
         let path = forklift_root().join(FILE_NAME_TRUST);
-        std::fs::write(&path,
+        std::fs::write(
+            &path,
             "version = 2\n\
              genesis = \"genesis-hash\"\n\
              enabled_at = 1\n\
-             boundary = [\"a-real-hash\", 7]\n"
-        ).unwrap();
+             boundary = [\"a-real-hash\", 7]\n",
+        )
+        .unwrap();
 
         let error = match read_trust_anchor() {
             Err(e) => e,
@@ -4388,9 +4885,15 @@ pub(crate) mod tests {
 
         let error = match parse_key_record(toml) {
             Err(e) => e,
-            Ok(_) => panic!("a non-string distrust_boundary entry must error, not be silently dropped"),
+            Ok(_) => {
+                panic!("a non-string distrust_boundary entry must error, not be silently dropped")
+            }
         };
-        assert!(error.contains("\"distrust_boundary\""), "the error must name the field: {}", error);
+        assert!(
+            error.contains("\"distrust_boundary\""),
+            "the error must name the field: {}",
+            error
+        );
         assert!(error.contains("index 1"), "the error must name the offending index: {}", error);
     }
 
@@ -4466,8 +4969,8 @@ pub(crate) mod tests {
     fn a_user_record_with_no_pallets_key_parses_as_empty_and_stays_unrestricted() {
         let toml = user_record_toml("");
 
-        let parsed = parse_user_record(&toml)
-            .expect("a record with no pallets key must still parse");
+        let parsed =
+            parse_user_record(&toml).expect("a record with no pallets key must still parse");
         assert!(parsed.pallets.is_empty());
         assert!(
             parsed.may_write_pallet("some-arbitrary-pallet"),
@@ -4523,9 +5026,15 @@ pub(crate) mod tests {
 
         let error = match parse_key_record(toml) {
             Err(e) => e,
-            Ok(_) => panic!("a non-string revocation_reason value must error, not silently become none"),
+            Ok(_) => {
+                panic!("a non-string revocation_reason value must error, not silently become none")
+            }
         };
-        assert!(error.contains("\"revocation_reason\""), "the error must name the field: {}", error);
+        assert!(
+            error.contains("\"revocation_reason\""),
+            "the error must name the field: {}",
+            error
+        );
     }
 
     /// `retired_at`'s malformed-vs-absent split: absent legitimately means "active" (the common
@@ -4543,7 +5052,9 @@ pub(crate) mod tests {
 
         let error = match parse_key_record(toml) {
             Err(e) => e,
-            Ok(_) => panic!("a non-integer retired_at value must error, not silently become active"),
+            Ok(_) => {
+                panic!("a non-integer retired_at value must error, not silently become active")
+            }
         };
         assert!(error.contains("\"retired_at\""), "the error must name the field: {}", error);
     }
@@ -4564,13 +5075,15 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&dir);
 
         let path = forklift_root().join(FILE_NAME_TRUST);
-        std::fs::write(&path,
+        std::fs::write(
+            &path,
             "version = 2\n\
              genesis = \"genesis-hash\"\n\
              enabled_at = 1\n\
              boundary = []\n\
-             adopts = 7\n"
-        ).unwrap();
+             adopts = 7\n",
+        )
+        .unwrap();
 
         let error = match read_trust_anchor() {
             Err(e) => e,
@@ -4608,7 +5121,8 @@ pub(crate) mod tests {
         };
         assert!(
             !error.contains("has no"),
-            "a present-but-wrong-type value must not be reported as absent: {}", error
+            "a present-but-wrong-type value must not be reported as absent: {}",
+            error
         );
         assert!(error.contains("is present but is not a string"), "unexpected error: {}", error);
         assert!(error.contains("\"genesis\""), "the error must name the field: {}", error);
@@ -4639,7 +5153,8 @@ pub(crate) mod tests {
         };
         assert!(
             !error.contains("has no"),
-            "a present-but-wrong-type value must not be reported as absent: {}", error
+            "a present-but-wrong-type value must not be reported as absent: {}",
+            error
         );
         assert!(error.contains("is present but is not an integer"), "unexpected error: {}", error);
         assert!(error.contains("\"tagged_at\""), "the error must name the field: {}", error);
@@ -4663,12 +5178,14 @@ pub(crate) mod tests {
         assert!(parse_trust_anchor(&encoded).unwrap() == anchor);
 
         let unversioned = encoded.replacen("version = 2\n", "", 1);
-        let error = parse_trust_anchor(&unversioned).expect_err("an unversioned trust file must be refused");
+        let error = parse_trust_anchor(&unversioned)
+            .expect_err("an unversioned trust file must be refused");
         assert!(error.contains("no version entry"), "{}", error);
 
         for other in [1, 3] {
             let content = encoded.replacen("version = 2\n", &format!("version = {}\n", other), 1);
-            let error = parse_trust_anchor(&content).expect_err("a trust file at another version must be refused");
+            let error = parse_trust_anchor(&content)
+                .expect_err("a trust file at another version must be refused");
             assert!(error.contains(&format!("version {}", other)), "{}", error);
         }
     }
@@ -4678,7 +5195,10 @@ pub(crate) mod tests {
     /// replaces, unless that one adopted nothing.
     #[test]
     fn the_trust_file_holds_the_anchors_replaced_earlier() {
-        let replaced = |genesis: &str, adopted: &str| ReplacedAnchor { genesis: genesis.to_string(), adopted: adopted.to_string() };
+        let replaced = |genesis: &str, adopted: &str| ReplacedAnchor {
+            genesis: genesis.to_string(),
+            adopted: adopted.to_string(),
+        };
         let anchor = TrustAnchor {
             genesis: "d".to_string(),
             enabled_at: 1,
@@ -4699,18 +5219,33 @@ pub(crate) mod tests {
             (r#"replaced = [["a", "head-a", "more"]]"#, "\"replaced\" entry at index 0"),
             (r#"replaced = [["a", 7]]"#, "\"replaced\" entry at index 0"),
         ] {
-            let error = parse_trust_anchor(&encoded.replacen(list, malformed, 1)).expect_err(malformed);
+            let error =
+                parse_trust_anchor(&encoded.replacen(list, malformed, 1)).expect_err(malformed);
             assert!(error.contains(says), "{}: {}", malformed, error);
         }
 
-        assert!(anchor.replaced_before() == [replaced("a", "head-a"), replaced("b", "head-b"), replaced("c", "head-c")]);
-        assert!(TrustAnchor { adopts: None, ..anchor.clone() }.replaced_before() == anchor.replaced);
+        assert!(
+            anchor.replaced_before()
+                == [replaced("a", "head-a"), replaced("b", "head-b"), replaced("c", "head-c")]
+        );
+        assert!(
+            TrustAnchor { adopts: None, ..anchor.clone() }.replaced_before() == anchor.replaced
+        );
     }
 
     /// A warehouse root for the accessor tests: `office` gives @office a head, `copy` plants the
     /// trust file's copy, and `trust` writes the trust file.
-    fn trust_read_root(name: &str, trust: Option<&str>, office: bool, copy: bool) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-trust-read-{}-{}", name, std::process::id()));
+    fn trust_read_root(
+        name: &str,
+        trust: Option<&str>,
+        office: bool,
+        copy: bool,
+    ) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-trust-read-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = crate::globals::StorageRootScope::enter(&dir);
@@ -4720,7 +5255,10 @@ pub(crate) mod tests {
         }
 
         if office {
-            let path = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME);
+            let path = pallet_utils::get_pallet_ref_path(
+                pallet_utils::PalletNamespace::Meta,
+                OFFICE_PALLET_NAME,
+            );
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, format!("{}\n", "ab".repeat(32))).unwrap();
         }
@@ -4732,7 +5270,8 @@ pub(crate) mod tests {
         dir
     }
 
-    const TRUST_FILE: &str = "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
+    const TRUST_FILE: &str =
+        "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
 
     /// A missing trust file is "never enrolled" only with no witness that trust was established:
     /// a born office or a standing copy refuses it as lost, under both reads where they apply,
@@ -4756,16 +5295,38 @@ pub(crate) mod tests {
             let dir = trust_read_root(name, None, office, copy);
             let _scope = crate::globals::StorageRootScope::enter(&dir);
 
-            for (mode, refuses) in [(TrustReadMode::Checked, checked_refuses), (TrustReadMode::Adopt, adopt_refuses)] {
+            for (mode, refuses) in
+                [(TrustReadMode::Checked, checked_refuses), (TrustReadMode::Adopt, adopt_refuses)]
+            {
                 match read_trust_anchor_in(mode) {
-                    Ok(None) => assert!(!refuses, "{}, {:?}: a lost anchor read as never enrolled", name, mode),
+                    Ok(None) => assert!(
+                        !refuses,
+                        "{}, {:?}: a lost anchor read as never enrolled",
+                        name, mode
+                    ),
                     Ok(Some(_)) => panic!("{}, {:?}: no trust file was written", name, mode),
                     Err(e) => {
                         assert!(refuses, "{}, {:?}: refused with no witness: {}", name, mode, e);
-                        assert!(crate::error::frames_code(&e, RefusalCode::TrustDamaged), "{}, {:?}: {}", name, mode, e);
+                        assert!(
+                            crate::error::frames_code(&e, RefusalCode::TrustDamaged),
+                            "{}, {:?}: {}",
+                            name,
+                            mode,
+                            e
+                        );
                         let (_, message, next_step) = crate::error::deframe(&e).unwrap();
-                        assert_eq!(next_step, "", "{}, {:?}: heal has no anchor to restore: {}", name, mode, e);
-                        assert!(message.contains("\"forklift lower\" takes the anchor"), "{}, {:?}: {}", name, mode, e);
+                        assert_eq!(
+                            next_step, "",
+                            "{}, {:?}: heal has no anchor to restore: {}",
+                            name, mode, e
+                        );
+                        assert!(
+                            message.contains("\"forklift lower\" takes the anchor"),
+                            "{}, {:?}: {}",
+                            name,
+                            mode,
+                            e
+                        );
                     }
                 }
             }
@@ -4776,13 +5337,28 @@ pub(crate) mod tests {
                 crate::util::tombstone_utils::write_mark(&lock).unwrap();
                 assert!(crate::util::tombstone_utils::served_state().is_err(), "{}", name);
                 let e = read_trust_anchor_in(TrustReadMode::Checked).expect_err(name);
-                assert!(!e.contains("forklift lower"), "{}: an unreadable served state never names lower: {}", name, e);
+                assert!(
+                    !e.contains("forklift lower"),
+                    "{}: an unreadable served state never names lower: {}",
+                    name,
+                    e
+                );
                 crate::util::tombstone_utils::write_tombstones(&lock, &Default::default()).unwrap();
                 drop(lock);
                 assert!(crate::util::tombstone_utils::is_served().unwrap());
                 let e = read_trust_anchor_in(TrustReadMode::Checked).expect_err(name);
-                assert!(e.contains("a served warehouse's trust changes only through its server"), "{}: {}", name, e);
-                assert!(!e.contains("forklift lower"), "{}: a served root is never told to lower: {}", name, e);
+                assert!(
+                    e.contains("a served warehouse's trust changes only through its server"),
+                    "{}: {}",
+                    name,
+                    e
+                );
+                assert!(
+                    !e.contains("forklift lower"),
+                    "{}: a served root is never told to lower: {}",
+                    name,
+                    e
+                );
             }
 
             drop(_scope);
@@ -4801,10 +5377,15 @@ pub(crate) mod tests {
     #[test]
     fn an_unverified_trust_refusal_names_the_ways_out_of_what_heal_judged() {
         let chain = "The office chain does not reach the genesis parcel g.";
-        let unrestorable = "Refused: the office chain does not reach the genesis parcel g. Nothing was changed.\n";
+        let unrestorable =
+            "Refused: the office chain does not reach the genesis parcel g. Nothing was changed.\n";
 
         // (row, office born, copy planted, served)
-        for (row, office, copy, served) in [("client", false, false, false), ("served", false, false, true), ("unjudged", true, true, false)] {
+        for (row, office, copy, served) in [
+            ("client", false, false, false),
+            ("served", false, false, true),
+            ("unjudged", true, true, false),
+        ] {
             let dir = trust_read_root(row, Some(TRUST_FILE), office, copy);
             let _scope = crate::globals::StorageRootScope::enter(&dir);
             if served {
@@ -4816,7 +5397,12 @@ pub(crate) mod tests {
             }
 
             let refused = unverified_trust_refusal(chain, "Closing.", unrestorable);
-            assert!(!refused.contains("forklift heal") && !refused.contains("Closing."), "{}: {}", row, refused);
+            assert!(
+                !refused.contains("forklift heal") && !refused.contains("Closing."),
+                "{}: {}",
+                row,
+                refused
+            );
             assert!(!refused.contains("forklift lower"), "{}: never lower: {}", row, refused);
             match row {
                 "client" => {
@@ -4824,10 +5410,23 @@ pub(crate) mod tests {
                         "Refused: the office chain does not reach the genesis parcel g. Nothing was changed. Nothing here \
                         tells whether the anchor or the office pallet changed. Restore this warehouse from a backup"
                     ), "{}: {}", row, refused);
-                    assert!(refused.contains("or clone it again (\"forklift clone\") from a remote you trust."), "{}: {}", row, refused);
+                    assert!(
+                        refused.contains(
+                            "or clone it again (\"forklift clone\") from a remote you trust."
+                        ),
+                        "{}: {}",
+                        row,
+                        refused
+                    );
                 }
                 "served" => {
-                    assert!(refused.contains("a served warehouse's trust changes only through its server"), "{}: {}", row, refused);
+                    assert!(
+                        refused
+                            .contains("a served warehouse's trust changes only through its server"),
+                        "{}: {}",
+                        row,
+                        refused
+                    );
                     assert!(!refused.contains("forklift clone"), "{}: {}", row, refused);
                 }
                 _ => assert_eq!(refused, unrestorable, "{}", row),
@@ -4856,19 +5455,39 @@ pub(crate) mod tests {
         let tests = source.find("\npub(crate) mod tests {").expect("the tests module");
         let code = &source[..tests];
         // Whole identifiers only: neither preceded nor followed by an identifier's character.
-        let named = |name: &str| code.match_indices(name).filter(|(at, _)| {
-            let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-            !ident(code[..*at].chars().next_back()) && !ident(code[at + name.len()..].chars().next())
-        }).count();
+        let named = |name: &str| {
+            code.match_indices(name)
+                .filter(|(at, _)| {
+                    let ident =
+                        |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    !ident(code[..*at].chars().next_back())
+                        && !ident(code[at + name.len()..].chars().next())
+                })
+                .count()
+        };
         // Each: its definition and the one use.
-        for name in ["lost_anchor_ways_out", "unverified_office_ways_out", "lost_witness_ways_out", "LOST_ANCHOR_WAYS_OUT", "SERVED_LOST_ANCHOR_WAYS_OUT",
-            "UNVERIFIED_OFFICE_WAYS_OUT", "SERVED_UNVERIFIED_OFFICE_WAYS_OUT", "OLDER_TRUST_WAYS_OUT"] {
+        for name in [
+            "lost_anchor_ways_out",
+            "unverified_office_ways_out",
+            "lost_witness_ways_out",
+            "LOST_ANCHOR_WAYS_OUT",
+            "SERVED_LOST_ANCHOR_WAYS_OUT",
+            "UNVERIFIED_OFFICE_WAYS_OUT",
+            "SERVED_UNVERIFIED_OFFICE_WAYS_OUT",
+            "OLDER_TRUST_WAYS_OUT",
+        ] {
             assert_eq!(named(name), 2, "{} named outside the renderer", name);
         }
         let renderer = &code[code.find("pub(crate) fn ways_out(self)").expect("the renderer")..];
         let renderer = &renderer[..renderer.find("\n    }\n").expect("the renderer's end")];
-        assert!(renderer.contains("lost_anchor_ways_out(served)") && renderer.contains("unverified_office_ways_out(served)")
-            && renderer.contains("lost_witness_ways_out()") && renderer.contains("OLDER_TRUST_WAYS_OUT"), "{}", renderer);
+        assert!(
+            renderer.contains("lost_anchor_ways_out(served)")
+                && renderer.contains("unverified_office_ways_out(served)")
+                && renderer.contains("lost_witness_ways_out()")
+                && renderer.contains("OLDER_TRUST_WAYS_OUT"),
+            "{}",
+            renderer
+        );
     }
 
     /// An unborn office beside the trust file is a lost ref on a client, named `ref_damaged`: lower
@@ -4890,12 +5509,29 @@ pub(crate) mod tests {
             (Some(false), "", "With no remote that holds it to take it from"),
         ] {
             let client = office_unborn_refusal_over("Nothing was changed.", lowerable);
-            assert!(crate::error::frames_code(&client, RefusalCode::RefDamaged), "{:?}: {}", lowerable, client);
+            assert!(
+                crate::error::frames_code(&client, RefusalCode::RefDamaged),
+                "{:?}: {}",
+                lowerable,
+                client
+            );
             let (_, message, next_step) = crate::error::deframe(&client).unwrap();
             assert_eq!(next_step, step, "{:?}: {}", lowerable, client);
             assert!(message.contains(phrase), "{:?}: {}", lowerable, client);
-            assert_eq!(message.contains("by hand"), lowerable != Some(true), "{:?}: {}", lowerable, client);
-            assert_eq!(message.contains("run \"forklift office enroll\" again"), lowerable != Some(true), "{:?}: {}", lowerable, client);
+            assert_eq!(
+                message.contains("by hand"),
+                lowerable != Some(true),
+                "{:?}: {}",
+                lowerable,
+                client
+            );
+            assert_eq!(
+                message.contains("run \"forklift office enroll\" again"),
+                lowerable != Some(true),
+                "{:?}: {}",
+                lowerable,
+                client
+            );
         }
 
         // A served mark with no tombstone list beside it does not read: it is refused as itself,
@@ -4904,18 +5540,50 @@ pub(crate) mod tests {
         crate::util::tombstone_utils::write_mark(&lock).unwrap();
         for lowerable in [Some(true), None, Some(false)] {
             let unreadable = office_unborn_refusal_over("Nothing was changed.", lowerable);
-            assert!(crate::error::frames_code(&unreadable, RefusalCode::TombstonesDamaged), "{:?}: {}", lowerable, unreadable);
-            assert!(!unreadable.contains("forklift lower") && !unreadable.contains("by hand"), "{:?}: {}", lowerable, unreadable);
-            assert!(unreadable.contains("office pallet is also unborn") && unreadable.contains("Nothing was changed."), "{:?}: {}", lowerable, unreadable);
+            assert!(
+                crate::error::frames_code(&unreadable, RefusalCode::TombstonesDamaged),
+                "{:?}: {}",
+                lowerable,
+                unreadable
+            );
+            assert!(
+                !unreadable.contains("forklift lower") && !unreadable.contains("by hand"),
+                "{:?}: {}",
+                lowerable,
+                unreadable
+            );
+            assert!(
+                unreadable.contains("office pallet is also unborn")
+                    && unreadable.contains("Nothing was changed."),
+                "{:?}: {}",
+                lowerable,
+                unreadable
+            );
         }
 
         crate::util::tombstone_utils::write_tombstones(&lock, &Default::default()).unwrap();
         drop(lock);
         for lowerable in [Some(true), None, Some(false)] {
             let served = office_unborn_refusal_over("Nothing was changed.", lowerable);
-            assert!(crate::error::frames_in(&served).next().is_none(), "{:?}: {}", lowerable, served);
-            assert!(served.contains("Nothing was changed.") && served.contains("was lost: restore it from a backup"), "{:?}: {}", lowerable, served);
-            assert!(!served.contains("by hand") && !served.contains("forklift lower"), "{:?}: {}", lowerable, served);
+            assert!(
+                crate::error::frames_in(&served).next().is_none(),
+                "{:?}: {}",
+                lowerable,
+                served
+            );
+            assert!(
+                served.contains("Nothing was changed.")
+                    && served.contains("was lost: restore it from a backup"),
+                "{:?}: {}",
+                lowerable,
+                served
+            );
+            assert!(
+                !served.contains("by hand") && !served.contains("forklift lower"),
+                "{:?}: {}",
+                lowerable,
+                served
+            );
         }
 
         drop(_scope);
@@ -4956,12 +5624,30 @@ pub(crate) mod tests {
 
             for mode in [TrustReadMode::Checked, TrustReadMode::Adopt] {
                 let error = read_trust_anchor_in(mode).expect_err(name);
-                assert_eq!(crate::error::frames_code(&error, RefusalCode::TrustDamaged), damaged, "{}: {}", name, error);
-                assert_eq!(error.contains("The trust file has version 1. So the warehouse's trust file"), name == "older", "{}: {}", name, error);
+                assert_eq!(
+                    crate::error::frames_code(&error, RefusalCode::TrustDamaged),
+                    damaged,
+                    "{}: {}",
+                    name,
+                    error
+                );
+                assert_eq!(
+                    error.contains("The trust file has version 1. So the warehouse's trust file"),
+                    name == "older",
+                    "{}: {}",
+                    name,
+                    error
+                );
                 assert_eq!(error.contains("was written by an older version of Forklift, which this version does not read"),
                     name == "older", "{}: {}", name, error);
                 if matches!(name, "garbled" | "unversioned" | "older") {
-                    assert_eq!(error.contains("does not read as an anchor"), name != "older", "{}: {}", name, error);
+                    assert_eq!(
+                        error.contains("does not read as an anchor"),
+                        name != "older",
+                        "{}: {}",
+                        name,
+                        error
+                    );
                 }
             }
 
@@ -4979,7 +5665,8 @@ pub(crate) mod tests {
             file_utils::remove_file(&trust).unwrap();
             std::os::unix::fs::symlink(dir.join("real-trust"), &trust).unwrap();
 
-            let read = read_trust_anchor_in(TrustReadMode::Checked).map(|read| read.map(|(anchor, _)| anchor.genesis));
+            let read = read_trust_anchor_in(TrustReadMode::Checked)
+                .map(|read| read.map(|(anchor, _)| anchor.genesis));
             assert_eq!(read, Ok(Some("genesis-hash".to_string())));
 
             drop(_scope);
@@ -4998,10 +5685,17 @@ pub(crate) mod tests {
             let _scope = crate::globals::StorageRootScope::enter(&dir);
 
             let path = forklift_root().join(FILE_NAME_TRUST);
-            BEFORE_TRUST_REREAD.with(|seam| seam.set(Some(Box::new(move || std::fs::write(path, TRUST_FILE).unwrap()))));
+            BEFORE_TRUST_REREAD.with(|seam| {
+                seam.set(Some(Box::new(move || std::fs::write(path, TRUST_FILE).unwrap())))
+            });
 
             let read = read_trust_anchor_in(TrustReadMode::Checked);
-            assert_eq!(read.map(|read| read.map(|(anchor, _)| anchor.genesis)), Ok(Some("genesis-hash".to_string())), "{}", name);
+            assert_eq!(
+                read.map(|read| read.map(|(anchor, _)| anchor.genesis)),
+                Ok(Some("genesis-hash".to_string())),
+                "{}",
+                name
+            );
 
             drop(_scope);
             file_utils::remove_dir_all(&dir).ok();
@@ -5024,16 +5718,20 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&dir);
 
         let path = forklift_root().join(FILE_NAME_TRUST);
-        std::fs::write(&path,
+        std::fs::write(
+            &path,
             "version = 2\n\
              genesis = \"genesis-hash\"\n\
              enabled_at = \"soon\"\n\
-             boundary = []\n"
-        ).unwrap();
+             boundary = []\n",
+        )
+        .unwrap();
 
         let error = match read_trust_anchor() {
             Err(e) => e,
-            Ok(_) => panic!("a non-integer enabled_at value must error, not silently drop the record"),
+            Ok(_) => {
+                panic!("a non-integer enabled_at value must error, not silently drop the record")
+            }
         };
         assert!(error.contains("trust file"), "the error must name the record kind: {}", error);
         assert!(error.contains("\"enabled_at\""), "the error must name the field: {}", error);
@@ -5054,19 +5752,22 @@ pub(crate) mod tests {
         let trust_file_error = read_string(&doc, "genesis", "trust file").unwrap_err();
         assert!(
             trust_file_error.starts_with("The trust file has no"),
-            "the trust file is unique per warehouse and must take \"The\": {}", trust_file_error
+            "the trust file is unique per warehouse and must take \"The\": {}",
+            trust_file_error
         );
 
         let user_record_error = read_string(&doc, "identifier", "user record").unwrap_err();
         assert!(
             user_record_error.starts_with("A user record has no"),
-            "a user record recurs across a warehouse and must keep \"A\": {}", user_record_error
+            "a user record recurs across a warehouse and must keep \"A\": {}",
+            user_record_error
         );
 
         let key_record_error = read_string(&doc, "public_key", "key record").unwrap_err();
         assert!(
             key_record_error.starts_with("A key record has no"),
-            "a key record recurs across a warehouse and must keep \"A\": {}", key_record_error
+            "a key record recurs across a warehouse and must keep \"A\": {}",
+            key_record_error
         );
     }
 
@@ -5075,7 +5776,8 @@ pub(crate) mod tests {
     /// vowel-initial kind must take "An", and a future unique-per-warehouse kind must be
     /// added to the explicit list rather than falling through to the indefinite article.
     #[test]
-    fn record_kind_prefix_picks_the_article_from_the_first_letter_and_an_explicit_uniqueness_list() {
+    fn record_kind_prefix_picks_the_article_from_the_first_letter_and_an_explicit_uniqueness_list()
+    {
         assert_eq!(record_kind_prefix("office record"), "An office record");
         assert_eq!(record_kind_prefix("audit entry"), "An audit entry");
 
@@ -5137,12 +5839,20 @@ pub(crate) mod tests {
             let entry = format!("key_id = \"{}\"\n", stated);
             let record = key_record_for(&public_key, "");
 
-            for stating in [key_record_for(&public_key, &entry), format!("{entry}{record}"), format!("{record}{entry}")] {
+            for stating in [
+                key_record_for(&public_key, &entry),
+                format!("{entry}{record}"),
+                format!("{record}{entry}"),
+            ] {
                 let error = match parse_key_record(&stating) {
                     Err(e) => e,
                     Ok(_) => panic!("a key record stating key_id {} must not parse", stated),
                 };
-                assert!(error.contains("has a \"key_id\" entry"), "the error must name the entry: {}", error);
+                assert!(
+                    error.contains("has a \"key_id\" entry"),
+                    "the error must name the entry: {}",
+                    error
+                );
             }
         }
     }
@@ -5179,7 +5889,11 @@ pub(crate) mod tests {
         };
 
         let toml = key_record_to_toml(&record);
-        assert!(!toml.parse::<DocumentMut>().unwrap().contains_key("key_id"), "no key_id is stored: {}", toml);
+        assert!(
+            !toml.parse::<DocumentMut>().unwrap().contains_key("key_id"),
+            "no key_id is stored: {}",
+            toml
+        );
 
         let parsed = parse_key_record(&toml).unwrap();
         assert_eq!(parsed.key_id, key_id);
@@ -5189,11 +5903,17 @@ pub(crate) mod tests {
     /// Each user and key record of `state`, as a `(file name, record)` pair filed under the
     /// id or identifier the record holds in memory — unchecked, unlike
     /// [`build_and_sign_office_parcel`], so a test can file a record where no writer would.
-    pub(crate) fn naive_record_entries(state: &OfficeState) -> (Vec<(String, String)>, Vec<(String, String)>) {
-        let users = state.users.iter()
+    pub(crate) fn naive_record_entries(
+        state: &OfficeState,
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let users = state
+            .users
+            .iter()
             .map(|user| (user_record_file_name(user), user_record_to_toml(user)))
             .collect();
-        let keys = state.keys.iter()
+        let keys = state
+            .keys
+            .iter()
             .map(|key| (key_record_file_name(key), key_record_to_toml(key)))
             .collect();
 
@@ -5204,24 +5924,37 @@ pub(crate) mod tests {
     /// `(file name, record)` pairs, sign it with `signer` if given, make it the office head,
     /// and return its hash. File names are free here, unlike in
     /// [`build_and_sign_office_parcel`], which is what lets a test misfile a record.
-    pub(crate) fn plant_office(users: &[(String, String)],
-                               keys: &[(String, String)],
-                               parents: Vec<String>,
-                               signer: Option<&str>) -> String {
-        let mut users_tree = TreeItem::new(TREE_NAME_USERS.to_string(), String::new(), DirEntryType::Tree);
+    pub(crate) fn plant_office(
+        users: &[(String, String)],
+        keys: &[(String, String)],
+        parents: Vec<String>,
+        signer: Option<&str>,
+    ) -> String {
+        let mut users_tree =
+            TreeItem::new(TREE_NAME_USERS.to_string(), String::new(), DirEntryType::Tree);
         for (name, toml) in users {
-            users_tree.add_child(TreeItem::new(name.to_string(), store_record(toml).unwrap(), DirEntryType::Normal));
+            users_tree.add_child(TreeItem::new(
+                name.to_string(),
+                store_record(toml).unwrap(),
+                DirEntryType::Normal,
+            ));
         }
 
-        let mut keys_tree = TreeItem::new(TREE_NAME_KEYS.to_string(), String::new(), DirEntryType::Tree);
+        let mut keys_tree =
+            TreeItem::new(TREE_NAME_KEYS.to_string(), String::new(), DirEntryType::Tree);
         for (name, toml) in keys {
-            keys_tree.add_child(TreeItem::new(name.to_string(), store_record(toml).unwrap(), DirEntryType::Normal));
+            keys_tree.add_child(TreeItem::new(
+                name.to_string(),
+                store_record(toml).unwrap(),
+                DirEntryType::Normal,
+            ));
         }
 
         store_subtree(&mut users_tree).unwrap();
         store_subtree(&mut keys_tree).unwrap();
 
-        let mut tracked_tree = TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
+        let mut tracked_tree =
+            TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
         tracked_tree.add_child(users_tree);
         tracked_tree.add_child(keys_tree);
 
@@ -5229,10 +5962,15 @@ pub(crate) mod tests {
     }
 
     /// Plant an office parcel over a hand-built `tracked` tree, for shapes no writer produces.
-    fn plant_tracked(mut tracked_tree: TreeItem, parents: Vec<String>, signer: Option<&str>) -> String {
+    fn plant_tracked(
+        mut tracked_tree: TreeItem,
+        parents: Vec<String>,
+        signer: Option<&str>,
+    ) -> String {
         store_subtree(&mut tracked_tree).unwrap();
 
-        let mut forklift_tree = TreeItem::new(TREE_NAME_FORKLIFT.to_string(), String::new(), DirEntryType::Tree);
+        let mut forklift_tree =
+            TreeItem::new(TREE_NAME_FORKLIFT.to_string(), String::new(), DirEntryType::Tree);
         forklift_tree.add_child(tracked_tree);
         store_subtree(&mut forklift_tree).unwrap();
 
@@ -5247,7 +5985,9 @@ pub(crate) mod tests {
         root_object.store().unwrap();
 
         let parcel = Parcel {
-            tree_hash: root_object.hash, parents, actions: Vec::new(),
+            tree_hash: root_object.hash,
+            parents,
+            actions: Vec::new(),
             description: Some("planted office".to_string()),
         };
         let mut parcel_object = LooseObjectBuilder::build_parcel(&parcel);
@@ -5259,17 +5999,32 @@ pub(crate) mod tests {
         }
 
         let head = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap();
-        pallet_utils::update_meta_pallet_head(OFFICE_PALLET_NAME, head.as_deref(), &parcel_object.hash, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_meta_pallet_head(
+            OFFICE_PALLET_NAME,
+            head.as_deref(),
+            &parcel_object.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         parcel_object.hash
     }
 
-    fn enter_scratch_warehouse(name: &str) -> (crate::globals::StorageRootScope, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("forklift-office-utils-{}-{}", name, std::process::id()));
+    fn enter_scratch_warehouse(
+        name: &str,
+    ) -> (crate::globals::StorageRootScope, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-office-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::prepare_warehouse(crate::util::warehouse_utils::PrepareMode::Full).unwrap();
+        crate::util::warehouse_utils::prepare_warehouse(
+            crate::util::warehouse_utils::PrepareMode::Full,
+        )
+        .unwrap();
         (scope, dir)
     }
 
@@ -5292,7 +6047,10 @@ pub(crate) mod tests {
         for misfiled in [format!("{}.toml", other_id), "a.toml".to_string()] {
             for keys in [
                 vec![entry(&misfiled, key_record_for(&public_key, ""))],
-                vec![entry(&own_file, key_record_for(&public_key, "")), entry(&misfiled, key_record_for(&public_key, ""))],
+                vec![
+                    entry(&own_file, key_record_for(&public_key, "")),
+                    entry(&misfiled, key_record_for(&public_key, "")),
+                ],
             ] {
                 let planted = plant_office(&[], &keys, Vec::new(), None);
 
@@ -5301,14 +6059,26 @@ pub(crate) mod tests {
                     Ok(_) => panic!("a key record filed as {} must not read", misfiled),
                 };
                 assert!(error.contains(&planted), "the error must name the parcel: {}", error);
-                assert!(error.contains(&format!("keys/{}", misfiled)), "the error must name the file: {}", error);
-                assert!(error.contains(&format!("keys/{}", own_file)),
-                    "the error must name the file the record belongs in: {}", error);
+                assert!(
+                    error.contains(&format!("keys/{}", misfiled)),
+                    "the error must name the file: {}",
+                    error
+                );
+                assert!(
+                    error.contains(&format!("keys/{}", own_file)),
+                    "the error must name the file the record belongs in: {}",
+                    error
+                );
             }
         }
 
         // The domain was non-empty: the same record under its own name reads.
-        let planted = plant_office(&[], &[entry(&own_file, key_record_for(&public_key, ""))], Vec::new(), None);
+        let planted = plant_office(
+            &[],
+            &[entry(&own_file, key_record_for(&public_key, ""))],
+            Vec::new(),
+            None,
+        );
         assert_eq!(read_office_state_of(&planted).unwrap().keys[0].key_id, key_id);
 
         drop(scope);
@@ -5322,18 +6092,28 @@ pub(crate) mod tests {
         let record = user(IdentityClass::Human, None);
         let own_file = user_record_file_name(&record);
 
-        let planted = plant_office(&[
-            entry(&own_file, user_record_to_toml(&record)), entry("u2.toml", user_record_to_toml(&record)),
-        ], &[], Vec::new(), None);
+        let planted = plant_office(
+            &[
+                entry(&own_file, user_record_to_toml(&record)),
+                entry("u2.toml", user_record_to_toml(&record)),
+            ],
+            &[],
+            Vec::new(),
+            None,
+        );
         let error = match read_office_state_of(&planted) {
             Err(e) => e,
             Ok(_) => panic!("a user record filed as u2.toml must not read"),
         };
-        assert!(error.contains("users/u2.toml") && error.contains(&format!("users/{}", own_file)),
-            "the error must name the file and the file it belongs in: {}", error);
+        assert!(
+            error.contains("users/u2.toml") && error.contains(&format!("users/{}", own_file)),
+            "the error must name the file and the file it belongs in: {}",
+            error
+        );
         assert!(error.contains("op@x"), "the error must name the user: {}", error);
 
-        let planted = plant_office(&[entry(&own_file, user_record_to_toml(&record))], &[], Vec::new(), None);
+        let planted =
+            plant_office(&[entry(&own_file, user_record_to_toml(&record))], &[], Vec::new(), None);
         assert_eq!(read_office_state_of(&planted).unwrap().users.len(), 1);
 
         drop(scope);
@@ -5348,14 +6128,25 @@ pub(crate) mod tests {
         let (scope, dir) = enter_scratch_warehouse("misfiled-pins");
         let (public_key, _) = bound_key(7);
 
-        plant_office(&[], &[
-            entry("a.toml", key_record_for(&public_key, "distrust_boundary = [\"pin-a\"]\n")),
-            entry("b.toml", key_record_for(&public_key, "distrust_boundary = [\"pin-b\"]\n")),
-        ], Vec::new(), None);
+        plant_office(
+            &[],
+            &[
+                entry("a.toml", key_record_for(&public_key, "distrust_boundary = [\"pin-a\"]\n")),
+                entry("b.toml", key_record_for(&public_key, "distrust_boundary = [\"pin-b\"]\n")),
+            ],
+            Vec::new(),
+            None,
+        );
 
-        let keys = read_trust_pin_keys().ok().expect("the trust-pin reader does not judge file names");
-        let pins: Vec<&str> = keys.iter().flat_map(|key| key.distrust_boundary.iter().map(String::as_str)).collect();
-        assert!(pins.contains(&"pin-a") && pins.contains(&"pin-b"), "both records' pins are kept: {:?}", pins);
+        let keys =
+            read_trust_pin_keys().ok().expect("the trust-pin reader does not judge file names");
+        let pins: Vec<&str> =
+            keys.iter().flat_map(|key| key.distrust_boundary.iter().map(String::as_str)).collect();
+        assert!(
+            pins.contains(&"pin-a") && pins.contains(&"pin-b"),
+            "both records' pins are kept: {:?}",
+            pins
+        );
 
         drop(scope);
         file_utils::remove_dir_all(&dir).ok();
@@ -5373,10 +6164,13 @@ pub(crate) mod tests {
         let key = parse_key_record(&key_record_for(&public_key, "")).unwrap();
 
         fn files_under(path: &std::path::Path) -> usize {
-            std::fs::read_dir(path).unwrap().map(|entry| {
-                let path = entry.unwrap().path();
-                if path.is_dir() { files_under(&path) } else { 1 }
-            }).sum()
+            std::fs::read_dir(path)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() { files_under(&path) } else { 1 }
+                })
+                .sum()
         }
         let stored = || files_under(&dir);
         let before = stored();
@@ -5384,19 +6178,41 @@ pub(crate) mod tests {
         let mut rebound = key.clone();
         rebound.key_id = other_id.clone();
         let error = build_and_sign_office_parcel(
-            &OfficeState { users: Vec::new(), keys: vec![rebound] }, &actor, "x".to_string(), &key_id, Vec::new(),
-        ).err().expect("a key whose id is not its public key's must not be written");
-        assert!(error.contains(&other_id) && error.contains(&key_id), "the error must name both ids: {}", error);
+            &OfficeState { users: Vec::new(), keys: vec![rebound] },
+            &actor,
+            "x".to_string(),
+            &key_id,
+            Vec::new(),
+        )
+        .err()
+        .expect("a key whose id is not its public key's must not be written");
+        assert!(
+            error.contains(&other_id) && error.contains(&key_id),
+            "the error must name both ids: {}",
+            error
+        );
 
         let error = build_and_sign_office_parcel(
-            &OfficeState { users: Vec::new(), keys: vec![key.clone(), key.clone()] }, &actor, "x".to_string(), &key_id, Vec::new(),
-        ).err().expect("two records for one key must not be written");
+            &OfficeState { users: Vec::new(), keys: vec![key.clone(), key.clone()] },
+            &actor,
+            "x".to_string(),
+            &key_id,
+            Vec::new(),
+        )
+        .err()
+        .expect("two records for one key must not be written");
         assert!(error.contains("two records") && error.contains(&key_id), "{}", error);
 
         let user = user(IdentityClass::Human, None);
         let error = build_and_sign_office_parcel(
-            &OfficeState { users: vec![user.clone(), user], keys: vec![key.clone()] }, &actor, "x".to_string(), &key_id, Vec::new(),
-        ).err().expect("two records for one user must not be written");
+            &OfficeState { users: vec![user.clone(), user], keys: vec![key.clone()] },
+            &actor,
+            "x".to_string(),
+            &key_id,
+            Vec::new(),
+        )
+        .err()
+        .expect("two records for one user must not be written");
         assert!(error.contains("two records") && error.contains("op@x"), "{}", error);
 
         // Each state was refused before any record was stored, not only before signing.
@@ -5418,13 +6234,17 @@ pub(crate) mod tests {
         for tree_name in [TREE_NAME_KEYS, TREE_NAME_USERS] {
             let mut nested = TreeItem::new("deeper".to_string(), String::new(), DirEntryType::Tree);
             nested.add_child(TreeItem::new(
-                own_file.clone(), store_record(&key_record_for(&public_key, "")).unwrap(), DirEntryType::Normal,
+                own_file.clone(),
+                store_record(&key_record_for(&public_key, "")).unwrap(),
+                DirEntryType::Normal,
             ));
             store_subtree(&mut nested).unwrap();
 
-            let mut tracked = TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
+            let mut tracked =
+                TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
             for name in [TREE_NAME_KEYS, TREE_NAME_USERS] {
-                let mut records = TreeItem::new(name.to_string(), String::new(), DirEntryType::Tree);
+                let mut records =
+                    TreeItem::new(name.to_string(), String::new(), DirEntryType::Tree);
                 if name == tree_name {
                     records.add_child(nested.clone());
                 }
@@ -5433,7 +6253,8 @@ pub(crate) mod tests {
             }
             store_subtree(&mut tracked).unwrap();
 
-            let mut forklift = TreeItem::new(TREE_NAME_FORKLIFT.to_string(), String::new(), DirEntryType::Tree);
+            let mut forklift =
+                TreeItem::new(TREE_NAME_FORKLIFT.to_string(), String::new(), DirEntryType::Tree);
             forklift.add_child(tracked);
             store_subtree(&mut forklift).unwrap();
             let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
@@ -5441,7 +6262,10 @@ pub(crate) mod tests {
             let mut root_object = LooseObjectBuilder::build_tree(&root);
             root_object.store().unwrap();
             let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-                tree_hash: root_object.hash, parents: Vec::new(), actions: Vec::new(), description: None,
+                tree_hash: root_object.hash,
+                parents: Vec::new(),
+                actions: Vec::new(),
+                description: None,
             });
             parcel.store().unwrap();
 
@@ -5449,11 +6273,20 @@ pub(crate) mod tests {
                 Err(e) => e,
                 Ok(_) => panic!("a folder nested in {}/ must not read", tree_name),
             };
-            assert!(error.contains(&format!("{}/deeper", tree_name)), "the error must name the folder: {}", error);
+            assert!(
+                error.contains(&format!("{}/deeper", tree_name)),
+                "the error must name the folder: {}",
+                error
+            );
         }
 
         // The domain was non-empty: the same record directly in keys/ reads.
-        let planted = plant_office(&[], &[entry(&own_file, key_record_for(&public_key, ""))], Vec::new(), None);
+        let planted = plant_office(
+            &[],
+            &[entry(&own_file, key_record_for(&public_key, ""))],
+            Vec::new(),
+            None,
+        );
         assert_eq!(read_office_state_of(&planted).unwrap().keys.len(), 1);
 
         drop(scope);
@@ -5465,10 +6298,17 @@ pub(crate) mod tests {
     fn an_unreadable_record_is_named_by_parcel_and_file() {
         let (scope, dir) = enter_scratch_warehouse("unreadable-record");
 
-        let planted = plant_office(&[], &[entry("x.toml", "not = [toml".to_string())], Vec::new(), None);
-        let error = read_office_state_of(&planted).err().expect("an unparseable record must not read");
-        assert!(error.contains(&planted) && error.contains("keys/x.toml") && error.contains("cannot parse"),
-            "the error must name the parcel and the file: {}", error);
+        let planted =
+            plant_office(&[], &[entry("x.toml", "not = [toml".to_string())], Vec::new(), None);
+        let error =
+            read_office_state_of(&planted).err().expect("an unparseable record must not read");
+        assert!(
+            error.contains(&planted)
+                && error.contains("keys/x.toml")
+                && error.contains("cannot parse"),
+            "the error must name the parcel and the file: {}",
+            error
+        );
 
         drop(scope);
         file_utils::remove_dir_all(&dir).ok();
@@ -5493,7 +6333,11 @@ pub(crate) mod tests {
         for path in shapes {
             // A file at the end of `path`, inside folders for every component before it.
             let (file_name, folders) = path.split_last().unwrap();
-            let mut item = TreeItem::new(file_name.to_string(), store_record(&record).unwrap(), DirEntryType::Normal);
+            let mut item = TreeItem::new(
+                file_name.to_string(),
+                store_record(&record).unwrap(),
+                DirEntryType::Normal,
+            );
             let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
             for folder in folders.iter().rev() {
                 let mut tree = TreeItem::new(folder.to_string(), String::new(), DirEntryType::Tree);
@@ -5509,16 +6353,27 @@ pub(crate) mod tests {
                 Err(e) => e,
                 Ok(_) => panic!("a file {} must not read", path.join("/")),
             };
-            assert!(error.contains(&planted) && error.contains(&shown),
-                "the error must name the parcel and the file: {}", error);
+            assert!(
+                error.contains(&planted) && error.contains(&shown),
+                "the error must name the parcel and the file: {}",
+                error
+            );
 
             let pins = read_trust_pin_keys();
             if *file_name != TREE_NAME_USERS {
-                let error = pins.err().expect("the trust-pin reader must refuse a file on the way to keys");
-                assert!(error.kind == OfficeReadErrorKind::MalformedOffice && error.message.contains(&shown),
-                    "the trust-pin reader must name the file: {:?}", error.message);
+                let error =
+                    pins.err().expect("the trust-pin reader must refuse a file on the way to keys");
+                assert!(
+                    error.kind == OfficeReadErrorKind::MalformedOffice
+                        && error.message.contains(&shown),
+                    "the trust-pin reader must name the file: {:?}",
+                    error.message
+                );
             } else {
-                assert!(pins.map_err(|e| e.message).unwrap().is_empty(), "a users file holds no pins");
+                assert!(
+                    pins.map_err(|e| e.message).unwrap().is_empty(),
+                    "a users file holds no pins"
+                );
             }
         }
 
@@ -5540,19 +6395,22 @@ pub(crate) mod tests {
         let mut nested = TreeItem::new("deeper".to_string(), String::new(), DirEntryType::Tree);
         nested.add_child(TreeItem::new(
             format!("{}.toml", key_id),
-            store_record(&key_record_for(&public_key, "distrust_boundary = [\"pin-nested\"]\n")).unwrap(),
+            store_record(&key_record_for(&public_key, "distrust_boundary = [\"pin-nested\"]\n"))
+                .unwrap(),
             DirEntryType::Normal,
         ));
         store_subtree(&mut nested).unwrap();
         let mut keys = TreeItem::new(TREE_NAME_KEYS.to_string(), String::new(), DirEntryType::Tree);
         keys.add_child(nested);
         store_subtree(&mut keys).unwrap();
-        let mut tracked = TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
+        let mut tracked =
+            TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
         tracked.add_child(keys);
         plant_tracked(tracked, Vec::new(), None);
 
         let keys = read_trust_pin_keys().map_err(|e| e.message).unwrap();
-        let pins: Vec<&str> = keys.iter().flat_map(|key| key.distrust_boundary.iter().map(String::as_str)).collect();
+        let pins: Vec<&str> =
+            keys.iter().flat_map(|key| key.distrust_boundary.iter().map(String::as_str)).collect();
         assert_eq!(pins, vec!["pin-nested"], "the nested record's pins are kept");
 
         drop(scope);
@@ -5565,22 +6423,36 @@ pub(crate) mod tests {
     fn a_malformed_office_words_the_roll_back_remedy() {
         let (scope, dir) = enter_scratch_warehouse("malformed-remedy");
         write_trust_anchor(&TrustAnchor {
-            genesis: "0".repeat(64), enabled_at: 0, boundary: Vec::new(), prior_genesis: None, adopts: None,
+            genesis: "0".repeat(64),
+            enabled_at: 0,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root.add_child(TreeItem::new(
-            TREE_NAME_FORKLIFT.to_string(), store_record("x = 1").unwrap(), DirEntryType::Normal,
+            TREE_NAME_FORKLIFT.to_string(),
+            store_record("x = 1").unwrap(),
+            DirEntryType::Normal,
         ));
         plant_root(root, Vec::new(), None);
 
-        let note = collect_trust_pin_roots(TrustPinReadPolicy::Tolerate).unwrap().degraded
+        let note = collect_trust_pin_roots(TrustPinReadPolicy::Tolerate)
+            .unwrap()
+            .degraded
             .expect("a malformed office must be recorded as degraded");
-        assert!(note.contains("well formed") && note.contains("a file .forklift,"),
-            "the note must name the file and word the roll-back remedy: {}", note);
-        assert!(collect_trust_pin_roots(TrustPinReadPolicy::FailClosed).is_err(),
-            "gc must refuse a malformed office");
+        assert!(
+            note.contains("well formed") && note.contains("a file .forklift,"),
+            "the note must name the file and word the roll-back remedy: {}",
+            note
+        );
+        assert!(
+            collect_trust_pin_roots(TrustPinReadPolicy::FailClosed).is_err(),
+            "gc must refuse a malformed office"
+        );
 
         drop(scope);
         file_utils::remove_dir_all(&dir).ok();
@@ -5594,7 +6466,8 @@ pub(crate) mod tests {
         let (public_key, _) = bound_key(0xab);
         assert!(parse_key_record(&key_record_for(&public_key, "")).is_ok());
 
-        let error = parse_key_record(&key_record_for(&public_key.to_uppercase(), "")).err()
+        let error = parse_key_record(&key_record_for(&public_key.to_uppercase(), ""))
+            .err()
             .expect("an upper-case public key is a second spelling of the same key");
         assert!(error.contains("not lower-case hex"), "{}", error);
     }
@@ -5608,12 +6481,13 @@ pub(crate) mod tests {
     /// parser → a respelling parses and the property fails.
     #[test]
     fn every_accepted_office_record_is_in_its_canonical_form() {
-        use crate::util::fuzz_bytes::{mutate, respell_toml, toml_data, Rng, RESPELLINGS};
+        use crate::util::fuzz_bytes::{RESPELLINGS, Rng, mutate, respell_toml, toml_data};
 
         const TEXTS: [&str; 6] = ["op@x", "", "quote \" back \\", "two\nlines", "ünï", "'single'"];
         const NUMBERS: [i64; 5] = [0, 7, -3, 1_782_205_234, i64::MIN];
         let mut rng = Rng::new(0x0FF1_CE01);
-        let mut respelled: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let mut respelled: std::collections::BTreeMap<&str, usize> =
+            std::collections::BTreeMap::new();
         let text = |rng: &mut Rng| TEXTS[rng.below(TEXTS.len())].to_string();
 
         for iteration in 0..4000 {
@@ -5625,7 +6499,12 @@ pub(crate) mod tests {
                     role: [Role::Admin, Role::Writer, Role::Reader][rng.below(3)],
                     pallets: (0..rng.below(3)).map(|_| text(&mut rng)).collect(),
                     identity_root: text(&mut rng),
-                    class: [IdentityClass::Human, IdentityClass::Agent, IdentityClass::Bot, IdentityClass::Service][rng.below(4)],
+                    class: [
+                        IdentityClass::Human,
+                        IdentityClass::Agent,
+                        IdentityClass::Bot,
+                        IdentityClass::Service,
+                    ][rng.below(4)],
                     supervisor: (rng.below(2) == 0).then(|| text(&mut rng)),
                 })
             } else {
@@ -5636,19 +6515,29 @@ pub(crate) mod tests {
                     public_key,
                     issued_at: NUMBERS[rng.below(NUMBERS.len())],
                     retired_at: (rng.below(2) == 0).then(|| NUMBERS[rng.below(NUMBERS.len())]),
-                    revocation_reason: [None, Some(RevocationReason::Retirement), Some(RevocationReason::Compromise)][rng.below(3)],
+                    revocation_reason: [
+                        None,
+                        Some(RevocationReason::Retirement),
+                        Some(RevocationReason::Compromise),
+                    ][rng.below(3)],
                     distrust_boundary: (0..rng.below(3)).map(|_| text(&mut rng)).collect(),
                     authorized_by: text(&mut rng),
                     endorsement: text(&mut rng),
                     proof_of_possession: text(&mut rng),
                 })
             };
-            let reencode = |toml: &str| if user_side {
-                parse_user_record(toml).map(|user| user_record_to_toml(&user))
-            } else {
-                parse_key_record(toml).map(|key| key_record_to_toml(&key))
+            let reencode = |toml: &str| {
+                if user_side {
+                    parse_user_record(toml).map(|user| user_record_to_toml(&user))
+                } else {
+                    parse_key_record(toml).map(|key| key_record_to_toml(&key))
+                }
             };
-            assert_eq!(reencode(&fixture).as_deref(), Ok(fixture.as_str()), "a written record does not round-trip");
+            assert_eq!(
+                reencode(&fixture).as_deref(),
+                Ok(fixture.as_str()),
+                "a written record does not round-trip"
+            );
 
             let candidate = if rng.below(4) == 0 {
                 let mut bytes = fixture.clone().into_bytes();
@@ -5657,30 +6546,52 @@ pub(crate) mod tests {
                 candidate
             } else {
                 let (kind, rewritten) = respell_toml(&fixture, &mut rng);
-                if rewritten != fixture && toml_data(&rewritten).is_some() && toml_data(&rewritten) == toml_data(&fixture) {
+                if rewritten != fixture
+                    && toml_data(&rewritten).is_some()
+                    && toml_data(&rewritten) == toml_data(&fixture)
+                {
                     *respelled.entry(kind).or_default() += 1;
                 }
                 rewritten
             };
 
-            let (_, peak) = crate::util::peak_alloc::measure(|| if user_side {
-                parse_user_record(&candidate).map(|_| ())
-            } else {
-                parse_key_record(&candidate).map(|_| ())
+            let (_, peak) = crate::util::peak_alloc::measure(|| {
+                if user_side {
+                    parse_user_record(&candidate).map(|_| ())
+                } else {
+                    parse_key_record(&candidate).map(|_| ())
+                }
             });
             // These records are short, so what one costs is mostly the fixed part.
-            crate::util::peak_alloc::assert_within("an office record parser", &format!("iteration {}", iteration),
-                candidate.len(), peak, 12, 4096);
+            crate::util::peak_alloc::assert_within(
+                "an office record parser",
+                &format!("iteration {}", iteration),
+                candidate.len(),
+                peak,
+                12,
+                4096,
+            );
             if let Ok(rebuilt) = reencode(&candidate) {
-                assert!(rebuilt == candidate, "a second spelling of an office record was accepted\n  in : {:?}\n  out: {:?}",
-                    candidate, rebuilt);
+                assert!(
+                    rebuilt == candidate,
+                    "a second spelling of an office record was accepted\n  in : {:?}\n  out: {:?}",
+                    candidate,
+                    rebuilt
+                );
             }
         }
 
         // The property is only as strong as the second spellings it was offered. A record has
         // no table header, so the two rewrites that act on one have nothing to apply to.
-        for kind in RESPELLINGS.iter().filter(|kind| !["dotted keys", "inline table"].contains(kind)) {
-            assert!(respelled.get(kind).copied().unwrap_or(0) >= 20, "too few {} respellings: {:?}", kind, respelled);
+        for kind in
+            RESPELLINGS.iter().filter(|kind| !["dotted keys", "inline table"].contains(kind))
+        {
+            assert!(
+                respelled.get(kind).copied().unwrap_or(0) >= 20,
+                "too few {} respellings: {:?}",
+                kind,
+                respelled
+            );
         }
     }
 
@@ -5689,11 +6600,22 @@ pub(crate) mod tests {
     #[test]
     fn an_office_record_without_a_required_field_is_refused_naming_it() {
         let (public_key, _) = bound_key(7);
-        let user = "identifier = \"op@x\"\nenrolled_at = 1\nrole = \"writer\"\nidentity_root = \"r\"\n".to_string();
+        let user =
+            "identifier = \"op@x\"\nenrolled_at = 1\nrole = \"writer\"\nidentity_root = \"r\"\n"
+                .to_string();
         let user_fields: &[&str] = &["identifier", "enrolled_at", "role", "identity_root"];
-        let key_fields: &[&str] = &["operator", "public_key", "issued_at", "authorized_by", "endorsement", "proof_of_possession"];
+        let key_fields: &[&str] = &[
+            "operator",
+            "public_key",
+            "issued_at",
+            "authorized_by",
+            "endorsement",
+            "proof_of_possession",
+        ];
 
-        for (kind, record, fields) in [("user", user, user_fields), ("key", key_record_for(&public_key, ""), key_fields)] {
+        for (kind, record, fields) in
+            [("user", user, user_fields), ("key", key_record_for(&public_key, ""), key_fields)]
+        {
             let refusal = |text: &str| match kind {
                 "user" => parse_user_record(text).err(),
                 _ => parse_key_record(text).err(),
@@ -5701,16 +6623,28 @@ pub(crate) mod tests {
             assert_eq!(refusal(&record), None, "the {} record itself must parse", kind);
 
             for field in fields {
-                let (named, others): (Vec<&str>, Vec<&str>) = record.split_inclusive('\n')
+                let (named, others): (Vec<&str>, Vec<&str>) = record
+                    .split_inclusive('\n')
                     .partition(|line| line.starts_with(&format!("{} = ", field)));
                 assert_eq!(named.len(), 1);
 
                 let without = others.concat();
-                let error = refusal(&without).unwrap_or_else(|| panic!("a {} record without {} parsed", kind, field));
-                assert!(error.contains(&format!("A {} record has no \"{}\" entry", kind, field)), "{}", error);
+                let error = refusal(&without)
+                    .unwrap_or_else(|| panic!("a {} record without {} parsed", kind, field));
+                assert!(
+                    error.contains(&format!("A {} record has no \"{}\" entry", kind, field)),
+                    "{}",
+                    error
+                );
 
                 let moved = format!("{}{}", without, named[0]);
-                assert_eq!(moved == record, refusal(&moved).is_none(), "{} moved to the end of a {} record", field, kind);
+                assert_eq!(
+                    moved == record,
+                    refusal(&moved).is_none(),
+                    "{} moved to the end of a {} record",
+                    field,
+                    kind
+                );
             }
         }
     }
@@ -5732,12 +6666,30 @@ pub(crate) mod tests {
         let list = |element: &str| format!("[{}{}]", filled(&format!("{}, ", element)), element);
         let (public_key, _) = bound_key(7);
         let user = |pallets: &str| user_record_toml(&format!("pallets = {}\n", pallets));
-        let key = |boundary: &str| key_record_for(&public_key, &format!("distrust_boundary = {}\n", boundary));
-        let measured = |shape: &str, text: &str, parse: &dyn Fn(&str) -> bool, accepted: bool, factor: usize| {
+        let key = |boundary: &str| {
+            key_record_for(&public_key, &format!("distrust_boundary = {}\n", boundary))
+        };
+        let measured = |shape: &str,
+                        text: &str,
+                        parse: &dyn Fn(&str) -> bool,
+                        accepted: bool,
+                        factor: usize| {
             let (parsed, peak) = peak_alloc::measure(|| parse(text));
             assert_eq!(parsed, accepted, "{}", shape);
-            println!("{}: {:.1} times its {} bytes", shape, peak as f64 / text.len() as f64, text.len());
-            peak_alloc::assert_within("an office record parser", shape, text.len(), peak, factor, 4096);
+            println!(
+                "{}: {:.1} times its {} bytes",
+                shape,
+                peak as f64 / text.len() as f64,
+                text.len()
+            );
+            peak_alloc::assert_within(
+                "an office record parser",
+                shape,
+                text.len(),
+                peak,
+                factor,
+                4096,
+            );
         };
         let parse_user = |text: &str| parse_user_record(text).is_ok();
         let parse_key = |text: &str| parse_key_record(text).is_ok();
@@ -5750,7 +6702,13 @@ pub(crate) mod tests {
             ("one string of escapes", format!("[\"{}\"]", filled("\\n"))),
         ] {
             measured(&format!("pallets, {}", shape), &user(&value), &parse_user, true, FACTOR);
-            measured(&format!("distrust_boundary, {}", shape), &key(&value), &parse_key, true, FACTOR);
+            measured(
+                &format!("distrust_boundary, {}", shape),
+                &key(&value),
+                &parse_key,
+                true,
+                FACTOR,
+            );
         }
 
         let dotted = filled(&format!("{{ {}a = 0 }}, ", "a.".repeat(69)));

@@ -5,35 +5,35 @@
 //! Transfers are parallel by design (DESIGN.html §4.1): object fetches and uploads fan
 //! out over concurrent connections, bounded by [`CONCURRENT_TRANSFERS`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use crate::enums::object_type::ObjectType;
-use std::sync::Arc;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use tokio::sync::Semaphore;
-use tokio::task::JoinSet;
-use crate::model::remote::{
-    CommitLiftRequest, ErrorResponse, HoldAnswer, HoldsRequest, HoldsResponse,
-    MissingObjectsRequest, MissingObjectsResponse, RefUpdateRequest, ResolveRequest,
-    ResolveResponse, TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo,
-    WithheldIntake, WithheldIntakeTarget,
-    BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_HOLDS_CANDIDATES, MAX_MISSING_BATCH,
-    MAX_UPLOAD_TARGETS_BATCH, PROTOCOL_VERSION,
-};
 use crate::enums::config_scope::ConfigScope;
+use crate::enums::object_type::ObjectType;
 use crate::error::{CoreError, RefusalCode};
 use crate::globals::{self, StorageRootScope};
-use crate::util::office_utils::{TrustReadMode, OFFICE_PALLET_NAME};
+use crate::model::remote::{
+    BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, ErrorResponse,
+    HoldAnswer, HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY,
+    MAX_HOLDS_CANDIDATES, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
+    MissingObjectsResponse, PROTOCOL_VERSION, RefUpdateRequest, ResolveRequest, ResolveResponse,
+    TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
+    WithheldIntakeTarget,
+};
+use crate::util::body_utils::{self, BodyReadError, JsonReadError};
 use crate::util::lock_utils::RefLock;
+use crate::util::object_utils::MAX_OBJECT_BYTES;
+use crate::util::office_utils::{OFFICE_PALLET_NAME, TrustReadMode};
 use crate::util::pallet_utils::RefPreconditions;
 use crate::util::progress_utils::Progress;
 use crate::util::scope_utils::{self, PathScope, ScopeClass};
-use crate::util::body_utils::{self, BodyReadError, JsonReadError};
-use crate::util::object_utils::MAX_OBJECT_BYTES;
 use crate::util::{
-    audit_utils, bundle_utils, config_utils, fetch_ledger, file_utils, held_heads, merge_utils, meta_tree, object_utils,
-    office_utils, origin_utils, pack_utils, pallet_utils, redaction_utils, sealed_utils, sign_utils, tag_utils, take_utils,
-    tree_utils, trust_utils,
+    audit_utils, bundle_utils, config_utils, fetch_ledger, file_utils, held_heads, merge_utils,
+    meta_tree, object_utils, office_utils, origin_utils, pack_utils, pallet_utils, redaction_utils,
+    sealed_utils, sign_utils, tag_utils, take_utils, tree_utils, trust_utils,
 };
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 /// How many object transfers run concurrently.
 pub const CONCURRENT_TRANSFERS: usize = 24;
@@ -71,10 +71,12 @@ impl std::io::Read for ChannelBody {
             match self.receiver.blocking_recv() {
                 Some(BodyPiece::Bytes(chunk)) => self.current = chunk,
                 Some(BodyPiece::End) => self.ended = true,
-                None => return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "the transfer stopped before the response was complete",
-                )),
+                None => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "the transfer stopped before the response was complete",
+                    ));
+                }
             }
         }
 
@@ -103,7 +105,10 @@ const ERROR_BODY_CAP: u64 = 1024 * 1024;
 
 /// Read a refusal's error body within [`ERROR_BODY_CAP`] and `budget`. A body that cannot be read
 /// in time, or at all, stands in as the status's reason; one over the cap says it was not read.
-async fn read_error_body(response: reqwest::Response, budget: std::time::Duration) -> ErrorResponse {
+async fn read_error_body(
+    response: reqwest::Response,
+    budget: std::time::Duration,
+) -> ErrorResponse {
     let status = response.status();
     let reason = || status.canonical_reason().unwrap_or("unknown error").to_string();
     let unread = |error: String| ErrorResponse { error, code: None, next_step: None };
@@ -113,7 +118,9 @@ async fn read_error_body(response: reqwest::Response, budget: std::time::Duratio
     match tokio::time::timeout(budget, read).await {
         Ok(Ok(body)) => body,
         Ok(Err(JsonReadError::Body(BodyReadError::OverCap { cap }))) => unread(format!(
-            "{} (the remote's description of the error is larger than {} bytes and was not read)", reason(), cap
+            "{} (the remote's description of the error is larger than {} bytes and was not read)",
+            reason(),
+            cap
         )),
         Ok(Err(_)) | Err(_) => unread(reason()),
     }
@@ -144,21 +151,15 @@ const RESOLVE_REQUESTS_IN_FLIGHT: usize = 4;
 /// producing an invalid or misrouted request. Non-ASCII UTF-8 bytes are always percent-encoded by
 /// `utf8_percent_encode` regardless of this set, since an `AsciiSet` only classifies the ASCII
 /// range.
-const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~');
+const PATH_SEGMENT: &AsciiSet =
+    &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
 /// Percent-encode a pallet name's SEGMENTS for use in a URL, preserving the `/` separators
 /// between them (so a multi-segment path still round-trips as multiple segments on the wire,
 /// never one opaque `%2F`-joined blob). Each segment — including an empty one, e.g. from a
 /// leading, trailing, or doubled `/` — is encoded independently against [`PATH_SEGMENT`].
 fn encode_path_segments(path: &str) -> String {
-    path.split('/')
-        .map(encode_path_segment)
-        .collect::<Vec<_>>()
-        .join("/")
+    path.split('/').map(encode_path_segment).collect::<Vec<_>>().join("/")
 }
 
 /// Percent-encode a value as ONE URL path segment against [`PATH_SEGMENT`], `/` included.
@@ -221,7 +222,10 @@ pub const UNAVAILABLE_PATIENCE: std::time::Duration = std::time::Duration::from_
 
 /// The wait before retrying a throttled attempt: the remote's `Retry-After` when it sent one,
 /// never shorter than the backoff, so a `Retry-After: 0` cannot become a tight loop.
-fn throttle_wait(retry_after: Option<std::time::Duration>, backoff: std::time::Duration) -> std::time::Duration {
+fn throttle_wait(
+    retry_after: Option<std::time::Duration>,
+    backoff: std::time::Duration,
+) -> std::time::Duration {
     retry_after.map_or(backoff, |retry_after| retry_after.max(backoff))
 }
 
@@ -299,8 +303,13 @@ impl CommitAttempt {
     /// Whether the remote answered with a status line. Only an answered attempt says anything about
     /// the remote, so only one may pick the message a deadline reports.
     fn answered(&self) -> bool {
-        matches!(self, CommitAttempt::Committed | CommitAttempt::NotReady
-            | CommitAttempt::Throttled { .. } | CommitAttempt::Undetermined { .. })
+        matches!(
+            self,
+            CommitAttempt::Committed
+                | CommitAttempt::NotReady
+                | CommitAttempt::Throttled { .. }
+                | CommitAttempt::Undetermined { .. }
+        )
     }
 }
 
@@ -319,7 +328,9 @@ fn retry_after_seconds(response: &reqwest::Response) -> Option<std::time::Durati
 fn refused_for_now(response: &reqwest::Response, budgets: &Budgets) -> Option<std::time::Duration> {
     match response.status() {
         reqwest::StatusCode::TOO_MANY_REQUESTS => Some(budgets.throttle_patience),
-        reqwest::StatusCode::SERVICE_UNAVAILABLE if response.headers().contains_key(reqwest::header::RETRY_AFTER) => {
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+            if response.headers().contains_key(reqwest::header::RETRY_AFTER) =>
+        {
             Some(budgets.unavailable_patience)
         }
         _ => None,
@@ -364,7 +375,9 @@ impl RefusalPacer {
     }
 
     fn pace(&mut self, response: reqwest::Response, budgets: &Budgets) -> Pace {
-        let Some(patience) = refused_for_now(&response, budgets) else { return Pace::Answer(response) };
+        let Some(patience) = refused_for_now(&response, budgets) else {
+            return Pace::Answer(response);
+        };
         let now = tokio::time::Instant::now();
         let throttled = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
         let first = *self.first.get_or_insert(now);
@@ -647,13 +660,19 @@ impl TorSettings {
     /// (still-empty) target, whose warehouse scope had never had anything to set — so global was,
     /// in effect, the only scope that could ever apply. This preserves that.
     pub fn from_global_config() -> Result<TorSettings, String> {
-        let mode = match config_utils::get_scoped_value(config_utils::KEY_REMOTE_TOR, ConfigScope::Global)? {
+        let mode = match config_utils::get_scoped_value(
+            config_utils::KEY_REMOTE_TOR,
+            ConfigScope::Global,
+        )? {
             Some(value) => TorMode::parse(&value),
             None => TorMode::Auto,
         };
 
-        let proxy = config_utils::get_scoped_value(config_utils::KEY_REMOTE_TOR_PROXY, ConfigScope::Global)?
-            .unwrap_or_else(|| DEFAULT_TOR_PROXY.to_string());
+        let proxy = config_utils::get_scoped_value(
+            config_utils::KEY_REMOTE_TOR_PROXY,
+            ConfigScope::Global,
+        )?
+        .unwrap_or_else(|| DEFAULT_TOR_PROXY.to_string());
 
         Ok(TorSettings { mode, proxy })
     }
@@ -992,8 +1011,10 @@ fn error_body_read_budget(budgets: &Budgets) -> std::time::Duration {
 /// allowance — is identical, only what consumes the result differs (a resettable client-level
 /// sleep here; a non-resetting per-request total deadline there, since `resolve`'s pre-first-byte
 /// risk has nothing yet to "make progress" on for a silence budget to protect).
-fn bounded_read_timeout(connect_timeout: std::time::Duration,
-                        silence_budget: std::time::Duration) -> std::time::Duration {
+fn bounded_read_timeout(
+    connect_timeout: std::time::Duration,
+    silence_budget: std::time::Duration,
+) -> std::time::Duration {
     connect_timeout + silence_budget
 }
 
@@ -1163,7 +1184,7 @@ const PRESENCE_BODY_RATE_BYTES_PER_SEC: u64 = 64 * 1024;
 /// answers that as patience, without pricing any head's hooks.
 fn post_send_verify_budget(base: std::time::Duration, body_len: usize) -> std::time::Duration {
     base + std::time::Duration::from_secs_f64(
-        body_len as f64 / POST_SEND_VERIFY_RATE_BYTES_PER_SEC as f64
+        body_len as f64 / POST_SEND_VERIFY_RATE_BYTES_PER_SEC as f64,
     )
 }
 
@@ -1225,7 +1246,11 @@ impl Budgets {
     /// Tor. The two differ only in the connect bound.
     const fn production(routes_through_tor: bool) -> Budgets {
         Budgets {
-            connect: if routes_through_tor { REMOTE_CONNECT_TIMEOUT_TOR } else { REMOTE_CONNECT_TIMEOUT },
+            connect: if routes_through_tor {
+                REMOTE_CONNECT_TIMEOUT_TOR
+            } else {
+                REMOTE_CONNECT_TIMEOUT
+            },
             read: REMOTE_READ_TIMEOUT,
             object_read: FETCH_OBJECT_READ_TIMEOUT,
             batch_head_patience: BATCH_HEAD_PATIENCE,
@@ -1254,19 +1279,22 @@ impl Budgets {
             self.batch_head_patience < self.object_read,
             "batch_head_patience ({:?}) must stay strictly under object_read ({:?}), as the \
             production pair is pinned to",
-            self.batch_head_patience, self.object_read
+            self.batch_head_patience,
+            self.object_read
         );
         assert!(
             self.retryable_head_patience < self.object_read,
             "retryable_head_patience ({:?}) must stay strictly under object_read ({:?}), as the \
             production pair is pinned to",
-            self.retryable_head_patience, self.object_read
+            self.retryable_head_patience,
+            self.object_read
         );
         assert!(
             self.commit_attempt_allowance < self.object_read,
             "commit_attempt_allowance ({:?}) must stay strictly under object_read ({:?}), as the \
             production pair is pinned to",
-            self.commit_attempt_allowance, self.object_read
+            self.commit_attempt_allowance,
+            self.object_read
         );
         self
     }
@@ -1366,8 +1394,10 @@ struct UploadChunks {
 impl tokio_stream::Stream for UploadChunks {
     type Item = Result<bytes::Bytes, std::io::Error>;
 
-    fn poll_next(mut self: std::pin::Pin<&mut Self>,
-                 _cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
         if self.offset >= self.body.len() {
             // Reachable only for an already-exhausted stream hyper polls again anyway (harmless —
             // `mark_exhausted` is idempotent); the *first* time exhaustion is observed is always
@@ -1400,7 +1430,10 @@ impl tokio_stream::Stream for UploadChunks {
 /// which a presigned S3 `PUT` rejects outright (see [`RemoteClient::put_presigned`]'s doc). An
 /// empty body marks `progress` exhausted immediately, up front: there would otherwise be no chunk
 /// whose yielding ever sets the flag.
-fn watched_upload_body(body: bytes::Bytes, progress: Arc<UploadProgress>) -> (reqwest::Body, usize) {
+fn watched_upload_body(
+    body: bytes::Bytes,
+    progress: Arc<UploadProgress>,
+) -> (reqwest::Body, usize) {
     let len = body.len();
 
     if body.is_empty() {
@@ -1624,9 +1657,7 @@ mod clients {
         /// [`super::RemoteClient::fetch_batch`]'s own doc), and every other one because it is a
         /// mutation (`commit_lift` and `delete_ref` among them). A read whose redirect is safe
         /// to follow with every header it sent rides [`Self::HeadDeadline`] instead.
-        HeadDeadlineNoRedirect {
-            head: std::time::Duration,
-        },
+        HeadDeadlineNoRedirect { head: std::time::Duration },
         /// [`Self::HeadDeadlineNoRedirect`]'s two phases on the client that auto-follows a redirect
         /// and carries the same [`super::FETCH_OBJECT_READ_TIMEOUT`] silence budget
         /// ([`Self::BoundedObjectReads`]'s): `head` bounds connect, request transmission and the
@@ -1643,9 +1674,7 @@ mod clients {
         /// The silence budget alone leaves a body that keeps trickling unbounded. Both calls'
         /// answers are capped by the request, so each reads its body through
         /// [`super::RemoteClient::read_presence_json`], whose total is sized by that cap.
-        HeadDeadline {
-            head: std::time::Duration,
-        },
+        HeadDeadline { head: std::time::Duration },
         /// Never auto-follows a redirect; no client-level `read_timeout`; **nothing else bounds
         /// this call's response wait either** — no per-request override, no watchdog. Deliberate,
         /// not an oversight: the ticket that owns adding a bound is a required part of this
@@ -1814,11 +1843,12 @@ mod clients {
         /// Build every client from one shared budgets/proxy configuration. See
         /// [`super::RemoteClient::build`]'s own doc for why one set of budgets must reach every
         /// client rather than being decided by one path and overwritten on a field by another.
-        pub(super) fn build(budgets: &super::Budgets,
-                            proxy: Option<&reqwest::Proxy>) -> Result<Clients, String> {
+        pub(super) fn build(
+            budgets: &super::Budgets,
+            proxy: Option<&reqwest::Proxy>,
+        ) -> Result<Clients, String> {
             let connect_timeout = budgets.connect;
-            let mut http = reqwest::Client::builder()
-                .connect_timeout(connect_timeout);
+            let mut http = reqwest::Client::builder().connect_timeout(connect_timeout);
             let mut no_redirect = reqwest::Client::builder()
                 .connect_timeout(connect_timeout)
                 .redirect(reqwest::redirect::Policy::none());
@@ -1851,19 +1881,26 @@ mod clients {
                     bounded_object_reads_no_redirect.proxy(proxy.clone());
             }
 
-            let http = http.build()
+            let http =
+                http.build().map_err(|e| format!("Error while creating the HTTP client: {}", e))?;
+            let no_redirect = no_redirect
+                .build()
                 .map_err(|e| format!("Error while creating the HTTP client: {}", e))?;
-            let no_redirect = no_redirect.build()
+            let bounded_reads = bounded_reads
+                .build()
                 .map_err(|e| format!("Error while creating the HTTP client: {}", e))?;
-            let bounded_reads = bounded_reads.build()
+            let bounded_object_reads = bounded_object_reads
+                .build()
                 .map_err(|e| format!("Error while creating the HTTP client: {}", e))?;
-            let bounded_object_reads = bounded_object_reads.build()
-                .map_err(|e| format!("Error while creating the HTTP client: {}", e))?;
-            let bounded_object_reads_no_redirect = bounded_object_reads_no_redirect.build()
+            let bounded_object_reads_no_redirect = bounded_object_reads_no_redirect
+                .build()
                 .map_err(|e| format!("Error while creating the HTTP client: {}", e))?;
 
             Ok(Clients {
-                http, no_redirect, bounded_reads, bounded_object_reads,
+                http,
+                no_redirect,
+                bounded_reads,
+                bounded_object_reads,
                 bounded_object_reads_no_redirect,
             })
         }
@@ -1948,13 +1985,15 @@ mod clients {
         ///
         /// `headers` are the request's conditions (a bundle download's `Range` and `If-Range`),
         /// added before the body: never a `Content-Type`, which only [`SendBody`] decides.
-        pub(super) async fn send_on(&self,
-                                    posture: Posture,
-                                    budgets: &super::Budgets,
-                                    method: reqwest::Method,
-                                    destination: RequestDestination<'_>,
-                                    body: SendBody,
-                                    headers: reqwest::header::HeaderMap) -> SendOutcome {
+        pub(super) async fn send_on(
+            &self,
+            posture: Posture,
+            budgets: &super::Budgets,
+            method: reqwest::Method,
+            destination: RequestDestination<'_>,
+            body: SendBody,
+            headers: reqwest::header::HeaderMap,
+        ) -> SendOutcome {
             let connect_timeout = budgets.connect;
             let (total_deadline, head_deadline) = match &posture {
                 Posture::TotalDeadline(duration) => {
@@ -1997,7 +2036,8 @@ mod clients {
 
                 let mut builder = match destination {
                     RequestDestination::Authenticated { base, token, path } => {
-                        let mut builder = client.request(method.clone(), format!("{}{}", base, path));
+                        let mut builder =
+                            client.request(method.clone(), format!("{}{}", base, path));
                         if let Some(token) = token {
                             builder = builder.bearer_auth(token);
                         }
@@ -2015,8 +2055,11 @@ mod clients {
                 } else {
                     (body.take(), headers.take())
                 };
-                let send_fut = this_body.expect("a request that is not resendable is sent once")
-                    .apply(builder.headers(this_headers.expect("a request that is not resendable is sent once")))
+                let send_fut = this_body
+                    .expect("a request that is not resendable is sent once")
+                    .apply(builder.headers(
+                        this_headers.expect("a request that is not resendable is sent once"),
+                    ))
                     .send();
 
                 // The three cells of `Result<Result<_, reqwest::Error>, Elapsed>` map one-to-one
@@ -2040,13 +2083,16 @@ mod clients {
 
                 match outcome {
                     SendOutcome::Transport(e)
-                        if resendable && attempts < super::DROPPED_GET_ATTEMPTS
+                        if resendable
+                            && attempts < super::DROPPED_GET_ATTEMPTS
                             && started.elapsed() < budgets.dropped_at_once
-                            && super::dropped_before_answer(&e) => {
+                            && super::dropped_before_answer(&e) =>
+                    {
                         attempts += 1;
                         // Spread, so the parallel fetches one remote dropped together do not all
                         // land on it again in the same instant.
-                        let pause = super::jittered(std::time::Duration::ZERO, super::RETRY_BACKOFF_START);
+                        let pause =
+                            super::jittered(std::time::Duration::ZERO, super::RETRY_BACKOFF_START);
                         tokio::time::sleep(pause).await;
                     }
                     outcome => return outcome,
@@ -2128,11 +2174,13 @@ mod clients {
         /// phase 2 stays wider than the verify budget alone, and
         /// `upload_object_times_out_after_a_fully_received_body_that_never_responds` that it still
         /// fires on a remote that receives the whole body and never answers.
-        pub(super) async fn send_with_watchdog(&self,
-                                               budgets: &super::Budgets,
-                                               destination: RequestDestination<'_>,
-                                               method: reqwest::Method,
-                                               bytes: bytes::Bytes) -> WatchdogOutcome {
+        pub(super) async fn send_with_watchdog(
+            &self,
+            budgets: &super::Budgets,
+            destination: RequestDestination<'_>,
+            method: reqwest::Method,
+            bytes: bytes::Bytes,
+        ) -> WatchdogOutcome {
             let progress = super::UploadProgress::new();
             let (body, body_len) = super::watched_upload_body(bytes, progress.clone());
 
@@ -2217,8 +2265,10 @@ mod clients {
     /// the link between the two is [`Clients::send_on`]'s single call above, and this function
     /// having no other caller. Check both before trusting the pairing:
     /// `grep -n 'check_total_deadline_payload' crates/forklift-core/src/util/remote_utils.rs`.
-    pub(super) fn check_total_deadline_payload(duration: std::time::Duration,
-                                               connect_timeout: std::time::Duration) {
+    pub(super) fn check_total_deadline_payload(
+        duration: std::time::Duration,
+        connect_timeout: std::time::Duration,
+    ) {
         debug_assert!(
             duration > connect_timeout,
             "a Posture::TotalDeadline payload ({:?}) must \
@@ -2226,7 +2276,8 @@ mod clients {
             connect-phase stall lands in TransportFailure::ReadTimedOut instead of \
             ConnectTimedOut, and describe_transport_error reports that the remote did \
             not finish answering when no connection was ever established",
-            duration, connect_timeout
+            duration,
+            connect_timeout
         );
     }
 
@@ -2268,16 +2319,19 @@ mod clients {
     /// [`super::tests::the_head_deadline_payload_check_catches_a_payload_past_the_silence_budget`];
     /// see the first's doc for why its fixture uses a payload exactly *equal* to `connect_timeout`
     /// rather than a lesser one.
-    pub(super) fn check_head_deadline_payload(head: std::time::Duration,
-                                              connect_timeout: std::time::Duration,
-                                              object_read: std::time::Duration) {
+    pub(super) fn check_head_deadline_payload(
+        head: std::time::Duration,
+        connect_timeout: std::time::Duration,
+        object_read: std::time::Duration,
+    ) {
         debug_assert!(
             head > connect_timeout,
             "a head-deadline payload ({:?}) must strictly exceed \
             this request's connect_timeout ({:?}) — otherwise the external head-wait timer \
             fires during connect, and head_wait_expired_message tells the operator the \
             connection was established when none ever was",
-            head, connect_timeout
+            head,
+            connect_timeout
         );
         debug_assert!(
             head < bounded_read_timeout(connect_timeout, object_read),
@@ -2285,7 +2339,8 @@ mod clients {
             this posture's own client-level read_timeout ({:?}) — otherwise that read timeout \
             fires before the status line, and describe_transport_error tells the operator the \
             remote had already sent response headers when it had sent nothing",
-            head, bounded_read_timeout(connect_timeout, object_read)
+            head,
+            bounded_read_timeout(connect_timeout, object_read)
         );
     }
 
@@ -2319,14 +2374,11 @@ mod clients {
     /// test pins is this function, not that the seam still calls it** — the link is
     /// [`Clients::send_on`]'s single call, and this function having no other caller:
     /// `grep -n 'clamp_head_deadline_payload' crates/forklift-core/src/util/remote_utils.rs`.
-    pub(super) fn clamp_head_deadline_payload(head: std::time::Duration,
-                                              connect_timeout: std::time::Duration)
-                                              -> std::time::Duration {
-        if head > connect_timeout {
-            head
-        } else {
-            connect_timeout + HEAD_DEADLINE_REPAIR_ADDEND
-        }
+    pub(super) fn clamp_head_deadline_payload(
+        head: std::time::Duration,
+        connect_timeout: std::time::Duration,
+    ) -> std::time::Duration {
+        if head > connect_timeout { head } else { connect_timeout + HEAD_DEADLINE_REPAIR_ADDEND }
     }
 
     /// The body [`Clients::send_on`] puts on a request, described rather than chained on by the
@@ -2385,9 +2437,9 @@ mod clients {
         fn apply(self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
             match self {
                 SendBody::Empty => builder,
-                SendBody::Json(bytes) => builder
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(bytes),
+                SendBody::Json(bytes) => {
+                    builder.header(reqwest::header::CONTENT_TYPE, "application/json").body(bytes)
+                }
                 SendBody::Bytes(bytes) => builder.body(bytes),
             }
         }
@@ -2439,11 +2491,7 @@ mod clients {
         /// configured) — the control-plane shape almost every caller needs:
         /// `RemoteClient::upload_object` (through `send_with_watchdog`) and every ordinary
         /// `RemoteClient::send_on` call (through `Clients::send_on`).
-        Authenticated {
-            base: &'a str,
-            token: Option<&'a str>,
-            path: &'a str,
-        },
+        Authenticated { base: &'a str, token: Option<&'a str>, path: &'a str },
         /// An absolute, self-authorizing URL, with **no** bearer token — a presigned storage
         /// request carries its own credentials in its query string, and attaching this remote's
         /// bearer token to a request bound for a different host would be a needless credential leak
@@ -2485,7 +2533,9 @@ mod clients {
     }
 }
 
-use clients::{Clients, Posture, RequestDestination, SendBody, SendOutcome, UnboundedTicket, WatchdogOutcome};
+use clients::{
+    Clients, Posture, RequestDestination, SendBody, SendOutcome, UnboundedTicket, WatchdogOutcome,
+};
 
 /// What one handshake lists withheld, by hash: the host's statement and the chunk-list digest
 /// reported beside it.
@@ -2505,10 +2555,11 @@ fn protocol_mismatch(theirs: &str) -> Option<String> {
         return None;
     }
 
-    let is_date = theirs.len() == 10 && theirs.bytes().enumerate().all(|(i, b)| match i {
-        4 | 7 => b == b'-',
-        _ => b.is_ascii_digit(),
-    });
+    let is_date = theirs.len() == 10
+        && theirs.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        });
 
     Some(if !is_date {
         format!(
@@ -2618,18 +2669,34 @@ pub struct RemoteClient {
 /// code itself does not. Either way the message is wrapped with the action and status for context.
 ///
 /// A free function (not a method) so the round-trip can be unit-tested without a live socket.
-fn classify_remote_error(status: u16, action: &str, message: String,
-                         code: Option<String>, next_step: Option<String>) -> String {
+fn classify_remote_error(
+    status: u16,
+    action: &str,
+    message: String,
+    code: Option<String>,
+    next_step: Option<String>,
+) -> String {
     let wrapped = format!("The remote refused {} ({}): {}", action, status, message);
 
     match code.as_deref().and_then(RefusalCode::from_code) {
         // The remote's own records or store are damaged: its step is for its operator, never this
         // user's, whatever status carried it.
-        Some(code) if crate::error::SERVED_DAMAGE.contains(&code) => String::from(CoreError::remote_refusal(code, wrapped, format!(
-            "Ask the remote's operator to repair it where the warehouse is served from{}; nothing here can.",
-            next_step.filter(|step| !step.is_empty()).map(|step| format!(" (\"{}\")", step)).unwrap_or_default()
-        ))),
-        Some(code) => String::from(CoreError::remote_refusal(code, wrapped, next_step.unwrap_or_default())),
+        Some(code) if crate::error::SERVED_DAMAGE.contains(&code) => {
+            String::from(CoreError::remote_refusal(
+                code,
+                wrapped,
+                format!(
+                    "Ask the remote's operator to repair it where the warehouse is served from{}; nothing here can.",
+                    next_step
+                        .filter(|step| !step.is_empty())
+                        .map(|step| format!(" (\"{}\")", step))
+                        .unwrap_or_default()
+                ),
+            ))
+        }
+        Some(code) => {
+            String::from(CoreError::remote_refusal(code, wrapped, next_step.unwrap_or_default()))
+        }
         None => crate::error::with_next_step(&wrapped, next_step.as_deref().unwrap_or_default()),
     }
 }
@@ -2679,7 +2746,8 @@ pub fn is_transient_failure(message: &str) -> bool {
         return false;
     }
 
-    if message.contains("Timed out while ") || message.contains(&format!(": {}", CONNECTION_FAILED)) {
+    if message.contains("Timed out while ") || message.contains(&format!(": {}", CONNECTION_FAILED))
+    {
         return true;
     }
 
@@ -2688,7 +2756,9 @@ pub fn is_transient_failure(message: &str) -> bool {
     message.match_indices("The remote refused ").any(|(at, _)| {
         let tail = &message[at..];
         let status = tail.match_indices(" (").map(|(open, _)| &tail[open + 2..]).find(|status| {
-            status.len() >= 6 && status.as_bytes()[..3].iter().all(u8::is_ascii_digit) && status[3..].starts_with("): ")
+            status.len() >= 6
+                && status.as_bytes()[..3].iter().all(u8::is_ascii_digit)
+                && status[3..].starts_with("): ")
         });
 
         status.is_some_and(|status| status.starts_with('5'))
@@ -2796,9 +2866,11 @@ impl RemoteClient {
     /// # Returns
     /// * `Ok(RemoteClient)` - The client.
     /// * `Err(String)`      - If the HTTP client, or the configured proxy, could not be built.
-    pub fn new_with_tor(url: &str,
-                        token: Option<String>,
-                        tor: TorSettings) -> Result<RemoteClient, String> {
+    pub fn new_with_tor(
+        url: &str,
+        token: Option<String>,
+        tor: TorSettings,
+    ) -> Result<RemoteClient, String> {
         // A Tor dial's connect phase covers the whole SOCKS handshake and onion circuit build,
         // which can legitimately take tens of seconds — far past what a direct dial should ever
         // need (see `REMOTE_CONNECT_TIMEOUT_TOR`'s doc).
@@ -2808,10 +2880,12 @@ impl RemoteClient {
     /// Decide the routing and build the client with the budgets `budgets_for` gives for it. The
     /// one path [`Self::new_with_tor`] and the test fixtures share, so a test that injects its
     /// own budgets still goes through the production routing decision.
-    fn with_budgets_for(url: &str,
-                        token: Option<String>,
-                        tor: &TorSettings,
-                        budgets_for: fn(bool) -> Budgets) -> Result<RemoteClient, String> {
+    fn with_budgets_for(
+        url: &str,
+        token: Option<String>,
+        tor: &TorSettings,
+        budgets_for: fn(bool) -> Budgets,
+    ) -> Result<RemoteClient, String> {
         let routes_through_tor = should_route_through_tor(&tor.mode, url);
         Self::build(url, token, tor, routes_through_tor, budgets_for(routes_through_tor))
     }
@@ -2826,15 +2900,17 @@ impl RemoteClient {
     /// invalidate any test built on top of it that touches `describe_transport_error` or
     /// `send_with_watchdog`, both of which trust this field to describe what the clients actually
     /// carry.
-    fn build(url: &str,
-             token: Option<String>,
-             tor: &TorSettings,
-             routes_through_tor: bool,
-             budgets: Budgets) -> Result<RemoteClient, String> {
+    fn build(
+        url: &str,
+        token: Option<String>,
+        tor: &TorSettings,
+        routes_through_tor: bool,
+        budgets: Budgets,
+    ) -> Result<RemoteClient, String> {
         let proxy = if routes_through_tor {
-            Some(reqwest::Proxy::all(&tor.proxy).map_err(|e| format!(
-                "Error while configuring the Tor proxy \"{}\": {}", tor.proxy, e
-            ))?)
+            Some(reqwest::Proxy::all(&tor.proxy).map_err(|e| {
+                format!("Error while configuring the Tor proxy \"{}\": {}", tor.proxy, e)
+            })?)
         } else {
             None
         };
@@ -2962,44 +3038,66 @@ impl RemoteClient {
     /// [`Self::follow_bundle_redirect`]'s `GET` to another origin, an absolute presigned URL that
     /// must *not* carry this remote's token — goes through [`Self::send_on_presigned`] instead;
     /// see that function's own doc.
-    async fn send_on(&self,
-                     posture: Posture,
-                     method: reqwest::Method,
-                     path: &str,
-                     body: SendBody) -> SendOutcome {
+    async fn send_on(
+        &self,
+        posture: Posture,
+        method: reqwest::Method,
+        path: &str,
+        body: SendBody,
+    ) -> SendOutcome {
         self.send_on_with(posture, method, path, body, reqwest::header::HeaderMap::new()).await
     }
 
     /// [`Self::send_on`] with request `headers` (see [`clients::Clients::send_on`]).
-    async fn send_on_with(&self,
-                          posture: Posture,
-                          method: reqwest::Method,
-                          path: &str,
-                          body: SendBody,
-                          headers: reqwest::header::HeaderMap) -> SendOutcome {
-        self.clients.send_on(
-            posture, &self.budgets, method,
-            RequestDestination::Authenticated { base: &self.base, token: self.token.as_deref(), path },
-            body, headers,
-        ).await
+    async fn send_on_with(
+        &self,
+        posture: Posture,
+        method: reqwest::Method,
+        path: &str,
+        body: SendBody,
+        headers: reqwest::header::HeaderMap,
+    ) -> SendOutcome {
+        self.clients
+            .send_on(
+                posture,
+                &self.budgets,
+                method,
+                RequestDestination::Authenticated {
+                    base: &self.base,
+                    token: self.token.as_deref(),
+                    path,
+                },
+                body,
+                headers,
+            )
+            .await
     }
 
     /// [`Self::send_on`] to an absolute `url` on this remote's own origin (a same-origin redirect
     /// target), with the bearer token, and with no body. The base is the URL's origin, not
     /// [`Self::base`], since the target's path is already complete.
-    async fn send_on_own_origin(&self,
-                                posture: Posture,
-                                method: reqwest::Method,
-                                url: &reqwest::Url) -> SendOutcome {
+    async fn send_on_own_origin(
+        &self,
+        posture: Posture,
+        method: reqwest::Method,
+        url: &reqwest::Url,
+    ) -> SendOutcome {
         let origin = url.origin().ascii_serialization();
         let path = origin_relative_path(url);
-        self.clients.send_on(
-            posture, &self.budgets, method,
-            RequestDestination::Authenticated {
-                base: &origin, token: self.token.as_deref(), path: &path
-            },
-            SendBody::Empty, reqwest::header::HeaderMap::new(),
-        ).await
+        self.clients
+            .send_on(
+                posture,
+                &self.budgets,
+                method,
+                RequestDestination::Authenticated {
+                    base: &origin,
+                    token: self.token.as_deref(),
+                    path: &path,
+                },
+                SendBody::Empty,
+                reqwest::header::HeaderMap::new(),
+            )
+            .await
     }
 
     /// The presigned counterpart of [`Self::send_on`] — same posture, same payload guarantee,
@@ -3020,15 +3118,23 @@ impl RemoteClient {
     /// second caller reappearing (another self-authorizing, no-bearer-token request) is more
     /// likely than this staying permanently singular, and inlining now would just have to be
     /// undone.
-    async fn send_on_presigned(&self,
-                               posture: Posture,
-                               method: reqwest::Method,
-                               url: &str,
-                               body: SendBody) -> SendOutcome {
-        self.clients.send_on(
-            posture, &self.budgets, method, RequestDestination::Presigned { url }, body,
-            reqwest::header::HeaderMap::new(),
-        ).await
+    async fn send_on_presigned(
+        &self,
+        posture: Posture,
+        method: reqwest::Method,
+        url: &str,
+        body: SendBody,
+    ) -> SendOutcome {
+        self.clients
+            .send_on(
+                posture,
+                &self.budgets,
+                method,
+                RequestDestination::Presigned { url },
+                body,
+                reqwest::header::HeaderMap::new(),
+            )
+            .await
     }
 
     /// Walk a `std::error::Error` source chain to its root and return that root's own `Display`
@@ -3051,9 +3157,15 @@ impl RemoteClient {
 
         while let Some(error) = current {
             if let Some(io) = error.downcast_ref::<std::io::Error>() {
-                dropped |= matches!(io.kind(), ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
-                    | ErrorKind::NotConnected);
+                dropped |= matches!(
+                    io.kind(),
+                    ErrorKind::ConnectionRefused
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof
+                        | ErrorKind::NotConnected
+                );
             }
 
             // A remote that closes before its answer is complete (a restart, a dropped connection
@@ -3142,10 +3254,12 @@ impl RemoteClient {
     /// A head-wait *expiry* does not reach this function either, from any posture: it is not a
     /// `reqwest::Error`, so it never reaches [`classify`] — [`Self::head_wait_expired_message`] is
     /// its composer.
-    fn describe_transport_error(&self,
-                                action: &str,
-                                posture: Posture,
-                                e: reqwest::Error) -> String {
+    fn describe_transport_error(
+        &self,
+        action: &str,
+        posture: Posture,
+        e: reqwest::Error,
+    ) -> String {
         match classify(e.is_connect(), e.is_timeout()) {
             TransportFailure::ConnectTimedOut => format!(
                 "Timed out while {}: could not connect to the remote within {:?}.",
@@ -3154,11 +3268,13 @@ impl RemoteClient {
             TransportFailure::ReadTimedOut => match posture {
                 Posture::BoundedReads => format!(
                     "Timed out while {}: the remote did not respond within at least {:?}.",
-                    action, bounded_read_timeout(self.budgets.connect, self.budgets.read)
+                    action,
+                    bounded_read_timeout(self.budgets.connect, self.budgets.read)
                 ),
                 Posture::BoundedObjectReads => format!(
                     "Timed out while {}: the remote did not respond within at least {:?}.",
-                    action, bounded_read_timeout(self.budgets.connect, self.budgets.object_read)
+                    action,
+                    bounded_read_timeout(self.budgets.connect, self.budgets.object_read)
                 ),
                 Posture::TotalDeadline(deadline) => format!(
                     "Timed out while {}: the remote did not complete its answer within this \
@@ -3177,14 +3293,19 @@ impl RemoteClient {
                     "Timed out while {}: the remote sent response headers and then stopped \
                     sending, with no further bytes for at least {:?}. That budget is on silence \
                     between bytes, not on how long the whole transfer may take.",
-                    action, bounded_read_timeout(self.budgets.connect, self.budgets.object_read)
+                    action,
+                    bounded_read_timeout(self.budgets.connect, self.budgets.object_read)
                 ),
-                Posture::UnboundedNoRedirect(_) => format!(
-                    "Timed out while {}: the remote did not respond.",
-                    action
-                ),
+                Posture::UnboundedNoRedirect(_) => {
+                    format!("Timed out while {}: the remote did not respond.", action)
+                }
             },
-            TransportFailure::Other => format!("Error while {}: {}{}", action, Self::connection_failed(&e), Self::root_cause(&e)),
+            TransportFailure::Other => format!(
+                "Error while {}: {}{}",
+                action,
+                Self::connection_failed(&e),
+                Self::root_cause(&e)
+            ),
         }
     }
 
@@ -3223,7 +3344,12 @@ impl RemoteClient {
                 action, self.budgets.connect
             ),
             TransportFailure::ReadTimedOut => Self::mutation_read_timeout_message(action),
-            TransportFailure::Other => format!("Error while {}: {}{}", action, Self::connection_failed(&e), Self::root_cause(&e)),
+            TransportFailure::Other => format!(
+                "Error while {}: {}{}",
+                action,
+                Self::connection_failed(&e),
+                Self::root_cause(&e)
+            ),
         }
     }
 
@@ -3331,9 +3457,11 @@ impl RemoteClient {
     /// unwraps to the response, status yet unchecked. Kept on `RemoteClient`, not folded into
     /// [`clients`], for the same reason those three composers are: wording is this type's job, not
     /// the client module's boundary — see [`clients`]'s own doc.
-    fn response_from_watchdog(&self,
-                              action: &str,
-                              outcome: WatchdogOutcome) -> Result<reqwest::Response, String> {
+    fn response_from_watchdog(
+        &self,
+        action: &str,
+        outcome: WatchdogOutcome,
+    ) -> Result<reqwest::Response, String> {
         match outcome {
             WatchdogOutcome::Sent(response) => Ok(response),
             WatchdogOutcome::Transport(e) => Err(self.describe_mutation_transport_error(action, e)),
@@ -3361,10 +3489,12 @@ impl RemoteClient {
     ///
     /// The one read that does not use this is [`Self::resolve`], which is best-effort by contract
     /// and degrades every failure to an empty map — there is no message for it to compose.
-    fn response_from_send(&self,
-                          action: &str,
-                          posture: Posture,
-                          outcome: SendOutcome) -> Result<reqwest::Response, String> {
+    fn response_from_send(
+        &self,
+        action: &str,
+        posture: Posture,
+        outcome: SendOutcome,
+    ) -> Result<reqwest::Response, String> {
         match outcome {
             SendOutcome::Sent(response) => Ok(response),
             SendOutcome::Transport(e) => Err(self.describe_transport_error(action, posture, e)),
@@ -3391,9 +3521,11 @@ impl RemoteClient {
     /// shared here word-for-word rather than restated for the same reason a mid-body watchdog kill
     /// shares it. `upload_signature` and `put_trust` reach it; it is the arm that must not be
     /// "simplified" into the read wording.
-    fn response_from_send_mutation(&self,
-                                   action: &str,
-                                   outcome: SendOutcome) -> Result<reqwest::Response, String> {
+    fn response_from_send_mutation(
+        &self,
+        action: &str,
+        outcome: SendOutcome,
+    ) -> Result<reqwest::Response, String> {
         match outcome {
             SendOutcome::Sent(response) => Ok(response),
             SendOutcome::Transport(e) => Err(self.describe_mutation_transport_error(action, e)),
@@ -3424,7 +3556,8 @@ impl RemoteClient {
     /// pointed at, so the caller can see exactly what happened rather than guess.
     fn describe_mutation_redirect(action: &str, response: &reqwest::Response) -> String {
         let status = response.status();
-        let location = response.headers()
+        let location = response
+            .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("(no Location header)");
@@ -3434,7 +3567,9 @@ impl RemoteClient {
             redirect (retrying at an unannounced target risks applying somewhere the caller never \
             approved), so this failed instead of retrying at the new location. Check the remote's \
             configured URL and retry.",
-            action, status.as_u16(), location
+            action,
+            status.as_u16(),
+            location
         )
     }
 
@@ -3467,28 +3602,36 @@ impl RemoteClient {
     /// Read a whole response body within `cap`, composing each failure the way this client
     /// reports it: a transport failure through [`Self::describe_transport_error`] under `action`
     /// and `posture`, an over-cap body as a refusal naming `what`.
-    async fn read_body(&self,
-                       response: reqwest::Response,
-                       cap: u64,
-                       action: &str,
-                       posture: Posture,
-                       what: &str) -> Result<Vec<u8>, String> {
+    async fn read_body(
+        &self,
+        response: reqwest::Response,
+        cap: u64,
+        action: &str,
+        posture: Posture,
+        what: &str,
+    ) -> Result<Vec<u8>, String> {
         body_utils::read_body_capped(response, cap).await.map_err(|e| match e {
             BodyReadError::Transport(e) => self.describe_transport_error(action, posture, e),
-            BodyReadError::OverCap { cap } => body_utils::over_cap_message(&format!("the remote's {}", what), cap),
+            BodyReadError::OverCap { cap } => {
+                body_utils::over_cap_message(&format!("the remote's {}", what), cap)
+            }
         })
     }
 
     /// [`Self::read_body`] for a JSON body: a body that arrives whole but does not parse is
     /// reported as the remote's `what` not being valid JSON.
-    async fn read_json<T: serde::de::DeserializeOwned>(&self,
-                                                       response: reqwest::Response,
-                                                       cap: u64,
-                                                       action: &str,
-                                                       posture: Posture,
-                                                       what: &str) -> Result<T, String> {
+    async fn read_json<T: serde::de::DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+        cap: u64,
+        action: &str,
+        posture: Posture,
+        what: &str,
+    ) -> Result<T, String> {
         body_utils::read_json_capped(response, cap).await.map_err(|e| match e {
-            JsonReadError::Body(BodyReadError::Transport(e)) => self.describe_transport_error(action, posture, e),
+            JsonReadError::Body(BodyReadError::Transport(e)) => {
+                self.describe_transport_error(action, posture, e)
+            }
             JsonReadError::Body(BodyReadError::OverCap { cap }) => {
                 body_utils::over_cap_message(&format!("the remote's {}", what), cap)
             }
@@ -3502,14 +3645,17 @@ impl RemoteClient {
     /// the call for as long as it likes; this is the bound on how long the whole answer may take
     /// once its headers are in. Derived from `cap` here rather than passed in, so the total cannot
     /// drift from the cap; a body read at another rate or floor needs its own reader.
-    async fn read_presence_json<T: serde::de::DeserializeOwned>(&self,
-                                                                response: reqwest::Response,
-                                                                cap: u64,
-                                                                action: &str,
-                                                                posture: Posture,
-                                                                what: &str) -> Result<T, String> {
+    async fn read_presence_json<T: serde::de::DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+        cap: u64,
+        action: &str,
+        posture: Posture,
+        what: &str,
+    ) -> Result<T, String> {
         let budget = self.presence_body_budget(cap);
-        tokio::time::timeout(budget, self.read_json(response, cap, action, posture, what)).await
+        tokio::time::timeout(budget, self.read_json(response, cap, action, posture, what))
+            .await
             .unwrap_or_else(|_| Err(Self::body_deadline_message(action, budget)))
     }
 
@@ -3534,7 +3680,9 @@ impl RemoteClient {
     /// only by one that keeps sending more slowly than the rate.
     fn presence_body_budget(&self, cap: u64) -> std::time::Duration {
         bounded_read_timeout(self.budgets.connect, self.budgets.object_read)
-            + std::time::Duration::from_secs_f64(cap as f64 / PRESENCE_BODY_RATE_BYTES_PER_SEC as f64)
+            + std::time::Duration::from_secs_f64(
+                cap as f64 / PRESENCE_BODY_RATE_BYTES_PER_SEC as f64,
+            )
     }
 
     /// Fetch the warehouse handshake and check the protocol version. From then on every content
@@ -3548,9 +3696,15 @@ impl RemoteClient {
     /// failure ([`HandshakeError`]), for a caller whose remedy differs between the two.
     pub async fn fetch_info_answered(&self) -> Result<WarehouseInfo, HandshakeError> {
         let posture = Posture::BoundedReads;
-        let outcome = self.send_waiting_out(
-            posture, reqwest::Method::GET, "/v1/warehouse", SendBody::Empty, "the handshake"
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                posture,
+                reqwest::Method::GET,
+                "/v1/warehouse",
+                SendBody::Empty,
+                "the handshake",
+            )
+            .await?;
         let unanswered = match &outcome {
             // A request that could not be built never left, and a redirect the policy refused was
             // an answer; every other transport failure is one no response came back from, however
@@ -3559,18 +3713,29 @@ impl RemoteClient {
             SendOutcome::HeadWaitExpired { .. } => true,
             SendOutcome::Sent(_) => false,
         };
-        let response = self.response_from_send(
-            &format!("reaching the remote {}", self.base), posture, outcome
-        ).map_err(|why| if unanswered { HandshakeError::NoResponse(why) } else { HandshakeError::Answered(why) })?;
+        let response = self
+            .response_from_send(&format!("reaching the remote {}", self.base), posture, outcome)
+            .map_err(|why| {
+                if unanswered {
+                    HandshakeError::NoResponse(why)
+                } else {
+                    HandshakeError::Answered(why)
+                }
+            })?;
 
         if !response.status().is_success() {
             return Err(self.error_of(response, "the handshake").await.into());
         }
 
-        let body = self.read_body(
-            response, HANDSHAKE_BODY_CAP, &format!("reaching the remote {}", self.base), posture,
-            "handshake",
-        ).await?;
+        let body = self
+            .read_body(
+                response,
+                HANDSHAKE_BODY_CAP,
+                &format!("reaching the remote {}", self.base),
+                posture,
+                "handshake",
+            )
+            .await?;
 
         // The version alone first: a remote of another version may shape the rest of its handshake
         // in a way this build cannot read, and the version is then the fact worth reporting.
@@ -3583,7 +3748,9 @@ impl RemoteClient {
             .map_err(|e| format!("The remote's handshake is not valid JSON: {}", e))?;
 
         if let Some(trust) = &info.trust {
-            trust.validate().map_err(|problem| String::from(trust_utils::malformed(self.url(), &problem)))?;
+            trust
+                .validate()
+                .map_err(|problem| String::from(trust_utils::malformed(self.url(), &problem)))?;
         }
 
         // A head is written into a local ref as given, and only fetched (and so verified) when
@@ -3592,7 +3759,12 @@ impl RemoteClient {
         // name nor the value is repeated: both came from the remote. A tombstone's head is counted
         // as held and sent back as a ref's head, so it is held to the same spelling.
         let tombstone_heads = info.tombstones.iter().flat_map(|tombstones| tombstones.values());
-        if info.pallets.values().chain(tombstone_heads).any(|head| !object_utils::is_object_hash(head)) {
+        if info
+            .pallets
+            .values()
+            .chain(tombstone_heads)
+            .any(|head| !object_utils::is_object_hash(head))
+        {
             return Err(HandshakeError::Answered(CoreError::refusal(
                 RefusalCode::RemoteProtocolViolation,
                 format!(
@@ -3613,18 +3785,25 @@ impl RemoteClient {
         // compare names report it apart rather than failing over it. The name is not repeated,
         // for the same reason as above.
         let tombstone_names = info.tombstones.iter().flat_map(|tombstones| tombstones.keys());
-        if info.pallets.keys().chain(tombstone_names).chain(std::iter::once(&info.default_pallet))
+        if info
+            .pallets
+            .keys()
+            .chain(tombstone_names)
+            .chain(std::iter::once(&info.default_pallet))
             .any(|name| crate::error::sanitize(name) != *name)
         {
-            return Err(HandshakeError::Answered(CoreError::refusal(
-                RefusalCode::RemoteProtocolViolation,
-                format!(
-                    "The remote {} reports a pallet whose name holds a control or formatting \
+            return Err(HandshakeError::Answered(
+                CoreError::refusal(
+                    RefusalCode::RemoteProtocolViolation,
+                    format!(
+                        "The remote {} reports a pallet whose name holds a control or formatting \
                     character. Refusing to sync with it.",
-                    self.base
-                ),
-                "Report it to whoever runs the remote; retrying gets the same answer.",
-            ).into()));
+                        self.base
+                    ),
+                    "Report it to whoever runs the remote; retrying gets the same answer.",
+                )
+                .into(),
+            ));
         }
 
         // A meta pallet is tracked metadata, never a line of work: neither head deletes one or
@@ -3635,19 +3814,23 @@ impl RemoteClient {
         if tombstone_names.any(|name| name.starts_with(pallet_utils::META_QUALIFIER))
             || info.default_pallet.starts_with(pallet_utils::META_QUALIFIER)
         {
-            return Err(HandshakeError::Answered(CoreError::refusal(
-                RefusalCode::RemoteProtocolViolation,
-                format!(
-                    "The remote {} reports a meta pallet as deleted or as its default pallet. \
+            return Err(HandshakeError::Answered(
+                CoreError::refusal(
+                    RefusalCode::RemoteProtocolViolation,
+                    format!(
+                        "The remote {} reports a meta pallet as deleted or as its default pallet. \
                     Refusing to sync with it.",
-                    self.base
-                ),
-                "Report it to whoever runs the remote; retrying gets the same answer.",
-            ).into()));
+                        self.base
+                    ),
+                    "Report it to whoever runs the remote; retrying gets the same answer.",
+                )
+                .into(),
+            ));
         }
 
         self.leave_out_withheld(&info);
-        *self.served_anchor.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(info.trust.is_some());
+        *self.served_anchor.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(info.trust.is_some());
 
         Ok(info)
     }
@@ -3668,7 +3851,8 @@ impl RemoteClient {
     /// Every walk leaves out the content of a redaction this warehouse applied whatever this
     /// holds: its bytes were removed here on purpose, and a ref write already holds their absence.
     pub fn skip_files(&self, hashes: HashSet<String>) {
-        *self.skip_files.write().unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::new(hashes);
+        *self.skip_files.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            std::sync::Arc::new(hashes);
     }
 
     /// Make every later content walk through this client, or any clone of it, leave out the files
@@ -3689,14 +3873,26 @@ impl RemoteClient {
     /// ([`withholding::checked_digest`](crate::util::withholding::checked_digest)).
     fn leave_out_withheld(&self, info: &WarehouseInfo) {
         let applied = info.applied_redactions();
-        let withheld = info.withheld.iter().flatten()
+        let withheld = info
+            .withheld
+            .iter()
+            .flatten()
             .filter(|entry| !applied.contains(entry.hash.as_str()))
-            .filter(|entry| entry.chunks.as_deref().is_none_or(|digest| crate::util::withholding::checked_digest(digest).is_ok()))
-            .filter_map(|entry| crate::util::withholding::checked_statement(&entry.statement).ok()
-                .map(|statement| (entry.hash.clone(), (statement.to_string(), entry.chunks.clone()))))
+            .filter(|entry| {
+                entry
+                    .chunks
+                    .as_deref()
+                    .is_none_or(|digest| crate::util::withholding::checked_digest(digest).is_ok())
+            })
+            .filter_map(|entry| {
+                crate::util::withholding::checked_statement(&entry.statement).ok().map(
+                    |statement| (entry.hash.clone(), (statement.to_string(), entry.chunks.clone())),
+                )
+            })
             .collect();
 
-        *self.withheld.write().unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::new(withheld);
+        *self.withheld.write().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            std::sync::Arc::new(withheld);
     }
 
     /// Whether a content walk through this client leaves out `hash` as content the remote's host
@@ -3708,7 +3904,11 @@ impl RemoteClient {
     /// The host's statement beside `hash`, when a content walk through this client leaves it out
     /// as content the remote's host withholds ([`Self::leave_out_withheld`]).
     pub fn withheld_statement(&self, hash: &str) -> Option<String> {
-        self.withheld.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(hash).map(|(statement, _)| statement.clone())
+        self.withheld
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(hash)
+            .map(|(statement, _)| statement.clone())
     }
 
     /// The host's statement beside `hash` and the chunk-list digest its handshake reported, when a
@@ -3742,15 +3942,15 @@ impl RemoteClient {
             return Ok(());
         }
 
-        let withheld = self.withheld.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let withheld =
+            self.withheld.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
 
         if withheld.is_empty() {
             return Ok(());
         }
 
-        let mut skipped: Vec<String> = self.skipped_files().into_iter()
-            .filter(|hash| withheld.contains_key(hash))
-            .collect();
+        let mut skipped: Vec<String> =
+            self.skipped_files().into_iter().filter(|hash| withheld.contains_key(hash)).collect();
 
         if skipped.is_empty() {
             return Ok(());
@@ -3788,8 +3988,13 @@ impl RemoteClient {
     /// attempt at each, so one a later lift of the same command sent is not reported. Every lift
     /// was judged without the digests these name.
     pub fn intake_failures(&self) -> Vec<String> {
-        self.intake.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values().flatten().cloned().collect()
+        self.intake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// Settle `hash` in the digest intake's ledger ([`Self::intake_failures`]): `None` once it
@@ -3808,7 +4013,10 @@ impl RemoteClient {
 
     /// Whether the digest intake's ledger settled `hash` for good: taken, or not held as a recipe.
     fn intake_settled(&self, hash: &str) -> bool {
-        matches!(self.intake.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(hash), Some(None))
+        matches!(
+            self.intake.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(hash),
+            Some(None)
+        )
     }
 
     /// Whether a walk leaves out the file whose content is `hash`, noting it as skipped if so.
@@ -3817,7 +4025,10 @@ impl RemoteClient {
             return false;
         }
 
-        self.skipped_files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(hash.to_string());
+        self.skipped_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(hash.to_string());
 
         true
     }
@@ -3837,13 +4048,20 @@ impl RemoteClient {
         }
 
         let applied = crate::util::applied_redactions::read_applied()?;
-        let withheld = self.withheld.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let withheld =
+            self.withheld.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
 
         if applied.is_empty() && withheld.is_empty() {
             return Ok(set);
         }
 
-        Ok(std::sync::Arc::new(set.iter().cloned().chain(applied.hashes().cloned()).chain(withheld.keys().cloned()).collect()))
+        Ok(std::sync::Arc::new(
+            set.iter()
+                .cloned()
+                .chain(applied.hashes().cloned())
+                .chain(withheld.keys().cloned())
+                .collect(),
+        ))
     }
 
     /// The head-wait budget to arm for *this* client instance's call to [`Self::missing_objects`]
@@ -3865,7 +4083,8 @@ impl RemoteClient {
     /// [`Self::presence_body_budget`], sized by its byte cap, and a refusal's under
     /// [`Self::error_body_budget`] — so a refusal arriving late in the head-wait keeps its code.
     fn presence_negotiation_budget(&self, n: usize) -> std::time::Duration {
-        let scaled = std::time::Duration::from_secs_f64(n as f64 * PRESENCE_ALLOWANCE_MS_PER_OP / 1000.0);
+        let scaled =
+            std::time::Duration::from_secs_f64(n as f64 * PRESENCE_ALLOWANCE_MS_PER_OP / 1000.0);
         self.retryable_head_budget().max(self.budgets.connect + scaled)
     }
 
@@ -3885,25 +4104,33 @@ impl RemoteClient {
         let mut missing: Vec<String> = Vec::new();
 
         for batch in hashes.chunks(MAX_MISSING_BATCH) {
-            let posture = Posture::HeadDeadline { head: self.presence_negotiation_budget(batch.len()) };
-            let outcome = self.send_waiting_out(
-                posture,
-                reqwest::Method::POST, "/v1/objects/missing",
-                SendBody::json(&MissingObjectsRequest { hashes: batch.to_vec() })?,
-                "the presence check",
-            ).await?;
-            let response = self.response_from_send(
-                "negotiating with the remote", posture, outcome
-            )?;
+            let posture =
+                Posture::HeadDeadline { head: self.presence_negotiation_budget(batch.len()) };
+            let outcome = self
+                .send_waiting_out(
+                    posture,
+                    reqwest::Method::POST,
+                    "/v1/objects/missing",
+                    SendBody::json(&MissingObjectsRequest { hashes: batch.to_vec() })?,
+                    "the presence check",
+                )
+                .await?;
+            let response =
+                self.response_from_send("negotiating with the remote", posture, outcome)?;
 
             if !response.status().is_success() {
                 return Err(self.error_of(response, "the negotiation").await);
             }
 
-            let body: MissingObjectsResponse = self.read_presence_json(
-                response, body_utils::per_item_body_cap(batch.len(), MISSING_BODY_BYTES_PER_HASH),
-                "negotiating with the remote", posture, "negotiation response",
-            ).await?;
+            let body: MissingObjectsResponse = self
+                .read_presence_json(
+                    response,
+                    body_utils::per_item_body_cap(batch.len(), MISSING_BODY_BYTES_PER_HASH),
+                    "negotiating with the remote",
+                    posture,
+                    "negotiation response",
+                )
+                .await?;
 
             missing.extend(body.missing);
         }
@@ -3924,29 +4151,44 @@ impl RemoteClient {
     /// head walks history before its first byte, for at most the 10s
     /// [`MAX_HOLDS_WALK_TIME`](crate::util::merge_utils::MAX_HOLDS_WALK_TIME) both heads share, well
     /// inside that budget. The answer's body is read under [`Self::presence_body_budget`].
-    pub async fn holds(&self, pallet: &str, candidates: &[String]) -> Result<BTreeMap<String, HoldAnswer>, String> {
+    pub async fn holds(
+        &self,
+        pallet: &str,
+        candidates: &[String],
+    ) -> Result<BTreeMap<String, HoldAnswer>, String> {
         let mut holds = BTreeMap::new();
         let action = format!("asking the remote what pallet \"{}\" holds", pallet);
-        let route = holds_route(pallet).map_err(|error| format!("Error while {}: {}", action, error))?;
+        let route =
+            holds_route(pallet).map_err(|error| format!("Error while {}: {}", action, error))?;
 
         for batch in candidates.chunks(MAX_HOLDS_CANDIDATES) {
             let posture = Posture::HeadDeadline { head: self.retryable_head_budget() };
-            let outcome = self.send_waiting_out(
-                posture,
-                reqwest::Method::POST, &route,
-                SendBody::json(&HoldsRequest { candidates: batch.to_vec() })?,
-                "the holds check",
-            ).await?;
+            let outcome = self
+                .send_waiting_out(
+                    posture,
+                    reqwest::Method::POST,
+                    &route,
+                    SendBody::json(&HoldsRequest { candidates: batch.to_vec() })?,
+                    "the holds check",
+                )
+                .await?;
             let response = self.response_from_send(&action, posture, outcome)?;
 
             if !response.status().is_success() {
-                return Err(self.error_of(response, &format!("the holds check of pallet \"{}\"", pallet)).await);
+                return Err(self
+                    .error_of(response, &format!("the holds check of pallet \"{}\"", pallet))
+                    .await);
             }
 
-            let body: HoldsResponse = self.read_presence_json(
-                response, body_utils::per_item_body_cap(batch.len(), HOLDS_BODY_BYTES_PER_CANDIDATE),
-                &action, posture, "holds answer",
-            ).await?;
+            let body: HoldsResponse = self
+                .read_presence_json(
+                    response,
+                    body_utils::per_item_body_cap(batch.len(), HOLDS_BODY_BYTES_PER_CANDIDATE),
+                    &action,
+                    posture,
+                    "holds answer",
+                )
+                .await?;
 
             holds.extend(body.holds.into_iter().filter(|(candidate, _)| batch.contains(candidate)));
         }
@@ -4068,8 +4310,12 @@ impl RemoteClient {
                 let Ok(_permit) = in_flight.acquire().await else { return BTreeMap::new() };
 
                 // The batch is sorted and distinct (it comes off a set), so it can be searched.
-                client.resolve_batch(&batch).await.into_iter()
-                    .filter(|(id, _)| batch.binary_search(id).is_ok()).collect()
+                client
+                    .resolve_batch(&batch)
+                    .await
+                    .into_iter()
+                    .filter(|(id, _)| batch.binary_search(id).is_ok())
+                    .collect()
             });
         }
 
@@ -4094,9 +4340,15 @@ impl RemoteClient {
             return BTreeMap::new();
         };
 
-        let SendOutcome::Sent(response) = self.send_on(
-            Posture::TotalDeadline(total_deadline), reqwest::Method::POST, "/v1/resolve", body
-        ).await else {
+        let SendOutcome::Sent(response) = self
+            .send_on(
+                Posture::TotalDeadline(total_deadline),
+                reqwest::Method::POST,
+                "/v1/resolve",
+                body,
+            )
+            .await
+        else {
             return BTreeMap::new();
         };
 
@@ -4217,37 +4469,42 @@ impl RemoteClient {
     /// [`Self::fetch_batch`], handing each object the bundle carries to `deliver`, unverified,
     /// instead of storing it: for a caller that must write something before each object lands.
     /// An outcome's stats count the objects delivered as stored.
-    pub async fn fetch_batch_delivering(&self,
-                                        hashes: &[String],
-                                        deliver: impl FnMut(String, Vec<u8>) -> Result<(), String> + Send + 'static)
-                                        -> Result<BatchOutcome, String> {
+    pub async fn fetch_batch_delivering(
+        &self,
+        hashes: &[String],
+        deliver: impl FnMut(String, Vec<u8>) -> Result<(), String> + Send + 'static,
+    ) -> Result<BatchOutcome, String> {
         self.fetch_batch_as(hashes, BatchRead::Deliver(Box::new(deliver))).await
     }
 
     /// [`Self::fetch_batch`], reading the bundle as `read` says.
-    async fn fetch_batch_as(&self, hashes: &[String], read: BatchRead) -> Result<BatchOutcome, String> {
+    async fn fetch_batch_as(
+        &self,
+        hashes: &[String],
+        read: BatchRead,
+    ) -> Result<BatchOutcome, String> {
         // Each hash is asked for once, and the response may carry nothing else (see
         // `bundle_utils::import_streamed_bundle`).
         let mut requested: HashSet<String> = HashSet::new();
-        let hashes: Vec<String> = hashes.iter()
-            .filter(|hash| requested.insert((*hash).clone()))
-            .cloned()
-            .collect();
+        let hashes: Vec<String> =
+            hashes.iter().filter(|hash| requested.insert((*hash).clone())).cloned().collect();
 
         let post_posture = Posture::HeadDeadlineNoRedirect { head: self.batch_head_budget() };
-        let outcome = self.send_waiting_out(
-            post_posture,
-            reqwest::Method::POST, "/v1/objects/batch",
-            SendBody::json(&MissingObjectsRequest { hashes })?,
-            "the batch fetch",
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                post_posture,
+                reqwest::Method::POST,
+                "/v1/objects/batch",
+                SendBody::json(&MissingObjectsRequest { hashes })?,
+                "the batch fetch",
+            )
+            .await?;
         if let SendOutcome::HeadWaitExpired { .. } = outcome {
             self.close_batch_lane(BatchLaneClosure::Degraded);
             return Ok(BatchOutcome::Degraded);
         }
-        let response = self.response_from_send(
-            "batch-fetching from the remote", post_posture, outcome
-        )?;
+        let response =
+            self.response_from_send("batch-fetching from the remote", post_posture, outcome)?;
 
         if endpoint_absent(response.status()) {
             self.close_batch_lane(BatchLaneClosure::EndpointAbsent);
@@ -4276,9 +4533,11 @@ impl RemoteClient {
                 self.import_response(response, action, body_posture, requested).await?
             }
             BatchRead::Deliver(deliver) => bundle_utils::ImportStats {
-                stored_objects: self.read_response(response, action, body_posture, move |body| {
-                    bundle_utils::read_streamed_bundle(body, requested, deliver)
-                }).await?,
+                stored_objects: self
+                    .read_response(response, action, body_posture, move |body| {
+                        bundle_utils::read_streamed_bundle(body, requested, deliver)
+                    })
+                    .await?,
                 ..Default::default()
             },
         };
@@ -4308,39 +4567,60 @@ impl RemoteClient {
     /// the last refusal is the error, named as refusing `what` (the refused request) with the
     /// patience it outlasted. Every other outcome, transport failures and head-wait expiries
     /// included, is handed back untouched.
-    async fn send_waiting_out(&self,
-                              posture: Posture,
-                              method: reqwest::Method,
-                              path: &str,
-                              body: SendBody,
-                              what: &str) -> Result<SendOutcome, String> {
-        self.send_waiting_out_with(posture, method, path, body, reqwest::header::HeaderMap::new(), what).await
+    async fn send_waiting_out(
+        &self,
+        posture: Posture,
+        method: reqwest::Method,
+        path: &str,
+        body: SendBody,
+        what: &str,
+    ) -> Result<SendOutcome, String> {
+        self.send_waiting_out_with(
+            posture,
+            method,
+            path,
+            body,
+            reqwest::header::HeaderMap::new(),
+            what,
+        )
+        .await
     }
 
     /// [`Self::send_waiting_out`] with request `headers`, sent again on every retry.
-    async fn send_waiting_out_with(&self,
-                                   posture: Posture,
-                                   method: reqwest::Method,
-                                   path: &str,
-                                   body: SendBody,
-                                   headers: reqwest::header::HeaderMap,
-                                   what: &str) -> Result<SendOutcome, String> {
+    async fn send_waiting_out_with(
+        &self,
+        posture: Posture,
+        method: reqwest::Method,
+        path: &str,
+        body: SendBody,
+        headers: reqwest::header::HeaderMap,
+        what: &str,
+    ) -> Result<SendOutcome, String> {
         let mut pacer = RefusalPacer::new();
 
         loop {
-            let outcome = self.send_on_with(posture, method.clone(), path, body.clone(), headers.clone()).await;
+            let outcome = self
+                .send_on_with(posture, method.clone(), path, body.clone(), headers.clone())
+                .await;
             let SendOutcome::Sent(response) = outcome else { return Ok(outcome) };
 
             match pacer.pace(response, &self.budgets) {
                 Pace::Answer(response) => return Ok(SendOutcome::Sent(response)),
                 Pace::Wait(wait) => tokio::time::sleep(wait).await,
-                Pace::GiveUp(response, patience) => return Err(self.outlasted(response, what, patience).await),
+                Pace::GiveUp(response, patience) => {
+                    return Err(self.outlasted(response, what, patience).await);
+                }
             }
         }
     }
 
     /// The error of a refusal for now that outlasted `patience`, named as refusing `what`.
-    async fn outlasted(&self, response: reqwest::Response, what: &str, patience: std::time::Duration) -> String {
+    async fn outlasted(
+        &self,
+        response: reqwest::Response,
+        what: &str,
+        patience: std::time::Duration,
+    ) -> String {
         // No parenthesis in the action: `is_transient_failure` reads the first one after
         // "The remote refused " as the status.
         self.error_of(response, &format!("{} after retrying for up to {:?}", what, patience)).await
@@ -4350,21 +4630,28 @@ impl RemoteClient {
     /// [`clients::Clients::send_with_watchdog`] rather than [`Self::send_on`]: the same refusals,
     /// waits and patience, an upload sent again in full on every retry. `bytes` is shared, so a
     /// retry copies nothing.
-    async fn upload_waiting_out(&self,
-                                destination: RequestDestination<'_>,
-                                method: reqwest::Method,
-                                bytes: bytes::Bytes,
-                                what: &str) -> Result<WatchdogOutcome, String> {
+    async fn upload_waiting_out(
+        &self,
+        destination: RequestDestination<'_>,
+        method: reqwest::Method,
+        bytes: bytes::Bytes,
+        what: &str,
+    ) -> Result<WatchdogOutcome, String> {
         let mut pacer = RefusalPacer::new();
 
         loop {
-            let outcome = self.clients.send_with_watchdog(&self.budgets, destination, method.clone(), bytes.clone()).await;
+            let outcome = self
+                .clients
+                .send_with_watchdog(&self.budgets, destination, method.clone(), bytes.clone())
+                .await;
             let WatchdogOutcome::Sent(response) = outcome else { return Ok(outcome) };
 
             match pacer.pace(response, &self.budgets) {
                 Pace::Answer(response) => return Ok(WatchdogOutcome::Sent(response)),
                 Pace::Wait(wait) => tokio::time::sleep(wait).await,
-                Pace::GiveUp(response, patience) => return Err(self.outlasted(response, what, patience).await),
+                Pace::GiveUp(response, patience) => {
+                    return Err(self.outlasted(response, what, patience).await);
+                }
             }
         }
     }
@@ -4381,9 +4668,11 @@ impl RemoteClient {
     ///
     /// Returns the response the bundle bytes are read from and the posture that read runs under,
     /// so a body failure is reported against the station that actually produced the bytes.
-    async fn follow_bundle_redirect(&self,
-                                    response: reqwest::Response,
-                                    posture: Posture) -> Result<(reqwest::Response, Posture), String> {
+    async fn follow_bundle_redirect(
+        &self,
+        response: reqwest::Response,
+        posture: Posture,
+    ) -> Result<(reqwest::Response, Posture), String> {
         match response.status() {
             reqwest::StatusCode::MOVED_PERMANENTLY
             | reqwest::StatusCode::FOUND
@@ -4392,7 +4681,8 @@ impl RemoteClient {
             | reqwest::StatusCode::PERMANENT_REDIRECT => {
                 // Resolved against the request's own URL, so a relative `Location` lands where an
                 // auto-following client would have taken it.
-                let location = response.headers()
+                let location = response
+                    .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| response.url().join(value).ok())
@@ -4407,11 +4697,17 @@ impl RemoteClient {
                     self.send_on_own_origin(redirect_posture, reqwest::Method::GET, &location).await
                 } else {
                     self.send_on_presigned(
-                        redirect_posture, reqwest::Method::GET, location.as_str(), SendBody::Empty
-                    ).await
+                        redirect_posture,
+                        reqwest::Method::GET,
+                        location.as_str(),
+                        SendBody::Empty,
+                    )
+                    .await
                 };
                 let response = self.response_from_send(
-                    "following the batch redirect", redirect_posture, outcome
+                    "following the batch redirect",
+                    redirect_posture,
+                    outcome,
                 )?;
                 Ok((response, redirect_posture))
             }
@@ -4458,22 +4754,28 @@ impl RemoteClient {
     /// * A slow importer stops the transfer being read once the channel fills. The silence budget
     ///   is armed only while the body is polled, so this never trips the client's own timeout; a
     ///   remote's idle timeout could, which is the price of not holding the bundle in memory.
-    async fn import_response(&self,
-                             response: reqwest::Response,
-                             action: &str,
-                             posture: Posture,
-                             requested: HashSet<String>) -> Result<bundle_utils::ImportStats, String> {
-        self.read_response(response, action, posture, move |body| bundle_utils::import_streamed_bundle(body, requested)).await
+    async fn import_response(
+        &self,
+        response: reqwest::Response,
+        action: &str,
+        posture: Posture,
+        requested: HashSet<String>,
+    ) -> Result<bundle_utils::ImportStats, String> {
+        self.read_response(response, action, posture, move |body| {
+            bundle_utils::import_streamed_bundle(body, requested)
+        })
+        .await
     }
 
     /// [`Self::import_response`], with the body read by `read` on a blocking thread in this
     /// thread's storage root.
-    async fn read_response<T: Send + 'static>(&self,
-                                              mut response: reqwest::Response,
-                                              action: &str,
-                                              posture: Posture,
-                                              read: impl FnOnce(std::io::BufReader<ChannelBody>) -> Result<T, String> + Send + 'static)
-                                              -> Result<T, String> {
+    async fn read_response<T: Send + 'static>(
+        &self,
+        mut response: reqwest::Response,
+        action: &str,
+        posture: Posture,
+        read: impl FnOnce(std::io::BufReader<ChannelBody>) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
         let (sender, receiver) = tokio::sync::mpsc::channel::<BodyPiece>(IMPORT_CHANNEL_DEPTH);
         let scope_root = globals::current_scope_root();
 
@@ -4536,10 +4838,16 @@ impl RemoteClient {
     /// for now past the patience is the first; any other answer is the second.
     pub async fn fetch_object_classified(&self, hash: &str) -> ObjectFetch {
         let posture = Posture::BoundedObjectReads;
-        let outcome = match self.send_waiting_out(
-            posture, reqwest::Method::GET, &format!("/v1/objects/{}", hash), SendBody::Empty,
-            &format!("object {}", hash),
-        ).await {
+        let outcome = match self
+            .send_waiting_out(
+                posture,
+                reqwest::Method::GET,
+                &format!("/v1/objects/{}", hash),
+                SendBody::Empty,
+                &format!("object {}", hash),
+            )
+            .await
+        {
             Ok(outcome) => outcome,
             // Only a refusal for now that outlasted its patience is an error here.
             Err(e) => return ObjectFetch::Unreachable(e),
@@ -4547,7 +4855,8 @@ impl RemoteClient {
         let response = match outcome {
             SendOutcome::Sent(response) => response,
             outcome => {
-                let unsent = self.response_from_send(&format!("fetching object {}", hash), posture, outcome);
+                let unsent =
+                    self.response_from_send(&format!("fetching object {}", hash), posture, outcome);
                 return ObjectFetch::Unreachable(unsent.err().unwrap_or_default());
             }
         };
@@ -4558,7 +4867,11 @@ impl RemoteClient {
             let unavailable = matches!(response.status().as_u16(), 502..=504);
             let error = self.error_of(response, &format!("object {}", hash)).await;
 
-            return if unavailable { ObjectFetch::Unreachable(error) } else { ObjectFetch::Refused(error) };
+            return if unavailable {
+                ObjectFetch::Unreachable(error)
+            } else {
+                ObjectFetch::Refused(error)
+            };
         }
 
         // An object over the ceiling cannot be stored however it arrives, so it is refused in
@@ -4567,7 +4880,7 @@ impl RemoteClient {
         match body_utils::read_body_capped(response, MAX_OBJECT_BYTES as u64).await {
             Ok(bytes) => ObjectFetch::Fetched(bytes),
             Err(BodyReadError::Transport(e)) => ObjectFetch::Unreachable(
-                self.describe_transport_error(&format!("reading object {}", hash), posture, e)
+                self.describe_transport_error(&format!("reading object {}", hash), posture, e),
             ),
             Err(BodyReadError::OverCap { cap }) => ObjectFetch::Refused(format!(
                 "Object {} on the remote is larger than the {}-byte whole-object ceiling; refusing to fetch it.",
@@ -4595,12 +4908,18 @@ impl RemoteClient {
     pub async fn upload_object(&self, hash: &str, bytes: Vec<u8>) -> Result<(), String> {
         let action = format!("uploading object {}", hash);
         let path = format!("/v1/objects/{}", hash);
-        let outcome = self.upload_waiting_out(
-            RequestDestination::Authenticated { base: &self.base, token: self.token.as_deref(), path: &path },
-            reqwest::Method::PUT,
-            bytes.into(),
-            &format!("object {}", hash),
-        ).await?;
+        let outcome = self
+            .upload_waiting_out(
+                RequestDestination::Authenticated {
+                    base: &self.base,
+                    token: self.token.as_deref(),
+                    path: &path,
+                },
+                reqwest::Method::PUT,
+                bytes.into(),
+                &format!("object {}", hash),
+            )
+            .await?;
         let response = self.response_from_watchdog(&action, outcome)?;
 
         if response.status().is_redirection() {
@@ -4632,9 +4951,11 @@ impl RemoteClient {
     /// and its body by [`Self::presence_body_budget`] — same accepted residual: a remote slower
     /// than either budget gets abandoned rather than waited out, recovered by an ordinary retry
     /// rather than a looser budget.
-    pub async fn upload_targets(&self,
-                                session: &str,
-                                hashes: &[String]) -> Result<Option<UploadTargetsResponse>, String> {
+    pub async fn upload_targets(
+        &self,
+        session: &str,
+        hashes: &[String],
+    ) -> Result<Option<UploadTargetsResponse>, String> {
         let mut merged = UploadTargetsResponse {
             present: Vec::new(),
             targets: BTreeMap::new(),
@@ -4643,18 +4964,22 @@ impl RemoteClient {
         };
 
         for batch in hashes.chunks(MAX_UPLOAD_TARGETS_BATCH) {
-            let posture = Posture::HeadDeadline { head: self.presence_negotiation_budget(batch.len()) };
-            let outcome = self.send_waiting_out(
-                posture,
-                reqwest::Method::POST, "/v1/objects/upload-targets",
-                SendBody::json(&UploadTargetsRequest {
-                    session: session.to_string(), hashes: batch.to_vec()
-                })?,
-                "the upload-target request",
-            ).await?;
-            let response = self.response_from_send(
-                "negotiating upload targets", posture, outcome
-            )?;
+            let posture =
+                Posture::HeadDeadline { head: self.presence_negotiation_budget(batch.len()) };
+            let outcome = self
+                .send_waiting_out(
+                    posture,
+                    reqwest::Method::POST,
+                    "/v1/objects/upload-targets",
+                    SendBody::json(&UploadTargetsRequest {
+                        session: session.to_string(),
+                        hashes: batch.to_vec(),
+                    })?,
+                    "the upload-target request",
+                )
+                .await?;
+            let response =
+                self.response_from_send("negotiating upload targets", posture, outcome)?;
 
             if endpoint_absent(response.status()) {
                 return Ok(None);
@@ -4664,10 +4989,15 @@ impl RemoteClient {
                 return Err(self.error_of(response, "the upload negotiation").await);
             }
 
-            let body: UploadTargetsResponse = self.read_presence_json(
-                response, body_utils::per_item_body_cap(batch.len(), UPLOAD_TARGETS_BODY_BYTES_PER_HASH),
-                "negotiating upload targets", posture, "upload-targets response",
-            ).await?;
+            let body: UploadTargetsResponse = self
+                .read_presence_json(
+                    response,
+                    body_utils::per_item_body_cap(batch.len(), UPLOAD_TARGETS_BODY_BYTES_PER_HASH),
+                    "negotiating upload targets",
+                    posture,
+                    "upload-targets response",
+                )
+                .await?;
 
             merged.present.extend(body.present);
             merged.targets.extend(body.targets);
@@ -4698,12 +5028,15 @@ impl RemoteClient {
     /// it; S3 rejects a chunked presigned `PUT` outright.
     async fn put_presigned(&self, url: &str, bytes: Vec<u8>) -> Result<(), String> {
         let action = "uploading to a staging URL";
-        let outcome = self.clients.send_with_watchdog(
-            &self.budgets,
-            RequestDestination::Presigned { url },
-            reqwest::Method::PUT,
-            bytes.into(),
-        ).await;
+        let outcome = self
+            .clients
+            .send_with_watchdog(
+                &self.budgets,
+                RequestDestination::Presigned { url },
+                reqwest::Method::PUT,
+                bytes.into(),
+            )
+            .await;
         let response = self.response_from_watchdog(action, outcome)?;
 
         if response.status().is_redirection() {
@@ -4748,12 +5081,14 @@ impl RemoteClient {
     ///
     /// `budget` is this attempt's total deadline, connect included; the caller keeps it strictly
     /// above the connect bound.
-    async fn commit_lift(&self,
-                         session: &str,
-                         control_plane: &[String],
-                         blobs: &[String],
-                         more: bool,
-                         budget: std::time::Duration) -> Result<CommitAttempt, String> {
+    async fn commit_lift(
+        &self,
+        session: &str,
+        control_plane: &[String],
+        blobs: &[String],
+        more: bool,
+        budget: std::time::Duration,
+    ) -> Result<CommitAttempt, String> {
         let started = tokio::time::Instant::now();
         let body = CommitLiftRequest {
             control_plane: control_plane.to_vec(),
@@ -4765,18 +5100,23 @@ impl RemoteClient {
         // for the status line. A terminal `4xx` reads its body under the error-body budget of its
         // own, so an attempt that starts late in the deadline still reads the refusal's code
         // whole; a `503` without `Retry-After` reads its body within what `budget` has left.
-        let outcome = self.send_on(
-            Posture::HeadDeadlineNoRedirect { head: budget },
-            reqwest::Method::POST, &format!("/v1/lift/{}/commit", session),
-            SendBody::json(&body)?,
-        ).await;
+        let outcome = self
+            .send_on(
+                Posture::HeadDeadlineNoRedirect { head: budget },
+                reqwest::Method::POST,
+                &format!("/v1/lift/{}/commit", session),
+                SendBody::json(&body)?,
+            )
+            .await;
 
         let response = match outcome {
             SendOutcome::Sent(response) => response,
             SendOutcome::Transport(e) => return self.unanswered_commit(e, budget),
-            SendOutcome::HeadWaitExpired { budget } => return Ok(CommitAttempt::Lost {
-                detail: format!("no answer arrived within {:?}", budget),
-            }),
+            SendOutcome::HeadWaitExpired { budget } => {
+                return Ok(CommitAttempt::Lost {
+                    detail: format!("no answer arrived within {:?}", budget),
+                });
+            }
         };
 
         let status = response.status();
@@ -4785,8 +5125,9 @@ impl RemoteClient {
             return Ok(CommitAttempt::Committed);
         }
 
-        let not_ready = response.headers().get(LIFT_COMMIT_HEADER)
-            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(LIFT_COMMIT_NOT_READY.as_bytes()));
+        let not_ready = response.headers().get(LIFT_COMMIT_HEADER).is_some_and(|value| {
+            value.as_bytes().eq_ignore_ascii_case(LIFT_COMMIT_NOT_READY.as_bytes())
+        });
 
         if not_ready {
             return Ok(CommitAttempt::NotReady);
@@ -4812,11 +5153,20 @@ impl RemoteClient {
             if unavailable && !response.headers().contains_key(reqwest::header::RETRY_AFTER) {
                 let left = budget.saturating_sub(started.elapsed()).min(self.error_body_budget());
                 let body = read_error_body(response, left).await;
-                let damaged = body.code.as_deref().and_then(RefusalCode::from_code)
+                let damaged = body
+                    .code
+                    .as_deref()
+                    .and_then(RefusalCode::from_code)
                     .is_some_and(|code| crate::error::SERVED_DAMAGE.contains(&code));
 
                 if damaged {
-                    return Err(classify_remote_error(status.as_u16(), "the lift commit", body.error, body.code, body.next_step));
+                    return Err(classify_remote_error(
+                        status.as_u16(),
+                        "the lift commit",
+                        body.error,
+                        body.code,
+                        body.next_step,
+                    ));
                 }
             }
 
@@ -4832,14 +5182,21 @@ impl RemoteClient {
     /// repeats unchanged, so it ends the commit at once rather than at the deadline. Of the
     /// retried ones, a failed connect sent nothing (`is_connect()` is decided before a request
     /// byte is written); anything else may have reached the remote.
-    fn unanswered_commit(&self, e: reqwest::Error, budget: std::time::Duration) -> Result<CommitAttempt, String> {
+    fn unanswered_commit(
+        &self,
+        e: reqwest::Error,
+        budget: std::time::Duration,
+    ) -> Result<CommitAttempt, String> {
         // A failed connect sent nothing, so another attempt costs only time, and the lift talked to
         // this remote moments ago: a connect failure now is far likelier passing (a network
         // gone for a moment, a resolver timing out, a Tor circuit that did not build) than
         // permanent. The exception is a TLS handshake this client rejected, which repeats.
         if e.is_connect() && !Self::tls_rejected(&e) {
             return Ok(CommitAttempt::NotSent {
-                detail: format!("could not connect to the remote ({}); nothing was sent", Self::root_cause(&e)),
+                detail: format!(
+                    "could not connect to the remote ({}); nothing was sent",
+                    Self::root_cause(&e)
+                ),
             });
         }
 
@@ -4848,23 +5205,35 @@ impl RemoteClient {
         }
 
         if e.is_timeout() {
-            return Ok(CommitAttempt::Lost { detail: format!("no answer arrived within {:?}", budget) });
+            return Ok(CommitAttempt::Lost {
+                detail: format!("no answer arrived within {:?}", budget),
+            });
         }
 
         Ok(CommitAttempt::Lost {
-            detail: format!("the connection to the remote failed before an answer arrived ({})", Self::root_cause(&e)),
+            detail: format!(
+                "the connection to the remote failed before an answer arrived ({})",
+                Self::root_cause(&e)
+            ),
         })
     }
 
     /// Fetch a parcel's signature sidecar (`None` for unsigned parcels).
     pub async fn fetch_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
         let posture = Posture::BoundedReads;
-        let outcome = self.send_waiting_out(
-            posture, reqwest::Method::GET, &format!("/v1/signatures/{}", parcel_hash),
-            SendBody::Empty, &format!("the signature of {}", parcel_hash),
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                posture,
+                reqwest::Method::GET,
+                &format!("/v1/signatures/{}", parcel_hash),
+                SendBody::Empty,
+                &format!("the signature of {}", parcel_hash),
+            )
+            .await?;
         let response = self.response_from_send(
-            &format!("fetching the signature of {}", parcel_hash), posture, outcome
+            &format!("fetching the signature of {}", parcel_hash),
+            posture,
+            outcome,
         )?;
 
         if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -4872,13 +5241,20 @@ impl RemoteClient {
         }
 
         if !response.status().is_success() {
-            return Err(self.error_of(response, &format!("the signature of {}", parcel_hash)).await);
+            return Err(self
+                .error_of(response, &format!("the signature of {}", parcel_hash))
+                .await);
         }
 
         self.read_body(
-            response, body_utils::SMALL_BODY_CAP, &format!("reading the signature of {}", parcel_hash),
-            posture, &format!("signature of {}", parcel_hash),
-        ).await.map(Some)
+            response,
+            body_utils::SMALL_BODY_CAP,
+            &format!("reading the signature of {}", parcel_hash),
+            posture,
+            &format!("signature of {}", parcel_hash),
+        )
+        .await
+        .map(Some)
     }
 
     /// The retryable class's head-wait for *this* client instance: its own `connect_timeout` plus
@@ -4914,11 +5290,15 @@ impl RemoteClient {
     /// uncertainty wording (see [`Self::response_from_send_mutation`]): the write may have landed.
     pub async fn upload_signature(&self, parcel_hash: &str, bytes: Vec<u8>) -> Result<(), String> {
         let action = format!("uploading the signature of {}", parcel_hash);
-        let outcome = self.send_waiting_out(
-            Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
-            reqwest::Method::PUT, &format!("/v1/signatures/{}", parcel_hash),
-            SendBody::Bytes(bytes), &format!("the signature of {}", parcel_hash),
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
+                reqwest::Method::PUT,
+                &format!("/v1/signatures/{}", parcel_hash),
+                SendBody::Bytes(bytes),
+                &format!("the signature of {}", parcel_hash),
+            )
+            .await?;
         let response = self.response_from_send_mutation(&action, outcome)?;
 
         if response.status().is_redirection() {
@@ -4926,7 +5306,9 @@ impl RemoteClient {
         }
 
         if !response.status().is_success() {
-            return Err(self.error_of(response, &format!("the signature of {}", parcel_hash)).await);
+            return Err(self
+                .error_of(response, &format!("the signature of {}", parcel_hash))
+                .await);
         }
 
         Ok(())
@@ -4941,12 +5323,25 @@ impl RemoteClient {
     /// [`WithheldIntake::Staged`] asks for a target first, uploads to its URL as a staged object
     /// is ([`Self::put_presigned`]), then has the head read the bytes from there. A target with no
     /// URL means the head needs none, so the call ends there.
-    pub async fn put_withheld_recipe(&self, intake: WithheldIntake, hash: &str, bytes: Vec<u8>) -> Result<(), String> {
+    pub async fn put_withheld_recipe(
+        &self,
+        intake: WithheldIntake,
+        hash: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
         let route = format!("/v1/withheld/{}/recipe", hash);
 
         match intake {
             WithheldIntake::None | WithheldIntake::Unknown => Ok(()),
-            WithheldIntake::Direct => self.post_withheld_intake(hash, reqwest::Method::PUT, &route, SendBody::Bytes(bytes)).await,
+            WithheldIntake::Direct => {
+                self.post_withheld_intake(
+                    hash,
+                    reqwest::Method::PUT,
+                    &route,
+                    SendBody::Bytes(bytes),
+                )
+                .await
+            }
             WithheldIntake::Staged => {
                 let target = self.withheld_intake_target(hash).await?;
 
@@ -4955,20 +5350,37 @@ impl RemoteClient {
                 };
 
                 self.put_presigned(&url, bytes).await?;
-                self.post_withheld_intake(hash, reqwest::Method::POST, &route, SendBody::Bytes(Vec::new())).await
+                self.post_withheld_intake(
+                    hash,
+                    reqwest::Method::POST,
+                    &route,
+                    SendBody::Bytes(Vec::new()),
+                )
+                .await
             }
         }
     }
 
     /// One mutating request of [`Self::put_withheld_recipe`], whose answer carries nothing but its
     /// status.
-    async fn post_withheld_intake(&self, hash: &str, method: reqwest::Method, route: &str, body: SendBody) -> Result<(), String> {
+    async fn post_withheld_intake(
+        &self,
+        hash: &str,
+        method: reqwest::Method,
+        route: &str,
+        body: SendBody,
+    ) -> Result<(), String> {
         let action = format!("sending the withheld recipe {} to the remote's digest intake", hash);
         let what = format!("the withheld recipe {}", hash);
-        let outcome = self.send_waiting_out(
-            Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
-            method, route, body, &what,
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
+                method,
+                route,
+                body,
+                &what,
+            )
+            .await?;
         let response = self.response_from_send_mutation(&action, outcome)?;
 
         if response.status().is_redirection() {
@@ -4988,11 +5400,15 @@ impl RemoteClient {
         let action = format!("asking the remote where to send the withheld recipe {}", hash);
         let what = format!("the intake target of the withheld recipe {}", hash);
         let posture = Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() };
-        let outcome = self.send_waiting_out(
-            posture,
-            reqwest::Method::POST, &format!("/v1/withheld/{}/recipe/target", hash),
-            SendBody::Bytes(Vec::new()), &what,
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                posture,
+                reqwest::Method::POST,
+                &format!("/v1/withheld/{}/recipe/target", hash),
+                SendBody::Bytes(Vec::new()),
+                &what,
+            )
+            .await?;
         let response = self.response_from_send_mutation(&action, outcome)?;
 
         if response.status().is_redirection() {
@@ -5003,7 +5419,14 @@ impl RemoteClient {
             return Err(self.error_of(response, &what).await);
         }
 
-        self.read_presence_json(response, WITHHELD_INTAKE_TARGET_BYTES, &action, posture, "intake target").await
+        self.read_presence_json(
+            response,
+            WITHHELD_INTAKE_TARGET_BYTES,
+            &action,
+            posture,
+            "intake target",
+        )
+        .await
     }
 
     /// Establish the trust anchor on the remote (idempotent for an identical anchor).
@@ -5030,11 +5453,15 @@ impl RemoteClient {
     /// * `Err(String)`       - Any other refusal or failure.
     async fn offer_trust(&self, anchor: &TrustAnchorDto) -> Result<Option<String>, String> {
         let action = "uploading the trust anchor";
-        let outcome = self.send_waiting_out(
-            Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
-            reqwest::Method::PUT, "/v1/trust",
-            SendBody::json(anchor)?, "the trust anchor",
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
+                reqwest::Method::PUT,
+                "/v1/trust",
+                SendBody::json(anchor)?,
+                "the trust anchor",
+            )
+            .await?;
         let response = self.response_from_send_mutation(action, outcome)?;
 
         if response.status().is_redirection() {
@@ -5069,24 +5496,31 @@ impl RemoteClient {
     ///
     /// A `429`, or a `503` with `Retry-After`, is waited out (see [`Self::send_waiting_out`]); a
     /// `503` without it is the remote's answer, since that one may have moved the pallet.
-    pub async fn update_ref(&self,
-                            pallet: &str,
-                            old_head: Option<&str>,
-                            new_head: &str,
-                            tombstone: Option<&str>) -> Result<(), String> {
+    pub async fn update_ref(
+        &self,
+        pallet: &str,
+        old_head: Option<&str>,
+        new_head: &str,
+        tombstone: Option<&str>,
+    ) -> Result<(), String> {
         let body = RefUpdateRequest {
             old_head: old_head.map(|hash| hash.to_string()),
             new_head: new_head.to_string(),
             tombstone: tombstone.map(|hash| hash.to_string()),
         };
         let action = format!("moving the remote pallet \"{}\"", pallet);
-        let route = pallet_route(pallet).map_err(|error| format!("Error while {}: {}", action, error))?;
+        let route =
+            pallet_route(pallet).map_err(|error| format!("Error while {}: {}", action, error))?;
 
-        let outcome = self.send_waiting_out(
-            Posture::UnboundedNoRedirect(UnboundedTicket::Fork94),
-            reqwest::Method::POST, &route,
-            SendBody::json(&body)?, &format!("moving pallet \"{}\"", pallet),
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                Posture::UnboundedNoRedirect(UnboundedTicket::Fork94),
+                reqwest::Method::POST,
+                &route,
+                SendBody::json(&body)?,
+                &format!("moving pallet \"{}\"", pallet),
+            )
+            .await?;
         let response = self.response_from_send_mutation(&action, outcome)?;
 
         if response.status().is_redirection() {
@@ -5114,13 +5548,18 @@ impl RemoteClient {
         if !object_utils::is_object_hash(old_head) {
             return Err(format!("Error while {}: {} is not a parcel hash.", action, old_head));
         }
-        let route = pallet_route(pallet).map_err(|error| format!("Error while {}: {}", action, error))?;
+        let route =
+            pallet_route(pallet).map_err(|error| format!("Error while {}: {}", action, error))?;
 
-        let outcome = self.send_waiting_out(
-            Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
-            reqwest::Method::DELETE, &format!("{}?old_head={}", route, old_head),
-            SendBody::Empty, &format!("deleting pallet \"{}\"", pallet),
-        ).await?;
+        let outcome = self
+            .send_waiting_out(
+                Posture::HeadDeadlineNoRedirect { head: self.retryable_head_budget() },
+                reqwest::Method::DELETE,
+                &format!("{}?old_head={}", route, old_head),
+                SendBody::Empty,
+                &format!("deleting pallet \"{}\"", pallet),
+            )
+            .await?;
         let response = self.response_from_send_mutation(&action, outcome)?;
 
         if response.status().is_redirection() {
@@ -5163,12 +5602,13 @@ impl RemoteClient {
     /// * `Ok(BundleDownload::Absent)`   - The remote has no bundle; `path` was removed.
     /// * `Ok(BundleDownload::Complete)` - `path` holds the whole bundle.
     /// * `Err(String)`                  - On any other failure.
-    pub async fn download_bundle(&self,
-                                 path: &std::path::Path,
-                                 kept: Option<&PartialBundle>,
-                                 checkpoint_bytes: u64,
-                                 checkpoint: &mut (dyn FnMut(Option<&PartialBundle>) -> Result<(), String> + Send))
-                                 -> Result<BundleDownload, String> {
+    pub async fn download_bundle(
+        &self,
+        path: &std::path::Path,
+        kept: Option<&PartialBundle>,
+        checkpoint_bytes: u64,
+        checkpoint: &mut (dyn FnMut(Option<&PartialBundle>) -> Result<(), String> + Send),
+    ) -> Result<BundleDownload, String> {
         let mut kept = kept.cloned();
 
         if let Some(partial) = &kept {
@@ -5188,19 +5628,33 @@ impl RemoteClient {
             // Never encoded in transit: a decoded body loses the length and range that tie it to
             // the bytes kept.
             let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(reqwest::header::ACCEPT_ENCODING, reqwest::header::HeaderValue::from_static("identity"));
+            headers.insert(
+                reqwest::header::ACCEPT_ENCODING,
+                reqwest::header::HeaderValue::from_static("identity"),
+            );
 
             if let Some(partial) = &kept {
-                let header = |value: &str| reqwest::header::HeaderValue::from_str(value)
-                    .map_err(|e| format!("Error while asking for the rest of the bundle: {}", e));
-                headers.insert(reqwest::header::RANGE, header(&format!("bytes={}-", partial.length))?);
+                let header = |value: &str| {
+                    reqwest::header::HeaderValue::from_str(value).map_err(|e| {
+                        format!("Error while asking for the rest of the bundle: {}", e)
+                    })
+                };
+                headers
+                    .insert(reqwest::header::RANGE, header(&format!("bytes={}-", partial.length))?);
                 headers.insert(reqwest::header::IF_RANGE, header(&partial.etag)?);
             }
 
             let posture = Posture::BoundedReads;
-            let outcome = self.send_waiting_out_with(
-                posture, reqwest::Method::GET, "/v1/bundles/latest", SendBody::Empty, headers, "the bundle fetch"
-            ).await?;
+            let outcome = self
+                .send_waiting_out_with(
+                    posture,
+                    reqwest::Method::GET,
+                    "/v1/bundles/latest",
+                    SendBody::Empty,
+                    headers,
+                    "the bundle fetch",
+                )
+                .await?;
             let response = self.response_from_send("fetching the bundle", posture, outcome)?;
             let status = response.status();
 
@@ -5211,10 +5665,16 @@ impl RemoteClient {
             }
 
             let resumed = match (status, &kept) {
-                (reqwest::StatusCode::PARTIAL_CONTENT, Some(partial)) if continues_download(&response, partial) => {
+                (reqwest::StatusCode::PARTIAL_CONTENT, Some(partial))
+                    if continues_download(&response, partial) =>
+                {
                     kept.take()
                 }
-                (reqwest::StatusCode::PARTIAL_CONTENT | reqwest::StatusCode::RANGE_NOT_SATISFIABLE, Some(_)) => {
+                (
+                    reqwest::StatusCode::PARTIAL_CONTENT
+                    | reqwest::StatusCode::RANGE_NOT_SATISFIABLE,
+                    Some(_),
+                ) => {
                     // Not the rest of the bundle kept: start over with one plain request.
                     drop(response);
                     remove_bundle_download(path)?;
@@ -5236,19 +5696,22 @@ impl RemoteClient {
                 _ => return Err(self.error_of(response, "the bundle").await),
             };
 
-            return self.receive_bundle(response, path, resumed, checkpoint_bytes, checkpoint).await;
+            return self
+                .receive_bundle(response, path, resumed, checkpoint_bytes, checkpoint)
+                .await;
         }
     }
 
     /// Write the body of `response`, the bundle or (when `resumed`) the rest of it, into `path`;
     /// see [`Self::download_bundle`].
-    async fn receive_bundle(&self,
-                            mut response: reqwest::Response,
-                            path: &std::path::Path,
-                            resumed: Option<PartialBundle>,
-                            checkpoint_bytes: u64,
-                            checkpoint: &mut (dyn FnMut(Option<&PartialBundle>) -> Result<(), String> + Send))
-                            -> Result<BundleDownload, String> {
+    async fn receive_bundle(
+        &self,
+        mut response: reqwest::Response,
+        path: &std::path::Path,
+        resumed: Option<PartialBundle>,
+        checkpoint_bytes: u64,
+        checkpoint: &mut (dyn FnMut(Option<&PartialBundle>) -> Result<(), String> + Send),
+    ) -> Result<BundleDownload, String> {
         let posture = Posture::BoundedReads;
         let was_resumed = resumed.is_some();
         let validator = resumed.clone().or_else(|| bundle_validator(&response));
@@ -5264,7 +5727,8 @@ impl RemoteClient {
             let mut cleanup = RemoveFileOnDrop::armed(path);
 
             #[allow(clippy::disallowed_methods)] // streamed to the bundle file, never accumulated
-            while let Some(chunk) = response.chunk()
+            while let Some(chunk) = response
+                .chunk()
                 .await
                 .map_err(|e| self.describe_transport_error("downloading the bundle", posture, e))?
             {
@@ -5300,15 +5764,21 @@ impl RemoteClient {
             let chunk = match response.chunk().await {
                 Ok(Some(chunk)) => chunk,
                 Ok(None) if written == partial.total => break Ok(()),
-                Ok(None) => break Err(format!(
-                    "Error while downloading the bundle: it ended after {} of its {} bytes.", written, partial.total
-                )),
-                Err(e) => break Err(self.describe_transport_error("downloading the bundle", posture, e)),
+                Ok(None) => {
+                    break Err(format!(
+                        "Error while downloading the bundle: it ended after {} of its {} bytes.",
+                        written, partial.total
+                    ));
+                }
+                Err(e) => {
+                    break Err(self.describe_transport_error("downloading the bundle", posture, e));
+                }
             };
 
             if chunk.len() as u64 > partial.total - written {
                 break Err(format!(
-                    "Error while downloading the bundle: the remote sent more than its {} bytes.", partial.total
+                    "Error while downloading the bundle: the remote sent more than its {} bytes.",
+                    partial.total
                 ));
             }
 
@@ -5403,7 +5873,9 @@ pub fn is_resumable_bundle_tag(tag: &str) -> bool {
     (2..=MAX_BUNDLE_TAG_BYTES).contains(&bytes.len())
         && bytes[0] == b'"'
         && bytes[bytes.len() - 1] == b'"'
-        && bytes[1..bytes.len() - 1].iter().all(|byte| (0x21..=0x7e).contains(byte) && *byte != b'"')
+        && bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|byte| (0x21..=0x7e).contains(byte) && *byte != b'"')
 }
 
 /// The validator a whole-bundle `response` carries, as an empty download under it: one
@@ -5411,7 +5883,8 @@ pub fn is_resumable_bundle_tag(tag: &str) -> bool {
 /// both, so nothing is kept.
 fn bundle_validator(response: &reqwest::Response) -> Option<PartialBundle> {
     let headers = response.headers();
-    let etag = single_header(headers, reqwest::header::ETAG).filter(|tag| is_resumable_bundle_tag(tag))?;
+    let etag =
+        single_header(headers, reqwest::header::ETAG).filter(|tag| is_resumable_bundle_tag(tag))?;
     let total = single_header(headers, reqwest::header::CONTENT_LENGTH).and_then(parse_decimal)?;
 
     is_identity_encoded(headers).then(|| PartialBundle { etag: etag.to_string(), total, length: 0 })
@@ -5421,17 +5894,23 @@ fn bundle_validator(response: &reqwest::Response) -> Option<PartialBundle> {
 /// same tag, of the same total, with the body sent as it is stored.
 fn continues_download(response: &reqwest::Response, kept: &PartialBundle) -> bool {
     let headers = response.headers();
-    let range = single_header(headers, reqwest::header::CONTENT_RANGE).and_then(parse_content_range);
+    let range =
+        single_header(headers, reqwest::header::CONTENT_RANGE).and_then(parse_content_range);
     let length = headers.get_all(reqwest::header::CONTENT_LENGTH).iter().count();
 
     range == Some((kept.length, kept.total - 1, kept.total))
         && single_header(headers, reqwest::header::ETAG) == Some(kept.etag.as_str())
-        && (length == 0 || single_header(headers, reqwest::header::CONTENT_LENGTH).and_then(parse_decimal) == Some(kept.total - kept.length))
+        && (length == 0
+            || single_header(headers, reqwest::header::CONTENT_LENGTH).and_then(parse_decimal)
+                == Some(kept.total - kept.length))
         && is_identity_encoded(headers)
 }
 
 /// The value of `name` in `headers`, when it is sent exactly once and is visible ASCII.
-fn single_header(headers: &reqwest::header::HeaderMap, name: reqwest::header::HeaderName) -> Option<&str> {
+fn single_header(
+    headers: &reqwest::header::HeaderMap,
+    name: reqwest::header::HeaderName,
+) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
 
     match (values.next(), values.next()) {
@@ -5442,13 +5921,16 @@ fn single_header(headers: &reqwest::header::HeaderMap, name: reqwest::header::He
 
 /// Whether the body in `headers` is sent as it is stored: no `Content-Encoding` but `identity`.
 fn is_identity_encoded(headers: &reqwest::header::HeaderMap) -> bool {
-    headers.get_all(reqwest::header::CONTENT_ENCODING).iter()
-        .all(|value| value.to_str().is_ok_and(|value| value.trim().eq_ignore_ascii_case("identity")))
+    headers.get_all(reqwest::header::CONTENT_ENCODING).iter().all(|value| {
+        value.to_str().is_ok_and(|value| value.trim().eq_ignore_ascii_case("identity"))
+    })
 }
 
 /// A run of ASCII digits as a number.
 fn parse_decimal(text: &str) -> Option<u64> {
-    (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())).then(|| text.parse().ok()).flatten()
+    (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
 }
 
 /// `bytes <first>-<last>/<total>` as its three numbers.
@@ -5466,7 +5948,8 @@ fn parse_content_range(text: &str) -> Option<(u64, u64, u64)> {
 /// a link, at least that long.
 fn holds_download(path: &std::path::Path, kept: &PartialBundle) -> bool {
     kept.length <= kept.total
-        && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() >= kept.length)
+        && std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= kept.length)
 }
 
 /// Remove the download file at `path`, if there is one.
@@ -5540,9 +6023,11 @@ impl Drop for RemoveFileOnDrop<'_> {
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed.
-pub async fn fetch_history(client: &RemoteClient,
-                           head: &str,
-                           progress: &Progress) -> Result<FetchStats, String> {
+pub async fn fetch_history(
+    client: &RemoteClient,
+    head: &str,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     fetch_history_within(client, head, &[], progress).await
 }
 
@@ -5558,10 +6043,12 @@ pub async fn fetch_history(client: &RemoteClient,
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed.
-pub async fn fetch_history_within(client: &RemoteClient,
-                                  head: &str,
-                                  roots: &[String],
-                                  progress: &Progress) -> Result<FetchStats, String> {
+pub async fn fetch_history_within(
+    client: &RemoteClient,
+    head: &str,
+    roots: &[String],
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     let mut complete = all_ref_heads()?;
     for root in roots {
         if file_utils::does_object_exist(root)? {
@@ -5589,9 +6076,11 @@ pub async fn fetch_history_within(client: &RemoteClient,
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed.
-pub async fn fetch_meta_history(client: &RemoteClient,
-                                head: &str,
-                                progress: &Progress) -> Result<FetchStats, String> {
+pub async fn fetch_meta_history(
+    client: &RemoteClient,
+    head: &str,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     let complete: Vec<String> = pallet_utils::all_pallet_refs()?
         .into_iter()
         .filter(|(pallet_ref, _)| pallet_ref.namespace == pallet_utils::PalletNamespace::Meta)
@@ -5608,10 +6097,7 @@ pub async fn fetch_meta_history(client: &RemoteClient,
 /// a cache, "complete" holds up to the record: a head's parcels are all present, and its content is
 /// present or recorded.
 fn all_ref_heads() -> Result<Vec<String>, String> {
-    Ok(pallet_utils::all_pallet_refs()?
-        .into_iter()
-        .map(|(_, head)| head)
-        .collect())
+    Ok(pallet_utils::all_pallet_refs()?.into_iter().map(|(_, head)| head).collect())
 }
 
 /// The parcels and signatures of `head`'s history, bounded as [`fetch_history`] bounds them, and
@@ -5626,9 +6112,11 @@ fn all_ref_heads() -> Result<Vec<String>, String> {
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed.
-pub async fn fetch_parcels_only(client: &RemoteClient,
-                                head: &str,
-                                progress: &Progress) -> Result<FetchStats, String> {
+pub async fn fetch_parcels_only(
+    client: &RemoteClient,
+    head: &str,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     Ok(walk_history(client, head, &all_ref_heads()?, false, &HashSet::new(), progress).await?.0)
 }
 
@@ -5636,12 +6124,14 @@ pub async fn fetch_parcels_only(client: &RemoteClient,
 /// to `complete`, the parcels whose closures are known complete, and with `content`, every walked parcel's closure as well.
 /// Without it, nothing below a parcel is fetched and the walked parcels' root trees are returned
 /// instead, in walk order, one per parcel.
-async fn walk_history(client: &RemoteClient,
-                      head: &str,
-                      complete: &[String],
-                      content: bool,
-                      skip: &HashSet<String>,
-                      progress: &Progress) -> Result<(FetchStats, Vec<String>), String> {
+async fn walk_history(
+    client: &RemoteClient,
+    head: &str,
+    complete: &[String],
+    content: bool,
+    skip: &HashSet<String>,
+    progress: &Progress,
+) -> Result<(FetchStats, Vec<String>), String> {
     let mut stats = FetchStats::default();
     let mut skipped_roots: Vec<String> = Vec::new();
 
@@ -5653,9 +6143,8 @@ async fn walk_history(client: &RemoteClient,
     let mut signatures = walk_signatures();
 
     while !parcel_frontier.is_empty() {
-        let candidates: Vec<String> = parcel_frontier.drain(..)
-            .filter(|hash| seen_parcels.insert(hash.clone()))
-            .collect();
+        let candidates: Vec<String> =
+            parcel_frontier.drain(..).filter(|hash| seen_parcels.insert(hash.clone())).collect();
 
         let mut wave: Vec<String> = Vec::new();
 
@@ -5671,7 +6160,8 @@ async fn walk_history(client: &RemoteClient,
 
         stats.walked_parcels += wave.len();
         stats.fetched_objects += fetch_missing_objects(client, &wave).await?;
-        stats.fetched_signatures += fetch_missing_signatures(client, &wave, &mut signatures).await?;
+        stats.fetched_signatures +=
+            fetch_missing_signatures(client, &wave, &mut signatures).await?;
         report_fetch(progress, &stats);
 
         // The parcels are present now; their trees and parents drive the next waves.
@@ -5714,17 +6204,17 @@ struct ContentSeen {
 
 /// Fetch the whole closure of every tree in `tree_frontier`, level by level: each level's trees,
 /// then their blobs and recipes, then each recipe's chunks.
-async fn fetch_tree_closures(client: &RemoteClient,
-                             mut tree_frontier: Vec<String>,
-                             skip: &HashSet<String>,
-                             seen: &mut ContentSeen,
-                             stats: &mut FetchStats,
-                             progress: &Progress) -> Result<(), String> {
-
+async fn fetch_tree_closures(
+    client: &RemoteClient,
+    mut tree_frontier: Vec<String>,
+    skip: &HashSet<String>,
+    seen: &mut ContentSeen,
+    stats: &mut FetchStats,
+    progress: &Progress,
+) -> Result<(), String> {
     while !tree_frontier.is_empty() {
-        let tree_wave: Vec<String> = tree_frontier.drain(..)
-            .filter(|hash| seen.trees.insert(hash.clone()))
-            .collect();
+        let tree_wave: Vec<String> =
+            tree_frontier.drain(..).filter(|hash| seen.trees.insert(hash.clone())).collect();
 
         if tree_wave.is_empty() {
             continue;
@@ -5784,10 +6274,13 @@ async fn fetch_tree_closures(client: &RemoteClient,
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed, or the record could not be written.
 ///                      Whatever transferred stays, and no ref has moved.
-pub async fn fetch_cache(client: &RemoteClient,
-                         head: &str,
-                         progress: &Progress) -> Result<FetchStats, String> {
-    let (stats, skipped_roots) = walk_history(client, head, &all_ref_heads()?, false, &HashSet::new(), progress).await?;
+pub async fn fetch_cache(
+    client: &RemoteClient,
+    head: &str,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
+    let (stats, skipped_roots) =
+        walk_history(client, head, &all_ref_heads()?, false, &HashSet::new(), progress).await?;
 
     sealed_utils::record_absences_under(&skipped_roots)?;
 
@@ -5816,9 +6309,11 @@ pub async fn fetch_cache(client: &RemoteClient,
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred.
 /// * `Err(String)`    - If the mode cannot be read, or a transfer or verification failed.
-pub async fn fetch_head_content(client: &RemoteClient,
-                                head: &str,
-                                progress: &Progress) -> Result<FetchStats, String> {
+pub async fn fetch_head_content(
+    client: &RemoteClient,
+    head: &str,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     let mut stats = FetchStats::default();
 
     if scope_utils::is_cache_mode()? {
@@ -5832,7 +6327,9 @@ pub async fn fetch_head_content(client: &RemoteClient,
 
         let skip = client.skip_set(true)?;
 
-        let filled = fetch_tree_closures(client, vec![root.clone()], &skip, &mut seen, &mut stats, progress).await;
+        let filled =
+            fetch_tree_closures(client, vec![root.clone()], &skip, &mut seen, &mut stats, progress)
+                .await;
 
         // What the walk left out as withheld is recorded unavailable before anything else here
         // judges the closure: before the records of what it filled go, which would leave it
@@ -5843,12 +6340,18 @@ pub async fn fetch_head_content(client: &RemoteClient,
         if let Err(why) = filled {
             let why = match recorded {
                 Ok(()) => why,
-                Err(unrecorded) => format!("{} What it left out as withheld could not be recorded unavailable either: {}", why, unrecorded),
+                Err(unrecorded) => format!(
+                    "{} What it left out as withheld could not be recorded unavailable either: {}",
+                    why, unrecorded
+                ),
             };
 
             return Err(match sealed_utils::record_absences_under(&[root]) {
                 Ok(()) => why,
-                Err(unrecorded) => format!("{} What it left absent could not be recorded either: {}", why, unrecorded),
+                Err(unrecorded) => format!(
+                    "{} What it left absent could not be recorded either: {}",
+                    why, unrecorded
+                ),
             });
         }
 
@@ -5861,9 +6364,11 @@ pub async fn fetch_head_content(client: &RemoteClient,
 
 /// A user pallet's fetch with a full fetch scope: [`fetch_cache`] in a cache warehouse, otherwise
 /// [`fetch_history`].
-async fn fetch_unscoped(client: &RemoteClient,
-                        head: &str,
-                        progress: &Progress) -> Result<FetchStats, String> {
+async fn fetch_unscoped(
+    client: &RemoteClient,
+    head: &str,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     if scope_utils::is_cache_mode()? {
         fetch_cache(client, head, progress).await
     } else {
@@ -5903,17 +6408,20 @@ async fn fetch_unscoped(client: &RemoteClient,
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed.
-pub async fn fetch_history_scoped(client: &RemoteClient,
-                                  head: &str,
-                                  pallet: &str,
-                                  progress: &Progress) -> Result<FetchStats, String> {
+pub async fn fetch_history_scoped(
+    client: &RemoteClient,
+    head: &str,
+    pallet: &str,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     if scope_utils::read_fetch_scope()?.is_full() {
         return fetch_unscoped(client, head, progress).await;
     }
 
     fetch_recorded(head, pallet, async |scope: &PathScope| {
         fetch_bounded_at(client, head, scope, progress).await
-    }).await
+    })
+    .await
 }
 
 /// [`fetch_history_scoped`] at a scope the caller names rather than the one on disk — for
@@ -5932,11 +6440,13 @@ pub async fn fetch_history_scoped(client: &RemoteClient,
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed.
-pub async fn fetch_history_at(client: &RemoteClient,
-                              head: &str,
-                              pallet: &str,
-                              scope: &PathScope,
-                              progress: &Progress) -> Result<FetchStats, String> {
+pub async fn fetch_history_at(
+    client: &RemoteClient,
+    head: &str,
+    pallet: &str,
+    scope: &PathScope,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     if scope.is_full() {
         return fetch_unscoped(client, head, progress).await;
     }
@@ -5952,15 +6462,26 @@ pub async fn fetch_history_at(client: &RemoteClient,
 /// One transfer of a scoped fetch: the whole history at a full scope, otherwise the path-pruned
 /// walk bounded at every local ref head (a closure already known complete at this scope needs
 /// neither fetching nor walking).
-async fn fetch_bounded_at(client: &RemoteClient,
-                          head: &str,
-                          scope: &PathScope,
-                          progress: &Progress) -> Result<FetchStats, String> {
+async fn fetch_bounded_at(
+    client: &RemoteClient,
+    head: &str,
+    scope: &PathScope,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     if scope.is_full() {
         return fetch_history(client, head, progress).await;
     }
 
-    fetch_scoped_from(client, head, scope, &ref_heads()?, &WalkSeen::default(), &mut WalkSeen::default(), progress).await
+    fetch_scoped_from(
+        client,
+        head,
+        scope,
+        &ref_heads()?,
+        &WalkSeen::default(),
+        &mut WalkSeen::default(),
+        progress,
+    )
+    .await
 }
 
 /// The record-and-recheck loop of [`fetch_history_scoped`], with the transfer passed in so a test
@@ -6000,7 +6521,8 @@ where
 /// Every local user-pallet ref with its head. A meta pallet's closure is fetched whole whatever
 /// the scope, so widening the scope adds nothing to it.
 fn user_refs() -> Result<Vec<(pallet_utils::PalletRef, String)>, String> {
-    Ok(pallet_utils::all_pallet_refs()?.into_iter()
+    Ok(pallet_utils::all_pallet_refs()?
+        .into_iter()
         .filter(|(pallet, _)| pallet.namespace == pallet_utils::PalletNamespace::User)
         .collect())
 }
@@ -6140,8 +6662,8 @@ impl Expansion {
     async fn walk_base(&mut self, client: &RemoteClient) -> Result<(), String> {
         if !self.base_walked {
             let base = self.base.clone();
-            let added = self.walk_head(client, &base).await
-                .map_err(|e| unservable(&self.pallet, &e))?;
+            let added =
+                self.walk_head(client, &base).await.map_err(|e| unservable(&self.pallet, &e))?;
             // The base is normally its pallet's ref head, whose own walk then adds nothing.
             self.reached.push((base, added));
             self.base_walked = true;
@@ -6162,7 +6684,9 @@ impl Expansion {
 
         if !self.refs_walked {
             for (pallet, head) in user_refs()? {
-                let added = self.walk_head(client, &head).await
+                let added = self
+                    .walk_head(client, &head)
+                    .await
                     .map_err(|e| unservable(&pallet.to_wire(), &e))?;
                 self.reached.push((head, added));
             }
@@ -6218,10 +6742,14 @@ impl Expansion {
                         continue 'refs;
                     }
 
-                    return Err(unservable(&pallet.to_wire(), &format!(
-                        "its history holds parcel {}, which was fetched only part-way and which the \
-                        remote cannot serve.", short_hash(&hash)
-                    )));
+                    return Err(unservable(
+                        &pallet.to_wire(),
+                        &format!(
+                            "its history holds parcel {}, which was fetched only part-way and which the \
+                        remote cannot serve.",
+                            short_hash(&hash)
+                        ),
+                    ));
                 }
 
                 if visited.insert(hash.clone()) {
@@ -6258,7 +6786,9 @@ impl Expansion {
         if current != self.from {
             // A concurrent expand committed: widen its scope instead. What the walk saw was
             // classified against the old scope, so start the walk again.
-            let still: Vec<String> = self.added.iter()
+            let still: Vec<String> = self
+                .added
+                .iter()
                 .filter(|prefix| current.classify(prefix) != ScopeClass::InScope)
                 .cloned()
                 .collect();
@@ -6267,7 +6797,8 @@ impl Expansion {
                 return Ok(ExpandCommit::Covered(current));
             }
 
-            let (pallet, base, fetched_objects) = (self.pallet.clone(), self.base.clone(), self.fetched_objects);
+            let (pallet, base, fetched_objects) =
+                (self.pallet.clone(), self.base.clone(), self.fetched_objects);
             *self = Expansion::new(&pallet, &base, current, still);
             self.fetched_objects = fetched_objects;
 
@@ -6276,8 +6807,11 @@ impl Expansion {
 
         let refs = user_refs()?;
         let standing: HashSet<&str> = refs.iter().map(|(_, head)| head.as_str()).collect();
-        let covered = |head: &str| self.reached.iter()
-            .any(|(root, parcels)| standing.contains(root.as_str()) && parcels.contains(head));
+        let covered = |head: &str| {
+            self.reached
+                .iter()
+                .any(|(root, parcels)| standing.contains(root.as_str()) && parcels.contains(head))
+        };
 
         let mut ledger: Vec<fetch_ledger::LedgerEntry> = Vec::new();
 
@@ -6314,9 +6848,22 @@ impl Expansion {
     /// Walk one head at the widened scope, merging what it saw into the shared sets only if the
     /// whole walk succeeded, so a failed head does not hide parcels from the heads after it.
     /// Returns the parcels the walk added, all of them reached from `head`.
-    async fn walk_head(&mut self, client: &RemoteClient, head: &str) -> Result<HashSet<String>, String> {
+    async fn walk_head(
+        &mut self,
+        client: &RemoteClient,
+        head: &str,
+    ) -> Result<HashSet<String>, String> {
         let mut seen = WalkSeen::default();
-        let stats = fetch_scoped_from(client, head, &self.widened, &[], &self.seen, &mut seen, &Progress::NONE).await?;
+        let stats = fetch_scoped_from(
+            client,
+            head,
+            &self.widened,
+            &[],
+            &self.seen,
+            &mut seen,
+            &Progress::NONE,
+        )
+        .await?;
         let added = seen.parcels.clone();
 
         self.seen.absorb(seen);
@@ -6356,7 +6903,16 @@ impl ScopedWalk {
     /// * `Err(String)` - A transfer failed, or the remote could not serve an object.
     pub async fn walk(&mut self, client: &RemoteClient, head: &str) -> Result<(), String> {
         let mut seen = WalkSeen::default();
-        let stats = fetch_scoped_from(client, head, &self.scope, &[], &self.seen, &mut seen, &Progress::NONE).await?;
+        let stats = fetch_scoped_from(
+            client,
+            head,
+            &self.scope,
+            &[],
+            &self.seen,
+            &mut seen,
+            &Progress::NONE,
+        )
+        .await?;
 
         self.seen.absorb(seen);
         self.fetched_objects += stats.fetched_objects;
@@ -6404,7 +6960,11 @@ impl WalkSeen {
 
 /// Whether `key` is visited for the first time: in neither the committed `prior` set nor this
 /// walk's own `seen`, which records it.
-fn first_visit<K: Eq + std::hash::Hash + Clone>(prior: &HashSet<K>, seen: &mut HashSet<K>, key: &K) -> bool {
+fn first_visit<K: Eq + std::hash::Hash + Clone>(
+    prior: &HashSet<K>,
+    seen: &mut HashSet<K>,
+    key: &K,
+) -> bool {
     !prior.contains(key) && seen.insert(key.clone())
 }
 
@@ -6414,13 +6974,15 @@ fn first_visit<K: Eq + std::hash::Hash + Clone>(prior: &HashSet<K>, seen: &mut H
 /// closures already known complete at this scope (empty for a full re-walk). `prior` holds what
 /// earlier walks at the same scope visited, which this one skips; `seen` collects what this one
 /// visits.
-async fn fetch_scoped_from(client: &RemoteClient,
-                           head: &str,
-                           scope: &PathScope,
-                           complete: &[String],
-                           prior: &WalkSeen,
-                           seen: &mut WalkSeen,
-                           progress: &Progress) -> Result<FetchStats, String> {
+async fn fetch_scoped_from(
+    client: &RemoteClient,
+    head: &str,
+    scope: &PathScope,
+    complete: &[String],
+    prior: &WalkSeen,
+    seen: &mut WalkSeen,
+    progress: &Progress,
+) -> Result<FetchStats, String> {
     let mut stats = FetchStats::default();
 
     progress.status("Fetching history");
@@ -6433,7 +6995,8 @@ async fn fetch_scoped_from(client: &RemoteClient,
     let skip = client.skip_set(true)?;
 
     while !parcel_frontier.is_empty() {
-        let candidates: Vec<String> = parcel_frontier.drain(..)
+        let candidates: Vec<String> = parcel_frontier
+            .drain(..)
             .filter(|hash| first_visit(&prior.parcels, &mut seen.parcels, hash))
             .collect();
 
@@ -6451,7 +7014,8 @@ async fn fetch_scoped_from(client: &RemoteClient,
 
         stats.walked_parcels += wave.len();
         stats.fetched_objects += fetch_missing_objects(client, &wave).await?;
-        stats.fetched_signatures += fetch_missing_signatures(client, &wave, &mut signatures).await?;
+        stats.fetched_signatures +=
+            fetch_missing_signatures(client, &wave, &mut signatures).await?;
         report_fetch(progress, &stats);
 
         // Each parcel's root tree is a spine node (path ""); descend the spine, collecting the
@@ -6472,7 +7036,8 @@ async fn fetch_scoped_from(client: &RemoteClient,
                 continue;
             }
 
-            stats.fetched_objects += fetch_missing_objects(client, std::slice::from_ref(&tree_hash)).await?;
+            stats.fetched_objects +=
+                fetch_missing_objects(client, std::slice::from_ref(&tree_hash)).await?;
 
             let tree = object_utils::load_tree(&tree_hash)?;
             let mut spine_blobs: Vec<String> = Vec::new();
@@ -6517,7 +7082,8 @@ async fn fetch_scoped_from(client: &RemoteClient,
         let mut tree_frontier = in_scope_roots;
 
         while !tree_frontier.is_empty() {
-            let tree_wave: Vec<String> = tree_frontier.drain(..)
+            let tree_wave: Vec<String> = tree_frontier
+                .drain(..)
                 .filter(|hash| first_visit(&prior.full, &mut seen.full, hash))
                 .collect();
 
@@ -6534,7 +7100,9 @@ async fn fetch_scoped_from(client: &RemoteClient,
                 let tree = object_utils::load_tree(tree_hash)?;
 
                 for (_, file) in tree.get_files() {
-                    if !client.skips_file(&skip, &file.hash) && first_visit(&prior.blobs, &mut seen.blobs, &file.hash) {
+                    if !client.skips_file(&skip, &file.hash)
+                        && first_visit(&prior.blobs, &mut seen.blobs, &file.hash)
+                    {
                         blob_wave.push(file.hash.clone());
 
                         // Everything under an in-scope prefix is in scope, so every chunked file
@@ -6567,19 +7135,18 @@ async fn fetch_scoped_from(client: &RemoteClient,
 /// Report how far a history fetch has got. Its total is not known until the walk ends, so the
 /// report carries the running counts rather than a percentage.
 fn report_fetch(progress: &Progress, stats: &FetchStats) {
-    progress.indeterminate(|| format!(
-        "{} parcels walked, {} objects fetched", stats.walked_parcels, stats.fetched_objects
-    ));
+    progress.indeterminate(|| {
+        format!(
+            "{} parcels walked, {} objects fetched",
+            stats.walked_parcels, stats.fetched_objects
+        )
+    });
 }
 
 /// Join a warehouse path key with a child name (root key is the empty string). A local copy of
 /// the same rule the tree walks elsewhere use, kept here so the fetch has no cross-module dep.
 fn scope_join(key: &str, name: &str) -> String {
-    if key.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", key, name)
-    }
+    if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
 }
 
 /// Whether a parcel's whole closure is already present, and so needs neither fetching nor
@@ -6625,14 +7192,19 @@ fn is_known_complete(hash: &str, complete_heads: &[String]) -> Result<bool, Stri
 /// # Returns
 /// * `Ok(usize)`   - How many objects were fetched.
 /// * `Err(String)` - If a transfer or verification failed.
-pub(crate) async fn fetch_missing_objects(client: &RemoteClient, hashes: &[String]) -> Result<usize, String> {
+pub(crate) async fn fetch_missing_objects(
+    client: &RemoteClient,
+    hashes: &[String],
+) -> Result<usize, String> {
     fetch_missing_objects_in_chunks(client, hashes, BATCH_FETCH_CHUNK).await
 }
 
 /// [`fetch_missing_objects`], asking for at most `chunk` objects per batch.
-async fn fetch_missing_objects_in_chunks(client: &RemoteClient,
-                                         hashes: &[String],
-                                         chunk_size: usize) -> Result<usize, String> {
+async fn fetch_missing_objects_in_chunks(
+    client: &RemoteClient,
+    hashes: &[String],
+    chunk_size: usize,
+) -> Result<usize, String> {
     let mut missing: Vec<String> = Vec::new();
 
     for hash in hashes {
@@ -6684,7 +7256,9 @@ async fn fetch_missing_objects_in_chunks(client: &RemoteClient,
 
                         asked = rest;
                     }
-                    BatchOutcome::OutOfTime(_) | BatchOutcome::EndpointAbsent | BatchOutcome::Degraded => {
+                    BatchOutcome::OutOfTime(_)
+                    | BatchOutcome::EndpointAbsent
+                    | BatchOutcome::Degraded => {
                         break 'chunks;
                     }
                 }
@@ -6741,7 +7315,10 @@ async fn fetch_missing_objects_in_chunks(client: &RemoteClient,
 /// # Returns
 /// * `Ok(usize)`   - How many chunk objects were fetched.
 /// * `Err(String)` - If a recipe is unreadable, or a chunk transfer/verification failed.
-async fn fetch_recipe_chunks(client: &RemoteClient, recipe_hashes: &[String]) -> Result<usize, String> {
+async fn fetch_recipe_chunks(
+    client: &RemoteClient,
+    recipe_hashes: &[String],
+) -> Result<usize, String> {
     if recipe_hashes.is_empty() {
         return Ok(0);
     }
@@ -6847,7 +7424,9 @@ async fn fetch_loose_objects(client: &RemoteClient, missing: &[String]) -> Resul
         let semaphore = Arc::clone(&semaphore);
 
         tasks.spawn(async move {
-            let _permit = semaphore.acquire().await
+            let _permit = semaphore
+                .acquire()
+                .await
                 .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
             let bytes = client.fetch_object(&hash).await?;
@@ -6869,8 +7448,10 @@ async fn fetch_loose_objects(client: &RemoteClient, missing: &[String]) -> Resul
 /// # Returns
 /// * `Ok(Vec<(String, Vec<u8>)>)` - Each hash with its bytes, in no particular order.
 /// * `Err(String)`                - If a transfer failed or the remote answered with other bytes.
-pub async fn read_objects_verified(client: &RemoteClient,
-                                   hashes: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub async fn read_objects_verified(
+    client: &RemoteClient,
+    hashes: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let off_worker = OffWorker::of_caller();
     let semaphore = Arc::new(Semaphore::new(CONCURRENT_TRANSFERS));
     let mut tasks: JoinSet<Result<(String, Vec<u8>), String>> = JoinSet::new();
@@ -6882,7 +7463,9 @@ pub async fn read_objects_verified(client: &RemoteClient,
         let semaphore = Arc::clone(&semaphore);
 
         tasks.spawn(async move {
-            let _permit = semaphore.acquire().await
+            let _permit = semaphore
+                .acquire()
+                .await
                 .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
             let bytes = read_object_verified_off(&client, &hash, &off_worker).await?;
@@ -6904,10 +7487,19 @@ pub async fn read_object_verified(client: &RemoteClient, hash: &str) -> Result<V
 }
 
 /// [`read_object_verified`] for a spawned task, with the [`OffWorker`] its caller made.
-async fn read_object_verified_off(client: &RemoteClient, hash: &str, off_worker: &OffWorker) -> Result<Vec<u8>, String> {
-    let bytes = client.fetch_object(hash).await
-        .map_err(|e| crate::error::prefix_message(&format!("Object {} could not be read from the remote", hash), e))?;
-    off_worker.run(|| object_utils::verify_object_bytes(hash, &bytes))
+async fn read_object_verified_off(
+    client: &RemoteClient,
+    hash: &str,
+    off_worker: &OffWorker,
+) -> Result<Vec<u8>, String> {
+    let bytes = client.fetch_object(hash).await.map_err(|e| {
+        crate::error::prefix_message(
+            &format!("Object {} could not be read from the remote", hash),
+            e,
+        )
+    })?;
+    off_worker
+        .run(|| object_utils::verify_object_bytes(hash, &bytes))
         .map_err(|_| format!("The remote answered object {} with other bytes.", hash))?;
 
     Ok(bytes)
@@ -6924,10 +7516,12 @@ async fn read_object_verified_off(client: &RemoteClient, hash: &str, off_worker:
 /// # Returns
 /// * `Ok(Option<String>)` - The first key that names no directory, or `None` when every one does.
 /// * `Err(String)`        - If a tree could not be read, from the store or from the remote.
-pub async fn first_non_directory(client: &RemoteClient,
-                                 root_tree: &str,
-                                 keys: &[String],
-                                 sealed: impl Fn(&str) -> bool) -> Result<Option<String>, String> {
+pub async fn first_non_directory(
+    client: &RemoteClient,
+    root_tree: &str,
+    keys: &[String],
+    sealed: impl Fn(&str) -> bool,
+) -> Result<Option<String>, String> {
     let mut trees: HashMap<(bool, String), crate::model::tree_item::TreeItem> = HashMap::new();
 
     for key in keys {
@@ -6938,7 +7532,10 @@ pub async fn first_non_directory(client: &RemoteClient,
             let at = (sealed(&path), hash.clone());
             if !trees.contains_key(&at) {
                 let tree = if at.0 {
-                    object_utils::parse_tree_bytes(&hash, &read_object_verified(client, &hash).await?)?
+                    object_utils::parse_tree_bytes(
+                        &hash,
+                        &read_object_verified(client, &hash).await?,
+                    )?
                 } else {
                     object_utils::load_tree(&hash)?
                 };
@@ -6946,7 +7543,8 @@ pub async fn first_non_directory(client: &RemoteClient,
                 trees.insert(at.clone(), tree);
             }
 
-            let subtree = trees[&at].get_subtrees()
+            let subtree = trees[&at]
+                .get_subtrees()
                 .find(|(name, _)| name.as_str() == component)
                 .map(|(_, item)| item.hash.clone());
 
@@ -7018,7 +7616,9 @@ pub(crate) async fn fetch_corrupt_replacements(
         tasks.spawn(async move {
             async {
                 // Held for the pack check too: it also bounds how many tasks block at once.
-                let _permit = semaphore.acquire().await
+                let _permit = semaphore
+                    .acquire()
+                    .await
                     .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
                 // Pack-only guard (see this function's own doc comment): a hash already good in a
@@ -7034,7 +7634,9 @@ pub(crate) async fn fetch_corrupt_replacements(
                 off_worker.run(|| object_utils::force_store_object_bytes(&hash, &bytes))?;
 
                 Ok(())
-            }.await.map_err(|e: String| format!("{}{}{}", hash, HASH_ERROR_DELIMITER, e))
+            }
+            .await
+            .map_err(|e: String| format!("{}{}{}", hash, HASH_ERROR_DELIMITER, e))
         });
     }
 
@@ -7074,9 +7676,11 @@ const HASH_ERROR_DELIMITER: char = '\u{1}';
 /// # Returns
 /// * `Ok(usize)`   - How many signatures were fetched.
 /// * `Err(String)` - If a transfer failed, or a fetched signature could not be stored.
-async fn fetch_missing_signatures(client: &RemoteClient,
-                                  parcel_hashes: &[String],
-                                  signatures: &mut sign_utils::SignatureBatch) -> Result<usize, String> {
+async fn fetch_missing_signatures(
+    client: &RemoteClient,
+    parcel_hashes: &[String],
+    signatures: &mut sign_utils::SignatureBatch,
+) -> Result<usize, String> {
     let mut wanted: Vec<String> = Vec::new();
 
     for hash in parcel_hashes {
@@ -7097,7 +7701,9 @@ async fn fetch_missing_signatures(client: &RemoteClient,
         let semaphore = Arc::clone(&semaphore);
 
         tasks.spawn(async move {
-            let _permit = semaphore.acquire().await
+            let _permit = semaphore
+                .acquire()
+                .await
                 .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
             Ok(client.fetch_signature(&hash).await?.map(|bytes| (hash, bytes)))
@@ -7130,14 +7736,17 @@ async fn fetch_missing_signatures(client: &RemoteClient,
 /// # Returns
 /// * `Ok(LiftResult)` - Up to date, or the transfer stats.
 /// * `Err(String)`    - If the remote is ahead/diverged, or a transfer failed.
-pub async fn lift_pallet(client: &RemoteClient,
-                         pallet: &str,
-                         local_head: &str,
-                         remote_head: Option<&str>,
-                         tombstone: Option<&str>,
-                         info: &WarehouseInfo,
-                         progress: &Progress) -> Result<LiftResult, String> {
-    lift_pallet_inner(client, pallet, local_head, remote_head, tombstone, false, info, progress).await
+pub async fn lift_pallet(
+    client: &RemoteClient,
+    pallet: &str,
+    local_head: &str,
+    remote_head: Option<&str>,
+    tombstone: Option<&str>,
+    info: &WarehouseInfo,
+    progress: &Progress,
+) -> Result<LiftResult, String> {
+    lift_pallet_inner(client, pallet, local_head, remote_head, tombstone, false, info, progress)
+        .await
 }
 
 /// The tombstone a lift of user pallet `pallet` from `local_head` acknowledges, when the remote
@@ -7150,10 +7759,12 @@ pub async fn lift_pallet(client: &RemoteClient,
 /// * `Ok(None)`         - The remote lists the pallet, or has no tombstone of it.
 /// * `Err(String)`      - The [`RefusalCode::PalletDeletedOnRemote`] refusal, or why the local
 ///                        history could not be read.
-pub fn acknowledged_tombstone(info: &WarehouseInfo,
-                              pallet: &str,
-                              local_head: &str,
-                              recreate: bool) -> Result<Option<String>, String> {
+pub fn acknowledged_tombstone(
+    info: &WarehouseInfo,
+    pallet: &str,
+    local_head: &str,
+    recreate: bool,
+) -> Result<Option<String>, String> {
     if info.pallets.contains_key(pallet) {
         return Ok(None);
     }
@@ -7175,21 +7786,28 @@ pub fn acknowledged_tombstone(info: &WarehouseInfo,
         pallet
     );
     let (message, next_step) = match descends {
-        true => (format!(
-            "The remote's pallet \"{}\" was deleted at {}, and the name stays reserved for that \
+        true => (
+            format!(
+                "The remote's pallet \"{}\" was deleted at {}, and the name stays reserved for that \
             history. This warehouse's work descends from it: the next step re-creates the pallet \
             with it, acknowledging the deletion. {} Nothing was lifted.",
-            pallet, head, drop
-        ), "forklift lift --recreate".to_string()),
-        false => (format!(
-            "The remote's pallet \"{}\" was deleted at {}, and the name stays reserved for that \
+                pallet, head, drop
+            ),
+            "forklift lift --recreate".to_string(),
+        ),
+        false => (
+            format!(
+                "The remote's pallet \"{}\" was deleted at {}, and the name stays reserved for that \
             history, which this warehouse's work does not descend from{}. The next step brings the \
             pallet back on the remote; lower it and consolidate it into this work, then lift. {} \
             Nothing was lifted.",
-            pallet, head,
-            if recreate { ", so \"--recreate\" cannot re-create it" } else { "" },
-            drop
-        ), format!("forklift pallet restore {} --remote", pallet)),
+                pallet,
+                head,
+                if recreate { ", so \"--recreate\" cannot re-create it" } else { "" },
+                drop
+            ),
+            format!("forklift pallet restore {} --remote", pallet),
+        ),
     };
 
     Err(CoreError::refusal(RefusalCode::PalletDeletedOnRemote, message, next_step).into())
@@ -7199,14 +7817,16 @@ pub fn acknowledged_tombstone(info: &WarehouseInfo,
 /// after a re-genesis (§8.7), where the new chain replaces — rather than extends — the
 /// remote's office head that the local anchor adopted. The server enforces the same
 /// exception narrowly on its side.
-async fn lift_pallet_inner(client: &RemoteClient,
-                           pallet: &str,
-                           local_head: &str,
-                           remote_head: Option<&str>,
-                           tombstone: Option<&str>,
-                           adopted_reset: bool,
-                           info: &WarehouseInfo,
-                           progress: &Progress) -> Result<LiftResult, String> {
+async fn lift_pallet_inner(
+    client: &RemoteClient,
+    pallet: &str,
+    local_head: &str,
+    remote_head: Option<&str>,
+    tombstone: Option<&str>,
+    adopted_reset: bool,
+    info: &WarehouseInfo,
+    progress: &Progress,
+) -> Result<LiftResult, String> {
     if remote_head == Some(local_head) {
         return Ok(LiftResult::UpToDate);
     }
@@ -7217,7 +7837,8 @@ async fn lift_pallet_inner(client: &RemoteClient,
                 "The remote's pallet \"{}\" has parcels this warehouse does not know \
                 (head {}); lower them first.",
                 pallet, remote_head
-            )).into());
+            ))
+            .into());
         }
 
         if !adopted_reset && !merge_utils::is_ancestor(remote_head, local_head)? {
@@ -7295,9 +7916,19 @@ async fn lift_pallet_inner(client: &RemoteClient,
 ///
 /// A user pallet's refusal names the commands that stack a head without the file where they work
 /// ([`take_out_next_step`]). A meta pallet's refusal keeps the ref write's own next step.
-pub fn refuse_redacted_head(pallet: &str, local_head: &str, remote_head: Option<&str>) -> Result<(), String> {
+pub fn refuse_redacted_head(
+    pallet: &str,
+    local_head: &str,
+    remote_head: Option<&str>,
+) -> Result<(), String> {
     let target = pallet_utils::PalletRef::parse(pallet)?;
-    let check = redaction_utils::check_head_write(target.namespace, &target.name, remote_head, local_head, None);
+    let check = redaction_utils::check_head_write(
+        target.namespace,
+        &target.name,
+        remote_head,
+        local_head,
+        None,
+    );
 
     let Err(refused) = check.outcome() else { return Ok(()) };
 
@@ -7308,7 +7939,10 @@ pub fn refuse_redacted_head(pallet: &str, local_head: &str, remote_head: Option<
     let message = format!(
         "Refusing to lift pallet \"{}\" at {}: it names \"{}\", whose content ({}) is redacted in this \
         warehouse and may never be named by a new head. {}",
-        pallet, local_head.get(..12).unwrap_or(local_head), path, hash,
+        pallet,
+        local_head.get(..12).unwrap_or(local_head),
+        path,
+        hash,
         match remote_head {
             Some(_) => format!("The remote's pallet \"{}\" was not moved.", pallet),
             None => format!("Pallet \"{}\" was not created on the remote.", pallet),
@@ -7318,7 +7952,9 @@ pub fn refuse_redacted_head(pallet: &str, local_head: &str, remote_head: Option<
     let next_step = (target.namespace == pallet_utils::PalletNamespace::User)
         .then(|| take_out_next_step(pallet, local_head, path, "forklift lift"));
 
-    Err(refused.redacted_refusal(message, next_step).map_or_else(|| refused.to_string(), Into::into))
+    Err(refused
+        .redacted_refusal(message, next_step)
+        .map_or_else(|| refused.to_string(), Into::into))
 }
 
 /// The next step that takes `path` out of user pallet `pallet`, whose head is `head`, followed by
@@ -7326,7 +7962,9 @@ pub fn refuse_redacted_head(pallet: &str, local_head: &str, remote_head: Option<
 /// pallet at exactly `head`, with the file in its scope. Elsewhere (another bay stacked past this
 /// one's base, or the file is outside this bay's scope) it says what has to change.
 pub fn take_out_next_step(pallet: &str, head: &str, path: &str, then: &str) -> String {
-    let here = stacks_here(pallet, head, path, pallet_utils::read_position().ok(), || scope_utils::current_scope().ok());
+    let here = stacks_here(pallet, head, path, pallet_utils::read_position().ok(), || {
+        scope_utils::current_scope().ok()
+    });
 
     if !here {
         return format!(
@@ -7348,13 +7986,16 @@ pub fn take_out_next_step(pallet: &str, head: &str, path: &str, then: &str) -> S
 /// Whether this checkout can take `path` out of `pallet`'s `local_head` by `remove` and `stack`:
 /// it stands on that pallet at exactly that head (`position`), and `path` is in its `scope`. A
 /// position or scope that cannot be read counts as not.
-fn stacks_here(pallet: &str,
-               local_head: &str,
-               path: &str,
-               position: Option<pallet_utils::BayPosition>,
-               scope: impl FnOnce() -> Option<PathScope>) -> bool {
-    position.is_some_and(|position| position.pallet == pallet && position.base.as_deref() == Some(local_head))
-        && scope().is_some_and(|scope| scope.classify(path) != ScopeClass::OutOfScope)
+fn stacks_here(
+    pallet: &str,
+    local_head: &str,
+    path: &str,
+    position: Option<pallet_utils::BayPosition>,
+    scope: impl FnOnce() -> Option<PathScope>,
+) -> bool {
+    position.is_some_and(|position| {
+        position.pallet == pallet && position.base.as_deref() == Some(local_head)
+    }) && scope().is_some_and(|scope| scope.classify(path) != ScopeClass::OutOfScope)
 }
 
 /// The [`RefusalCode::Diverged`] refusal for `pallet` (its wire name), whose local head and the
@@ -7464,8 +8105,11 @@ fn held_elsewhere(info: &WarehouseInfo, pallet: &str) -> Vec<String> {
     }
 
     for (name, head) in &info.pallets {
-        if name != pallet && !name.starts_with(pallet_utils::META_QUALIFIER) && !heads.contains(head)
-            && file_utils::does_object_exist(head).unwrap_or(false) {
+        if name != pallet
+            && !name.starts_with(pallet_utils::META_QUALIFIER)
+            && !heads.contains(head)
+            && file_utils::does_object_exist(head).unwrap_or(false)
+        {
             heads.push(head.clone());
         }
     }
@@ -7495,12 +8139,14 @@ fn held_elsewhere(info: &WarehouseInfo, pallet: &str) -> Vec<String> {
 /// # Returns
 /// * `Ok(UploadedHistory)` - What was uploaded, and the withheld content left out.
 /// * `Err(String)`         - If the history could not be read or a transfer failed.
-async fn upload_history(client: &RemoteClient,
-                        local_head: &str,
-                        remote_head: Option<&str>,
-                        elsewhere: &[String],
-                        info: &WarehouseInfo,
-                        progress: &Progress) -> Result<UploadedHistory, String> {
+async fn upload_history(
+    client: &RemoteClient,
+    local_head: &str,
+    remote_head: Option<&str>,
+    elsewhere: &[String],
+    info: &WarehouseInfo,
+    progress: &Progress,
+) -> Result<UploadedHistory, String> {
     // The new parcels the remote does not have, ordered parents-first — see
     // `new_parcels_parents_first`, which owns both the walk and the order
     // [`walk_lift_closure`] depends on.
@@ -7508,18 +8154,30 @@ async fn upload_history(client: &RemoteClient,
 
     let new_parcels = new_parcels_parents_first(local_head, remote_head, elsewhere)?;
 
-    let mut redacted: HashSet<String> = info.applied_redactions().into_iter().map(str::to_string).collect();
+    let mut redacted: HashSet<String> =
+        info.applied_redactions().into_iter().map(str::to_string).collect();
 
     loop {
         let mut offered = HashSet::new();
         let refusal = match upload_history_without(
-            &redacted, &mut offered, client, &new_parcels, info, progress,
-        ).await {
+            &redacted,
+            &mut offered,
+            client,
+            &new_parcels,
+            info,
+            progress,
+        )
+        .await
+        {
             Err(why) if is_refused_with(&why, RefusalCode::ContentRedacted) => why,
             outcome => return outcome,
         };
 
-        let learned: Vec<String> = client.fetch_info().await?.applied_redactions().into_iter()
+        let learned: Vec<String> = client
+            .fetch_info()
+            .await?
+            .applied_redactions()
+            .into_iter()
             .filter(|hash| offered.contains(*hash) && !redacted.contains(*hash))
             .map(str::to_string)
             .collect();
@@ -7536,12 +8194,14 @@ async fn upload_history(client: &RemoteClient,
 /// remote reports applied. `offered` is set to the objects its walk offers the remote, and the
 /// recipes it would have offered had their read not been refused as redacted. One of those ends the
 /// run before anything is negotiated: the walk cannot name its chunks.
-async fn upload_history_without(redacted: &HashSet<String>,
-                                offered: &mut HashSet<String>,
-                                client: &RemoteClient,
-                                new_parcels: &[String],
-                                info: &WarehouseInfo,
-                                progress: &Progress) -> Result<UploadedHistory, String> {
+async fn upload_history_without(
+    redacted: &HashSet<String>,
+    offered: &mut HashSet<String>,
+    client: &RemoteClient,
+    new_parcels: &[String],
+    info: &WarehouseInfo,
+    progress: &Progress,
+) -> Result<UploadedHistory, String> {
     let chunking_supported = info.chunking;
 
     // Content the remote withholds is never sent, as redacted content is not: it refuses it, and its
@@ -7571,7 +8231,9 @@ async fn upload_history_without(redacted: &HashSet<String>,
         // Only what was offered can come back withheld; anything else is not this history's.
         negotiation.retain_withheld(|hash| offered.contains(hash));
 
-        let late: Vec<String> = negotiation.withheld().iter()
+        let late: Vec<String> = negotiation
+            .withheld()
+            .iter()
             .filter(|hash| walk.seen_recipes.contains(*hash) && !withheld.contains(*hash))
             .cloned()
             .collect();
@@ -7601,11 +8263,16 @@ async fn upload_history_without(redacted: &HashSet<String>,
     // Every withheld hash the remote has no digest for: the handshake's entries without one, and
     // the takedowns first heard of in a negotiation, whose entries the handshake did not show. A
     // late one an earlier pass learned is not offered again, so the last negotiation lacks it.
-    let digested: HashSet<&str> = info.withheld.iter().flatten()
+    let digested: HashSet<&str> = info
+        .withheld
+        .iter()
+        .flatten()
         .filter(|item| item.chunks.is_some())
         .map(|item| item.hash.as_str())
         .collect();
-    let undigested: BTreeSet<String> = withheld.iter().chain(negotiation.withheld())
+    let undigested: BTreeSet<String> = withheld
+        .iter()
+        .chain(negotiation.withheld())
         .filter(|hash| !digested.contains(hash.as_str()))
         .cloned()
         .collect();
@@ -7613,8 +8280,14 @@ async fn upload_history_without(redacted: &HashSet<String>,
     progress.status("Uploading objects");
 
     let negotiated = upload_negotiated(
-        client, &session, negotiation, &control_plane, chunking_supported, progress,
-    ).await?;
+        client,
+        &session,
+        negotiation,
+        &control_plane,
+        chunking_supported,
+        progress,
+    )
+    .await?;
 
     if matches!(info.withheld_intake, WithheldIntake::Direct | WithheldIntake::Staged) {
         send_withheld_recipes(client, info.withheld_intake, &undigested, progress).await;
@@ -7651,8 +8324,14 @@ async fn upload_history_without(redacted: &HashSet<String>,
 /// recipe an earlier lift settled is neither read nor sent again, and a failure stands until a later
 /// attempt at the same recipe succeeds. A failure does not stop the lift: its ref update is judged
 /// without the digest. The sends fan out over [`CONCURRENT_TRANSFERS`] connections.
-async fn send_withheld_recipes(client: &RemoteClient, intake: WithheldIntake, undigested: &BTreeSet<String>, progress: &Progress) {
-    let owed: Vec<&String> = undigested.iter().filter(|hash| !client.intake_settled(hash)).collect();
+async fn send_withheld_recipes(
+    client: &RemoteClient,
+    intake: WithheldIntake,
+    undigested: &BTreeSet<String>,
+    progress: &Progress,
+) {
+    let owed: Vec<&String> =
+        undigested.iter().filter(|hash| !client.intake_settled(hash)).collect();
 
     if owed.is_empty() {
         return;
@@ -7736,19 +8415,18 @@ struct Walk {
 /// naming it nor descends such a recipe, nor offers a chunk it names. The withheld content it met
 /// is in the result's [`LeftOut::met_withheld`]. The walk goes on past a recipe whose
 /// read is refused as redacted, and reports it in [`LeftOut::gone`].
-fn walk_lift_closure(new_parcels: &[String],
-                     chunking_supported: bool,
-                     redacted: &HashSet<String>,
-                     withheld: &HashSet<String>) -> Result<Walk, String> {
+fn walk_lift_closure(
+    new_parcels: &[String],
+    chunking_supported: bool,
+    redacted: &HashSet<String>,
+    withheld: &HashSet<String>,
+) -> Result<Walk, String> {
     let mut candidates: Vec<String> = new_parcels.to_vec();
     let mut seen_trees: HashSet<String> = HashSet::new();
     let mut seen_blobs: HashSet<String> = HashSet::new();
     let mut seen_recipes: HashSet<String> = HashSet::new();
-    let mut left_out = LeftOut {
-        redacted: redacted.clone(),
-        withheld: withheld.clone(),
-        ..LeftOut::default()
-    };
+    let mut left_out =
+        LeftOut { redacted: redacted.clone(), withheld: withheld.clone(), ..LeftOut::default() };
 
     // Parents first, guaranteed by `new_parcels_parents_first`: every parent of the parcel
     // being walked is remote-known or already processed, so everything a base "explains" is
@@ -7764,13 +8442,23 @@ fn walk_lift_closure(new_parcels: &[String],
         // treating a subtree as base-explained when it matches ANY parent stops the walk from
         // trying to load an object a sparse workspace never fetched. An ordinary single-parent
         // parcel is the N=1 case: identical behavior, and a strictly-not-larger candidate set.
-        let base_trees: Vec<String> = parcel.parents.iter()
+        let base_trees: Vec<String> = parcel
+            .parents
+            .iter()
             .map(|parent| object_utils::load_parcel(parent).map(|p| p.tree_hash))
             .collect::<Result<_, _>>()?;
 
-        collect_changed_closure(&parcel.tree_hash, "", &base_trees,
-                                &mut seen_trees, &mut seen_blobs, &mut seen_recipes,
-                                &mut candidates, chunking_supported, &mut left_out)?;
+        collect_changed_closure(
+            &parcel.tree_hash,
+            "",
+            &base_trees,
+            &mut seen_trees,
+            &mut seen_blobs,
+            &mut seen_recipes,
+            &mut candidates,
+            chunking_supported,
+            &mut left_out,
+        )?;
     }
 
     Ok(Walk { candidates, seen_trees, seen_recipes, left_out })
@@ -7784,7 +8472,6 @@ struct UploadedHistory {
 
     /// The withheld content the history names, sorted ([`LiftStats::withheld`]).
     withheld: Vec<String>,
-
 }
 
 impl UploadedHistory {
@@ -7881,16 +8568,21 @@ struct LeftOut {
 /// # Returns
 /// * `Ok(Vec<String>)` - The new parcels, every parcel preceded by all of its in-set parents.
 /// * `Err(String)`     - If a parcel could not be read, or the walked set contains a cycle.
-fn new_parcels_parents_first(local_head: &str,
-                             remote_head: Option<&str>,
-                             elsewhere: &[String]) -> Result<Vec<String>, String> {
+fn new_parcels_parents_first(
+    local_head: &str,
+    remote_head: Option<&str>,
+    elsewhere: &[String],
+) -> Result<Vec<String>, String> {
     let mut new_parcels: Vec<String> = Vec::new();
     let mut parents_of: HashMap<String, Vec<String>> = HashMap::new();
     let mut queue: Vec<String> = vec![local_head.to_string()];
     let mut visited: HashSet<String> = HashSet::new();
 
     while let Some(hash) = queue.pop() {
-        if Some(hash.as_str()) == remote_head || elsewhere.contains(&hash) || !visited.insert(hash.clone()) {
+        if Some(hash.as_str()) == remote_head
+            || elsewhere.contains(&hash)
+            || !visited.insert(hash.clone())
+        {
             continue;
         }
 
@@ -7905,7 +8597,8 @@ fn new_parcels_parents_first(local_head: &str,
         // merged-in head still stops the walk by its hash above. Only a shortcut: a head whose
         // ancestry cannot be read here answers "not known", and the parcel is walked.
         if remote_head.is_none()
-            && elsewhere.iter().any(|head| merge_utils::is_ancestor(&hash, head).unwrap_or(false)) {
+            && elsewhere.iter().any(|head| merge_utils::is_ancestor(&hash, head).unwrap_or(false))
+        {
             continue;
         }
 
@@ -7925,8 +8618,8 @@ fn new_parcels_parents_first(local_head: &str,
     let mut children_of: HashMap<&str, Vec<&str>> = HashMap::new();
 
     for hash in &new_parcels {
-        let in_set_parents = parents_of[hash].iter()
-            .filter(|parent| in_set.contains(parent.as_str()));
+        let in_set_parents =
+            parents_of[hash].iter().filter(|parent| in_set.contains(parent.as_str()));
 
         let mut count = 0;
         for parent in in_set_parents {
@@ -7936,10 +8629,8 @@ fn new_parcels_parents_first(local_head: &str,
         pending.insert(hash.as_str(), count);
     }
 
-    let mut ready: std::collections::BTreeSet<&str> = pending.iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(hash, _)| *hash)
-        .collect();
+    let mut ready: std::collections::BTreeSet<&str> =
+        pending.iter().filter(|(_, count)| **count == 0).map(|(hash, _)| *hash).collect();
 
     let mut ordered: Vec<String> = Vec::with_capacity(new_parcels.len());
 
@@ -7959,7 +8650,8 @@ fn new_parcels_parents_first(local_head: &str,
         return Err(format!(
             "The parcel graph has a cycle among the {} parcels being lifted (only {} could be \
              ordered after their parents); the warehouse is corrupt.",
-            new_parcels.len(), ordered.len()
+            new_parcels.len(),
+            ordered.len()
         ));
     }
 
@@ -7981,15 +8673,17 @@ fn new_parcels_parents_first(local_head: &str,
 // prefix for error naming, the base set, and the chunking capability — each meaningfully distinct
 // and threaded through the recursion, so a parameter object would only obscure them.
 #[allow(clippy::too_many_arguments)]
-fn collect_changed_closure(tree_hash: &str,
-                           path_prefix: &str,
-                           base_tree_hashes: &[String],
-                           seen_trees: &mut HashSet<String>,
-                           seen_blobs: &mut HashSet<String>,
-                           seen_recipes: &mut HashSet<String>,
-                           candidates: &mut Vec<String>,
-                           chunking_supported: bool,
-                           left_out: &mut LeftOut) -> Result<(), String> {
+fn collect_changed_closure(
+    tree_hash: &str,
+    path_prefix: &str,
+    base_tree_hashes: &[String],
+    seen_trees: &mut HashSet<String>,
+    seen_blobs: &mut HashSet<String>,
+    seen_recipes: &mut HashSet<String>,
+    candidates: &mut Vec<String>,
+    chunking_supported: bool,
+    left_out: &mut LeftOut,
+) -> Result<(), String> {
     // Record the visit before checking base-explained, not after: content-addressing means the
     // same subtree hash can recur at another path in the same walk (e.g. a merge adopting one
     // side's out-of-scope subtree under two names), and that recurrence must be recognized even
@@ -8009,7 +8703,8 @@ fn collect_changed_closure(tree_hash: &str,
 
     let tree = object_utils::load_tree(tree_hash)?;
 
-    let bases = base_tree_hashes.iter()
+    let bases = base_tree_hashes
+        .iter()
         .map(|hash| object_utils::load_tree(hash))
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -8029,7 +8724,8 @@ fn collect_changed_closure(tree_hash: &str,
     }
 
     for (name, file) in tree.get_files() {
-        let explained = base_file_hashes.get(name.as_str())
+        let explained = base_file_hashes
+            .get(name.as_str())
             .is_some_and(|hashes| hashes.contains(&file.hash.as_str()));
 
         // Content the remote applied a redaction of, or withholds: not offered, and a recipe not
@@ -8057,7 +8753,9 @@ fn collect_changed_closure(tree_hash: &str,
             //    withheld, so it also catches one that is unchanged-but-newly-reachable in this
             //    lift.
             if !chunking_supported {
-                return Err(scope_utils::chunked_remote_refusal(&join_path(path_prefix, name)).into());
+                return Err(
+                    scope_utils::chunked_remote_refusal(&join_path(path_prefix, name)).into()
+                );
             }
 
             // 2. An identical recipe on a parent at this name ⟹ the remote already has that
@@ -8106,13 +8804,22 @@ fn collect_changed_closure(tree_hash: &str,
     }
 
     for (name, subtree) in tree.get_subtrees() {
-        let child_bases: Vec<String> = base_subtree_hashes.get(name.as_str())
+        let child_bases: Vec<String> = base_subtree_hashes
+            .get(name.as_str())
             .map(|hashes| hashes.iter().map(|hash| hash.to_string()).collect())
             .unwrap_or_default();
 
-        collect_changed_closure(&subtree.hash, &join_path(path_prefix, name), &child_bases,
-                                seen_trees, seen_blobs, seen_recipes, candidates,
-                                chunking_supported, left_out)?;
+        collect_changed_closure(
+            &subtree.hash,
+            &join_path(path_prefix, name),
+            &child_bases,
+            seen_trees,
+            seen_blobs,
+            seen_recipes,
+            candidates,
+            chunking_supported,
+            left_out,
+        )?;
     }
 
     Ok(())
@@ -8121,11 +8828,7 @@ fn collect_changed_closure(tree_hash: &str,
 /// Join a directory path prefix and an entry name into the entry's warehouse path (`""` prefix
 /// yields the bare name) — used only to name a path in an error message, never for lookups.
 fn join_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", prefix, name)
-    }
+    if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
 }
 
 /// Refuse to put an object above the whole-object ceiling on the wire — the client-side half of
@@ -8170,9 +8873,11 @@ fn refuse_if_over_ceiling_for_upload(hash: &str, bytes: &[u8]) -> Result<(), Cor
 /// `#[cfg(test)]` callers, for the identical reason `scope_root` is a parameter rather than
 /// self-discovered: it must reflect the *caller's* thread-local test knob, not whatever the
 /// spawned task's own thread happens to see.
-async fn retrieve_object_for_upload(hash: String,
-                                    scope_root: Option<std::path::PathBuf>,
-                                    delay: std::time::Duration) -> Result<Vec<u8>, String> {
+async fn retrieve_object_for_upload(
+    hash: String,
+    scope_root: Option<std::path::PathBuf>,
+    delay: std::time::Duration,
+) -> Result<Vec<u8>, String> {
     tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let _scope = scope_root.as_deref().map(StorageRootScope::enter);
 
@@ -8184,8 +8889,8 @@ async fn retrieve_object_for_upload(hash: String,
         refuse_if_over_ceiling_for_upload(&hash, &bytes)?;
         Ok(bytes)
     })
-        .await
-        .map_err(|e| format!("The object-retrieval task panicked: {}", e))?
+    .await
+    .map_err(|e| format!("The object-retrieval task panicked: {}", e))?
 }
 
 #[cfg(test)]
@@ -8220,9 +8925,11 @@ fn set_test_retrieval_delay(delay: std::time::Duration) {
 
 /// Upload (concurrently) the objects of the given hashes, calling `on_uploaded` once per object
 /// as each upload finishes.
-async fn upload_objects(client: &RemoteClient,
-                        hashes: &[String],
-                        on_uploaded: &mut dyn FnMut()) -> Result<(), String> {
+async fn upload_objects(
+    client: &RemoteClient,
+    hashes: &[String],
+    on_uploaded: &mut dyn FnMut(),
+) -> Result<(), String> {
     if hashes.is_empty() {
         return Ok(());
     }
@@ -8243,7 +8950,9 @@ async fn upload_objects(client: &RemoteClient,
         let scope_root = scope_root.clone();
 
         tasks.spawn(async move {
-            let _permit = semaphore.acquire().await
+            let _permit = semaphore
+                .acquire()
+                .await
                 .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
             let bytes = retrieve_object_for_upload(hash.clone(), scope_root, delay).await?;
@@ -8267,8 +8976,10 @@ async fn upload_objects(client: &RemoteClient,
 /// # Returns
 /// * `Ok(())`         - One batch suffices, or the remote understands pagination either way.
 /// * `Err(CoreError)` - The `commit_pagination_unsupported` refusal.
-fn refuse_if_commit_pagination_unsupported(staged_count: usize,
-                                           chunking_supported: bool) -> Result<(), CoreError> {
+fn refuse_if_commit_pagination_unsupported(
+    staged_count: usize,
+    chunking_supported: bool,
+) -> Result<(), CoreError> {
     if staged_count <= MAX_MISSING_BATCH || chunking_supported {
         return Ok(());
     }
@@ -8279,14 +8990,17 @@ fn refuse_if_commit_pagination_unsupported(staged_count: usize,
 /// [`negotiate`], then [`upload_negotiated`]: one pass of what [`upload_history`] does, for the
 /// tests that drive the upload flow alone.
 #[cfg(test)]
-async fn negotiate_and_upload(client: &RemoteClient,
-                              session: &str,
-                              candidates: &[String],
-                              control_plane: &HashSet<String>,
-                              chunking_supported: bool,
-                              progress: &Progress) -> Result<usize, String> {
+async fn negotiate_and_upload(
+    client: &RemoteClient,
+    session: &str,
+    candidates: &[String],
+    control_plane: &HashSet<String>,
+    chunking_supported: bool,
+    progress: &Progress,
+) -> Result<usize, String> {
     let negotiation = negotiate(client, session, candidates).await?;
-    upload_negotiated(client, session, negotiation, control_plane, chunking_supported, progress).await
+    upload_negotiated(client, session, negotiation, control_plane, chunking_supported, progress)
+        .await
 }
 
 /// The remote's answer to which of a lift's candidates to send, and where.
@@ -8317,9 +9031,11 @@ impl Negotiation {
 
 /// Ask the remote which of `candidates` to send and where: `upload-targets`, or `missing` from a
 /// remote that predates it. Nothing is uploaded.
-async fn negotiate(client: &RemoteClient,
-                   session: &str,
-                   candidates: &[String]) -> Result<Negotiation, String> {
+async fn negotiate(
+    client: &RemoteClient,
+    session: &str,
+    candidates: &[String],
+) -> Result<Negotiation, String> {
     match client.upload_targets(session, candidates).await? {
         Some(response) => Ok(Negotiation::Targets(response)),
         None => Ok(Negotiation::Missing(client.missing_objects(candidates).await?)),
@@ -8343,12 +9059,14 @@ async fn negotiate(client: &RemoteClient,
 ///
 /// `progress` hears each finished upload against the total the negotiation settled on, and a
 /// status when the staged commit starts.
-async fn upload_negotiated(client: &RemoteClient,
-                           session: &str,
-                           negotiation: Negotiation,
-                           control_plane: &HashSet<String>,
-                           chunking_supported: bool,
-                           progress: &Progress) -> Result<usize, String> {
+async fn upload_negotiated(
+    client: &RemoteClient,
+    session: &str,
+    negotiation: Negotiation,
+    control_plane: &HashSet<String>,
+    chunking_supported: bool,
+    progress: &Progress,
+) -> Result<usize, String> {
     let negotiation = match negotiation {
         // An older remote with no `upload-targets`: PUT each missing body to the control plane,
         // exactly as before. No staging, no commit batching — each object is verified inline on
@@ -8403,19 +9121,21 @@ fn upload_tally(progress: &Progress, total: usize) -> impl FnMut() + '_ {
 /// Split the staged hashes into the control-plane objects (parcels and trees — promoted
 /// synchronously at commit) and the working blobs (promoted out of band, presence-checked).
 /// Pure, so the split is unit-testable without a remote.
-fn classify_staged(targets: &BTreeMap<String, String>,
-                   control_plane: &HashSet<String>) -> (Vec<String>, Vec<String>) {
-    targets.keys()
-        .cloned()
-        .partition(|hash| control_plane.contains(hash))
+fn classify_staged(
+    targets: &BTreeMap<String, String>,
+    control_plane: &HashSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    targets.keys().cloned().partition(|hash| control_plane.contains(hash))
 }
 
 /// Upload (concurrently) the staged objects to their presigned storage URLs — the same bounded
 /// fan-out the fetch and direct-upload paths use ([`CONCURRENT_TRANSFERS`]) — calling
 /// `on_uploaded` once per object as each upload finishes.
-async fn upload_to_targets(client: &RemoteClient,
-                           targets: &BTreeMap<String, String>,
-                           on_uploaded: &mut dyn FnMut()) -> Result<(), String> {
+async fn upload_to_targets(
+    client: &RemoteClient,
+    targets: &BTreeMap<String, String>,
+    on_uploaded: &mut dyn FnMut(),
+) -> Result<(), String> {
     if targets.is_empty() {
         return Ok(());
     }
@@ -8436,7 +9156,9 @@ async fn upload_to_targets(client: &RemoteClient,
         let scope_root = scope_root.clone();
 
         tasks.spawn(async move {
-            let _permit = semaphore.acquire().await
+            let _permit = semaphore
+                .acquire()
+                .await
                 .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
             let bytes = retrieve_object_for_upload(hash.clone(), scope_root, delay).await?;
@@ -8456,10 +9178,12 @@ async fn upload_to_targets(client: &RemoteClient,
 /// every batch but the last carries `more: true`. The head verifies/presence-checks each batch but
 /// gates its session-wide staging sweep on the final (`more: false`) batch, so an early batch never
 /// discards chunks a later batch still needs. A small lift is one batch (`more: false`).
-async fn commit_staged_session(client: &RemoteClient,
-                               session: &str,
-                               control_plane: &[String],
-                               blobs: &[String]) -> Result<(), String> {
+async fn commit_staged_session(
+    client: &RemoteClient,
+    session: &str,
+    control_plane: &[String],
+    blobs: &[String],
+) -> Result<(), String> {
     let batches = build_commit_batches(control_plane, blobs, MAX_MISSING_BATCH);
     let last = batches.len() - 1; // `build_commit_batches` never returns an empty vec.
 
@@ -8484,11 +9208,13 @@ async fn commit_staged_session(client: &RemoteClient,
 /// is not taken: the batch fails at once instead. Retrying is safe because the commit is idempotent
 /// and changes no ref: promotion resumes where an interrupted attempt stopped. A `more` batch never
 /// sweeps.
-async fn commit_one_batch(client: &RemoteClient,
-                          session: &str,
-                          control_plane: &[String],
-                          blobs: &[String],
-                          more: bool) -> Result<(), String> {
+async fn commit_one_batch(
+    client: &RemoteClient,
+    session: &str,
+    control_plane: &[String],
+    blobs: &[String],
+    more: bool,
+) -> Result<(), String> {
     let budgets = client.budgets;
     let window = budgets.connect + budgets.commit_deadline;
     let deadline = tokio::time::Instant::now() + window;
@@ -8510,9 +9236,8 @@ async fn commit_one_batch(client: &RemoteClient,
 
         let wait = match &attempt {
             CommitAttempt::Committed => return Ok(()),
-            CommitAttempt::Throttled { retry_after } | CommitAttempt::Undetermined { retry_after, .. } => {
-                throttle_wait(*retry_after, delay)
-            }
+            CommitAttempt::Throttled { retry_after }
+            | CommitAttempt::Undetermined { retry_after, .. } => throttle_wait(*retry_after, delay),
             _ => delay,
         };
         delay = (delay * 2).min(RETRY_BACKOFF_CAP);
@@ -8540,10 +9265,12 @@ async fn commit_one_batch(client: &RemoteClient,
 /// so a final attempt cut short by the deadline cannot change it, and no message claims the upload
 /// was verified or will be: a staged copy may never be promoted. Each says the remote's pallet was
 /// not moved, which holds because the ref update only follows a commit.
-fn commit_deadline_message(last_answer: Option<&CommitAttempt>,
-                           last_unanswered: Option<&CommitAttempt>,
-                           unanswered: usize,
-                           window: std::time::Duration) -> String {
+fn commit_deadline_message(
+    last_answer: Option<&CommitAttempt>,
+    last_unanswered: Option<&CommitAttempt>,
+    unanswered: usize,
+    window: std::time::Duration,
+) -> String {
     let unchanged = "The remote's pallet was not moved";
     let trailer = match unanswered {
         0 => String::new(),
@@ -8565,8 +9292,10 @@ fn commit_deadline_message(last_answer: Option<&CommitAttempt>,
         Some(CommitAttempt::Throttled { retry_after }) => format!(
             "{}; the remote's last answer was 429 (rate limited){}. {}; running the lift again is safe.",
             missed,
-            retry_after.filter(|wait| wait.as_secs() > 0)
-                .map(|wait| format!(", asking for a wait of {}s", wait.as_secs())).unwrap_or_default(),
+            retry_after
+                .filter(|wait| wait.as_secs() > 0)
+                .map(|wait| format!(", asking for a wait of {}s", wait.as_secs()))
+                .unwrap_or_default(),
             unchanged
         ),
         Some(CommitAttempt::Undetermined { status, .. }) => format!(
@@ -8575,7 +9304,9 @@ fn commit_deadline_message(last_answer: Option<&CommitAttempt>,
         ),
         _ => {
             let last = match last_unanswered {
-                Some(CommitAttempt::NotSent { detail }) | Some(CommitAttempt::Lost { detail }) => detail.as_str(),
+                Some(CommitAttempt::NotSent { detail }) | Some(CommitAttempt::Lost { detail }) => {
+                    detail.as_str()
+                }
                 _ => "no attempt could start",
             };
 
@@ -8596,9 +9327,11 @@ fn commit_deadline_message(last_answer: Option<&CommitAttempt>,
 /// then blobs; a batch is never split across the two lists' boundary in a way that reorders either.
 /// Always returns at least one batch — even for two empty lists — so the caller's final-batch
 /// staging sweep always runs.
-fn build_commit_batches(control_plane: &[String],
-                        blobs: &[String],
-                        cap: usize) -> Vec<(Vec<String>, Vec<String>)> {
+fn build_commit_batches(
+    control_plane: &[String],
+    blobs: &[String],
+    cap: usize,
+) -> Vec<(Vec<String>, Vec<String>)> {
     let cap = cap.max(1);
     let mut batches: Vec<(Vec<String>, Vec<String>)> = Vec::new();
     let mut control = control_plane.iter();
@@ -8611,13 +9344,19 @@ fn build_commit_batches(control_plane: &[String],
 
         while room > 0 {
             match control.next() {
-                Some(hash) => { control_batch.push(hash.clone()); room -= 1; }
+                Some(hash) => {
+                    control_batch.push(hash.clone());
+                    room -= 1;
+                }
                 None => break,
             }
         }
         while room > 0 {
             match working.next() {
-                Some(hash) => { working_batch.push(hash.clone()); room -= 1; }
+                Some(hash) => {
+                    working_batch.push(hash.clone());
+                    room -= 1;
+                }
                 None => break,
             }
         }
@@ -8661,8 +9400,10 @@ async fn join_all<T: Send + 'static>(tasks: JoinSet<Result<T, String>>) -> Resul
 
 /// [`join_all`], calling `on_done` once for each task that succeeds, as it is joined — the hook
 /// the upload paths count progress through.
-async fn join_all_with<T: Send + 'static>(mut tasks: JoinSet<Result<T, String>>,
-                                          on_done: &mut dyn FnMut()) -> Result<Vec<T>, String> {
+async fn join_all_with<T: Send + 'static>(
+    mut tasks: JoinSet<Result<T, String>>,
+    on_done: &mut dyn FnMut(),
+) -> Result<Vec<T>, String> {
     let mut results: Vec<T> = Vec::new();
 
     while let Some(result) = tasks.join_next().await {
@@ -8695,11 +9436,15 @@ async fn join_all_with<T: Send + 'static>(mut tasks: JoinSet<Result<T, String>>,
 /// never races a cancellation. A panicked task collapses into an `Err` in its own slot, the same
 /// shape a task's own `Err(String)` return takes — so a sibling panic is reported like any other
 /// per-hash failure, never silently dropped and never mistaken for a clean success.
-async fn join_all_independent<T: Send + 'static>(mut tasks: JoinSet<Result<T, String>>) -> Vec<Result<T, String>> {
+async fn join_all_independent<T: Send + 'static>(
+    mut tasks: JoinSet<Result<T, String>>,
+) -> Vec<Result<T, String>> {
     let mut outcomes = Vec::new();
 
     while let Some(result) = tasks.join_next().await {
-        outcomes.push(result.map_err(|e| format!("A transfer task failed: {}", e)).and_then(|inner| inner));
+        outcomes.push(
+            result.map_err(|e| format!("A transfer task failed: {}", e)).and_then(|inner| inner),
+        );
     }
 
     outcomes
@@ -8758,7 +9503,9 @@ async fn drain_remaining<T: Send + 'static>(mut tasks: JoinSet<T>) -> Option<Str
         Some(format!("a sibling task panicked during the drain: {}", panics[0]))
     } else {
         Some(format!(
-            "{} sibling tasks panicked during the drain: {}", panics.len(), panics.join("; ")
+            "{} sibling tasks panicked during the drain: {}",
+            panics.len(),
+            panics.join("; ")
         ))
     }
 }
@@ -8793,10 +9540,12 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
 /// # Returns
 /// * `Ok(())`      - The remote's trust would be adopted or already matches.
 /// * `Err(String)` - The refusal `prepare_remote_trust` would raise.
-pub fn check_remote_trust(client: &RemoteClient,
-                          info: &WarehouseInfo,
-                          expect: Option<&str>,
-                          mode: TrustReadMode) -> Result<(), String> {
+pub fn check_remote_trust(
+    client: &RemoteClient,
+    info: &WarehouseInfo,
+    expect: Option<&str>,
+    mode: TrustReadMode,
+) -> Result<(), String> {
     let local = office_utils::read_trust_anchor_in(mode)?.map(|(anchor, _)| anchor);
     judge_remote_trust(client.url(), info, local.as_ref(), expect).map(|_| ())
 }
@@ -8808,23 +9557,34 @@ pub fn check_remote_trust(client: &RemoteClient,
 ///                      office head.
 /// * `Ok(None)`       - The remote holds no anchor (and none is held or pinned here).
 /// * `Err(String)`    - A `trust_changed` refusal, or a remote anchor without its office.
-fn judge_remote_trust<'a>(url: &str,
-                          info: &'a WarehouseInfo,
-                          local: Option<&office_utils::TrustAnchor>,
-                          expect: Option<&str>) -> Result<Option<&'a String>, String> {
-    trust_utils::check_handshake_trust(url, info, local.map(|anchor| anchor.genesis.as_str()), expect)?;
+fn judge_remote_trust<'a>(
+    url: &str,
+    info: &'a WarehouseInfo,
+    local: Option<&office_utils::TrustAnchor>,
+    expect: Option<&str>,
+) -> Result<Option<&'a String>, String> {
+    trust_utils::check_handshake_trust(
+        url,
+        info,
+        local.map(|anchor| anchor.genesis.as_str()),
+        expect,
+    )?;
 
     let Some(remote_trust) = &info.trust else {
         return Ok(None);
     };
 
-    let remote_office_head = info.pallets.get(&office_utils::office_wire_key())
+    let remote_office_head = info
+        .pallets
+        .get(&office_utils::office_wire_key())
         .ok_or("The remote has a trust anchor but no office pallet; it is corrupt.".to_string())?;
 
     if let Some(local) = local {
         if local.genesis != remote_trust.genesis {
             // A re-genesis (§8.7) is a conspicuous trust reset: never adopted silently.
-            return Err(trust_utils::anchor_changed(url, local, remote_trust, "Refusing to sync.").into());
+            return Err(
+                trust_utils::anchor_changed(url, local, remote_trust, "Refusing to sync.").into()
+            );
         }
     }
 
@@ -8897,10 +9657,12 @@ pub struct PreparedTrust {
 /// * `Err(String)`       - A `trust_changed` refusal on an anchor mismatch, a stripped anchor or a
 ///                         missed pin, an office chain that does not verify, diverged offices, or a
 ///                         failed transfer.
-pub async fn prepare_remote_trust(client: &RemoteClient,
-                                  info: &WarehouseInfo,
-                                  expect: Option<&str>,
-                                  mode: TrustReadMode) -> Result<PreparedTrust, String> {
+pub async fn prepare_remote_trust(
+    client: &RemoteClient,
+    info: &WarehouseInfo,
+    expect: Option<&str>,
+    mode: TrustReadMode,
+) -> Result<PreparedTrust, String> {
     // Read once: the pin, the stripped-anchor check and the mismatch check below all judge the
     // same held anchor, and the office write is conditioned on its bytes.
     let local_read = office_utils::read_trust_anchor_in(mode)?;
@@ -8938,16 +9700,17 @@ pub async fn prepare_remote_trust(client: &RemoteClient,
     let new_office = match &local_office_head {
         None => Some(remote_office_head.clone()),
         Some(local_head) if local_head == remote_office_head => None,
-        Some(local_head) if merge_utils::is_ancestor(local_head, remote_office_head)? => Some(remote_office_head.clone()),
+        Some(local_head) if merge_utils::is_ancestor(local_head, remote_office_head)? => {
+            Some(remote_office_head.clone())
+        }
         // The local office is ahead: the next lift pushes it.
         Some(local_head) if merge_utils::is_ancestor(remote_office_head, local_head)? => None,
         Some(_) => {
-            return Err(
-                "The local and remote office histories have diverged. This can be two \
+            return Err("The local and remote office histories have diverged. This can be two \
                 admins changing the office concurrently — or tampering. The office has no \
                 automatic merge yet (its records interdepend), so it is kept linear: \
-                reconcile the two office chains by hand before syncing.".to_string()
-            );
+                reconcile the two office chains by hand before syncing."
+                .to_string());
         }
     };
 
@@ -8957,7 +9720,9 @@ pub async fn prepare_remote_trust(client: &RemoteClient,
         Some(local) => local.clone(),
         None => remote_trust.to_anchor(),
     };
-    let office_head = new_office.as_deref().or(local_office_head.as_deref())
+    let office_head = new_office
+        .as_deref()
+        .or(local_office_head.as_deref())
         .expect("an office the remote serves is either taken or already local");
     let office_state = audit_utils::verify_office_chain_memoized(&anchor, office_head).map_err(|error| String::from(CoreError::refusal(
         RefusalCode::HistoryUnverified,
@@ -8998,7 +9763,10 @@ impl PreparedTrust {
 
         Some(take_utils::TakeTrust::FirstContact {
             anchor: self.anchor.clone().expect("first contact verified an anchor"),
-            office_head: self.new_office.clone().or(self.local_office_head.clone())
+            office_head: self
+                .new_office
+                .clone()
+                .or(self.local_office_head.clone())
                 .expect("first contact verified an office"),
             office_state: self.office_state.clone().expect("first contact verified an office"),
         })
@@ -9016,17 +9784,26 @@ impl PreparedTrust {
     /// # Returns
     /// * `Ok(Vec<String>)` - The pallets the anchor does not vouch for, which the command names.
     /// * `Err(String)`     - The record could not be read or written.
-    pub async fn judge_local_heads(&mut self, client: &RemoteClient, verified: &[&str]) -> Result<Vec<String>, String> {
+    pub async fn judge_local_heads(
+        &mut self,
+        client: &RemoteClient,
+        verified: &[&str],
+    ) -> Result<Vec<String>, String> {
         if self.adopting.is_none() {
             return Ok(Vec::new());
         }
 
         let anchor = self.anchor.as_ref().expect("first contact verified an anchor");
-        let office_head = self.new_office.as_deref().or(self.local_office_head.as_deref())
+        let office_head = self
+            .new_office
+            .as_deref()
+            .or(self.local_office_head.as_deref())
             .expect("first contact verified an office");
         let office_state = self.office_state.as_ref().expect("first contact verified an office");
 
-        let mut judgement = take_utils::record_unvouched_heads(client, anchor, office_head, office_state, verified).await?;
+        let mut judgement =
+            take_utils::record_unvouched_heads(client, anchor, office_head, office_state, verified)
+                .await?;
         let meta = take_utils::record_unvouched_meta_heads(client, anchor, office_state).await?;
         judgement.judged.extend(meta.judged);
         judgement.unvouched.extend(meta.unvouched);
@@ -9058,7 +9835,8 @@ impl PreparedTrust {
                 let Some(judged) = self.judged_heads.clone() else {
                     return Err(
                         "The local pallets were not judged against the remote's trust anchor, so \
-                        it was not installed.".to_string()
+                        it was not installed."
+                            .to_string(),
                     );
                 };
 
@@ -9076,14 +9854,19 @@ impl PreparedTrust {
                 });
 
                 if let Err(error) = installed {
-                    let held = office_utils::read_trust_anchor_in(self.mode).ok().flatten()
+                    let held = office_utils::read_trust_anchor_in(self.mode)
+                        .ok()
+                        .flatten()
                         .is_some_and(|(anchor, _)| anchor.genesis == remote_trust.genesis);
 
                     return Err(match held {
-                        true => crate::error::append_to_message(error.into(), &format!(
-                            "This warehouse now holds the remote's trust anchor (genesis {}).",
-                            remote_trust.genesis
-                        )),
+                        true => crate::error::append_to_message(
+                            error.into(),
+                            &format!(
+                                "This warehouse now holds the remote's trust anchor (genesis {}).",
+                                remote_trust.genesis
+                            ),
+                        ),
                         false => error.into(),
                     });
                 }
@@ -9095,7 +9878,11 @@ impl PreparedTrust {
             (None, Some(anchor_bytes)) => {
                 if let Some(new_office) = new_office {
                     pallet_utils::update_meta_pallet_head_served(
-                        OFFICE_PALLET_NAME, self.local_office_head.as_deref(), new_office, new_office, &RefPreconditions {
+                        OFFICE_PALLET_NAME,
+                        self.local_office_head.as_deref(),
+                        new_office,
+                        new_office,
+                        &RefPreconditions {
                             anchor: pallet_utils::AnchorPrecondition::Bytes(anchor_bytes.clone()),
                             ..RefPreconditions::NONE
                         },
@@ -9118,16 +9905,22 @@ impl PreparedTrust {
 ///
 /// The adopted chain is frozen and may predate the keys, so its signatures are not checked. Its
 /// shape is: an anchor must not make a remote's user head into history walked in full here.
-async fn fetch_adopted_history(client: &RemoteClient, remote_trust: &TrustAnchorDto) -> Result<(), String> {
+async fn fetch_adopted_history(
+    client: &RemoteClient,
+    remote_trust: &TrustAnchorDto,
+) -> Result<(), String> {
     if let Some(adopts) = &remote_trust.adopts {
-        fetch_meta_history(client, adopts, &Progress::NONE).await.map_err(|error| format!(
-            "Could not fetch the office history {} adopted by the trust anchor of {}: {}",
-            adopts, client.url(), error
-        ))?;
+        fetch_meta_history(client, adopts, &Progress::NONE).await.map_err(|error| {
+            format!(
+                "Could not fetch the office history {} adopted by the trust anchor of {}: {}",
+                adopts,
+                client.url(),
+                error
+            )
+        })?;
 
-        office_utils::check_adopted_office_chain(adopts).map_err(|error| format!(
-            "Refusing the trust anchor of {}: {}", client.url(), error
-        ))?;
+        office_utils::check_adopted_office_chain(adopts)
+            .map_err(|error| format!("Refusing the trust anchor of {}: {}", client.url(), error))?;
     }
 
     Ok(())
@@ -9162,7 +9955,8 @@ pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, 
     let Some((local, local_bytes)) = office_utils::read_trust_anchor_with_bytes()? else {
         return Err(
             "This warehouse has no trust anchor; a plain \"forklift lower\" adopts the remote's \
-            trust on first contact.".to_string()
+            trust on first contact."
+                .to_string(),
         );
     };
 
@@ -9202,13 +9996,17 @@ const REGENESIS_STOPPED_PART_WAY: &str = "Nothing was changed. An acceptance of 
 /// ([`audit_utils::office_chain_refusal`]), which tells the acceptance stopped part way only where
 /// heal restores the trust file from its copy: what marks that state is the copy, not the kind of
 /// failure.
-fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
-    let head = crate::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.ok_or_else(|| {
-        office_utils::office_unborn_refusal_over(
-            REGENESIS_NOT_ACCEPTED,
-            Some(info.pallets.contains_key(&office_utils::office_wire_key())),
-        )
-    })?;
+fn office_on_held_anchor(
+    local: &office_utils::TrustAnchor,
+    info: &WarehouseInfo,
+) -> Result<(), String> {
+    let head =
+        crate::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.ok_or_else(|| {
+            office_utils::office_unborn_refusal_over(
+                REGENESIS_NOT_ACCEPTED,
+                Some(info.pallets.contains_key(&office_utils::office_wire_key())),
+            )
+        })?;
 
     audit_utils::verify_office_chain(local, &head)
         .map(|_| ())
@@ -9255,12 +10053,15 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 ///                                            that would be lost is not the one `drop_office`
 ///                                            names (`confirmation_required`), or a transfer
 ///                                            failed.
-pub async fn accept_regenesis(client: &RemoteClient,
-                              confirmed: &str,
-                              drop_office: Option<&str>)
-    -> Result<RegenesisAnswer, String> {
+pub async fn accept_regenesis(
+    client: &RemoteClient,
+    confirmed: &str,
+    drop_office: Option<&str>,
+) -> Result<RegenesisAnswer, String> {
     let (local, local_bytes, remote_trust, info) = match pending_regenesis(client).await? {
-        RegenesisState::Pending { local, local_bytes, remote, info } => (local, local_bytes, remote, info),
+        RegenesisState::Pending { local, local_bytes, remote, info } => {
+            (local, local_bytes, remote, info)
+        }
         // Nothing is pending. That is success only if the confirmed value is the one held;
         // otherwise the remote moved away from what was shown, and saying "nothing to accept"
         // would let a caller believe its value is now trusted.
@@ -9270,28 +10071,45 @@ pub async fn accept_regenesis(client: &RemoteClient,
         // would refuse or cannot write is left to heal.
         RegenesisState::InSync { local, local_bytes } if local.genesis == confirmed => {
             let lock = crate::util::lock_utils::RefLock::acquire()?;
-            return Ok(RegenesisAnswer::InSync(office_utils::level_trust_copy(&lock, &local_bytes)?));
+            return Ok(RegenesisAnswer::InSync(office_utils::level_trust_copy(
+                &lock,
+                &local_bytes,
+            )?));
         }
         RegenesisState::InSync { local, .. } => {
-            return Err(trust_utils::confirm_not_pending(client.url(), &local.genesis, confirmed).into());
+            return Err(
+                trust_utils::confirm_not_pending(client.url(), &local.genesis, confirmed).into()
+            );
         }
     };
     let remote_trust = &remote_trust;
 
     if remote_trust.prior_genesis.as_deref() != Some(local.genesis.as_str()) {
         return Err(trust_utils::anchor_changed(
-            client.url(), &local, remote_trust, "Refusing to accept it."
-        ).into());
+            client.url(),
+            &local,
+            remote_trust,
+            "Refusing to accept it.",
+        )
+        .into());
     }
 
     if remote_trust.genesis != confirmed {
-        return Err(trust_utils::confirm_mismatch(client.url(), &local.genesis, remote_trust, confirmed).into());
+        return Err(trust_utils::confirm_mismatch(
+            client.url(),
+            &local.genesis,
+            remote_trust,
+            confirmed,
+        )
+        .into());
     }
 
     // The handshake refuses a re-genesis that adopts nothing.
     let adopts = remote_trust.adopts.as_deref().ok_or(office_utils::REGENESIS_ADOPTS_NOTHING)?;
 
-    let remote_office_head = info.pallets.get(&office_utils::office_wire_key())
+    let remote_office_head = info
+        .pallets
+        .get(&office_utils::office_wire_key())
         .ok_or("The remote has a trust anchor but no office pallet; it is corrupt.".to_string())?;
 
     // The office head the acceptance replaces, read before anything changes: the office ref moves
@@ -9304,8 +10122,10 @@ pub async fn accept_regenesis(client: &RemoteClient,
     // Never adopt an anchor whose chain does not even verify against itself. The list of anchors
     // replaced earlier is a local record the remote never sends: it is carried from the held anchor,
     // as a re-genesis made here carries it, so a lift still reaches a remote at one of them.
-    let new_anchor = office_utils::TrustAnchor { replaced: local.replaced_before(), ..remote_trust.to_anchor() };
-    let new_office_state = crate::util::audit_utils::verify_office_chain(&new_anchor, remote_office_head)?;
+    let new_anchor =
+        office_utils::TrustAnchor { replaced: local.replaced_before(), ..remote_trust.to_anchor() };
+    let new_office_state =
+        crate::util::audit_utils::verify_office_chain(&new_anchor, remote_office_head)?;
 
     // Judged after the new chain verifies, so that no one is asked to agree to a loss for an
     // acceptance refused anyway. The install below moves the office only while it still holds
@@ -9315,7 +10135,14 @@ pub async fn accept_regenesis(client: &RemoteClient,
 
     // The local heads were vouched for by the anchor being replaced; the one replacing it judges
     // them afresh, as at first contact.
-    let judgement = take_utils::record_unvouched_heads(client, &new_anchor, remote_office_head, &new_office_state, &[]).await?;
+    let judgement = take_utils::record_unvouched_heads(
+        client,
+        &new_anchor,
+        remote_office_head,
+        &new_office_state,
+        &[],
+    )
+    .await?;
 
     // The anchor and the office move together, only while both are as this acceptance read them
     // and the user pallets hold only the heads judged above. Another bay that accepted the same re-genesis meanwhile installed exactly this, and the
@@ -9326,7 +10153,10 @@ pub async fn accept_regenesis(client: &RemoteClient,
         office: local_office_head.as_deref(),
         new_office: Some(remote_office_head),
         served: Some(remote_office_head),
-        pallets: pallet_utils::PalletsPrecondition::WithinBoundary { boundary: judgement.judged, scope: pallet_utils::BoundaryScope::UserPallets },
+        pallets: pallet_utils::PalletsPrecondition::WithinBoundary {
+            boundary: judgement.judged,
+            scope: pallet_utils::BoundaryScope::UserPallets,
+        },
         mode: office_utils::TrustReadMode::Checked,
     })?;
 
@@ -9337,7 +10167,11 @@ pub async fn accept_regenesis(client: &RemoteClient,
     };
 
     Ok(RegenesisAnswer::Accepted(RegenesisAccepted {
-        replaced: local, adopted: new_anchor, unvouched: judgement.unvouched, installed, dropped_office_head,
+        replaced: local,
+        adopted: new_anchor,
+        unvouched: judgement.unvouched,
+        installed,
+        dropped_office_head,
     }))
 }
 
@@ -9384,16 +10218,21 @@ pub struct RegenesisAccepted {
 /// # Returns
 /// * `Ok(Option<String>)` - The head that would be lost, if any.
 /// * `Err(String)`        - If either history could not be read.
-fn office_head_lost(local: Option<&str>, adopts: &str, new_office: &str) -> Result<Option<String>, String> {
+fn office_head_lost(
+    local: Option<&str>,
+    adopts: &str,
+    new_office: &str,
+) -> Result<Option<String>, String> {
     office_head_lost_by(local, adopts, new_office, merge_utils::is_ancestor)
 }
 
 /// [`office_head_lost`] over `is_ancestor(ancestor, descendant)`, so a test can give it a history.
-fn office_head_lost_by(local: Option<&str>,
-                       adopts: &str,
-                       new_office: &str,
-                       is_ancestor: impl Fn(&str, &str) -> Result<bool, String>)
-    -> Result<Option<String>, String> {
+fn office_head_lost_by(
+    local: Option<&str>,
+    adopts: &str,
+    new_office: &str,
+    is_ancestor: impl Fn(&str, &str) -> Result<bool, String>,
+) -> Result<Option<String>, String> {
     let Some(local) = local else {
         return Ok(None);
     };
@@ -9420,7 +10259,11 @@ fn office_head_lost_by(local: Option<&str>,
 /// * `lost`        - The office head the acceptance would lose ([`office_head_lost`]).
 /// * `drop_office` - The head the caller agreed to lose.
 /// * `confirmed`   - The genesis being accepted, for the next step.
-fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &str) -> Result<(), String> {
+fn check_drop_office(
+    lost: Option<&str>,
+    drop_office: Option<&str>,
+    confirmed: &str,
+) -> Result<(), String> {
     match (lost, drop_office) {
         (None, _) => Ok(()),
         (Some(lost), Some(named)) if lost == named => Ok(()),
@@ -9470,22 +10313,27 @@ fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &
 /// * `Ok(None)`            - This warehouse has no trust; nothing to push.
 /// * `Err(TrustLiftFailure)` - On anchor mismatch, a remote that is ahead, or a failed transfer,
 ///                             beside what landed before it.
-pub async fn push_local_trust(client: &RemoteClient,
-                              info: &WarehouseInfo) -> Result<Option<TrustLift>, TrustLiftFailure> {
+pub async fn push_local_trust(
+    client: &RemoteClient,
+    info: &WarehouseInfo,
+) -> Result<Option<TrustLift>, TrustLiftFailure> {
     let local = office_utils::read_trust_anchor()?;
 
     // A stripped remote is refused here as it is on lower: uploading an anchor over an office
     // it never verified is exactly what the stripped state must not invite.
     trust_utils::check_handshake_trust(
-        client.url(), info, local.as_ref().map(|anchor| anchor.genesis.as_str()), None
+        client.url(),
+        info,
+        local.as_ref().map(|anchor| anchor.genesis.as_str()),
+        None,
     )?;
 
     let Some(local) = local else {
         if info.trust.is_some() {
-            return Err(
-                "The remote has trust established but this warehouse does not. \
-                \"forklift lower\" first to adopt the remote's office.".to_string().into()
-            );
+            return Err("The remote has trust established but this warehouse does not. \
+                \"forklift lower\" first to adopt the remote's office."
+                .to_string()
+                .into());
         }
 
         return Ok(None);
@@ -9496,7 +10344,11 @@ pub async fn push_local_trust(client: &RemoteClient,
         // Lower is the way out only where this remote holds this warehouse's office to take.
         let lowerable = info.trust.as_ref().is_some_and(|trust| trust.genesis == local.genesis)
             && info.pallets.contains_key(&office_utils::office_wire_key());
-        return Err(office_utils::office_unborn_refusal_over("Nothing was lifted.", Some(lowerable)).into());
+        return Err(office_utils::office_unborn_refusal_over(
+            "Nothing was lifted.",
+            Some(lowerable),
+        )
+        .into());
     };
 
     // The anchor the remote holds once this lift has sent one, if any. Where it passes over a reset,
@@ -9507,9 +10359,9 @@ pub async fn push_local_trust(client: &RemoteClient,
             // replacement. The server gates it — only its operator authority (the static token, or
             // no token on a head that asks for none) may sanction a trust reset, and only one that
             // adopts the remote's current office head.
-            let reset = local.as_reset_of(&remote_trust.genesis).ok_or_else(|| trust_utils::anchor_changed(
-                client.url(), &local, remote_trust, "Refusing to lift."
-            ))?;
+            let reset = local.as_reset_of(&remote_trust.genesis).ok_or_else(|| {
+                trust_utils::anchor_changed(client.url(), &local, remote_trust, "Refusing to lift.")
+            })?;
 
             TrustAnchorDto::from(&reset)
         }
@@ -9552,25 +10404,42 @@ pub async fn push_local_trust(client: &RemoteClient,
                 // In the last case it replaces the remote's office, which the servers allow exactly
                 // when the anchor they hold adopts the head moved away from: `adopts` is the office
                 // head that this warehouse's own reset of that anchor adopted.
-                let unfinished_reset = remote_office_head.is_some() && remote_trust.adopts == remote_office_head;
+                let unfinished_reset =
+                    remote_office_head.is_some() && remote_trust.adopts == remote_office_head;
                 let behind = match (anchor.adopts.as_deref(), remote_office_head.as_deref()) {
                     (Some(adopts), None) => Some(adopts),
-                    (Some(adopts), Some(head)) if head != adopts
-                        && (unfinished_reset || merge_utils::is_ancestor(head, adopts)?) => Some(adopts),
+                    (Some(adopts), Some(head))
+                        if head != adopts
+                            && (unfinished_reset || merge_utils::is_ancestor(head, adopts)?) =>
+                    {
+                        Some(adopts)
+                    }
                     _ => None,
                 };
                 let Some(adopts) = behind else { return Err(refusal.into()) };
 
                 // The remote's office moved, whatever the anchor's own upload does next.
                 if let LiftResult::Lifted(stats) = lift_pallet_inner(
-                    client, &office_key, adopts, remote_office_head.as_deref(), None, unfinished_reset, info, &Progress::NONE,
-                ).await? {
+                    client,
+                    &office_key,
+                    adopts,
+                    remote_office_head.as_deref(),
+                    None,
+                    unfinished_reset,
+                    info,
+                    &Progress::NONE,
+                )
+                .await?
+                {
                     adopted_parcels = stats.new_parcels;
                     office_moved = Some(stats.new_parcels);
                 }
 
-                client.put_trust(&anchor).await
-                    .map_err(|why| TrustLiftFailure { why, anchor: None, office: office_moved })?;
+                client.put_trust(&anchor).await.map_err(|why| TrustLiftFailure {
+                    why,
+                    anchor: None,
+                    office: office_moved,
+                })?;
             }
 
             sent = Some(AnchorSent::Reset);
@@ -9588,7 +10457,8 @@ pub async fn push_local_trust(client: &RemoteClient,
         // refuses an anchor whose adopted history it does not hold, and every warehouse that
         // later adopts this anchor fetches that history from it.
         if let Some(adopts) = &anchor.adopts {
-            adopted_parcels = upload_history(client, adopts, None, &[], info, &Progress::NONE).await?.new_parcels;
+            adopted_parcels =
+                upload_history(client, adopts, None, &[], info, &Progress::NONE).await?.new_parcels;
         }
         client.put_trust(&anchor).await?;
         sent = Some(AnchorSent::First);
@@ -9610,11 +10480,9 @@ pub async fn push_local_trust(client: &RemoteClient,
         adopted_reset,
         info,
         &Progress::NONE,
-    ).await.map_err(|why| TrustLiftFailure {
-        why,
-        anchor: sent,
-        office: office_moved,
-    })?;
+    )
+    .await
+    .map_err(|why| TrustLiftFailure { why, anchor: sent, office: office_moved })?;
 
     if let LiftResult::Lifted(stats) = &mut result {
         stats.new_parcels += adopted_parcels;
@@ -9638,16 +10506,25 @@ pub async fn push_local_trust(client: &RemoteClient,
 /// list heads this warehouse never fetched, so where an absent or unreadable parcel may hide the head,
 /// a reset's refusal names it and claims neither damage nor a reset that does not vouch, and a first
 /// anchor is sent all the same, for the remote to judge.
-fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, reset: bool, subject: &str) -> Result<BTreeSet<String>, String> {
+fn reached_unlisted(
+    anchor: &office_utils::TrustAnchor,
+    info: &WarehouseInfo,
+    reset: bool,
+    subject: &str,
+) -> Result<BTreeSet<String>, String> {
     let office_key = office_utils::office_wire_key();
-    let unlisted: Vec<(&String, &String)> = info.pallets.iter()
+    let unlisted: Vec<(&String, &String)> = info
+        .pallets
+        .iter()
         .filter(|(name, head)| **name != office_key && !anchor.boundary.contains(head))
         .collect();
 
     let mut reached: BTreeSet<String> = unlisted.iter().map(|(_, head)| (*head).clone()).collect();
     let mut left = reached.clone();
     let obstacle = audit_utils::strike_reached(
-        &anchor.boundary, &mut left, file_utils::does_object_exist,
+        &anchor.boundary,
+        &mut left,
+        file_utils::does_object_exist,
         |hash| Ok(object_utils::load_parcel(hash)?.parents),
     );
     reached.retain(|head| !left.contains(head));
@@ -9656,7 +10533,8 @@ fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, re
     // adopts: a lift of a reset that stopped before the office, or a first one that stopped after its
     // anchor, leaves a remote no clone takes.
     let office = info.pallets.get(&office_key);
-    let clonable = office.is_some() && info.trust.as_ref().and_then(|trust| trust.adopts.as_ref()) != office;
+    let clonable =
+        office.is_some() && info.trust.as_ref().and_then(|trust| trust.adopts.as_ref()) != office;
 
     match unlisted.iter().find(|(_, head)| left.contains(*head)) {
         Some((name, head)) if reset => Err(reset_refusal(name, head, obstacle, subject, clonable)),
@@ -9672,7 +10550,9 @@ fn first_anchor_refusal(name: &str, head: &str, subject: &str) -> String {
         "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its trust \
         anchor vouches for, and the remote holds no trust anchor: installing this one there would leave \
         that history outside trust. Nothing was lifted. {}",
-        name, head, trust_utils::trust_in_a_new_clone(subject)
+        name,
+        head,
+        trust_utils::trust_in_a_new_clone(subject)
     )
 }
 
@@ -9683,20 +10563,32 @@ fn first_anchor_refusal(name: &str, head: &str, subject: &str) -> String {
 /// lowered, whether this warehouse's history misses it or only lacks a parcel to tell. Elsewhere the
 /// message says so and there is no next step: this warehouse, holding the reset's key, may not reset
 /// again either.
-fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>, subject: &str, clonable: bool) -> String {
+fn reset_refusal(
+    name: &str,
+    head: &str,
+    obstacle: Option<audit_utils::Obstacle>,
+    subject: &str,
+    clonable: bool,
+) -> String {
     let (mut message, missing) = match obstacle {
         Some(audit_utils::Obstacle::Unreadable(fault)) => return fault,
-        Some(audit_utils::Obstacle::Absent(absent)) => (format!(
-            "This warehouse cannot tell whether its re-genesis vouches for the remote's pallet \"{}\", at \
+        Some(audit_utils::Obstacle::Absent(absent)) => (
+            format!(
+                "This warehouse cannot tell whether its re-genesis vouches for the remote's pallet \"{}\", at \
             {}: it does not hold all of the history the re-genesis vouches for, parcel {} for one. \
             Nothing was lifted.",
-            name, head, absent
-        ), Some(absent)),
-        None => (format!(
-            "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
+                name, head, absent
+            ),
+            Some(absent),
+        ),
+        None => (
+            format!(
+                "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
             re-genesis vouches for: the reset would leave it outside trust. Nothing was lifted.",
-            name, head
-        ), None),
+                name, head
+            ),
+            None,
+        ),
     };
     let details = serde_json::json!({ "pallet": name, "head": head, "missing_parcel": missing });
 
@@ -9707,7 +10599,8 @@ fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>
         String::new()
     };
 
-    CoreError::refusal_with_details(RefusalCode::ResetUnvouchedHead, message, next_step, details).into()
+    CoreError::refusal_with_details(RefusalCode::ResetUnvouchedHead, message, next_step, details)
+        .into()
 }
 
 /// The way out of [`RefusalCode::ResetUnvouchedHead`] for `subject`, the remote: a reset vouches for
@@ -9738,11 +10631,15 @@ const NO_CLONE_VERIFIES: &str = "No new clone of the remote verifies its office 
 /// the remote ([`RemoteClient::holds`]) of each live pallet in turn, one call after another, since
 /// a remote answers `unknown` to holds checks asked at once. Only a `held` answer counts, so a
 /// remote that cannot say, a failed call and a head too old for the route all hold the tag back.
-pub async fn held_tags(client: &RemoteClient,
-                       info: &WarehouseInfo,
-                       landed: Option<(&str, &str)>,
-                       published: Vec<tag_utils::PublishedTag>) -> Vec<tag_utils::PublishedTag> {
-    let pallets: Vec<(&str, &str)> = info.pallets.iter()
+pub async fn held_tags(
+    client: &RemoteClient,
+    info: &WarehouseInfo,
+    landed: Option<(&str, &str)>,
+    published: Vec<tag_utils::PublishedTag>,
+) -> Vec<tag_utils::PublishedTag> {
+    let pallets: Vec<(&str, &str)> = info
+        .pallets
+        .iter()
         .filter(|(name, _)| !name.starts_with(pallet_utils::META_QUALIFIER))
         .map(|(name, head)| match landed {
             Some((pallet, landed_head)) if pallet == name.as_str() => (name.as_str(), landed_head),
@@ -9752,14 +10649,15 @@ pub async fn held_tags(client: &RemoteClient,
         .collect();
 
     // A history this store cannot read decides nothing here; the remote is asked instead.
-    let held_here = |subject: &str| pallets.iter().any(|(_, head)| {
-        matches!(file_utils::does_object_exist(head), Ok(true))
-            && matches!(merge_utils::is_ancestor(subject, head), Ok(true))
-    });
+    let held_here = |subject: &str| {
+        pallets.iter().any(|(_, head)| {
+            matches!(file_utils::does_object_exist(head), Ok(true))
+                && matches!(merge_utils::is_ancestor(subject, head), Ok(true))
+        })
+    };
 
-    let mut undecided: Vec<tag_utils::PublishedTag> = published.into_iter()
-        .filter(|tag| !held_here(&tag.subject))
-        .collect();
+    let mut undecided: Vec<tag_utils::PublishedTag> =
+        published.into_iter().filter(|tag| !held_here(&tag.subject)).collect();
 
     for (pallet, _) in &pallets {
         if undecided.is_empty() {
@@ -9806,8 +10704,15 @@ pub fn lift_refused_by_content(name: &str, remote_head: Option<&str>) -> bool {
         let boundary = trust.as_ref().map(|(anchor, _)| anchor.boundary.as_slice()).unwrap_or(&[]);
 
         Ok(meta_tree::verify_meta_content(
-            name, rules, office, boundary, meta_tree::Admission::Admit, remote_head, &local
-        ).is_err())
+            name,
+            rules,
+            office,
+            boundary,
+            meta_tree::Admission::Admit,
+            remote_head,
+            &local,
+        )
+        .is_err())
     };
 
     refused().unwrap_or(false)
@@ -9881,7 +10786,9 @@ pub async fn adopt_meta_pallets(client: &RemoteClient, info: &WarehouseInfo) -> 
             Ok(MetaAdoptStep::UpToDate) => {}
             Ok(MetaAdoptStep::Ahead) => result.ahead.push((name.to_string(), remote_head.clone())),
             Ok(MetaAdoptStep::Adopted) => result.adopted.push(key.clone()),
-            Ok(MetaAdoptStep::Diverged) => result.diverged.push((name.to_string(), remote_head.clone())),
+            Ok(MetaAdoptStep::Diverged) => {
+                result.diverged.push((name.to_string(), remote_head.clone()))
+            }
             Err(why) => result.failed.push((key.clone(), why)),
         }
     }
@@ -9889,7 +10796,11 @@ pub async fn adopt_meta_pallets(client: &RemoteClient, info: &WarehouseInfo) -> 
     result
 }
 
-async fn adopt_meta_pallet(client: &RemoteClient, name: &str, remote_head: &str) -> Result<MetaAdoptStep, String> {
+async fn adopt_meta_pallet(
+    client: &RemoteClient,
+    name: &str,
+    remote_head: &str,
+) -> Result<MetaAdoptStep, String> {
     meta_tree::check_meta_pallet_name(name)?;
 
     let local = pallet_utils::get_meta_pallet_head(name)?;
@@ -9932,9 +10843,15 @@ async fn adopt_meta_pallet(client: &RemoteClient, name: &str, remote_head: &str)
         let office_head = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?;
 
         meta_tree::verify_meta_update(
-            name, rules, meta_tree::Admission::Audit, anchor.as_ref().map(|(anchor, _)| anchor),
-            office_head.as_deref(), base.as_deref(), remote_head
-        ).map_err(|why| format!("The remote @{} was refused: {}", name, why))?;
+            name,
+            rules,
+            meta_tree::Admission::Audit,
+            anchor.as_ref().map(|(anchor, _)| anchor),
+            office_head.as_deref(),
+            base.as_deref(),
+            remote_head,
+        )
+        .map_err(|why| format!("The remote @{} was refused: {}", name, why))?;
 
         preconditions = RefPreconditions {
             office: pallet_utils::OfficePrecondition::At(office_head),
@@ -9950,7 +10867,13 @@ async fn adopt_meta_pallet(client: &RemoteClient, name: &str, remote_head: &str)
         return Ok(MetaAdoptStep::Diverged);
     }
 
-    pallet_utils::update_meta_pallet_head_served(name, local.as_deref(), remote_head, remote_head, &preconditions)?;
+    pallet_utils::update_meta_pallet_head_served(
+        name,
+        local.as_deref(),
+        remote_head,
+        remote_head,
+        &preconditions,
+    )?;
 
     Ok(MetaAdoptStep::Adopted)
 }
@@ -9993,7 +10916,10 @@ mod tests {
 
         assert_eq!(code("@office"), None);
         assert_eq!(code("@kv"), Some((RefusalCode::Diverged, "forklift lower".to_string())));
-        assert_eq!(code("main"), Some((RefusalCode::Diverged, "forklift lower; then forklift lift".to_string())));
+        assert_eq!(
+            code("main"),
+            Some((RefusalCode::Diverged, "forklift lower; then forklift lift".to_string()))
+        );
     }
 
     // Revert: drop `new_office` from the heads that keep the local one → the bay that already
@@ -10003,7 +10929,8 @@ mod tests {
     fn an_office_head_is_lost_unless_the_adopted_history_or_the_new_office_reaches_it() {
         // old <- mine (never lifted); old <- adopted; new is the reset's chain, on nothing.
         let parents: std::collections::HashMap<&str, &[&str]> =
-            [("old", &[][..]), ("mine", &["old"][..]), ("adopted", &["old"][..]), ("new", &[][..])].into();
+            [("old", &[][..]), ("mine", &["old"][..]), ("adopted", &["old"][..]), ("new", &[][..])]
+                .into();
         let is_ancestor = |ancestor: &str, descendant: &str| -> Result<bool, String> {
             let mut queue = vec![descendant.to_string()];
             while let Some(hash) = queue.pop() {
@@ -10026,12 +10953,16 @@ mod tests {
         assert_eq!(lost(None, "adopted", "new"), None, "an unborn office loses nothing");
 
         let unreadable = office_head_lost_by(Some("mine"), "gone", "new", is_ancestor).unwrap_err();
-        assert!(unreadable.contains("Could not tell whether this warehouse's office head mine is kept"), "{}", unreadable);
+        assert!(
+            unreadable.contains("Could not tell whether this warehouse's office head mine is kept"),
+            "{}",
+            unreadable
+        );
     }
-    use std::path::PathBuf;
-    use std::sync::Mutex;
     use crate::builder::object::loose_object_builder::LooseObjectBuilder;
     use crate::model::remote::ErrorResponse;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
 
     /// The anchors and office heads of a re-genesis acceptance, installed in a scratch warehouse
     /// whose office stands at the head read before the acceptance began.
@@ -10046,16 +10977,25 @@ mod tests {
 
     impl Regenesis {
         fn new(name: &str) -> Regenesis {
-            let root = std::env::temp_dir()
-                .join(format!("forklift-remote-utils-regenesis-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-remote-utils-regenesis-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = crate::globals::StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
 
             let local_head = "a".repeat(64);
             let old = office_utils::TrustAnchor {
-                genesis: "0".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+                genesis: "0".repeat(64),
+                enabled_at: 1,
+                boundary: Vec::new(),
+                prior_genesis: None,
+                adopts: None,
                 replaced: Vec::new(),
             };
             let new = office_utils::TrustAnchor {
@@ -10068,18 +11008,41 @@ mod tests {
             };
 
             office_utils::write_trust_anchor(&old).unwrap();
-            pallet_utils::update_meta_pallet_head(OFFICE_PALLET_NAME, None, &local_head, &pallet_utils::RefPreconditions::NONE).unwrap();
+            pallet_utils::update_meta_pallet_head(
+                OFFICE_PALLET_NAME,
+                None,
+                &local_head,
+                &pallet_utils::RefPreconditions::NONE,
+            )
+            .unwrap();
             let old_bytes = office_utils::read_trust_anchor_bytes().unwrap().unwrap();
             // The copy a finished install leaves beside its anchor.
-            file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old_bytes).unwrap();
+            file_utils::write_file_atomically(
+                &crate::util::taint_utils::DurablePath::trust_copy(),
+                &old_bytes,
+            )
+            .unwrap();
             assert_eq!(trust_copy(), Some(old_bytes.clone()));
 
-            Regenesis { root, _scope: scope, old_bytes, new, local_head, remote_head: "b".repeat(64) }
+            Regenesis {
+                root,
+                _scope: scope,
+                old_bytes,
+                new,
+                local_head,
+                remote_head: "b".repeat(64),
+            }
         }
 
         /// Move the office ref the way another bay would, behind this acceptance's back.
         fn move_office(&self, to: &str) {
-            pallet_utils::update_meta_pallet_head(OFFICE_PALLET_NAME, Some(&self.local_head), to, &pallet_utils::RefPreconditions::NONE).unwrap();
+            pallet_utils::update_meta_pallet_head(
+                OFFICE_PALLET_NAME,
+                Some(&self.local_head),
+                to,
+                &pallet_utils::RefPreconditions::NONE,
+            )
+            .unwrap();
         }
 
         /// Accept the re-genesis as decided against the old anchor and the local office head.
@@ -10097,16 +11060,28 @@ mod tests {
 
         /// Assert neither the anchor, its copy nor the office moved from where the fixture put them.
         fn assert_untouched(&self) {
-            assert_eq!(office_utils::read_trust_anchor_bytes().unwrap(), Some(self.old_bytes.clone()),
-                "the previous anchor must stand, byte for byte");
-            assert_eq!(trust_copy(), Some(self.old_bytes.clone()), "the copy must still be the previous anchor");
-            assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(self.local_head.clone()));
+            assert_eq!(
+                office_utils::read_trust_anchor_bytes().unwrap(),
+                Some(self.old_bytes.clone()),
+                "the previous anchor must stand, byte for byte"
+            );
+            assert_eq!(
+                trust_copy(),
+                Some(self.old_bytes.clone()),
+                "the copy must still be the previous anchor"
+            );
+            assert_eq!(
+                pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+                Some(self.local_head.clone())
+            );
         }
     }
 
     /// The trust file's copy, as it stands on disk (`None`: there is none).
     fn trust_copy() -> Option<Vec<u8>> {
-        match std::fs::read(crate::globals::forklift_root().join(office_utils::FILE_NAME_TRUST_COPY)) {
+        match std::fs::read(
+            crate::globals::forklift_root().join(office_utils::FILE_NAME_TRUST_COPY),
+        ) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => panic!("the copy must read: {}", e),
@@ -10129,7 +11104,7 @@ mod tests {
 
     /// Write `witnesses` into the scratch root.
     fn mark_root(witnesses: Witnesses) {
-        use crate::util::tombstone_utils::{served_state, ServedState};
+        use crate::util::tombstone_utils::{ServedState, served_state};
         let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
         if witnesses != Witnesses::None {
             crate::util::tombstone_utils::write_tombstones(&lock, &Default::default()).unwrap();
@@ -10157,13 +11132,23 @@ mod tests {
         let elsewhere = "c".repeat(64);
         fixture.move_office(&elsewhere);
 
-        let error = fixture.install().expect_err("an office moved meanwhile must refuse the re-genesis");
+        let error =
+            fixture.install().expect_err("an office moved meanwhile must refuse the re-genesis");
 
-        assert_eq!(office_utils::read_trust_anchor_bytes().unwrap(), Some(fixture.old_bytes.clone()),
-            "the previous anchor must stand, matching the office it still governs");
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(elsewhere.clone()));
-        assert!(matches!(&error, pallet_utils::RefUpdateError::OfficeMoved { found } if found.as_deref() == Some(elsewhere.as_str())),
-            "{}", error);
+        assert_eq!(
+            office_utils::read_trust_anchor_bytes().unwrap(),
+            Some(fixture.old_bytes.clone()),
+            "the previous anchor must stand, matching the office it still governs"
+        );
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            Some(elsewhere.clone())
+        );
+        assert!(
+            matches!(&error, pallet_utils::RefUpdateError::OfficeMoved { found } if found.as_deref() == Some(elsewhere.as_str())),
+            "{}",
+            error
+        );
     }
 
     #[test]
@@ -10172,12 +11157,20 @@ mod tests {
         let fixture = Regenesis::new("already-installed");
         fixture.install().unwrap();
 
-        let again = fixture.install().expect("the acceptance stands: the anchor and the office carry the re-genesis");
+        let again = fixture
+            .install()
+            .expect("the acceptance stands: the anchor and the office carry the re-genesis");
 
-        assert_eq!(again, office_utils::TrustInstalled::AlreadyInPlace(office_utils::TrustCopyLevel::Unchanged));
+        assert_eq!(
+            again,
+            office_utils::TrustInstalled::AlreadyInPlace(office_utils::TrustCopyLevel::Unchanged)
+        );
 
         assert_eq!(office_utils::read_trust_anchor().unwrap(), Some(fixture.new.clone()));
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.remote_head.clone()));
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            Some(fixture.remote_head.clone())
+        );
     }
 
     #[test]
@@ -10194,14 +11187,25 @@ mod tests {
             served: None,
             pallets: pallet_utils::PalletsPrecondition::NotConsumed,
             mode: office_utils::TrustReadMode::Checked,
-        }).unwrap();
+        })
+        .unwrap();
 
         let error = fixture.install().expect_err("a moved anchor must refuse the re-genesis");
 
-        assert_eq!(office_utils::read_trust_anchor().unwrap(), Some(theirs.clone()), "the other bay's anchor must stand");
-        assert_eq!(trust_copy(), Some(office_utils::encode_trust_anchor(&theirs).into_bytes()),
-            "an install that leaves the office where it stands still writes its copy");
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.local_head.clone()));
+        assert_eq!(
+            office_utils::read_trust_anchor().unwrap(),
+            Some(theirs.clone()),
+            "the other bay's anchor must stand"
+        );
+        assert_eq!(
+            trust_copy(),
+            Some(office_utils::encode_trust_anchor(&theirs).into_bytes()),
+            "an install that leaves the office where it stands still writes its copy"
+        );
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            Some(fixture.local_head.clone())
+        );
         assert!(matches!(error, pallet_utils::RefUpdateError::AnchorMoved), "{}", error);
     }
 
@@ -10212,21 +11216,37 @@ mod tests {
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
 
         let between = seen.clone();
-        office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| seam.set(Some(Box::new(move || {
-            between.borrow_mut().push(("between", pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), trust_copy()));
-        }))));
+        office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                between.borrow_mut().push((
+                    "between",
+                    pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+                    trust_copy(),
+                ));
+            })))
+        });
         let before_copy = seen.clone();
-        office_utils::tests::BEFORE_TRUST_COPY_WRITE.with(|seam| seam.set(Some(Box::new(move || {
-            before_copy.borrow_mut().push(("before copy", pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), trust_copy()));
-        }))));
+        office_utils::tests::BEFORE_TRUST_COPY_WRITE.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                before_copy.borrow_mut().push((
+                    "before copy",
+                    pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+                    trust_copy(),
+                ));
+            })))
+        });
 
         fixture.install().unwrap();
 
         let new_bytes = office_utils::encode_trust_anchor(&fixture.new).into_bytes();
-        assert_eq!(*seen.borrow(), vec![
-            ("between", Some(fixture.local_head.clone()), Some(fixture.old_bytes.clone())),
-            ("before copy", Some(fixture.remote_head.clone()), Some(fixture.old_bytes.clone())),
-        ], "the copy keeps the previous anchor until the trust file and the office both carry the new one");
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                ("between", Some(fixture.local_head.clone()), Some(fixture.old_bytes.clone())),
+                ("before copy", Some(fixture.remote_head.clone()), Some(fixture.old_bytes.clone())),
+            ],
+            "the copy keeps the previous anchor until the trust file and the office both carry the new one"
+        );
         assert_eq!(office_utils::read_trust_anchor_bytes().unwrap(), Some(new_bytes.clone()));
         assert_eq!(trust_copy(), Some(new_bytes), "the finished install leaves its anchor's copy");
     }
@@ -10247,24 +11267,38 @@ mod tests {
         for unwritable in [UnwritableCopy::Newer, UnwritableCopy::Directory] {
             let fixture = Regenesis::new(&format!("unwritable-copy-{:?}", unwritable));
             let copy_path = crate::util::taint_utils::DurablePath::trust_copy();
-            let newer = String::from_utf8(fixture.old_bytes.clone()).unwrap().replace("version = 2", "version = 3").into_bytes();
+            let newer = String::from_utf8(fixture.old_bytes.clone())
+                .unwrap()
+                .replace("version = 2", "version = 3")
+                .into_bytes();
             assert_ne!(newer, fixture.old_bytes, "the fixture's anchor names its version");
             match unwritable {
-                UnwritableCopy::Newer => file_utils::write_file_atomically(&copy_path, &newer).unwrap(),
+                UnwritableCopy::Newer => {
+                    file_utils::write_file_atomically(&copy_path, &newer).unwrap()
+                }
                 UnwritableCopy::Directory => {
                     file_utils::remove_file(copy_path.as_path()).unwrap();
                     std::fs::create_dir(copy_path.as_path()).unwrap();
                 }
             }
 
-            let refused = fixture.install().expect_err(&format!("{:?}: the install must refuse", unwritable));
+            let refused =
+                fixture.install().expect_err(&format!("{:?}: the install must refuse", unwritable));
 
             let message = format!("{:?}", refused);
             assert!(message.contains("The trust file's copy"), "{:?}: {}", unwritable, message);
-            assert_eq!(office_utils::read_trust_anchor_bytes().unwrap(), Some(fixture.old_bytes.clone()),
-                "{:?}: the previous anchor must stand", unwritable);
-            assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.local_head.clone()),
-                "{:?}: the office must stand", unwritable);
+            assert_eq!(
+                office_utils::read_trust_anchor_bytes().unwrap(),
+                Some(fixture.old_bytes.clone()),
+                "{:?}: the previous anchor must stand",
+                unwritable
+            );
+            assert_eq!(
+                pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+                Some(fixture.local_head.clone()),
+                "{:?}: the office must stand",
+                unwritable
+            );
         }
     }
 
@@ -10278,7 +11312,11 @@ mod tests {
     }
 
     impl OfficeMovingInstall {
-        const ALL: [OfficeMovingInstall; 3] = [OfficeMovingInstall::Regenesis, OfficeMovingInstall::Enroll, OfficeMovingInstall::FirstContact];
+        const ALL: [OfficeMovingInstall; 3] = [
+            OfficeMovingInstall::Regenesis,
+            OfficeMovingInstall::Enroll,
+            OfficeMovingInstall::FirstContact,
+        ];
 
         /// Set the install's starting state up in a fresh scratch root, run it there, and assert
         /// what it wrote: nothing when refused, its anchor and office when not.
@@ -10295,18 +11333,30 @@ mod tests {
                     if installed.is_err() {
                         fixture.assert_untouched();
                     } else {
-                        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.remote_head.clone()));
+                        assert_eq!(
+                            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+                            Some(fixture.remote_head.clone())
+                        );
                     }
                     installed.map(|_| ())
                 }
                 OfficeMovingInstall::Enroll | OfficeMovingInstall::FirstContact => {
-                    let _scratch = crate::util::tombstone_utils::tests::Scratch::new(&format!("remote-utils-{}", name));
-                    crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+                    let _scratch = crate::util::tombstone_utils::tests::Scratch::new(&format!(
+                        "remote-utils-{}",
+                        name
+                    ));
+                    crate::util::warehouse_utils::mark_for_test(
+                        crate::util::warehouse_utils::WarehouseMode::Full,
+                    );
                     mark_root(witnesses);
 
                     let genesis = "1".repeat(64);
                     let anchor = office_utils::TrustAnchor {
-                        genesis: genesis.clone(), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+                        genesis: genesis.clone(),
+                        enabled_at: 1,
+                        boundary: Vec::new(),
+                        prior_genesis: None,
+                        adopts: None,
                         replaced: Vec::new(),
                     };
                     let first_contact = matches!(self, OfficeMovingInstall::FirstContact);
@@ -10319,12 +11369,23 @@ mod tests {
                         served: first_contact.then_some(genesis.as_str()),
                         pallets: pallet_utils::PalletsPrecondition::NotConsumed,
                         mode: office_utils::TrustReadMode::Checked,
-                    }).map(|_| ());
+                    })
+                    .map(|_| ());
 
                     let written = installed.is_ok();
-                    assert_eq!(office_utils::read_trust_anchor_bytes().unwrap().is_some(), written, "{:?}", self);
+                    assert_eq!(
+                        office_utils::read_trust_anchor_bytes().unwrap().is_some(),
+                        written,
+                        "{:?}",
+                        self
+                    );
                     assert_eq!(trust_copy().is_some(), written, "{:?}", self);
-                    assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().is_some(), written, "{:?}", self);
+                    assert_eq!(
+                        pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().is_some(),
+                        written,
+                        "{:?}",
+                        self
+                    );
                     installed
                 }
             }
@@ -10336,16 +11397,27 @@ mod tests {
     #[test]
     fn a_served_root_refuses_every_install_that_moves_its_office() {
         for install in OfficeMovingInstall::ALL {
-            install.run(Witnesses::None).unwrap_or_else(|e| panic!("{:?} installs on a root never served: {}", install, e));
+            install
+                .run(Witnesses::None)
+                .unwrap_or_else(|e| panic!("{:?} installs on a root never served: {}", install, e));
 
             for witnesses in [Witnesses::Unfinished, Witnesses::Served] {
-                let refused = install.run(witnesses).expect_err(&format!("{:?} must be refused on a {:?} root", install, witnesses));
+                let refused = install.run(witnesses).expect_err(&format!(
+                    "{:?} must be refused on a {:?} root",
+                    install, witnesses
+                ));
 
                 let pallet_utils::RefUpdateError::Failed(message) = &refused else {
                     panic!("{:?}, {:?}: {:?}", install, witnesses, refused);
                 };
-                assert!(message.contains("its trust changes only through its server") && message.contains("Run it in a clone of the warehouse instead"),
-                    "{:?}, {:?}: {}", install, witnesses, message);
+                assert!(
+                    message.contains("its trust changes only through its server")
+                        && message.contains("Run it in a clone of the warehouse instead"),
+                    "{:?}, {:?}: {}",
+                    install,
+                    witnesses,
+                    message
+                );
             }
         }
     }
@@ -10364,12 +11436,16 @@ mod tests {
             served: None,
             pallets: pallet_utils::PalletsPrecondition::NotConsumed,
             mode: office_utils::TrustReadMode::Checked,
-        }).expect("an install that leaves the office where it stands is the server's own");
+        })
+        .expect("an install that leaves the office where it stands is the server's own");
 
         let new_bytes = office_utils::encode_trust_anchor(&fixture.new).into_bytes();
         assert_eq!(office_utils::read_trust_anchor_bytes().unwrap(), Some(new_bytes.clone()));
         assert_eq!(trust_copy(), Some(new_bytes));
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.local_head.clone()));
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            Some(fixture.local_head.clone())
+        );
     }
 
     // Revert: skip `restore_trust_file` → the new anchor stands beside the old office. Revert:
@@ -10379,17 +11455,23 @@ mod tests {
     fn a_trust_install_whose_office_write_fails_puts_the_previous_anchor_back() {
         for taint_stands in [false, true] {
             let fixture = Regenesis::new(&format!("office-refused-{}", taint_stands));
-            office_utils::tests::OFFICE_WRITE_FAULT.with(|fault| fault.set(office_utils::tests::OfficeWriteFault::Refuse));
+            office_utils::tests::OFFICE_WRITE_FAULT
+                .with(|fault| fault.set(office_utils::tests::OfficeWriteFault::Refuse));
 
             // A taint recorded after the trust write, as a failed folder sync records one: the
             // durable record and the in-memory gate.
             let _serial = taint_stands.then(|| {
-                let serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 crate::util::taint_utils::activate();
-                office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| seam.set(Some(Box::new(|| {
-                    let trust = crate::globals::forklift_root().join(office_utils::FILE_NAME_TRUST);
-                    crate::util::taint_utils::record_taint(&[&trust]).unwrap();
-                }))));
+                office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| {
+                    seam.set(Some(Box::new(|| {
+                        let trust =
+                            crate::globals::forklift_root().join(office_utils::FILE_NAME_TRUST);
+                        crate::util::taint_utils::record_taint(&[&trust]).unwrap();
+                    })))
+                });
                 serial
             });
 
@@ -10398,7 +11480,12 @@ mod tests {
             fixture.assert_untouched();
             assert!(error.to_string().contains("injected office write refusal"), "{}", error);
             assert!(!error.to_string().contains("could not be put back"), "{}", error);
-            assert_eq!(crate::util::taint_utils::read_taints(&crate::globals::forklift_root()).unwrap().standing(), taint_stands);
+            assert_eq!(
+                crate::util::taint_utils::read_taints(&crate::globals::forklift_root())
+                    .unwrap()
+                    .standing(),
+                taint_stands
+            );
             crate::util::taint_utils::test_clear_gate(&crate::globals::forklift_root());
         }
     }
@@ -10410,25 +11497,44 @@ mod tests {
     #[test]
     fn a_trust_put_back_whose_folder_sync_fails_says_the_previous_anchor_is_back() {
         let fixture = Regenesis::new("put-back-sync-fails");
-        office_utils::tests::OFFICE_WRITE_FAULT.with(|fault| fault.set(office_utils::tests::OfficeWriteFault::Refuse));
-        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        office_utils::tests::OFFICE_WRITE_FAULT
+            .with(|fault| fault.set(office_utils::tests::OfficeWriteFault::Refuse));
+        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::activate();
 
         // Armed after the forward trust write, so only the put-back's folder sync fails.
-        let rig: std::rc::Rc<std::cell::RefCell<Option<file_utils::SyncDirFaultGuard>>> = Default::default();
+        let rig: std::rc::Rc<std::cell::RefCell<Option<file_utils::SyncDirFaultGuard>>> =
+            Default::default();
         let armed = rig.clone();
-        office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| seam.set(Some(Box::new(move || {
-            *armed.borrow_mut() = Some(file_utils::SyncDirFaultGuard::failing_exactly(&crate::globals::forklift_root()));
-        }))));
+        office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                *armed.borrow_mut() = Some(file_utils::SyncDirFaultGuard::failing_exactly(
+                    &crate::globals::forklift_root(),
+                ));
+            })))
+        });
 
         let error = fixture.install().expect_err("a failed office write must fail the install");
         drop(rig.borrow_mut().take());
 
         fixture.assert_untouched();
         let message = error.to_string();
-        assert!(message.contains("The previous trust anchor was put back, but it may not be on disk durably yet"), "{}", message);
+        assert!(
+            message.contains(
+                "The previous trust anchor was put back, but it may not be on disk durably yet"
+            ),
+            "{}",
+            message
+        );
         assert!(!message.contains("is the new one"), "{}", message);
-        assert!(crate::util::taint_utils::read_taints(&crate::globals::forklift_root()).unwrap().standing(), "the failed sync is recorded");
+        assert!(
+            crate::util::taint_utils::read_taints(&crate::globals::forklift_root())
+                .unwrap()
+                .standing(),
+            "the failed sync is recorded"
+        );
         crate::util::taint_utils::test_clear_gate(&crate::globals::forklift_root());
     }
 
@@ -10437,12 +11543,20 @@ mod tests {
     #[test]
     fn a_trust_install_whose_office_write_lands_and_reports_failure_stands() {
         let fixture = Regenesis::new("office-landed");
-        office_utils::tests::OFFICE_WRITE_FAULT.with(|fault| fault.set(office_utils::tests::OfficeWriteFault::AfterLanding));
+        office_utils::tests::OFFICE_WRITE_FAULT
+            .with(|fault| fault.set(office_utils::tests::OfficeWriteFault::AfterLanding));
 
         let reported = fixture.install();
 
-        assert_eq!(office_utils::read_trust_anchor().unwrap(), Some(fixture.new.clone()), "both writes landed, so the new anchor stands");
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.remote_head.clone()));
+        assert_eq!(
+            office_utils::read_trust_anchor().unwrap(),
+            Some(fixture.new.clone()),
+            "both writes landed, so the new anchor stands"
+        );
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            Some(fixture.remote_head.clone())
+        );
         let Err(pallet_utils::RefUpdateError::Failed(message)) = reported else {
             panic!("a write that landed but failed is still reported: {:?}", reported);
         };
@@ -10457,16 +11571,23 @@ mod tests {
         let root = fixture.root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT);
         let (probe_tx, probe_rx) = std::sync::mpsc::channel();
 
-        office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| seam.set(Some(Box::new(move || {
-            let probe = std::thread::spawn(move || {
-                crate::util::lock_utils::RefLock::try_acquire_in(&root).map(|lock| lock.is_some())
-            });
-            probe_tx.send(probe.join().unwrap()).unwrap();
-        }))));
+        office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                let probe = std::thread::spawn(move || {
+                    crate::util::lock_utils::RefLock::try_acquire_in(&root)
+                        .map(|lock| lock.is_some())
+                });
+                probe_tx.send(probe.join().unwrap()).unwrap();
+            })))
+        });
 
         fixture.install().unwrap();
 
-        assert_eq!(probe_rx.recv().unwrap(), Ok(false), "another holder must find the ref lock held between the writes");
+        assert_eq!(
+            probe_rx.recv().unwrap(),
+            Ok(false),
+            "another holder must find the ref lock held between the writes"
+        );
     }
 
     #[test]
@@ -10476,7 +11597,10 @@ mod tests {
         fixture.install().unwrap();
 
         assert_eq!(office_utils::read_trust_anchor().unwrap(), Some(fixture.new.clone()));
-        assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.remote_head.clone()));
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(),
+            Some(fixture.remote_head.clone())
+        );
     }
 
     /// A host ending in `.onion` is recognized as an onion service; a clearnet host, an IP, and a
@@ -10541,11 +11665,8 @@ mod tests {
         );
         assert!(onion.is_ok(), "an onion remote builds through the SOCKS proxy: {:?}", onion.err());
 
-        let direct = RemoteClient::new_with_tor(
-            "http://127.0.0.1:9418",
-            None,
-            TorSettings::default(),
-        );
+        let direct =
+            RemoteClient::new_with_tor("http://127.0.0.1:9418", None, TorSettings::default());
         assert!(direct.is_ok(), "a clearnet remote builds directly: {:?}", direct.err());
     }
 
@@ -10568,15 +11689,22 @@ mod tests {
         let parsed: ErrorResponse = serde_json::from_str(&json).unwrap();
 
         let classified = classify_remote_error(
-            422, "the negotiation", parsed.error, parsed.code, parsed.next_step,
+            422,
+            "the negotiation",
+            parsed.error,
+            parsed.code,
+            parsed.next_step,
         );
 
         // The client re-lifts it into a typed refusal with the same code — never a leaked frame.
         match CoreError::from(classified) {
             CoreError::Refusal { code, message, next_step, .. } => {
                 assert_eq!(code, RefusalCode::ChunkedTransportUnsupported);
-                assert!(message.contains("The remote refused the negotiation (422)"),
-                    "the client wraps the server message with context: {}", message);
+                assert!(
+                    message.contains("The remote refused the negotiation (422)"),
+                    "the client wraps the server message with context: {}",
+                    message
+                );
                 assert!(!message.contains('\u{1f}'), "no frame leaks: {:?}", message);
                 assert_eq!(next_step, "Upgrade the remote ...");
             }
@@ -10588,9 +11716,8 @@ mod tests {
     /// wrapped message and classifies generically — never a spurious refusal code.
     #[test]
     fn an_uncoded_wire_error_stays_generic() {
-        let classified = classify_remote_error(
-            500, "the negotiation", "boom".to_string(), None, None,
-        );
+        let classified =
+            classify_remote_error(500, "the negotiation", "boom".to_string(), None, None);
         assert_eq!(CoreError::from(classified.clone()), CoreError::Other(classified));
     }
 
@@ -10599,25 +11726,48 @@ mod tests {
     #[test]
     fn an_unknown_codes_next_step_is_labelled() {
         let classified = classify_remote_error(
-            409, "the lift", "a newer refusal".to_string(),
-            Some("brand_new_code".to_string()), Some("do the new thing".to_string()),
+            409,
+            "the lift",
+            "a newer refusal".to_string(),
+            Some("brand_new_code".to_string()),
+            Some("do the new thing".to_string()),
         );
-        assert_eq!(classified, "The remote refused the lift (409): a newer refusal (Next step: do the new thing)");
+        assert_eq!(
+            classified,
+            "The remote refused the lift (409): a newer refusal (Next step: do the new thing)"
+        );
     }
 
     /// A server error is transient however it is wrapped; a refusal the server meant is not, nor
     /// is a local failure whose text merely mentions a status.
     #[test]
     fn a_server_error_is_transient_and_a_refusal_is_not() {
-        let server_error = classify_remote_error(503, "fetching objects", "busy".to_string(), None, None);
+        let server_error =
+            classify_remote_error(503, "fetching objects", "busy".to_string(), None, None);
         assert!(is_transient_failure(&server_error));
-        assert!(is_transient_failure(&format!("Could not adopt the remote @office: {}", server_error)));
+        assert!(is_transient_failure(&format!(
+            "Could not adopt the remote @office: {}",
+            server_error
+        )));
 
-        let refused = classify_remote_error(404, "fetching objects", "no such object (500): gone".to_string(), None, None);
+        let refused = classify_remote_error(
+            404,
+            "fetching objects",
+            "no such object (500): gone".to_string(),
+            None,
+            None,
+        );
         assert!(!is_transient_failure(&refused));
-        assert!(!is_transient_failure("Error while writing \"x (500): y\": No space left on device"));
-        assert!(is_transient_failure("Timed out while fetching objects: the remote did not respond."));
-        assert!(is_transient_failure(&format!("Error while downloading the bundle: {}connection reset", CONNECTION_FAILED)));
+        assert!(!is_transient_failure(
+            "Error while writing \"x (500): y\": No space left on device"
+        ));
+        assert!(is_transient_failure(
+            "Timed out while fetching objects: the remote did not respond."
+        ));
+        assert!(is_transient_failure(&format!(
+            "Error while downloading the bundle: {}connection reset",
+            CONNECTION_FAILED
+        )));
     }
 
     /// FORK-449: a remote's `object_unreadable` keeps its code and tells the user to ask the
@@ -10627,18 +11777,29 @@ mod tests {
     #[test]
     fn a_remotes_unreadable_object_is_the_operators_and_never_retried() {
         let classified = classify_remote_error(
-            503, "fetching objects", "An object cannot be read.".to_string(),
-            Some("object_unreadable".to_string()), Some("forklift heal".to_string()),
+            503,
+            "fetching objects",
+            "An object cannot be read.".to_string(),
+            Some("object_unreadable".to_string()),
+            Some("forklift heal".to_string()),
         );
         match CoreError::from(classified.clone()) {
             CoreError::Refusal { code, next_step, .. } => {
                 assert_eq!(code, RefusalCode::ObjectUnreadable);
-                assert!(next_step.starts_with("Ask the remote's operator") && next_step.contains("\"forklift heal\""), "{}", next_step);
+                assert!(
+                    next_step.starts_with("Ask the remote's operator")
+                        && next_step.contains("\"forklift heal\""),
+                    "{}",
+                    next_step
+                );
             }
             other => panic!("expected a typed refusal, got {:?}", other),
         }
         assert!(!is_transient_failure(&classified));
-        assert!(!is_transient_failure(&format!("Could not adopt the remote @office: {}", classified)));
+        assert!(!is_transient_failure(&format!(
+            "Could not adopt the remote @office: {}",
+            classified
+        )));
     }
 
     /// Each record a server reads before serving a root is the remote operator's to repair when it
@@ -10654,14 +11815,28 @@ mod tests {
             (RefusalCode::OriginDamaged, ""),
         ] {
             let classified = classify_remote_error(
-                503, "the negotiation", "A record does not read.".to_string(),
-                Some(code.as_str().to_string()), Some(step.to_string()),
+                503,
+                "the negotiation",
+                "A record does not read.".to_string(),
+                Some(code.as_str().to_string()),
+                Some(step.to_string()),
             );
             match CoreError::from(classified.clone()) {
                 CoreError::Refusal { code: got, next_step, .. } => {
                     assert_eq!(got, code);
-                    assert!(next_step.starts_with("Ask the remote's operator"), "{:?}: {}", code, next_step);
-                    assert_eq!(next_step.contains("forklift heal"), !step.is_empty(), "{:?}: {}", code, next_step);
+                    assert!(
+                        next_step.starts_with("Ask the remote's operator"),
+                        "{:?}: {}",
+                        code,
+                        next_step
+                    );
+                    assert_eq!(
+                        next_step.contains("forklift heal"),
+                        !step.is_empty(),
+                        "{:?}: {}",
+                        code,
+                        next_step
+                    );
                 }
                 other => panic!("expected a typed refusal, got {:?}", other),
             }
@@ -10676,8 +11851,11 @@ mod tests {
     #[test]
     fn an_unknown_wire_code_degrades_generically() {
         let classified = classify_remote_error(
-            422, "the negotiation", "future refusal".to_string(),
-            Some("some_future_code".to_string()), Some("do this".to_string()),
+            422,
+            "the negotiation",
+            "future refusal".to_string(),
+            Some("some_future_code".to_string()),
+            Some("do this".to_string()),
         );
         match CoreError::from(classified) {
             CoreError::Other(message) => {
@@ -10702,12 +11880,17 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-remote-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-remote-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
 
             Scratch { root, _scope: scope }
         }
@@ -10726,9 +11909,15 @@ mod tests {
         let (bytes, hash) = {
             let _source = Scratch::new("drip-bundle-source");
             let hash = stack(Vec::new(), "drip");
-            (bundle_utils::build_partial_bundle(std::slice::from_ref(&hash), u64::MAX).unwrap().bytes, hash)
+            (
+                bundle_utils::build_partial_bundle(std::slice::from_ref(&hash), u64::MAX)
+                    .unwrap()
+                    .bytes,
+                hash,
+            )
         };
-        let chunks: Vec<Vec<u8>> = bytes.chunks(bytes.len().div_ceil(pieces)).map(<[u8]>::to_vec).collect();
+        let chunks: Vec<Vec<u8>> =
+            bytes.chunks(bytes.len().div_ceil(pieces)).map(<[u8]>::to_vec).collect();
         assert_eq!(chunks.len(), pieces, "the bundle splits into exactly the pieces asked for");
         (chunks, hash)
     }
@@ -10866,8 +12055,7 @@ mod tests {
         let blob_one = "c".repeat(64);
         let blob_two = "d".repeat(64);
 
-        let control_plane: HashSet<String> =
-            [parcel.clone(), tree.clone()].into_iter().collect();
+        let control_plane: HashSet<String> = [parcel.clone(), tree.clone()].into_iter().collect();
 
         let mut targets = BTreeMap::new();
         for hash in [&parcel, &tree, &blob_one, &blob_two] {
@@ -10889,8 +12077,7 @@ mod tests {
     fn a_control_plane_only_stage_has_no_blobs() {
         let parcel = "a".repeat(64);
         let tree = "b".repeat(64);
-        let control_plane: HashSet<String> =
-            [parcel.clone(), tree.clone()].into_iter().collect();
+        let control_plane: HashSet<String> = [parcel.clone(), tree.clone()].into_iter().collect();
 
         let mut targets = BTreeMap::new();
         targets.insert(parcel.clone(), "u1".to_string());
@@ -10937,7 +12124,11 @@ mod tests {
         assert_eq!(batches.len(), 2, "6 hashes at cap 4 is two batches");
         assert_eq!(batches[0].0, vec!["c0", "c1", "c2"], "control fills first, in order");
         assert_eq!(batches[0].1, vec!["b0"], "then blobs, in order");
-        assert_eq!(batches[0].0.len() + batches[0].1.len(), 4, "the first batch is exactly the cap");
+        assert_eq!(
+            batches[0].0.len() + batches[0].1.len(),
+            4,
+            "the first batch is exactly the cap"
+        );
         assert_eq!(batches[1].0, Vec::<String>::new(), "control is exhausted");
         assert_eq!(batches[1].1, vec!["b1", "b2"], "the last batch carries the blob remainder");
 
@@ -10981,7 +12172,8 @@ mod tests {
         assert_eq!(code, RefusalCode::CommitPaginationUnsupported);
         assert!(
             message.contains(&(MAX_MISSING_BATCH + 1).to_string()),
-            "the refusal names the staged count: {}", message
+            "the refusal names the staged count: {}",
+            message
         );
         assert!(next_step.contains("Upgrade the remote"), "{}", next_step);
     }
@@ -11057,7 +12249,8 @@ mod tests {
         assert_eq!(one.matches('-').count(), 4);
         assert!(
             one.chars().all(|c| c.is_ascii_hexdigit() || c == '-'),
-            "a session id must be a safe path component: {}", one
+            "a session id must be a safe path component: {}",
+            one
         );
     }
 
@@ -11073,7 +12266,9 @@ mod tests {
         use crate::model::tree_item::TreeItem;
 
         let mut tree = TreeItem::new(
-            String::new(), String::new(), crate::enums::dir_entry_type::DirEntryType::Tree
+            String::new(),
+            String::new(),
+            crate::enums::dir_entry_type::DirEntryType::Tree,
         );
         for (name, hash, item_type) in entries {
             tree.add_child(TreeItem::new(name.to_string(), hash.to_string(), *item_type));
@@ -11119,10 +12314,8 @@ mod tests {
         // Every parcel must appear after each of its parents that is also being pushed. A
         // parent outside the set is on the remote already, so it constrains nothing.
         let parents_first = |order: &[String]| -> bool {
-            let position: HashMap<&str, usize> = order.iter()
-                .enumerate()
-                .map(|(index, hash)| (hash.as_str(), index))
-                .collect();
+            let position: HashMap<&str, usize> =
+                order.iter().enumerate().map(|(index, hash)| (hash.as_str(), index)).collect();
             order.iter().enumerate().all(|(index, hash)| {
                 parents_of.get(hash.as_str()).into_iter().flatten().all(|parent| {
                     position.get(parent).is_none_or(|parent_index| *parent_index < index)
@@ -11150,8 +12343,13 @@ mod tests {
             if hash == r || !visited.insert(hash.clone()) {
                 continue;
             }
-            queue.extend(parents_of.get(hash.as_str()).into_iter().flatten()
-                .map(|parent| parent.to_string()));
+            queue.extend(
+                parents_of
+                    .get(hash.as_str())
+                    .into_iter()
+                    .flatten()
+                    .map(|parent| parent.to_string()),
+            );
             preorder.push(hash);
         }
         let reversed: Vec<String> = preorder.into_iter().rev().collect();
@@ -11234,9 +12432,15 @@ mod tests {
 
         let own = stack(vec![], "O the pallet's own remote head");
         let merges_head = stack(vec![own.clone(), n.clone()], "M merges the held head N in");
-        assert_eq!(new_parcels_parents_first(&merges_head, Some(&own), &[n.clone()]).unwrap(), vec![merges_head]);
+        assert_eq!(
+            new_parcels_parents_first(&merges_head, Some(&own), &[n.clone()]).unwrap(),
+            vec![merges_head]
+        );
         let merges_older = stack(vec![own.clone(), r.clone()], "M merges R, an ancestor of N, in");
-        assert_eq!(new_parcels_parents_first(&merges_older, Some(&own), &[n]).unwrap(), vec![b, r, merges_older]);
+        assert_eq!(
+            new_parcels_parents_first(&merges_older, Some(&own), &[n]).unwrap(),
+            vec![b, r, merges_older]
+        );
     }
 
     /// A user pallet's lift is bounded by the remote's live user pallet heads present here: never
@@ -11314,9 +12518,18 @@ mod tests {
             let mut seen_blobs = HashSet::new();
             let mut seen_recipes = HashSet::new();
             let mut candidates = Vec::new();
-            collect_changed_closure(&root_merge, "", bases, &mut seen_trees, &mut seen_blobs,
-                                    &mut seen_recipes, &mut candidates, true, &mut LeftOut::default())
-                .expect("the closure walk must not load a pruned object");
+            collect_changed_closure(
+                &root_merge,
+                "",
+                bases,
+                &mut seen_trees,
+                &mut seen_blobs,
+                &mut seen_recipes,
+                &mut candidates,
+                true,
+                &mut LeftOut::default(),
+            )
+            .expect("the closure walk must not load a pruned object");
             candidates
         };
 
@@ -11326,18 +12539,27 @@ mod tests {
         // Multi-parent: the merge only combines the two parents' subtrees, so nothing below the
         // merge spine needs uploading. The second parent's out-of-scope subtree (and its blob) is
         // pruned — never collected, never loaded — and so is the first parent's.
-        assert!(multi.contains(&root_merge) && multi.contains(&src_merge), "the merge spine is new");
+        assert!(
+            multi.contains(&root_merge) && multi.contains(&src_merge),
+            "the merge spine is new"
+        );
         assert!(!multi.contains(&web_theirs), "the second parent's subtree must be pruned");
         assert!(!multi.contains(&web_v1), "the second parent's blob must be pruned");
         assert!(!multi.contains(&api_ours), "the first parent's subtree must be pruned");
 
         // First-parent-only (the old walk): the second parent's subtree is NOT explained by the
         // first parent, so it is collected — and in a sparse store its load would fail.
-        assert!(single.contains(&web_theirs) && single.contains(&web_v1),
-            "the first-parent-only walk collects the absent second-parent subtree");
+        assert!(
+            single.contains(&web_theirs) && single.contains(&web_v1),
+            "the first-parent-only walk collects the absent second-parent subtree"
+        );
 
-        assert!(multi.len() < single.len(),
-            "the multi-parent base prunes strictly more here: {} vs {}", multi.len(), single.len());
+        assert!(
+            multi.len() < single.len(),
+            "the multi-parent base prunes strictly more here: {} vs {}",
+            multi.len(),
+            single.len()
+        );
     }
 
     /// FORK-94's walk-cardinality spike, made permanent: **every blob the server's audit
@@ -11434,13 +12656,24 @@ mod tests {
         let mut seen_recipes = HashSet::new();
         for parcel_hash in &new_parcels {
             let parcel = object_utils::load_parcel(parcel_hash).expect("a parcel");
-            let base_trees: Vec<String> = parcel.parents.iter()
+            let base_trees: Vec<String> = parcel
+                .parents
+                .iter()
                 .map(|parent| object_utils::load_parcel(parent).map(|p| p.tree_hash))
                 .collect::<Result<_, _>>()
                 .expect("every parent resolves");
-            collect_changed_closure(&parcel.tree_hash, "", &base_trees, &mut seen_trees,
-                                    &mut seen_blobs, &mut seen_recipes, &mut candidates, true, &mut LeftOut::default())
-                .expect("the client walk must not load a pruned object");
+            collect_changed_closure(
+                &parcel.tree_hash,
+                "",
+                &base_trees,
+                &mut seen_trees,
+                &mut seen_blobs,
+                &mut seen_recipes,
+                &mut candidates,
+                true,
+                &mut LeftOut::default(),
+            )
+            .expect("the client walk must not load a pruned object");
         }
         let priced: HashSet<String> = candidates.iter().cloned().collect();
 
@@ -11448,22 +12681,29 @@ mod tests {
         // takes — no production instrumentation, so this number is reproducible from the tree.
         let audit = |known_complete: Option<&str>| -> Vec<String> {
             let touched: RefCell<Vec<String>> = RefCell::new(Vec::new());
-            let blob_exists = |hash: &str| -> Result<crate::util::audit_utils::ObjectProbe, String> {
-                touched.borrow_mut().push(hash.to_string());
-                Ok(crate::util::audit_utils::ObjectProbe::Present)
-            };
-            let chunks_missing = |_: &[String]| -> Result<crate::util::audit_utils::ChunkProbe, String> {
-                Ok(Default::default())
-            };
-            let load_recipe_chunks =
-                |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
+            let blob_exists =
+                |hash: &str| -> Result<crate::util::audit_utils::ObjectProbe, String> {
+                    touched.borrow_mut().push(hash.to_string());
+                    Ok(crate::util::audit_utils::ObjectProbe::Present)
+                };
+            let chunks_missing =
+                |_: &[String]| -> Result<crate::util::audit_utils::ChunkProbe, String> {
+                    Ok(Default::default())
+                };
+            let load_recipe_chunks = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
             let load_base_tree = |hash: &str| object_utils::load_tree(hash);
 
             crate::util::audit_utils::verify_parcel_closure_with(
-                &merge, known_complete, &blob_exists, &chunks_missing,
-                &load_recipe_chunks, &load_base_tree, &|| Ok(Default::default()),
+                &merge,
+                known_complete,
+                &blob_exists,
+                &chunks_missing,
+                &load_recipe_chunks,
+                &load_base_tree,
+                &|| Ok(Default::default()),
                 &|hash| object_utils::load_parcel(hash),
-            ).expect("the fixture is complete, so the audit must pass");
+            )
+            .expect("the fixture is complete, so the audit must pass");
 
             touched.into_inner()
         };
@@ -11477,7 +12717,9 @@ mod tests {
                 "the audit presence-checked {} which the client never priced; the walks have \
                  diverged again and `update_ref` cannot rejoin FORK-92's mechanism. \
                  priced={:?} touched={:?}",
-                hash, candidates, bounded
+                hash,
+                candidates,
+                bounded
             );
         }
 
@@ -11488,8 +12730,13 @@ mod tests {
         // adds. Pinned as numbers too, so a regression that keeps containment while inflating
         // either walk still fails.
         assert_eq!(bounded.len(), 1, "only the branch's changed blob is reached: {:?}", bounded);
-        assert_eq!(priced.len(), 6, "2 parcels + the branch root, its web subtree and blob, \
-                   + the merge root: {:?}", candidates);
+        assert_eq!(
+            priced.len(),
+            6,
+            "2 parcels + the branch root, its web subtree and blob, \
+                   + the merge root: {:?}",
+            candidates
+        );
 
         // The falsifier: the unbounded audit is the same walk with no bases, and it reaches the
         // *unchanged* blobs the client correctly declined to price. If this ever stops finding
@@ -11534,14 +12781,27 @@ mod tests {
         let mut seen_blobs = HashSet::new();
         let mut seen_recipes = HashSet::new();
         let mut candidates = Vec::new();
-        collect_changed_closure(&new_root, "", &[base_root], &mut seen_trees, &mut seen_blobs,
-                                &mut seen_recipes, &mut candidates, true, &mut LeftOut::default())
-            .expect("the second path must be recognized as already-seen, not re-loaded");
+        collect_changed_closure(
+            &new_root,
+            "",
+            &[base_root],
+            &mut seen_trees,
+            &mut seen_blobs,
+            &mut seen_recipes,
+            &mut candidates,
+            true,
+            &mut LeftOut::default(),
+        )
+        .expect("the second path must be recognized as already-seen, not re-loaded");
 
-        assert!(!candidates.contains(&shared),
-            "the base-explained subtree must not be re-collected at the second path");
-        assert!(seen_trees.contains(&shared),
-            "the base-explained subtree must be marked seen so a second path skips it too");
+        assert!(
+            !candidates.contains(&shared),
+            "the base-explained subtree must not be re-collected at the second path"
+        );
+        assert!(
+            seen_trees.contains(&shared),
+            "the base-explained subtree must be marked seen so a second path skips it too"
+        );
     }
 
     /// Build and store a recipe from the given chunk contents (each a real, stored `Chunk`
@@ -11603,9 +12863,18 @@ mod tests {
         let mut candidates = Vec::new();
 
         // `false` = the remote's handshake omitted the chunking capability.
-        let error = collect_changed_closure(&root, "", &[], &mut seen_trees, &mut seen_blobs,
-                                            &mut seen_recipes, &mut candidates, false, &mut LeftOut::default())
-            .expect_err("a chunked file entry must refuse a lift to a non-chunking remote");
+        let error = collect_changed_closure(
+            &root,
+            "",
+            &[],
+            &mut seen_trees,
+            &mut seen_blobs,
+            &mut seen_recipes,
+            &mut candidates,
+            false,
+            &mut LeftOut::default(),
+        )
+        .expect_err("a chunked file entry must refuse a lift to a non-chunking remote");
 
         let (code, message, next_step) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");
@@ -11629,10 +12898,8 @@ mod tests {
         let plain = store_blob("small file");
         let (recipe_hash, chunk_hashes) = store_recipe(&["chunk-a", "chunk-b", "chunk-c"]);
 
-        let src = store_tree(&[
-            ("plain.txt", &plain, Normal),
-            ("big.bin", &recipe_hash, NormalChunked),
-        ]);
+        let src =
+            store_tree(&[("plain.txt", &plain, Normal), ("big.bin", &recipe_hash, NormalChunked)]);
         let root = store_tree(&[("src", &src, Tree)]);
 
         let mut seen_trees = HashSet::new();
@@ -11640,9 +12907,18 @@ mod tests {
         let mut seen_recipes = HashSet::new();
         let mut candidates = Vec::new();
 
-        collect_changed_closure(&root, "", &[], &mut seen_trees, &mut seen_blobs,
-                                &mut seen_recipes, &mut candidates, true, &mut LeftOut::default())
-            .expect("a chunked file must negotiate, not refuse, against a chunking remote");
+        collect_changed_closure(
+            &root,
+            "",
+            &[],
+            &mut seen_trees,
+            &mut seen_blobs,
+            &mut seen_recipes,
+            &mut candidates,
+            true,
+            &mut LeftOut::default(),
+        )
+        .expect("a chunked file must negotiate, not refuse, against a chunking remote");
 
         // The recipe is a control-plane candidate; every chunk is a blob candidate.
         assert!(candidates.contains(&recipe_hash), "the recipe is negotiated");
@@ -11686,8 +12962,18 @@ mod tests {
             ..LeftOut::default()
         };
 
-        collect_changed_closure(&root, "", &[], &mut seen_trees, &mut seen_blobs,
-                                &mut seen_recipes, &mut candidates, true, &mut left_out).unwrap();
+        collect_changed_closure(
+            &root,
+            "",
+            &[],
+            &mut seen_trees,
+            &mut seen_blobs,
+            &mut seen_recipes,
+            &mut candidates,
+            true,
+            &mut left_out,
+        )
+        .unwrap();
 
         assert!(!candidates.contains(&redacted_recipe), "a redacted recipe is not offered");
         for chunk in &redacted_chunks {
@@ -11735,24 +13021,43 @@ mod tests {
         let mut candidates = Vec::new();
         let mut left_out = LeftOut {
             withheld: HashSet::from([
-                withheld_recipe.clone(), withheld_blob.clone(), kept_blob.clone(), holed_chunks[1].clone(),
+                withheld_recipe.clone(),
+                withheld_blob.clone(),
+                kept_blob.clone(),
+                holed_chunks[1].clone(),
             ]),
             ..LeftOut::default()
         };
 
-        collect_changed_closure(&root, "", &[base], &mut seen_trees, &mut seen_blobs,
-                                &mut seen_recipes, &mut candidates, true, &mut left_out).unwrap();
+        collect_changed_closure(
+            &root,
+            "",
+            &[base],
+            &mut seen_trees,
+            &mut seen_blobs,
+            &mut seen_recipes,
+            &mut candidates,
+            true,
+            &mut left_out,
+        )
+        .unwrap();
 
         assert!(!candidates.contains(&withheld_recipe), "a withheld recipe is not offered");
         assert!(!candidates.contains(&withheld_blob), "a withheld file is not offered");
-        assert!(!candidates.contains(&withheld_chunks[1]), "a withheld recipe's own chunk is not offered");
+        assert!(
+            !candidates.contains(&withheld_chunks[1]),
+            "a withheld recipe's own chunk is not offered"
+        );
         assert!(candidates.contains(&live_recipe));
         for chunk in &live_chunks {
             assert!(candidates.contains(chunk), "a live recipe's chunk is offered: {}", chunk);
         }
         assert_eq!(live_chunks[0], withheld_chunks[0], "the fixture shares a chunk");
         assert!(candidates.contains(&holed_recipe) && candidates.contains(&holed_chunks[0]));
-        assert!(!candidates.contains(&holed_chunks[1]), "a withheld chunk of a live recipe is not offered");
+        assert!(
+            !candidates.contains(&holed_chunks[1]),
+            "a withheld chunk of a live recipe is not offered"
+        );
         assert_eq!(
             left_out.met_withheld.into_iter().collect::<Vec<_>>(),
             {
@@ -11781,14 +13086,18 @@ mod tests {
     type IntakeSent = (String, Vec<u8>);
 
     impl LateWithholdingRemote {
-        const UNOFFERED: &'static str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        const UNOFFERED: &'static str =
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 
         fn start(withheld: HashSet<String>) -> LateWithholdingRemote {
             Self::start_refusing_intake(withheld, 0)
         }
 
         /// [`Self::start`], refusing the first `refusals` digest-intake requests with a `422`.
-        fn start_refusing_intake(withheld: HashSet<String>, refusals: usize) -> LateWithholdingRemote {
+        fn start_refusing_intake(
+            withheld: HashSet<String>,
+            refusals: usize,
+        ) -> LateWithholdingRemote {
             use std::io::Write;
 
             let refusals = Arc::new(std::sync::Mutex::new(refusals));
@@ -11799,7 +13108,8 @@ mod tests {
             let put = Arc::new(std::sync::Mutex::new(Vec::new()));
             let intake = Arc::new(std::sync::Mutex::new(Vec::new()));
             let intake_ways = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let (negotiated_log, put_log, intake_log) = (Arc::clone(&negotiated), Arc::clone(&put), Arc::clone(&intake));
+            let (negotiated_log, put_log, intake_log) =
+                (Arc::clone(&negotiated), Arc::clone(&put), Arc::clone(&intake));
             let ways_log = Arc::clone(&intake_ways);
             let own_url = url.clone();
             let mut uploaded: HashMap<String, Vec<u8>> = HashMap::new();
@@ -11807,24 +13117,33 @@ mod tests {
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
-                    let Some((method, path, _, body)) = read_test_request(&mut stream) else { continue };
+                    let Some((method, path, _, body)) = read_test_request(&mut stream) else {
+                        continue;
+                    };
 
                     let mut status = "200 OK";
                     let response = if path == "/v1/objects/upload-targets" {
                         let request: UploadTargetsRequest = serde_json::from_slice(&body).unwrap();
                         negotiated_log.lock().unwrap().push(request.hashes.clone());
-                        let (mut held, direct): (Vec<String>, Vec<String>) = request.hashes.into_iter()
-                            .partition(|hash| withheld.contains(hash));
+                        let (mut held, direct): (Vec<String>, Vec<String>) =
+                            request.hashes.into_iter().partition(|hash| withheld.contains(hash));
                         held.push(Self::UNOFFERED.to_string());
                         serde_json::to_string(&UploadTargetsResponse {
-                            present: Vec::new(), targets: BTreeMap::new(), direct, withheld: held,
-                        }).unwrap()
+                            present: Vec::new(),
+                            targets: BTreeMap::new(),
+                            direct,
+                            withheld: held,
+                        })
+                        .unwrap()
                     } else {
                         if method == "PUT" {
                             if let Some(hash) = path.strip_prefix("/v1/objects/") {
                                 put_log.lock().unwrap().push(hash.to_string());
                             }
-                            if let Some(hash) = path.strip_prefix("/v1/withheld/").and_then(|rest| rest.strip_suffix("/recipe")) {
+                            if let Some(hash) = path
+                                .strip_prefix("/v1/withheld/")
+                                .and_then(|rest| rest.strip_suffix("/recipe"))
+                            {
                                 ways_log.lock().unwrap().push(WithheldIntake::Direct);
                                 intake_log.lock().unwrap().push((hash.to_string(), body.clone()));
                                 let mut left = refusals.lock().unwrap();
@@ -11834,8 +13153,12 @@ mod tests {
                                 }
                             }
                         }
-                        let intake_target = path.strip_prefix("/v1/withheld/").and_then(|rest| rest.strip_suffix("/recipe/target"));
-                        let staged_take = path.strip_prefix("/v1/withheld/").and_then(|rest| rest.strip_suffix("/recipe"));
+                        let intake_target = path
+                            .strip_prefix("/v1/withheld/")
+                            .and_then(|rest| rest.strip_suffix("/recipe/target"));
+                        let staged_take = path
+                            .strip_prefix("/v1/withheld/")
+                            .and_then(|rest| rest.strip_suffix("/recipe"));
 
                         if method == "PUT" {
                             if let Some(hash) = path.strip_prefix("/intake/") {
@@ -11847,11 +13170,15 @@ mod tests {
                             ("POST", Some(hash), _) => {
                                 serde_json::to_string(&WithheldIntakeTarget {
                                     url: Some(format!("{}/intake/{}", own_url, hash)),
-                                }).unwrap()
+                                })
+                                .unwrap()
                             }
                             ("POST", None, Some(hash)) => {
                                 ways_log.lock().unwrap().push(WithheldIntake::Staged);
-                                intake_log.lock().unwrap().push((hash.to_string(), uploaded.remove(hash).unwrap_or_default()));
+                                intake_log.lock().unwrap().push((
+                                    hash.to_string(),
+                                    uploaded.remove(hash).unwrap_or_default(),
+                                ));
                                 let mut left = refusals.lock().unwrap();
                                 if *left > 0 {
                                     *left -= 1;
@@ -11866,7 +13193,9 @@ mod tests {
                     let _ = write!(
                         stream,
                         "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        status, response.len(), response
+                        status,
+                        response.len(),
+                        response
                     );
                     let _ = stream.flush();
                 }
@@ -11893,7 +13222,12 @@ mod tests {
         use crate::enums::dir_entry_type::DirEntryType::NormalChunked;
         use crate::model::remote::{ServedWithholding, ServedWithholdingState};
 
-        for advertised in [WithheldIntake::Direct, WithheldIntake::Staged, WithheldIntake::None, WithheldIntake::Unknown] {
+        for advertised in [
+            WithheldIntake::Direct,
+            WithheldIntake::Staged,
+            WithheldIntake::None,
+            WithheldIntake::Unknown,
+        ] {
             let _scratch = Scratch::new(&format!("intake-{:?}", advertised));
 
             let (late_recipe, _) = store_recipe(&["late-intake"]);
@@ -11929,25 +13263,35 @@ mod tests {
 
             let remote = LateWithholdingRemote::start(HashSet::from([late_recipe.clone()]));
             let client = RemoteClient::new(&remote.url, None).unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-            runtime.block_on(upload_history(
-                &client, &parcel, None, &[], &info, &Progress::NONE,
-            )).unwrap();
+            runtime
+                .block_on(upload_history(&client, &parcel, None, &[], &info, &Progress::NONE))
+                .unwrap();
             assert!(client.intake_failures().is_empty(), "{:?}", client.intake_failures());
 
             let mut sent = remote.intake.lock().unwrap().clone();
             sent.sort();
 
             if matches!(advertised, WithheldIntake::None | WithheldIntake::Unknown) {
-                assert!(sent.is_empty(), "a head without a known intake is sent nothing: {:?}", sent);
+                assert!(
+                    sent.is_empty(),
+                    "a head without a known intake is sent nothing: {:?}",
+                    sent
+                );
                 continue;
             }
 
             let ways = remote.intake_ways.lock().unwrap().clone();
-            assert!(ways.iter().all(|way| *way == advertised), "each goes the named way: {:?}", ways);
+            assert!(
+                ways.iter().all(|way| *way == advertised),
+                "each goes the named way: {:?}",
+                ways
+            );
 
-            let mut expected: Vec<(String, Vec<u8>)> = [&late_recipe, &unnamed_recipe].into_iter()
+            let mut expected: Vec<(String, Vec<u8>)> = [&late_recipe, &unnamed_recipe]
+                .into_iter()
                 .map(|hash| (hash.clone(), file_utils::retrieve_object_by_hash(hash).unwrap()))
                 .collect();
             expected.sort();
@@ -11959,10 +13303,14 @@ mod tests {
 
             // A second lift of the same command, as the office's and the working pallet's are,
             // still holds the stale handshake, but sends nothing the first one settled.
-            runtime.block_on(upload_history(
-                &client, &parcel, None, &[], &info, &Progress::NONE,
-            )).unwrap();
-            assert_eq!(remote.intake.lock().unwrap().len(), expected.len(), "nothing is sent twice");
+            runtime
+                .block_on(upload_history(&client, &parcel, None, &[], &info, &Progress::NONE))
+                .unwrap();
+            assert_eq!(
+                remote.intake.lock().unwrap().len(),
+                expected.len(),
+                "nothing is sent twice"
+            );
         }
     }
 
@@ -11978,7 +13326,11 @@ mod tests {
         let _scratch = Scratch::new("intake-retry");
 
         let (recipe, _) = store_recipe(&["retried-intake"]);
-        let root = store_tree(&[("note.txt", &store_blob("intake retry"), crate::enums::dir_entry_type::DirEntryType::Normal)]);
+        let root = store_tree(&[(
+            "note.txt",
+            &store_blob("intake retry"),
+            crate::enums::dir_entry_type::DirEntryType::Normal,
+        )]);
         let parcel = stack_with_tree(Vec::new(), &root, "intake retry");
 
         let info = WarehouseInfo {
@@ -12001,7 +13353,11 @@ mod tests {
         let remote = LateWithholdingRemote::start_refusing_intake(HashSet::new(), 1);
         let client = RemoteClient::new(&remote.url, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let lift = || runtime.block_on(upload_history(&client, &parcel, None, &[], &info, &Progress::NONE)).unwrap();
+        let lift = || {
+            runtime
+                .block_on(upload_history(&client, &parcel, None, &[], &info, &Progress::NONE))
+                .unwrap()
+        };
 
         lift();
         let failures = client.intake_failures();
@@ -12010,7 +13366,11 @@ mod tests {
 
         lift();
         assert_eq!(remote.intake.lock().unwrap().len(), 2, "the refused recipe is sent again");
-        assert!(client.intake_failures().is_empty(), "taken, it is not reported: {:?}", client.intake_failures());
+        assert!(
+            client.intake_failures().is_empty(),
+            "taken, it is not reported: {:?}",
+            client.intake_failures()
+        );
 
         lift();
         assert_eq!(remote.intake.lock().unwrap().len(), 2, "taken, it is not sent again");
@@ -12054,14 +13414,21 @@ mod tests {
         let client = RemoteClient::new(&remote.url, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let uploaded = runtime.block_on(upload_history(
-            &client, &parcel, None, &[], &info, &Progress::NONE,
-        )).unwrap();
+        let uploaded = runtime
+            .block_on(upload_history(&client, &parcel, None, &[], &info, &Progress::NONE))
+            .unwrap();
 
         let put = remote.put.lock().unwrap().clone();
-        assert!(!put.contains(&withheld_chunks[1]), "the withheld recipe's own chunk is not sent: {:?}", put);
+        assert!(
+            !put.contains(&withheld_chunks[1]),
+            "the withheld recipe's own chunk is not sent: {:?}",
+            put
+        );
         assert!(!put.contains(&withheld_recipe), "the withheld recipe is not sent");
-        assert!(put.contains(&live_recipe) && put.contains(&live_chunks[1]), "the live recipe and its chunk are");
+        assert!(
+            put.contains(&live_recipe) && put.contains(&live_chunks[1]),
+            "the live recipe and its chunk are"
+        );
         assert!(put.contains(&withheld_chunks[0]), "the chunk a live recipe shares is sent");
         assert_eq!(uploaded.uploaded_objects, put.len());
 
@@ -12085,7 +13452,10 @@ mod tests {
     }
 
     impl RedactingRemote {
-        fn start(redacted: Vec<String>, state: crate::model::remote::ServedRedactionState) -> RedactingRemote {
+        fn start(
+            redacted: Vec<String>,
+            state: crate::model::remote::ServedRedactionState,
+        ) -> RedactingRemote {
             use std::io::Write;
 
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -12099,13 +13469,22 @@ mod tests {
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
-                    let Some((method, path, _, body)) = read_test_request(&mut stream) else { continue };
+                    let Some((method, path, _, body)) = read_test_request(&mut stream) else {
+                        continue;
+                    };
 
                     let (status, response) = if path == "/v1/warehouse" {
-                        let served = handshake_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let mut listed = vec![serde_json::json!({ "hash": format!("{:064x}", served), "state": "deleted" })];
-                        listed.extend(redacted.iter().take(served + 1)
-                            .map(|hash| serde_json::json!({ "hash": hash, "state": state })));
+                        let served =
+                            handshake_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let mut listed = vec![
+                            serde_json::json!({ "hash": format!("{:064x}", served), "state": "deleted" }),
+                        ];
+                        listed.extend(
+                            redacted
+                                .iter()
+                                .take(served + 1)
+                                .map(|hash| serde_json::json!({ "hash": hash, "state": state })),
+                        );
 
                         (200, serde_json::json!({
                             "protocol": PROTOCOL_VERSION, "default_pallet": "main", "pallets": {}, "trust": null,
@@ -12120,9 +13499,16 @@ mod tests {
                                 "error": "Object is redacted.", "code": "content_redacted", "next_step": "forklift lower",
                             }).to_string())
                         } else {
-                            (200, serde_json::to_string(&UploadTargetsResponse {
-                                present: Vec::new(), targets: BTreeMap::new(), direct: request.hashes, withheld: Vec::new(),
-                            }).unwrap())
+                            (
+                                200,
+                                serde_json::to_string(&UploadTargetsResponse {
+                                    present: Vec::new(),
+                                    targets: BTreeMap::new(),
+                                    direct: request.hashes,
+                                    withheld: Vec::new(),
+                                })
+                                .unwrap(),
+                            )
                         }
                     } else {
                         if method == "PUT" {
@@ -12136,7 +13522,9 @@ mod tests {
                     let _ = write!(
                         stream,
                         "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        status, response.len(), response
+                        status,
+                        response.len(),
+                        response
                     );
                     let _ = stream.flush();
                 }
@@ -12161,7 +13549,10 @@ mod tests {
     #[test]
     fn an_upload_refused_over_a_redaction_applied_since_the_handshake_goes_on_without_it() {
         use crate::enums::dir_entry_type::DirEntryType::{Normal, NormalChunked};
-        use crate::model::remote::{ServedRedaction, ServedRedactionState::{DeletionOwed, Pending}};
+        use crate::model::remote::{
+            ServedRedaction,
+            ServedRedactionState::{DeletionOwed, Pending},
+        };
 
         // Whether the history also names the recipe that is gone, the state its redactions are
         // listed in, and the handshakes, the negotiations and whether the upload lands.
@@ -12196,19 +13587,25 @@ mod tests {
                 trust: None,
                 chunking: true,
                 tombstones: None,
-                redactions: Some(vec![ServedRedaction { hash: known.clone(), state: DeletionOwed }]),
+                redactions: Some(vec![ServedRedaction {
+                    hash: known.clone(),
+                    state: DeletionOwed,
+                }]),
                 withheld: None,
                 withheld_intake: WithheldIntake::None,
             };
 
             let remote = RedactingRemote::start(redacted, state);
             let client = RemoteClient::new(&remote.url, None).unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let uploaded = runtime.block_on(async {
                 tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     upload_history(&client, &parcel, None, &[], &info, &Progress::NONE),
-                ).await.expect("the upload ends")
+                )
+                .await
+                .expect("the upload ends")
             });
 
             let mut put = remote.put.lock().unwrap().clone();
@@ -12222,11 +13619,22 @@ mod tests {
                 assert_eq!(put, expected, "{}: all but the redacted content is sent", case);
             } else {
                 let refusal = uploaded.err().expect("the refusal is the answer");
-                assert_eq!(crate::error::deframe(&refusal).map(|(code, ..)| code), Some("content_redacted"), "{}: {}", case, refusal);
+                assert_eq!(
+                    crate::error::deframe(&refusal).map(|(code, ..)| code),
+                    Some("content_redacted"),
+                    "{}: {}",
+                    case,
+                    refusal
+                );
                 assert!(put.is_empty(), "{}: nothing is sent: {:?}", case, put);
             }
 
-            assert_eq!(remote.handshakes.load(std::sync::atomic::Ordering::SeqCst), handshakes, "{}", case);
+            assert_eq!(
+                remote.handshakes.load(std::sync::atomic::Ordering::SeqCst),
+                handshakes,
+                "{}",
+                case
+            );
             assert_eq!(remote.negotiated.lock().unwrap().len(), negotiations, "{}", case);
         }
     }
@@ -12250,21 +13658,31 @@ mod tests {
             let negotiated = Arc::new(std::sync::Mutex::new(Vec::new()));
             let put = Arc::new(std::sync::Mutex::new(Vec::new()));
             let ref_updates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let (negotiated_log, put_log, ref_count) = (Arc::clone(&negotiated), Arc::clone(&put), Arc::clone(&ref_updates));
+            let (negotiated_log, put_log, ref_count) =
+                (Arc::clone(&negotiated), Arc::clone(&put), Arc::clone(&ref_updates));
 
             std::thread::spawn(move || {
                 let mut refs = refs.into_iter();
 
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
-                    let Some((method, path, _, body)) = read_test_request(&mut stream) else { continue };
+                    let Some((method, path, _, body)) = read_test_request(&mut stream) else {
+                        continue;
+                    };
 
                     let (status, response) = if path == "/v1/objects/upload-targets" {
                         let request: UploadTargetsRequest = serde_json::from_slice(&body).unwrap();
                         negotiated_log.lock().unwrap().push(request.hashes.clone());
-                        (200, serde_json::to_string(&UploadTargetsResponse {
-                            present: Vec::new(), targets: BTreeMap::new(), direct: request.hashes, withheld: Vec::new(),
-                        }).unwrap())
+                        (
+                            200,
+                            serde_json::to_string(&UploadTargetsResponse {
+                                present: Vec::new(),
+                                targets: BTreeMap::new(),
+                                direct: request.hashes,
+                                withheld: Vec::new(),
+                            })
+                            .unwrap(),
+                        )
                     } else if method == "POST" && path == "/v1/pallets/main" {
                         ref_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         refs.next().unwrap_or((200, "{}".to_string()))
@@ -12280,7 +13698,9 @@ mod tests {
                     let _ = write!(
                         stream,
                         "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        status, response.len(), response
+                        status,
+                        response.len(),
+                        response
                     );
                     let _ = stream.flush();
                 }
@@ -12306,11 +13726,13 @@ mod tests {
 
     /// Lift `main` at a fresh one-file head on `parents` to `remote`, whose handshake lists
     /// `pallets`, acknowledging `tombstone`.
-    fn lift_over(remote: &RefusingRefRemote,
-                 content: &str,
-                 parents: Vec<String>,
-                 pallets: BTreeMap<String, String>,
-                 tombstone: Option<&str>) -> Result<LiftResult, String> {
+    fn lift_over(
+        remote: &RefusingRefRemote,
+        content: &str,
+        parents: Vec<String>,
+        pallets: BTreeMap<String, String>,
+        tombstone: Option<&str>,
+    ) -> Result<LiftResult, String> {
         use crate::enums::dir_entry_type::DirEntryType::Normal;
 
         let blob = store_blob(content);
@@ -12332,7 +13754,16 @@ mod tests {
         let client = RemoteClient::new(&remote.url, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        runtime.block_on(lift_pallet_inner(&client, "main", &head, None, tombstone, false, &info, &Progress::NONE))
+        runtime.block_on(lift_pallet_inner(
+            &client,
+            "main",
+            &head,
+            None,
+            tombstone,
+            false,
+            &info,
+            &Progress::NONE,
+        ))
     }
 
     /// A ref update refused as an incomplete history — content the remote deleted after it was
@@ -12345,7 +13776,9 @@ mod tests {
         let _scratch = Scratch::new("lift-retry-incomplete");
         let remote = RefusingRefRemote::start(vec![RefusingRefRemote::incomplete()]);
 
-        let LiftResult::Lifted(stats) = lift_to(&remote, "retried").expect("the second ref update lands") else {
+        let LiftResult::Lifted(stats) =
+            lift_to(&remote, "retried").expect("the second ref update lands")
+        else {
             panic!("the lift was up to date");
         };
 
@@ -12373,12 +13806,21 @@ mod tests {
         let side = stack_with_tree(Vec::new(), &side_tree, "side");
         let pallets = BTreeMap::from([("side".to_string(), side.clone())]);
 
-        lift_over(&remote, "on side", vec![side.clone()], pallets, None).expect("the second ref update lands");
+        lift_over(&remote, "on side", vec![side.clone()], pallets, None)
+            .expect("the second ref update lands");
 
         let negotiated = remote.negotiated.lock().unwrap().clone();
         assert_eq!(negotiated.len(), 2);
-        assert!(!negotiated[0].contains(&side), "the first upload takes the side head as held: {:?}", negotiated);
-        assert!(negotiated[1].contains(&side) && negotiated[1].contains(&side_blob), "{:?}", negotiated);
+        assert!(
+            !negotiated[0].contains(&side),
+            "the first upload takes the side head as held: {:?}",
+            negotiated
+        );
+        assert!(
+            negotiated[1].contains(&side) && negotiated[1].contains(&side_blob),
+            "{:?}",
+            negotiated
+        );
     }
 
     /// A re-creation's first upload stops at the tombstone's head; the retry walks past it, since
@@ -12396,8 +13838,10 @@ mod tests {
         let gone_tree = store_tree(&[("gone.txt", &gone_blob, Normal)]);
         let gone = stack_with_tree(Vec::new(), &gone_tree, "gone");
 
-        let LiftResult::Lifted(stats) = lift_over(&remote, "on gone", vec![gone.clone()], BTreeMap::new(), Some(&gone))
-            .expect("the second ref update lands") else {
+        let LiftResult::Lifted(stats) =
+            lift_over(&remote, "on gone", vec![gone.clone()], BTreeMap::new(), Some(&gone))
+                .expect("the second ref update lands")
+        else {
             panic!("the lift was up to date");
         };
         // Revert: count the parcels as the wider second walk does → 2 → red.
@@ -12405,8 +13849,16 @@ mod tests {
 
         let negotiated = remote.negotiated.lock().unwrap().clone();
         assert_eq!(negotiated.len(), 2);
-        assert!(!negotiated[0].contains(&gone), "the first upload takes the tombstone's head as held: {:?}", negotiated);
-        assert!(negotiated[1].contains(&gone) && negotiated[1].contains(&gone_blob), "{:?}", negotiated);
+        assert!(
+            !negotiated[0].contains(&gone),
+            "the first upload takes the tombstone's head as held: {:?}",
+            negotiated
+        );
+        assert!(
+            negotiated[1].contains(&gone) && negotiated[1].contains(&gone_blob),
+            "{:?}",
+            negotiated
+        );
     }
 
     /// The retry happens once: a second incomplete refusal is the lift's answer, with its code.
@@ -12418,10 +13870,17 @@ mod tests {
     fn a_lift_retries_only_an_incomplete_history_and_only_once() {
         let _scratch = Scratch::new("lift-retry-bounded");
 
-        let remote = RefusingRefRemote::start(vec![RefusingRefRemote::incomplete(), RefusingRefRemote::incomplete()]);
+        let remote = RefusingRefRemote::start(vec![
+            RefusingRefRemote::incomplete(),
+            RefusingRefRemote::incomplete(),
+        ]);
         let refused = lift_to(&remote, "twice").err().expect("the second refusal stands");
         assert_eq!(remote.ref_updates.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert!(is_refused_with(&refused, RefusalCode::RemoteHistoryIncomplete), "the code reaches the caller: {}", refused);
+        assert!(
+            is_refused_with(&refused, RefusalCode::RemoteHistoryIncomplete),
+            "the code reaches the caller: {}",
+            refused
+        );
 
         let other = (422, serde_json::json!({"error": "Blob 00ab is missing."}).to_string());
         let remote = RefusingRefRemote::start(vec![other]);
@@ -12465,14 +13924,19 @@ mod tests {
         let client = RemoteClient::new("http://127.0.0.1:1", None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let error = runtime.block_on(upload_objects(&client, &[hash.clone()], &mut || {})).unwrap_err();
+        let error =
+            runtime.block_on(upload_objects(&client, &[hash.clone()], &mut || {})).unwrap_err();
         let (code, message, next_step) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");
 
         assert_eq!(code, scope_utils::CODE_OVERSIZED_TRANSPORT_UNSUPPORTED);
         assert!(message.contains(&hash), "the refusal names the object: {}", message);
         assert!(message.contains("signed identity"), "states no migration exists: {}", message);
-        assert!(next_step.is_empty(), "nothing moves the object, so there is no step: {}", next_step);
+        assert!(
+            next_step.is_empty(),
+            "nothing moves the object, so there is no step: {}",
+            next_step
+        );
     }
 
     /// A walk leaves out what the handshake lists withheld, except content it also reports
@@ -12504,13 +13968,30 @@ mod tests {
         client.leave_out_withheld(&info);
 
         assert!(client.leaves_out_withheld(&kept));
-        assert!(!client.leaves_out_withheld(&redacted), "an applied redaction is not left out as withheld");
-        assert!(!client.leaves_out_withheld(&multiline), "an unrecordable statement is not left out");
-        assert!(!client.leaves_out_withheld(&misdigested), "a digest of another form is refused, never taken for none");
+        assert!(
+            !client.leaves_out_withheld(&redacted),
+            "an applied redaction is not left out as withheld"
+        );
+        assert!(
+            !client.leaves_out_withheld(&multiline),
+            "an unrecordable statement is not left out"
+        );
+        assert!(
+            !client.leaves_out_withheld(&misdigested),
+            "a digest of another form is refused, never taken for none"
+        );
 
         let withheld = client.withheld.read().unwrap().clone();
-        assert_eq!(withheld.get(&kept), Some(&("DMCA notice 1".to_string(), None)), "the statement is kept trimmed");
-        assert_eq!(withheld.get(&digested), Some(&("DMCA notice 3".to_string(), Some(digest))), "the digest is kept beside it");
+        assert_eq!(
+            withheld.get(&kept),
+            Some(&("DMCA notice 1".to_string(), None)),
+            "the statement is kept trimmed"
+        );
+        assert_eq!(
+            withheld.get(&digested),
+            Some(&("DMCA notice 3".to_string(), Some(digest))),
+            "the digest is kept beside it"
+        );
     }
 
     /// The same refusal on `upload_to_targets` (the presigned-PUT staging path) — the other of
@@ -12614,15 +14095,15 @@ mod tests {
             outcome
         });
 
-        let error = outcome.expect_err(
-            "nothing listens on 127.0.0.1:1 — this must fail, never succeed"
-        );
+        let error =
+            outcome.expect_err("nothing listens on 127.0.0.1:1 — this must fail, never succeed");
         assert!(
             error.to_lowercase().contains("refused") || error.to_lowercase().contains("connect"),
             "must fail at the network step (proving the retrieval itself succeeded, having found \
             the blob under the correctly-captured scope), not while reading the object off disk \
             — a retrieval failure here would mean the scope was captured on the wrong thread and \
-            the blob was never actually reached: {}", error
+            the blob was never actually reached: {}",
+            error
         );
 
         let observed = ticks.load(std::sync::atomic::Ordering::SeqCst);
@@ -12708,13 +14189,20 @@ mod tests {
             // Every requested hash comes back staged, at a URL under this same server — so a
             // client that proceeds to upload is directly observable below.
             let request: UploadTargetsRequest = serde_json::from_slice(&body).unwrap();
-            let targets: BTreeMap<String, String> = request.hashes.into_iter()
+            let targets: BTreeMap<String, String> = request
+                .hashes
+                .into_iter()
                 .map(|hash| {
                     let target = format!("{}/staging/{}", base, hash);
                     (hash, target)
                 })
                 .collect();
-            let response = UploadTargetsResponse { present: Vec::new(), targets, direct: Vec::new(), withheld: Vec::new() };
+            let response = UploadTargetsResponse {
+                present: Vec::new(),
+                targets,
+                direct: Vec::new(),
+                withheld: Vec::new(),
+            };
             ("200 OK", serde_json::to_string(&response).unwrap())
         } else {
             // A staging PUT or a commit call: exactly the upload/commit phase the gate exists to
@@ -12726,7 +14214,9 @@ mod tests {
         let _ = write!(
             stream,
             "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            status, response_body.len(), response_body
+            status,
+            response_body.len(),
+            response_body
         );
         let _ = stream.flush();
     }
@@ -12734,7 +14224,9 @@ mod tests {
     /// Read one HTTP/1.1 request (start line, an `Authorization` header check, and a
     /// content-length body; no other header inspection is needed by any of this file's fakes).
     /// Returns `(method, path, had_authorization_header, body)`.
-    fn read_test_request(stream: &mut std::net::TcpStream) -> Option<(String, String, bool, Vec<u8>)> {
+    fn read_test_request(
+        stream: &mut std::net::TcpStream,
+    ) -> Option<(String, String, bool, Vec<u8>)> {
         use std::io::Read;
 
         let mut buffer = Vec::new();
@@ -12757,10 +14249,11 @@ mod tests {
         let method = start_line.next()?.to_string();
         let path = start_line.next()?.to_string();
 
-        let had_authorization = head.lines()
-            .any(|line| line.to_ascii_lowercase().starts_with("authorization:"));
+        let had_authorization =
+            head.lines().any(|line| line.to_ascii_lowercase().starts_with("authorization:"));
 
-        let content_length: usize = head.lines()
+        let content_length: usize = head
+            .lines()
             .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
             .and_then(|line| line.split_once(':'))
             .and_then(|(_, value)| value.trim().parse().ok())
@@ -12807,9 +14300,16 @@ mod tests {
         let control_plane: HashSet<String> = HashSet::new();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(negotiate_and_upload(
-            &client, "session-1", &candidates, &control_plane, false, &Progress::NONE,
-        )).expect_err("a commit needing multiple batches must refuse a non-chunking remote");
+        let error = runtime
+            .block_on(negotiate_and_upload(
+                &client,
+                "session-1",
+                &candidates,
+                &control_plane,
+                false,
+                &Progress::NONE,
+            ))
+            .expect_err("a commit needing multiple batches must refuse a non-chunking remote");
 
         let (code, message, _) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");
@@ -12817,7 +14317,8 @@ mod tests {
         assert!(message.contains(&candidates.len().to_string()), "{}", message);
 
         assert_eq!(
-            remote.upload_or_commit_hits(), 0,
+            remote.upload_or_commit_hits(),
+            0,
             "nothing was uploaded or committed: the whole upload was never wasted"
         );
     }
@@ -12833,9 +14334,16 @@ mod tests {
         let control_plane: HashSet<String> = HashSet::new();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(negotiate_and_upload(
-            &client, "session-3", &candidates, &control_plane, false, &Progress::NONE,
-        )).expect("a single-batch lift to an old server is unaffected by the pagination gate");
+        runtime
+            .block_on(negotiate_and_upload(
+                &client,
+                "session-3",
+                &candidates,
+                &control_plane,
+                false,
+                &Progress::NONE,
+            ))
+            .expect("a single-batch lift to an old server is unaffected by the pagination gate");
 
         assert!(
             remote.upload_or_commit_hits() > 0,
@@ -12919,7 +14427,14 @@ mod tests {
 
                         std::thread::spawn(move || {
                             handle_offloading_request(
-                                stream, redirect_status, cut, &storage, at_storage, &bundle, &objects, &hits
+                                stream,
+                                redirect_status,
+                                cut,
+                                &storage,
+                                at_storage,
+                                &bundle,
+                                &objects,
+                                &hits,
                             );
                         });
                     }
@@ -12931,7 +14446,12 @@ mod tests {
 
         /// How many requests hit `/v1/objects/batch` — must stay `0` for a chunk fetch.
         fn batch_hits(&self) -> usize {
-            self.hits.lock().unwrap().iter().filter(|(_, path, _)| path == "/v1/objects/batch").count()
+            self.hits
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, path, _)| path == "/v1/objects/batch")
+                .count()
         }
 
         /// How many requests hit exactly `path`.
@@ -12956,15 +14476,21 @@ mod tests {
     /// Point `bundle` at the first `carry` objects the batch request in `body` asks for and
     /// `objects` holds, as a head with a budget of `carry` objects answers; whether it left any
     /// requested object it holds out.
-    fn carried_prefix(body: &[u8],
-                      carry: usize,
-                      objects: &HashMap<String, Vec<u8>>,
-                      bundle: &Mutex<Vec<u8>>) -> bool {
+    fn carried_prefix(
+        body: &[u8],
+        carry: usize,
+        objects: &HashMap<String, Vec<u8>>,
+        bundle: &Mutex<Vec<u8>>,
+    ) -> bool {
         let request: serde_json::Value = serde_json::from_slice(body).unwrap();
-        let requested: Vec<String> = request["hashes"].as_array().unwrap().iter()
+        let requested: Vec<String> = request["hashes"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|hash| hash.as_str().unwrap().to_string())
             .collect();
-        let held: Vec<&String> = requested.iter().filter(|hash| objects.contains_key(*hash)).collect();
+        let held: Vec<&String> =
+            requested.iter().filter(|hash| objects.contains_key(*hash)).collect();
 
         let mut writer = bundle_utils::BundleWriter::new().unwrap();
         for hash in held.iter().take(carry) {
@@ -13010,11 +14536,16 @@ mod tests {
             };
             let mark = match cut {
                 Some(FakeCut::Deadline) => Some(BATCH_CUT_DEADLINE),
-                Some(FakeCut::Budget(carry)) => carried_prefix(&body, carry, objects, bundle).then_some(BATCH_CUT_BUDGET),
-                Some(FakeCut::Other(value, carry)) => carried_prefix(&body, carry, objects, bundle).then_some(value),
+                Some(FakeCut::Budget(carry)) => {
+                    carried_prefix(&body, carry, objects, bundle).then_some(BATCH_CUT_BUDGET)
+                }
+                Some(FakeCut::Other(value, carry)) => {
+                    carried_prefix(&body, carry, objects, bundle).then_some(value)
+                }
                 None => None,
             };
-            let mark = mark.map(|value| format!("{}: {}\r\n", BATCH_HEADER, value)).unwrap_or_default();
+            let mark =
+                mark.map(|value| format!("{}: {}\r\n", BATCH_HEADER, value)).unwrap_or_default();
             let _ = write!(
                 stream,
                 "HTTP/1.1 {} {}\r\nLocation: {}\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n",
@@ -13025,7 +14556,10 @@ mod tests {
         }
 
         if method == "GET" && path == "/responses/bundle" && !at_storage && !had_auth {
-            let _ = write!(stream, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
             let _ = stream.flush();
             return;
         }
@@ -13059,7 +14593,10 @@ mod tests {
             }
         }
 
-        let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
         let _ = stream.flush();
     }
 
@@ -13079,11 +14616,14 @@ mod tests {
             // purely a function of an object's bytes, so `first`/`second` name the same objects
             // regardless of which scope built them.
             let (first, second, bundle) = {
-                let _server_scope = Scratch::new(&format!("offload-batch-server-{}", redirect_status));
+                let _server_scope =
+                    Scratch::new(&format!("offload-batch-server-{}", redirect_status));
                 let first = store_blob(&format!("first-{}", redirect_status));
                 let second = store_blob(&format!("second-{}", redirect_status));
                 let bundle =
-                    bundle_utils::build_partial_bundle(&[first.clone(), second.clone()], u64::MAX).unwrap().bytes;
+                    bundle_utils::build_partial_bundle(&[first.clone(), second.clone()], u64::MAX)
+                        .unwrap()
+                        .bytes;
                 (first, second, bundle)
             };
 
@@ -13094,30 +14634,45 @@ mod tests {
             let client = RemoteClient::new(&remote.url, Some("shhh".to_string())).unwrap();
             let hashes = vec![first.clone(), second.clone()];
 
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let fetched = runtime.block_on(fetch_missing_objects(&client, &hashes))
-                .unwrap_or_else(|e| panic!("status {}: the redirect must be followed, not \
-                    replayed as a POST: {}", redirect_status, e));
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let fetched =
+                runtime.block_on(fetch_missing_objects(&client, &hashes)).unwrap_or_else(|e| {
+                    panic!(
+                        "status {}: the redirect must be followed, not \
+                    replayed as a POST: {}",
+                        redirect_status, e
+                    )
+                });
 
             assert_eq!(fetched, 2, "status {}", redirect_status);
             assert!(file_utils::does_object_exist(&first).unwrap(), "status {}", redirect_status);
             assert!(file_utils::does_object_exist(&second).unwrap(), "status {}", redirect_status);
 
             assert_eq!(
-                remote.batch_hits(), 1,
-                "exactly one batch round trip, status {}", redirect_status
+                remote.batch_hits(),
+                1,
+                "exactly one batch round trip, status {}",
+                redirect_status
             );
             assert!(
                 remote.any_had_auth("/v1/objects/batch"),
                 "the batch POST itself still carries this remote's bearer token, status {}",
                 redirect_status
             );
-            assert_eq!(remote.hits_for("/responses/bundle"), 1, "one bundle GET, status {}", redirect_status);
+            assert_eq!(
+                remote.hits_for("/responses/bundle"),
+                1,
+                "one bundle GET, status {}",
+                redirect_status
+            );
             let same_origin = matches!(redirect_status, 301 | 302);
             assert_eq!(
-                remote.any_had_auth("/responses/bundle"), same_origin,
+                remote.any_had_auth("/responses/bundle"),
+                same_origin,
                 "status {}: the follow-up carries this remote's bearer token to its own origin and \
-                never to another one", redirect_status
+                never to another one",
+                redirect_status
             );
         }
     }
@@ -13136,14 +14691,20 @@ mod tests {
         for out_of_time in [true, false] {
             let (hashes, objects, bundle) = {
                 let _server_scope = Scratch::new(&format!("deadline-batch-server-{}", out_of_time));
-                let hashes: Vec<String> = (0..10).map(|i| store_blob(&format!("wave-{}-{}", out_of_time, i))).collect();
-                let objects: HashMap<String, Vec<u8>> = hashes.iter()
+                let hashes: Vec<String> =
+                    (0..10).map(|i| store_blob(&format!("wave-{}-{}", out_of_time, i))).collect();
+                let objects: HashMap<String, Vec<u8>> = hashes
+                    .iter()
                     .map(|hash| (hash.clone(), file_utils::retrieve_object_by_hash(hash).unwrap()))
                     .collect();
                 // A cut answer carries a prefix of the first chunk; the short one carries nothing,
                 // so it fits every chunk's request.
                 let carried: &[String] = if out_of_time { &hashes[..2] } else { &[] };
-                (hashes.clone(), objects, bundle_utils::build_partial_bundle(carried, u64::MAX).unwrap().bytes)
+                (
+                    hashes.clone(),
+                    objects,
+                    bundle_utils::build_partial_bundle(carried, u64::MAX).unwrap().bytes,
+                )
             };
 
             let _client_scope = Scratch::new(&format!("deadline-batch-client-{}", out_of_time));
@@ -13151,12 +14712,16 @@ mod tests {
             let remote = FakeOffloadingRemote::start_marking(303, bundle, objects, cut);
             let client = RemoteClient::new(&remote.url, None).unwrap();
 
-            let fetched = runtime.block_on(fetch_missing_objects_in_chunks(&client, &hashes, 4))
+            let fetched = runtime
+                .block_on(fetch_missing_objects_in_chunks(&client, &hashes, 4))
                 .unwrap_or_else(|e| panic!("out of time {}: {}", out_of_time, e));
 
             assert_eq!(fetched, 10, "out of time {}", out_of_time);
             assert!(hashes.iter().all(|hash| file_utils::does_object_exist(hash).unwrap()));
-            let loose = hashes.iter().filter(|hash| remote.hits_for(&format!("/v1/objects/{}", hash)) > 0).count();
+            let loose = hashes
+                .iter()
+                .filter(|hash| remote.hits_for(&format!("/v1/objects/{}", hash)) > 0)
+                .count();
 
             if out_of_time {
                 assert_eq!(remote.batch_hits(), 1, "one batch, then no more");
@@ -13182,18 +14747,22 @@ mod tests {
 
         let (hashes, objects) = {
             let _server_scope = Scratch::new("budget-batch-server");
-            let hashes: Vec<String> = (0..10).map(|i| store_blob(&format!("budget-wave-{}", i))).collect();
-            let objects: HashMap<String, Vec<u8>> = hashes.iter()
+            let hashes: Vec<String> =
+                (0..10).map(|i| store_blob(&format!("budget-wave-{}", i))).collect();
+            let objects: HashMap<String, Vec<u8>> = hashes
+                .iter()
                 .map(|hash| (hash.clone(), file_utils::retrieve_object_by_hash(hash).unwrap()))
                 .collect();
             (hashes, objects)
         };
 
         let _client_scope = Scratch::new("budget-batch-client");
-        let remote = FakeOffloadingRemote::start_marking(303, Vec::new(), objects, Some(FakeCut::Budget(2)));
+        let remote =
+            FakeOffloadingRemote::start_marking(303, Vec::new(), objects, Some(FakeCut::Budget(2)));
         let client = RemoteClient::new(&remote.url, None).unwrap();
 
-        let fetched = runtime.block_on(fetch_missing_objects_in_chunks(&client, &hashes, 4)).unwrap();
+        let fetched =
+            runtime.block_on(fetch_missing_objects_in_chunks(&client, &hashes, 4)).unwrap();
 
         assert_eq!(fetched, 10);
         assert!(hashes.iter().all(|hash| file_utils::does_object_exist(hash).unwrap()));
@@ -13217,19 +14786,25 @@ mod tests {
 
         let (hashes, objects) = {
             let _server_scope = Scratch::new("empty-budget-batch-server");
-            let hashes: Vec<String> = (0..10).map(|i| store_blob(&format!("empty-budget-{}", i))).collect();
-            let objects: HashMap<String, Vec<u8>> = hashes.iter()
+            let hashes: Vec<String> =
+                (0..10).map(|i| store_blob(&format!("empty-budget-{}", i))).collect();
+            let objects: HashMap<String, Vec<u8>> = hashes
+                .iter()
                 .map(|hash| (hash.clone(), file_utils::retrieve_object_by_hash(hash).unwrap()))
                 .collect();
             (hashes, objects)
         };
 
         let _client_scope = Scratch::new("empty-budget-batch-client");
-        let remote = FakeOffloadingRemote::start_marking(303, Vec::new(), objects, Some(FakeCut::Budget(0)));
+        let remote =
+            FakeOffloadingRemote::start_marking(303, Vec::new(), objects, Some(FakeCut::Budget(0)));
         let client = RemoteClient::new(&remote.url, None).unwrap();
 
         let fetch = fetch_missing_objects_in_chunks(&client, &hashes, 4);
-        let fetched = runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(20), fetch).await })
+        let fetched = runtime
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(20), fetch).await
+            })
             .expect("the client stops asking")
             .unwrap();
 
@@ -13251,23 +14826,34 @@ mod tests {
 
         let (hashes, objects) = {
             let _server_scope = Scratch::new("unknown-mark-batch-server");
-            let hashes: Vec<String> = (0..10).map(|i| store_blob(&format!("unknown-mark-{}", i))).collect();
-            let objects: HashMap<String, Vec<u8>> = hashes.iter()
+            let hashes: Vec<String> =
+                (0..10).map(|i| store_blob(&format!("unknown-mark-{}", i))).collect();
+            let objects: HashMap<String, Vec<u8>> = hashes
+                .iter()
                 .map(|hash| (hash.clone(), file_utils::retrieve_object_by_hash(hash).unwrap()))
                 .collect();
             (hashes, objects)
         };
 
         let _client_scope = Scratch::new("unknown-mark-batch-client");
-        let remote = FakeOffloadingRemote::start_marking(303, Vec::new(), objects, Some(FakeCut::Other("truncated", 1)));
+        let remote = FakeOffloadingRemote::start_marking(
+            303,
+            Vec::new(),
+            objects,
+            Some(FakeCut::Other("truncated", 1)),
+        );
         let client = RemoteClient::new(&remote.url, None).unwrap();
 
-        let fetched = runtime.block_on(fetch_missing_objects_in_chunks(&client, &hashes, 4)).unwrap();
+        let fetched =
+            runtime.block_on(fetch_missing_objects_in_chunks(&client, &hashes, 4)).unwrap();
 
         assert_eq!(fetched, 10);
         assert!(hashes.iter().all(|hash| file_utils::does_object_exist(hash).unwrap()));
         assert_eq!(remote.batch_hits(), 3, "each chunk is asked for once");
-        let loose = hashes.iter().filter(|hash| remote.hits_for(&format!("/v1/objects/{}", hash)) > 0).count();
+        let loose = hashes
+            .iter()
+            .filter(|hash| remote.hits_for(&format!("/v1/objects/{}", hash)) > 0)
+            .count();
         assert_eq!(loose, 7, "what each batch carried is not fetched again");
         assert_eq!(client.batch_lane_closure(), None);
     }
@@ -13298,7 +14884,8 @@ mod tests {
 
         assert!(
             error.to_lowercase().contains("location"),
-            "the error should name the missing Location header: {}", error
+            "the error should name the missing Location header: {}",
+            error
         );
     }
 
@@ -13315,7 +14902,10 @@ mod tests {
 
             if let Ok((mut stream, _)) = listener.accept() {
                 let _ = read_test_request(&mut stream);
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
                 let _ = stream.flush();
             }
         });
@@ -13325,7 +14915,13 @@ mod tests {
         *client.served_anchor.write().unwrap() = Some(false);
         assert!(clone.serves_no_anchor(), "the handshake's answer is shared");
 
-        let anchor = TrustAnchorDto { genesis: "a".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None };
+        let anchor = TrustAnchorDto {
+            genesis: "a".repeat(64),
+            enabled_at: 1,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: None,
+        };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(client.put_trust(&anchor)).unwrap();
         assert!(!clone.serves_no_anchor(), "a landed upload means the remote serves an anchor");
@@ -13347,7 +14943,8 @@ mod tests {
                 "pallets": { "main": head },
                 "trust": null,
                 "tombstones": { "gone": tombstone },
-            }).to_string();
+            })
+            .to_string();
 
             std::thread::spawn(move || {
                 use std::io::Write;
@@ -13358,32 +14955,50 @@ mod tests {
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
                         Connection: close\r\n\r\n{}",
-                        body.len(), body
+                        body.len(),
+                        body
                     );
                     let _ = stream.flush();
                 }
             });
 
             let client = RemoteClient::new(&url, None).unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(client.fetch_info())
         };
 
         let hash = "ab".repeat(32);
         assert!(serve(hash.clone(), hash.clone()).is_ok(), "a canonical head must pass");
 
-        let error = serve(hash.to_uppercase(), hash.clone()).err().expect("an uppercase head must be refused");
+        let error = serve(hash.to_uppercase(), hash.clone())
+            .err()
+            .expect("an uppercase head must be refused");
         assert!(error.contains("not an object hash"), "{}", error);
-        assert!(!error.contains(&hash.to_uppercase()), "the remote's value is not repeated: {}", error);
-        assert!(error.contains("remote_protocol_violation"), "the code is the protocol's: {}", error);
+        assert!(
+            !error.contains(&hash.to_uppercase()),
+            "the remote's value is not repeated: {}",
+            error
+        );
+        assert!(
+            error.contains("remote_protocol_violation"),
+            "the code is the protocol's: {}",
+            error
+        );
 
-        let error = serve(hash.clone(), hash.to_uppercase()).err().expect("an uppercase tombstone must be refused");
+        let error = serve(hash.clone(), hash.to_uppercase())
+            .err()
+            .expect("an uppercase tombstone must be refused");
         assert!(error.contains("not an object hash"), "{}", error);
     }
 
     /// Serve one handshake naming `default_pallet`, a pallet `pallet` beside `main`, and a
     /// tombstone `tombstone`, and return what [`RemoteClient::fetch_info`] makes of it.
-    fn serve_handshake_naming(default_pallet: &str, pallet: &str, tombstone: &str) -> Result<WarehouseInfo, String> {
+    fn serve_handshake_naming(
+        default_pallet: &str,
+        pallet: &str,
+        tombstone: &str,
+    ) -> Result<WarehouseInfo, String> {
         let hash = "ab".repeat(32);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -13393,7 +15008,8 @@ mod tests {
             "pallets": { "main": hash, pallet: hash },
             "trust": null,
             "tombstones": { tombstone: hash },
-        }).to_string();
+        })
+        .to_string();
 
         std::thread::spawn(move || {
             use std::io::Write;
@@ -13404,7 +15020,8 @@ mod tests {
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
                     Connection: close\r\n\r\n{}",
-                    body.len(), body
+                    body.len(),
+                    body
                 );
                 let _ = stream.flush();
             }
@@ -13436,14 +15053,16 @@ mod tests {
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
                         Connection: close\r\n\r\n{}",
-                        body.len(), body
+                        body.len(),
+                        body
                     );
                     let _ = stream.flush();
                 }
             });
 
             let client = RemoteClient::new(&url, None).unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(client.fetch_info()).err().expect("another version is refused")
         };
 
@@ -13457,9 +15076,15 @@ mod tests {
 
         for (body, expected) in [
             // The shape this build reads, and one it cannot.
-            (r#"{"protocol":"2999-01-01","default_pallet":"main","pallets":{},"trust":null}"#, newer),
+            (
+                r#"{"protocol":"2999-01-01","default_pallet":"main","pallets":{},"trust":null}"#,
+                newer,
+            ),
             (r#"{"protocol":"2999-01-01","pallets":["main"],"trust":7}"#, newer),
-            (r#"{"protocol":"2001-01-01","default_pallet":"main","pallets":{},"trust":null}"#, older),
+            (
+                r#"{"protocol":"2001-01-01","default_pallet":"main","pallets":{},"trust":null}"#,
+                older,
+            ),
             (r#"{"protocol":"2001-01-01"}"#, older),
             (r#"{"protocol":"999"}"#, unknown),
             (r#"{"protocol":"2999-01-0\u001b"}"#, unknown),
@@ -13505,10 +15130,22 @@ mod tests {
         ];
 
         for (place, answer) in refused {
-            let error = answer.err().unwrap_or_else(|| panic!("an unsafe name as {} must be refused", place));
+            let error = answer
+                .err()
+                .unwrap_or_else(|| panic!("an unsafe name as {} must be refused", place));
             assert!(error.contains("control or formatting character"), "{}: {}", place, error);
-            assert!(error.contains("remote_protocol_violation"), "{}: the code is the protocol's: {}", place, error);
-            assert!(!error.contains("zq9"), "{}: the remote's name is not repeated: {}", place, error);
+            assert!(
+                error.contains("remote_protocol_violation"),
+                "{}: the code is the protocol's: {}",
+                place,
+                error
+            );
+            assert!(
+                !error.contains("zq9"),
+                "{}: the remote's name is not repeated: {}",
+                place,
+                error
+            );
         }
     }
 
@@ -13522,7 +15159,10 @@ mod tests {
     fn fetch_info_refuses_a_handshake_that_deletes_or_defaults_to_a_meta_pallet() {
         let passing = [
             ("a live meta pallet", serve_handshake_naming("main", "@office", "gone")),
-            ("an unparseable default and tombstone", serve_handshake_naming("Trunk", "@kv", "Gone")),
+            (
+                "an unparseable default and tombstone",
+                serve_handshake_naming("Trunk", "@kv", "Gone"),
+            ),
         ];
 
         for (place, answer) in passing {
@@ -13537,8 +15177,18 @@ mod tests {
 
         for (place, answer) in refused {
             let error = answer.err().unwrap_or_else(|| panic!("{} must be refused", place));
-            assert!(error.contains("a meta pallet as deleted or as its default pallet"), "{}: {}", place, error);
-            assert!(error.contains("remote_protocol_violation"), "{}: the code is the protocol's: {}", place, error);
+            assert!(
+                error.contains("a meta pallet as deleted or as its default pallet"),
+                "{}: {}",
+                place,
+                error
+            );
+            assert!(
+                error.contains("remote_protocol_violation"),
+                "{}: the code is the protocol's: {}",
+                place,
+                error
+            );
         }
     }
 
@@ -13592,20 +15242,27 @@ mod tests {
             Content-Length: 0\r\nConnection: close\r\n\r\n";
         const UNAVAILABLE: &str = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\n\
             Content-Length: 0\r\nConnection: close\r\n\r\n";
-        const ABSENT: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const ABSENT: &str =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
         for (index, refusal) in [THROTTLED, UNAVAILABLE].into_iter().enumerate() {
             let (url, requests) = start_answering_remote(vec![refusal, refusal, ABSENT]);
             let client = fast_client(&url);
-            let outcome = runtime.block_on(client.fetch_batch(&["a".repeat(64)]))
+            let outcome = runtime
+                .block_on(client.fetch_batch(&["a".repeat(64)]))
                 .expect("a refused batch POST is re-sent, not failed");
             assert!(matches!(outcome, BatchOutcome::EndpointAbsent), "{:?}", outcome);
-            assert_eq!(*requests.lock().unwrap(), 3, "two refused POSTs, then the one that answered");
+            assert_eq!(
+                *requests.lock().unwrap(),
+                3,
+                "two refused POSTs, then the one that answered"
+            );
 
             let (url, requests) = start_answering_remote(vec![refusal, ABSENT]);
             let client = fast_client(&url);
-            let signature = runtime.block_on(client.fetch_signature(&"p".repeat(64)))
+            let signature = runtime
+                .block_on(client.fetch_signature(&"p".repeat(64)))
                 .expect("a refused signature GET is re-sent, not failed");
             assert!(signature.is_none(), "the 404 after the refusal is an unsigned parcel");
             assert_eq!(*requests.lock().unwrap(), 2);
@@ -13613,15 +15270,22 @@ mod tests {
             let (url, requests) = start_answering_remote(vec![refusal, ABSENT]);
             let client = fast_client(&url);
             let scratch = Scratch::new(&format!("refused-bundle-{}", index));
-            let fetched = runtime.block_on(download_whole_bundle(&client, &scratch.root.join("bundle")))
+            let fetched = runtime
+                .block_on(download_whole_bundle(&client, &scratch.root.join("bundle")))
                 .expect("a refused bundle GET is re-sent, not failed");
             assert_eq!(fetched, BundleDownload::Absent, "the 404 after the refusal is no bundle");
             assert_eq!(*requests.lock().unwrap(), 2);
 
             let (url, requests) = start_answering_remote(vec![refusal, ABSENT]);
             let client = fast_client(&url);
-            let Err(error) = runtime.block_on(client.fetch_info()) else { panic!("the handshake 404 is an error") };
-            assert!(error.contains("404"), "the answer after the refusal decides, not the refusal: {}", error);
+            let Err(error) = runtime.block_on(client.fetch_info()) else {
+                panic!("the handshake 404 is an error")
+            };
+            assert!(
+                error.contains("404"),
+                "the answer after the refusal decides, not the refusal: {}",
+                error
+            );
             assert_eq!(*requests.lock().unwrap(), 2);
         }
     }
@@ -13641,56 +15305,91 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
         // Each future borrows the client alone, so the closures own their arguments.
-        type Mutation = Box<dyn for<'c> Fn(&'c RemoteClient) -> std::pin::Pin<Box<
-            dyn std::future::Future<Output = Result<(), String>> + 'c>>>;
+        type Mutation = Box<
+            dyn for<'c> Fn(
+                &'c RemoteClient,
+            ) -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<(), String>> + 'c>,
+            >,
+        >;
         let mutations: Vec<(&str, Mutation)> = vec![
-            ("upload_object", Box::new(move |client| {
-                let hash = "a".repeat(64);
-                Box::pin(async move { client.upload_object(&hash, b"bytes".to_vec()).await })
-            })),
-            ("upload_signature", Box::new(move |client| {
-                let hash = "a".repeat(64);
-                Box::pin(async move { client.upload_signature(&hash, b"sig".to_vec()).await })
-            })),
-            ("put_trust", Box::new(move |client| {
-                let anchor = TrustAnchorDto {
-                    genesis: "g".repeat(64),
-                    enabled_at: 0,
-                    boundary: Vec::new(),
-                    prior_genesis: None,
-                    adopts: None,
-                };
-                Box::pin(async move { client.put_trust(&anchor).await })
-            })),
-            ("update_ref", Box::new(move |client| {
-                let hash = "a".repeat(64);
-                Box::pin(async move { client.update_ref("main", Some(&hash), &hash, None).await })
-            })),
-            ("delete_ref", Box::new(move |client| {
-                let hash = "a".repeat(64);
-                Box::pin(async move { client.delete_ref("feature", &hash).await })
-            })),
+            (
+                "upload_object",
+                Box::new(move |client| {
+                    let hash = "a".repeat(64);
+                    Box::pin(async move { client.upload_object(&hash, b"bytes".to_vec()).await })
+                }),
+            ),
+            (
+                "upload_signature",
+                Box::new(move |client| {
+                    let hash = "a".repeat(64);
+                    Box::pin(async move { client.upload_signature(&hash, b"sig".to_vec()).await })
+                }),
+            ),
+            (
+                "put_trust",
+                Box::new(move |client| {
+                    let anchor = TrustAnchorDto {
+                        genesis: "g".repeat(64),
+                        enabled_at: 0,
+                        boundary: Vec::new(),
+                        prior_genesis: None,
+                        adopts: None,
+                    };
+                    Box::pin(async move { client.put_trust(&anchor).await })
+                }),
+            ),
+            (
+                "update_ref",
+                Box::new(move |client| {
+                    let hash = "a".repeat(64);
+                    Box::pin(
+                        async move { client.update_ref("main", Some(&hash), &hash, None).await },
+                    )
+                }),
+            ),
+            (
+                "delete_ref",
+                Box::new(move |client| {
+                    let hash = "a".repeat(64);
+                    Box::pin(async move { client.delete_ref("feature", &hash).await })
+                }),
+            ),
         ];
 
         for (name, mutation) in &mutations {
             let (url, requests) = start_answering_remote(vec![UNAVAILABLE, UNAVAILABLE, DONE]);
             let client = fast_client(&url);
-            runtime.block_on(mutation(&client))
-                .unwrap_or_else(|error| panic!("{}: a 503 with Retry-After is re-sent, not failed: {}", name, error));
-            assert_eq!(*requests.lock().unwrap(), 3, "{}: two refusals, then the one that answered", name);
+            runtime.block_on(mutation(&client)).unwrap_or_else(|error| {
+                panic!("{}: a 503 with Retry-After is re-sent, not failed: {}", name, error)
+            });
+            assert_eq!(
+                *requests.lock().unwrap(),
+                3,
+                "{}: two refusals, then the one that answered",
+                name
+            );
 
             let (url, requests) = start_answering_remote(vec![MAYBE_LANDED, DONE]);
             let client = fast_client(&url);
-            let error = runtime.block_on(mutation(&client))
+            let error = runtime
+                .block_on(mutation(&client))
                 .expect_err(&format!("{}: a 503 without Retry-After is the answer", name));
             assert!(error.contains("503"), "{}: {}", name, error);
-            assert_eq!(*requests.lock().unwrap(), 1, "{}: a 503 that may have landed is not sent again", name);
+            assert_eq!(
+                *requests.lock().unwrap(),
+                1,
+                "{}: a 503 that may have landed is not sent again",
+                name
+            );
         }
     }
 
     #[test]
     fn origin_relative_path_keeps_path_and_query_and_drops_userinfo() {
-        let url = reqwest::Url::parse("http://user:pw@127.0.0.1:9/responses/bundle?sig=a%2Fb").unwrap();
+        let url =
+            reqwest::Url::parse("http://user:pw@127.0.0.1:9/responses/bundle?sig=a%2Fb").unwrap();
         assert_eq!(origin_relative_path(&url), "/responses/bundle?sig=a%2Fb");
         let url = reqwest::Url::parse("http://127.0.0.1:9/responses/bundle").unwrap();
         assert_eq!(origin_relative_path(&url), "/responses/bundle");
@@ -13704,8 +15403,16 @@ mod tests {
         let backoff = std::time::Duration::from_millis(400);
         let samples: Vec<std::time::Duration> = (0..64).map(|_| jittered(wait, backoff)).collect();
 
-        assert!(samples.iter().all(|sample| *sample >= wait && *sample <= wait + backoff / 2), "{:?}", samples);
-        assert!(samples.iter().any(|sample| *sample != samples[0]), "64 identical waits: {:?}", samples);
+        assert!(
+            samples.iter().all(|sample| *sample >= wait && *sample <= wait + backoff / 2),
+            "{:?}",
+            samples
+        );
+        assert!(
+            samples.iter().any(|sample| *sample != samples[0]),
+            "64 identical waits: {:?}",
+            samples
+        );
     }
 
     /// A remote that reads one request and answers it with a bare status line and an empty body —
@@ -13748,25 +15455,33 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
         for (status, reason) in [(404u16, "Not Found"), (405, "Method Not Allowed")] {
-            let absent = RemoteClient::new(&start_status_only_remote(status, reason), None).unwrap();
-            let outcome = runtime.block_on(absent.fetch_batch(&["a".repeat(64)]))
-                .unwrap_or_else(|e| panic!("a {} is the absence signal, not a failure: {}", status, e));
+            let absent =
+                RemoteClient::new(&start_status_only_remote(status, reason), None).unwrap();
+            let outcome =
+                runtime.block_on(absent.fetch_batch(&["a".repeat(64)])).unwrap_or_else(|e| {
+                    panic!("a {} is the absence signal, not a failure: {}", status, e)
+                });
             assert!(
                 matches!(outcome, BatchOutcome::EndpointAbsent),
                 "a {} must produce the absence signal the caller falls back on, not bundle bytes: \
-                {:?}", status, outcome
+                {:?}",
+                status,
+                outcome
             );
             assert!(!absent.batch_lane_open(), "a {} closes the batch lane", status);
             assert_eq!(
-                absent.batch_lane_closure(), Some(BatchLaneClosure::EndpointAbsent),
-                "a {} closes the lane for the endpoint's absence, not for a slow head", status
+                absent.batch_lane_closure(),
+                Some(BatchLaneClosure::EndpointAbsent),
+                "a {} closes the lane for the endpoint's absence, not for a slow head",
+                status
             );
         }
 
-        let broken = RemoteClient::new(
-            &start_status_only_remote(500, "Internal Server Error"), None
-        ).unwrap();
-        let error = runtime.block_on(broken.fetch_batch(&["a".repeat(64)]))
+        let broken =
+            RemoteClient::new(&start_status_only_remote(500, "Internal Server Error"), None)
+                .unwrap();
+        let error = runtime
+            .block_on(broken.fetch_batch(&["a".repeat(64)]))
             .expect_err("a server error must not be reported as the endpoint being absent");
         assert!(
             error.contains("500"),
@@ -13774,7 +15489,8 @@ mod tests {
             carry an `|| contains(\"batch\")` disjunct, which could not fail: every error path \
             out of fetch_batch names the batch action, so the disjunct was satisfied by any Err \
             at all — including a head-wait expiry, which is precisely the outcome this fixture \
-            exists to keep distinguishable from a real refusal: {}", error
+            exists to keep distinguishable from a real refusal: {}",
+            error
         );
         assert!(broken.batch_lane_open(), "a server error is no reason to stop batching");
     }
@@ -13840,15 +15556,18 @@ mod tests {
         });
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "fetch_batch hung past the test's own {:?} ceiling — no timeout fired at all",
-                hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "fetch_batch hung past the test's own {:?} ceiling — no timeout fired at all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a redirect target that never answers must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
     }
 
@@ -13857,7 +15576,10 @@ mod tests {
     /// long enough to trip a silence budget, with a total duration comfortably past one. The
     /// redirect-follow station's own sibling to `start_steady_drip_remote`
     /// (`fetch_object_survives_a_slow_but_steadily_progressing_body`'s own fixture).
-    fn start_batch_redirect_then_drip_remote(chunks: Vec<Vec<u8>>, gap: std::time::Duration) -> String {
+    fn start_batch_redirect_then_drip_remote(
+        chunks: Vec<Vec<u8>>,
+        gap: std::time::Duration,
+    ) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let base = url.clone();
@@ -13945,7 +15667,10 @@ mod tests {
             .expect("a served bundle is not the absence signal");
 
         assert_eq!(stats.stored_objects, 1, "the full bundle must arrive intact despite the drip");
-        assert!(file_utils::does_object_exist(&hash).unwrap(), "the dripped object landed in this store");
+        assert!(
+            file_utils::does_object_exist(&hash).unwrap(),
+            "the dripped object landed in this store"
+        );
     }
 
     /// The designed transport for chunks (DESIGN.html §9.4b: "clone, lower and scope fetch all fetch
@@ -13996,7 +15721,8 @@ mod tests {
         let client = RemoteClient::new(&remote.url, None).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let fetched = runtime.block_on(fetch_recipe_chunks(&client, &[recipe_hash]))
+        let fetched = runtime
+            .block_on(fetch_recipe_chunks(&client, &[recipe_hash]))
             .expect("both chunks fetch loose");
 
         assert_eq!(fetched, 2);
@@ -14044,7 +15770,9 @@ mod tests {
                     std::thread::spawn(move || {
                         use std::io::Write;
 
-                        let Some((method, path, _, _)) = read_test_request(&mut stream) else { return };
+                        let Some((method, path, _, _)) = read_test_request(&mut stream) else {
+                            return;
+                        };
                         let earlier = {
                             let mut paths = paths.lock().unwrap();
                             let earlier = paths.iter().filter(|seen| **seen == path).count();
@@ -14057,7 +15785,8 @@ mod tests {
                             return;
                         }
 
-                        let bytes = path.strip_prefix("/v1/objects/").and_then(|hash| objects.get(hash));
+                        let bytes =
+                            path.strip_prefix("/v1/objects/").and_then(|hash| objects.get(hash));
                         match bytes {
                             Some(_) if earlier < refusals => {
                                 let retry_after = retry_after
@@ -14125,21 +15854,33 @@ mod tests {
         let worker = client.clone();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let first = runtime.block_on(fetch_missing_objects(&client, &hashes[..2]))
+        let first = runtime
+            .block_on(fetch_missing_objects(&client, &hashes[..2]))
             .expect("a degraded batch falls back to loose GETs");
         assert_eq!(first, 2);
-        assert_eq!(remote.hits_for("/v1/objects/batch"), 1, "the first wave asked the batch endpoint");
+        assert_eq!(
+            remote.hits_for("/v1/objects/batch"),
+            1,
+            "the first wave asked the batch endpoint"
+        );
 
-        let second = runtime.block_on(fetch_missing_objects(&worker, &hashes[2..]))
+        let second = runtime
+            .block_on(fetch_missing_objects(&worker, &hashes[2..]))
             .expect("the second wave fetches loose");
         assert_eq!(second, 2);
         assert_eq!(
-            remote.hits_for("/v1/objects/batch"), 1,
+            remote.hits_for("/v1/objects/batch"),
+            1,
             "a closed lane is not asked again, by this client or a clone of it"
         );
         for hash in &hashes {
             assert!(file_utils::does_object_exist(hash).unwrap(), "{} landed", hash);
-            assert_eq!(remote.hits_for(&format!("/v1/objects/{}", hash)), 1, "{} was fetched loose once", hash);
+            assert_eq!(
+                remote.hits_for(&format!("/v1/objects/{}", hash)),
+                1,
+                "{} was fetched loose once",
+                hash
+            );
         }
     }
 
@@ -14155,15 +15896,16 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let bytes = runtime.block_on(client.fetch_object(&hashes[0]))
-            .expect("one 429 is retried past");
+        let bytes =
+            runtime.block_on(client.fetch_object(&hashes[0])).expect("one 429 is retried past");
         let elapsed = started.elapsed();
 
         assert_eq!(bytes, expected);
         assert_eq!(remote.hits_for(&format!("/v1/objects/{}", hashes[0])), 2, "one retry");
         assert!(
             elapsed >= std::time::Duration::from_secs(1),
-            "elapsed {:?}: the remote's Retry-After of 1s was not waited", elapsed
+            "elapsed {:?}: the remote's Retry-After of 1s was not waited",
+            elapsed
         );
     }
 
@@ -14177,7 +15919,8 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let error = runtime.block_on(client.fetch_object(&hashes[0]))
+        let error = runtime
+            .block_on(client.fetch_object(&hashes[0]))
             .expect_err("a throttle that never lifts must fail");
         let elapsed = started.elapsed();
 
@@ -14193,7 +15936,9 @@ mod tests {
         let margin = std::time::Duration::from_secs(1);
         assert!(
             elapsed < FAST.throttle_patience + margin,
-            "elapsed {:?} overran the throttle patience {:?}", elapsed, FAST.throttle_patience
+            "elapsed {:?} overran the throttle patience {:?}",
+            elapsed,
+            FAST.throttle_patience
         );
     }
 
@@ -14206,7 +15951,8 @@ mod tests {
         let client = fast_client(&remote.url);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.fetch_object(&hashes[0]))
+        let error = runtime
+            .block_on(client.fetch_object(&hashes[0]))
             .expect_err("a 503 without Retry-After is not retried");
 
         assert!(error.contains("(503)"), "{}", error);
@@ -14224,7 +15970,8 @@ mod tests {
         let client = fast_client(&remote.url);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let bytes = runtime.block_on(client.fetch_object(&hashes[0]))
+        let bytes = runtime
+            .block_on(client.fetch_object(&hashes[0]))
             .expect("one 503 with Retry-After is waited out");
 
         assert_eq!(bytes, expected);
@@ -14242,14 +15989,16 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let error = runtime.block_on(client.fetch_object(&hashes[0]))
+        let error = runtime
+            .block_on(client.fetch_object(&hashes[0]))
             .expect_err("a server that never comes back must fail");
         let elapsed = started.elapsed();
 
         assert!(error.contains("(503)"), "the error names the remote's answer: {}", error);
         assert!(
             error.contains(&format!("after retrying for up to {:?}", FAST.unavailable_patience)),
-            "the error names the unavailable patience: {}", error
+            "the error names the unavailable patience: {}",
+            error
         );
         assert!(remote.hits_for(&format!("/v1/objects/{}", hashes[0])) > 1, "the 503 was retried");
         // The patience runs from the first refusal; this clock started before the first request
@@ -14257,7 +16006,9 @@ mod tests {
         let margin = std::time::Duration::from_secs(1);
         assert!(
             elapsed < FAST.unavailable_patience + margin,
-            "elapsed {:?} overran the unavailable patience {:?}", elapsed, FAST.unavailable_patience
+            "elapsed {:?} overran the unavailable patience {:?}",
+            elapsed,
+            FAST.unavailable_patience
         );
     }
 
@@ -14272,24 +16023,36 @@ mod tests {
             Content-Length: 0\r\nConnection: close\r\n\r\n";
         const THROTTLED: &str = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\n\
             Content-Length: 0\r\nConnection: close\r\n\r\n";
-        const ABSENT: &str = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const ABSENT: &str =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         // Four `503`s wait at least 0.2 + 0.4 + 0.8 + 1.6 s, past the 2.59 s throttle patience,
         // and at most half as long again, well inside this unavailable patience.
         let budgets = Budgets { unavailable_patience: std::time::Duration::from_secs(9), ..FAST };
         let (url, requests) = start_answering_remote(vec![
-            THROTTLED, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, THROTTLED, ABSENT,
+            THROTTLED,
+            UNAVAILABLE,
+            UNAVAILABLE,
+            UNAVAILABLE,
+            UNAVAILABLE,
+            THROTTLED,
+            ABSENT,
         ]);
         let client = RemoteClient::new_test_with_budgets(&url, budgets);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let signature = runtime.block_on(client.fetch_signature(&"p".repeat(64)))
+        let signature = runtime
+            .block_on(client.fetch_signature(&"p".repeat(64)))
             .expect("the throttle after the drain is waited out");
         let elapsed = started.elapsed();
 
         assert!(signature.is_none(), "the 404 after the refusals is an unsigned parcel");
         assert_eq!(*requests.lock().unwrap(), 7);
-        assert!(elapsed > FAST.throttle_patience, "the 503s outlasted the throttle patience ({:?})", elapsed);
+        assert!(
+            elapsed > FAST.throttle_patience,
+            "the 503s outlasted the throttle patience ({:?})",
+            elapsed
+        );
     }
 
     /// Alternating refusals restart their runs, so neither kind's patience ends them; the cap on
@@ -14301,18 +16064,24 @@ mod tests {
             Content-Length: 0\r\nConnection: close\r\n\r\n";
         const THROTTLED: &str = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\n\
             Content-Length: 0\r\nConnection: close\r\n\r\n";
-        let answers: Vec<&'static str> = (0..100).map(|i| if i % 2 == 0 { THROTTLED } else { UNAVAILABLE }).collect();
+        let answers: Vec<&'static str> =
+            (0..100).map(|i| if i % 2 == 0 { THROTTLED } else { UNAVAILABLE }).collect();
         let (url, _) = start_answering_remote(answers);
         let client = fast_client(&url);
         let cap = FAST.throttle_patience + FAST.unavailable_patience;
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let error = runtime.block_on(client.fetch_signature(&"p".repeat(64)))
+        let error = runtime
+            .block_on(client.fetch_signature(&"p".repeat(64)))
             .expect_err("refusals that never stop must fail");
         let elapsed = started.elapsed();
 
-        assert!(error.contains(&format!("after retrying for up to {:?}", cap)), "the error names the cap: {}", error);
+        assert!(
+            error.contains(&format!("after retrying for up to {:?}", cap)),
+            "the error names the cap: {}",
+            error
+        );
         // The cap runs from the first refusal; this clock started before the first request was
         // sent, so a loaded runner overruns it by that request's time (6.301 s on macOS CI).
         let margin = std::time::Duration::from_secs(1);
@@ -14332,7 +16101,10 @@ mod tests {
         };
 
         assert_eq!(refused_for_now(&response(429, None), &FAST), Some(FAST.throttle_patience));
-        assert_eq!(refused_for_now(&response(503, Some("5")), &FAST), Some(FAST.unavailable_patience));
+        assert_eq!(
+            refused_for_now(&response(503, Some("5")), &FAST),
+            Some(FAST.unavailable_patience)
+        );
         assert_eq!(
             refused_for_now(&response(503, Some("Wed, 21 Oct 2026 07:28:00 GMT")), &FAST),
             Some(FAST.unavailable_patience),
@@ -14355,16 +16127,25 @@ mod tests {
             let remote = ScriptedObjectRemote::start(objects, status, usize::MAX, Some(0));
             let client = fast_client(&remote.url);
 
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(client.fetch_object_classified(&hashes[0]))
         };
 
         for status in [503, 429] {
-            assert!(matches!(classify(status), ObjectFetch::Unreachable(_)), "a {} cannot serve now", status);
+            assert!(
+                matches!(classify(status), ObjectFetch::Unreachable(_)),
+                "a {} cannot serve now",
+                status
+            );
         }
 
         for status in [500, 404] {
-            assert!(matches!(classify(status), ObjectFetch::Refused(_)), "a {} is the remote's answer", status);
+            assert!(
+                matches!(classify(status), ObjectFetch::Refused(_)),
+                "a {} is the remote's answer",
+                status
+            );
         }
     }
 
@@ -14374,7 +16155,10 @@ mod tests {
         let backoff = std::time::Duration::from_millis(400);
         assert_eq!(throttle_wait(None, backoff), backoff);
         assert_eq!(throttle_wait(Some(std::time::Duration::ZERO), backoff), backoff);
-        assert_eq!(throttle_wait(Some(std::time::Duration::from_secs(2)), backoff), std::time::Duration::from_secs(2));
+        assert_eq!(
+            throttle_wait(Some(std::time::Duration::from_secs(2)), backoff),
+            std::time::Duration::from_secs(2)
+        );
     }
 
     /// While a transfer task does blocking work, a runtime with one worker still runs its other
@@ -14403,7 +16187,11 @@ mod tests {
             let hashes = [hash.clone()];
             let (recipe, _) = store_recipe(&["off-worker"]);
 
-            let remote = FakeOffloadingRemote::start(303, Vec::new(), HashMap::from([(hash.clone(), content.clone())]));
+            let remote = FakeOffloadingRemote::start(
+                303,
+                Vec::new(),
+                HashMap::from([(hash.clone(), content.clone())]),
+            );
             let client = RemoteClient::new(&remote.url, None).unwrap();
             let intake = LateWithholdingRemote::start(HashSet::from([recipe.clone()]));
             let intake_client = RemoteClient::new(&intake.url, None).unwrap();
@@ -14413,7 +16201,9 @@ mod tests {
                 let (done, ran_beside) = (Arc::clone(&done), Arc::clone(&ran_beside));
                 Arc::new(move || {
                     let (turn, turns) = std::sync::mpsc::channel();
-                    tokio::spawn(async move { let _ = turn.send(()); });
+                    tokio::spawn(async move {
+                        let _ = turn.send(());
+                    });
                     if turns.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
                         ran_beside.fetch_add(1, Ordering::SeqCst);
                     }
@@ -14423,29 +16213,62 @@ mod tests {
             TEST_OFF_WORKER_STEP.with(|cell| *cell.borrow_mut() = Some(step));
             let _clear = ClearStep;
 
-            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+                .unwrap();
             runtime.block_on(async {
                 match pool {
                     "loose" => assert_eq!(fetch_loose_objects(&client, &hashes).await, Ok(1)),
                     "read" => assert_eq!(
-                        read_objects_verified(&client, &hashes).await, Ok(vec![(hash.clone(), content.clone())]),
+                        read_objects_verified(&client, &hashes).await,
+                        Ok(vec![(hash.clone(), content.clone())]),
                     ),
                     "corrupt" => assert_eq!(
-                        fetch_corrupt_replacements(&client, &hashes).await, (1, BTreeMap::new()),
+                        fetch_corrupt_replacements(&client, &hashes).await,
+                        (1, BTreeMap::new()),
                     ),
-                    _ => send_withheld_recipes(
-                        &intake_client, WithheldIntake::Direct, &BTreeSet::from([recipe.clone()]), &Progress::NONE,
-                    ).await,
+                    _ => {
+                        send_withheld_recipes(
+                            &intake_client,
+                            WithheldIntake::Direct,
+                            &BTreeSet::from([recipe.clone()]),
+                            &Progress::NONE,
+                        )
+                        .await
+                    }
                 }
             });
 
-            assert_eq!(done.load(Ordering::SeqCst), pieces, "{}: the pieces of blocking work", pool);
-            assert_eq!(ran_beside.load(Ordering::SeqCst), pieces, "{}: another task ran beside each piece", pool);
+            assert_eq!(
+                done.load(Ordering::SeqCst),
+                pieces,
+                "{}: the pieces of blocking work",
+                pool
+            );
+            assert_eq!(
+                ran_beside.load(Ordering::SeqCst),
+                pieces,
+                "{}: another task ran beside each piece",
+                pool
+            );
 
             let stores = matches!(pool, "loose" | "corrupt");
-            assert_eq!(file_utils::does_object_exist(&hash), Ok(stores), "{}: in the caller's store", pool);
+            assert_eq!(
+                file_utils::does_object_exist(&hash),
+                Ok(stores),
+                "{}: in the caller's store",
+                pool
+            );
 
-            let sent = intake.intake.lock().unwrap().iter().map(|(sent, _)| sent.clone()).collect::<Vec<_>>();
+            let sent = intake
+                .intake
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(sent, _)| sent.clone())
+                .collect::<Vec<_>>();
             let owed = if pool == "recipe" { vec![recipe] } else { Vec::new() };
             assert_eq!(sent, owed, "{}: read from the caller's store and sent", pool);
         }
@@ -14461,7 +16284,8 @@ mod tests {
     /// still force-fetched and repaired — in the same call, so the pack-only guard can't be
     /// satisfied by accidentally skipping every hash.
     #[test]
-    fn fetch_corrupt_replacements_skips_a_pack_resident_hash_but_still_repairs_a_corrupt_loose_one() {
+    fn fetch_corrupt_replacements_skips_a_pack_resident_hash_but_still_repairs_a_corrupt_loose_one()
+    {
         let _scratch = Scratch::new("corrupt-replacements-pack-guard");
 
         // A hash already packed, correctly, before this call ever runs — the exact shape `compact`
@@ -14469,27 +16293,41 @@ mod tests {
         // object directly (mirroring `pack_utils`'s own `store_loose` test fixture) rather than via
         // `LooseObjectBuilder`, so the hash is exactly `blake3(pack_resident_content)` and the fake
         // remote below can serve those same raw bytes back under that hash.
-        let pack_resident_content = crate::util::object_utils::blob_bytes(b"already packed and perfectly fine");
+        let pack_resident_content =
+            crate::util::object_utils::blob_bytes(b"already packed and perfectly fine");
         let pack_resident_hash = blake3::hash(&pack_resident_content).to_hex().to_string();
         file_utils::write_object_to_file(
             &crate::util::taint_utils::DurablePath::loose_object(&pack_resident_hash).unwrap(),
-            zstd::encode_all(pack_resident_content.as_slice(), 0).unwrap()
-        ).unwrap();
-        let stats = pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE).unwrap();
+            zstd::encode_all(pack_resident_content.as_slice(), 0).unwrap(),
+        )
+        .unwrap();
+        let stats =
+            pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE)
+                .unwrap();
         assert_eq!(stats.objects_packed, 1, "the fixture object must actually land in a pack");
-        assert!(pack_utils::is_in_packs(&pack_resident_hash).unwrap(), "fixture precondition: packed");
-        let (pack_folder, pack_file_name) = file_utils::get_path_for_object(&pack_resident_hash).unwrap();
+        assert!(
+            pack_utils::is_in_packs(&pack_resident_hash).unwrap(),
+            "fixture precondition: packed"
+        );
+        let (pack_folder, pack_file_name) =
+            file_utils::get_path_for_object(&pack_resident_hash).unwrap();
         let pack_resident_loose_path = std::path::Path::new(&pack_folder).join(&pack_file_name);
-        assert!(!pack_resident_loose_path.exists(), "fixture precondition: no loose copy survives the compact");
+        assert!(
+            !pack_resident_loose_path.exists(),
+            "fixture precondition: no loose copy survives the compact"
+        );
 
         // A hash whose loose dentry is corrupt (content does not hash to its own filename) — the
         // shape `hash_mismatch` classifies as a D4 corrupt candidate upstream.
-        let genuine_content = crate::util::object_utils::blob_bytes(b"the real bytes this hash belongs to");
+        let genuine_content =
+            crate::util::object_utils::blob_bytes(b"the real bytes this hash belongs to");
         let corrupt_hash = blake3::hash(&genuine_content).to_hex().to_string();
         let wrong_bytes = zstd::encode_all(b"not the genuine bytes at all".as_slice(), 0).unwrap();
         file_utils::write_object_to_file(
-            &crate::util::taint_utils::DurablePath::loose_object(&corrupt_hash).unwrap(), wrong_bytes
-        ).unwrap();
+            &crate::util::taint_utils::DurablePath::loose_object(&corrupt_hash).unwrap(),
+            wrong_bytes,
+        )
+        .unwrap();
 
         // The remote serves genuine, correct bytes for *both* hashes — including the pack-resident
         // one, so a revert that re-fetches it would find a "successful", non-erroring transfer
@@ -14510,7 +16348,8 @@ mod tests {
 
         // The pack-resident hash was never re-fetched...
         assert_eq!(
-            remote.hits_for(&format!("/v1/objects/{}", pack_resident_hash)), 0,
+            remote.hits_for(&format!("/v1/objects/{}", pack_resident_hash)),
+            0,
             "a pack-resident hash must not be re-fetched from the remote"
         );
         // ...and no redundant loose duplicate was written for it.
@@ -14522,11 +16361,13 @@ mod tests {
 
         // The corrupt-loose hash, by contrast, was force-fetched and repaired.
         assert_eq!(
-            remote.hits_for(&format!("/v1/objects/{}", corrupt_hash)), 1,
+            remote.hits_for(&format!("/v1/objects/{}", corrupt_hash)),
+            1,
             "a flagged-corrupt hash must still be force-fetched exactly once"
         );
         assert_eq!(
-            file_utils::retrieve_object_by_hash(&corrupt_hash).unwrap(), genuine_content,
+            file_utils::retrieve_object_by_hash(&corrupt_hash).unwrap(),
+            genuine_content,
             "the corrupt loose copy must be superseded by the genuine bytes"
         );
     }
@@ -14753,7 +16594,11 @@ mod tests {
                  the code."
             );
         }
-        assert_eq!(result, Err("boom".to_string()), "the first-observed failure wins, not the late one");
+        assert_eq!(
+            result,
+            Err("boom".to_string()),
+            "the first-observed failure wins, not the late one"
+        );
         assert!(
             completed.load(std::sync::atomic::Ordering::SeqCst),
             "join_all must not return while the sibling's synchronous body may still be running"
@@ -14815,7 +16660,8 @@ mod tests {
              running"
         );
 
-        let error = result.expect_err("join_all must surface the first error, not the sibling's panic");
+        let error =
+            result.expect_err("join_all must surface the first error, not the sibling's panic");
 
         // Same reorder caveat as the "drains a synchronous sibling" test above (see its doc
         // comment for the full reasoning): if the panicking sibling's failure led instead of
@@ -14834,11 +16680,13 @@ mod tests {
         }
         assert!(
             error.starts_with("boom"),
-            "the first-observed failure must lead the message, got: {}", error
+            "the first-observed failure must lead the message, got: {}",
+            error
         );
         assert!(
             error.contains(PANIC_MESSAGE),
-            "the sibling's panic evidence must be appended to the first error, got: {}", error
+            "the sibling's panic evidence must be appended to the first error, got: {}",
+            error
         );
     }
 
@@ -14870,15 +16718,25 @@ mod tests {
         assert_eq!(outcomes.len(), 3, "every task's own outcome must come back, panicked or not");
 
         let errors: Vec<&String> = outcomes.iter().filter_map(|o| o.as_ref().err()).collect();
-        assert_eq!(errors.len(), 1, "exactly one outcome must be the panicked sibling's own Err: {:?}", outcomes);
+        assert_eq!(
+            errors.len(),
+            1,
+            "exactly one outcome must be the panicked sibling's own Err: {:?}",
+            outcomes
+        );
         assert!(
             errors[0].contains(PANIC_MESSAGE),
-            "the panicked sibling's Err must carry its own panic payload, got: {}", errors[0]
+            "the panicked sibling's Err must carry its own panic payload, got: {}",
+            errors[0]
         );
 
         let mut oks: Vec<u32> = outcomes.into_iter().filter_map(|o| o.ok()).collect();
         oks.sort();
-        assert_eq!(oks, vec![1, 2], "both ordinary siblings must still come back as clean successes");
+        assert_eq!(
+            oks,
+            vec![1, 2],
+            "both ordinary siblings must still come back as clean successes"
+        );
     }
 
     // -----------------------------------------------------------------------------------
@@ -15055,18 +16913,38 @@ mod tests {
         // Destructured without `..`, so a field added to `Budgets` has to be placed here.
         let allowances = |b: Budgets| {
             let Budgets {
-                connect: _, read, object_read, batch_head_patience, error_body_read, upload_silence,
-                retryable_head_patience, commit_deadline, commit_attempt_allowance,
-                min_commit_attempt, throttle_patience, unavailable_patience,
+                connect: _,
+                read,
+                object_read,
+                batch_head_patience,
+                error_body_read,
+                upload_silence,
+                retryable_head_patience,
+                commit_deadline,
+                commit_attempt_allowance,
+                min_commit_attempt,
+                throttle_patience,
+                unavailable_patience,
                 // Nothing is armed with it, so it is no rival.
                 dropped_at_once: _,
             } = b;
-            [read, object_read, batch_head_patience, error_body_read, upload_silence,
-                retryable_head_patience, commit_deadline, commit_attempt_allowance,
-                min_commit_attempt, throttle_patience, unavailable_patience]
+            [
+                read,
+                object_read,
+                batch_head_patience,
+                error_body_read,
+                upload_silence,
+                retryable_head_patience,
+                commit_deadline,
+                commit_attempt_allowance,
+                min_commit_attempt,
+                throttle_patience,
+                unavailable_patience,
+            ]
         };
         let connects = [budgets.connect, PRODUCTION_MIRROR.connect, PRODUCTION_MIRROR_TOR.connect];
-        let mut rivals: Vec<std::time::Duration> = allowances(budgets).into_iter()
+        let mut rivals: Vec<std::time::Duration> = allowances(budgets)
+            .into_iter()
             .chain(allowances(PRODUCTION_MIRROR))
             .flat_map(|allowance| {
                 std::iter::once(allowance).chain(connects.map(|connect| connect + allowance))
@@ -15084,24 +16962,30 @@ mod tests {
         assert!(
             !rivals.contains(&armed),
             "a rival coincides exactly with the armed error-body budget {:?}, so a misarm firing \
-            at it cannot be told apart", armed
+            at it cannot be told apart",
+            armed
         );
-        let too_close = rivals.iter()
-            .find(|&&rival| rival + second > armed && rival < armed + second);
+        let too_close =
+            rivals.iter().find(|&&rival| rival + second > armed && rival < armed + second);
         if let Some(rival) = too_close {
             panic!(
                 "the armed error-body budget {:?} is within a second of the rival {:?}, too close \
-                to separate by elapsed time", armed, rival
+                to separate by elapsed time",
+                armed, rival
             );
         }
-        let nearest = rivals.into_iter().filter(|&rival| rival > armed).min()
-            .expect("the production allowances folded with a connect bound exceed any test budget");
+        let nearest =
+            rivals.into_iter().filter(|&rival| rival > armed).min().expect(
+                "the production allowances folded with a connect bound exceed any test budget",
+            );
         let upper_bound = armed + (nearest - armed) / 2;
         let outer_ceiling = armed + std::time::Duration::from_secs(10);
         assert!(
             upper_bound < outer_ceiling,
             "the midpoint {:?} must sit under the {:?} ceiling, or a misarm between them reads as \
-            a hang", upper_bound, outer_ceiling
+            a hang",
+            upper_bound,
+            outer_ceiling
         );
         Bracket { lower_bound: armed, upper_bound, nearest_rival: nearest, outer_ceiling }
     }
@@ -15156,9 +17040,13 @@ mod tests {
             PRODUCTION_MIRROR_TOR,
             "a Tor dial differs from a direct one in the connect bound and nothing else"
         );
-        let direct = RemoteClient::new_with_tor("http://127.0.0.1:1", None, TorSettings::default())
-            .unwrap();
-        assert_eq!(direct.budgets, Budgets::production(false), "new_with_tor must carry the production budgets");
+        let direct =
+            RemoteClient::new_with_tor("http://127.0.0.1:1", None, TorSettings::default()).unwrap();
+        assert_eq!(
+            direct.budgets,
+            Budgets::production(false),
+            "new_with_tor must carry the production budgets"
+        );
     }
 
     /// The test budgets keep the ordering production's compile-time assert holds, and
@@ -15170,10 +17058,16 @@ mod tests {
         assert_eq!(fast_budgets(true).checked().connect, FAST_TOR_CONNECT);
         let inverted = Budgets { batch_head_patience: FAST.object_read, ..FAST };
         let refused = std::panic::catch_unwind(|| inverted.checked());
-        assert!(refused.is_err(), "a head patience equal to the object silence budget must be refused");
+        assert!(
+            refused.is_err(),
+            "a head patience equal to the object silence budget must be refused"
+        );
         let inverted = Budgets { commit_attempt_allowance: FAST.object_read, ..FAST };
         let refused = std::panic::catch_unwind(|| inverted.checked());
-        assert!(refused.is_err(), "a commit attempt allowance equal to the object silence budget must be refused");
+        assert!(
+            refused.is_err(),
+            "a commit attempt allowance equal to the object silence budget must be refused"
+        );
     }
 
     /// Each budget accessor sums the connect bound with *its own* allowance. [`FAST`]'s figures
@@ -15184,16 +17078,24 @@ mod tests {
     fn each_budget_accessor_reads_its_own_field() {
         let client = fast_client("http://forklift-budget-accessor-test.invalid");
         assert_eq!(client.resolve_budget(), FAST.connect + FAST.read, "resolve_budget");
-        assert_eq!(client.error_body_budget(), FAST.connect + FAST.error_body_read, "error_body_budget");
         assert_eq!(
-            client.batch_head_budget(), FAST.connect + FAST.batch_head_patience, "batch_head_budget"
+            client.error_body_budget(),
+            FAST.connect + FAST.error_body_read,
+            "error_body_budget"
         );
         assert_eq!(
-            client.retryable_head_budget(), FAST.connect + FAST.retryable_head_patience,
+            client.batch_head_budget(),
+            FAST.connect + FAST.batch_head_patience,
+            "batch_head_budget"
+        );
+        assert_eq!(
+            client.retryable_head_budget(),
+            FAST.connect + FAST.retryable_head_patience,
             "retryable_head_budget"
         );
         assert_eq!(
-            client.presence_negotiation_budget(0), FAST.connect + FAST.retryable_head_patience,
+            client.presence_negotiation_budget(0),
+            FAST.connect + FAST.retryable_head_patience,
             "presence_negotiation_budget"
         );
     }
@@ -15208,22 +17110,26 @@ mod tests {
     #[test]
     fn classify_covers_all_four_boolean_combinations() {
         assert_eq!(
-            classify(true, true), TransportFailure::ConnectTimedOut,
+            classify(true, true),
+            TransportFailure::ConnectTimedOut,
             "connect timeout: is_connect() and is_timeout() both true"
         );
         assert_eq!(
-            classify(false, true), TransportFailure::ReadTimedOut,
+            classify(false, true),
+            TransportFailure::ReadTimedOut,
             "read/silence timeout (or a kernel ETIMEDOUT on an established socket): only \
             is_timeout() true"
         );
         assert_eq!(
-            classify(true, false), TransportFailure::Other,
+            classify(true, false),
+            TransportFailure::Other,
             "a refused connect, DNS failure, or TLS failure: is_connect() true but not a \
             timeout — every hyper-util connector error is tagged Connect regardless of cause, \
             so is_connect() alone must never be read as \"timed out\""
         );
         assert_eq!(
-            classify(false, false), TransportFailure::Other,
+            classify(false, false),
+            TransportFailure::Other,
             "neither flag set: some other transport failure entirely"
         );
     }
@@ -15236,7 +17142,8 @@ mod tests {
         let client = RemoteClient::new_test_with_budgets(&remote.url, FAST);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let message = runtime.block_on(client.fetch_info()).err().expect("no answer is not a success");
+        let message =
+            runtime.block_on(client.fetch_info()).err().expect("no answer is not a success");
 
         assert!(message.contains(CONNECTION_FAILED), "{}", message);
         assert!(is_transient_failure(&message), "{}", message);
@@ -15246,7 +17153,8 @@ mod tests {
     /// already closed) is sent again on a fresh one and succeeds there.
     #[test]
     fn a_get_whose_connection_drops_before_any_answer_is_sent_again() {
-        let remote = CommitRemote::start(vec![CommitAnswer::Drop, CommitAnswer::Reply("HTTP/1.1 200 OK")]);
+        let remote =
+            CommitRemote::start(vec![CommitAnswer::Drop, CommitAnswer::Reply("HTTP/1.1 200 OK")]);
         let client = RemoteClient::new_test_with_budgets(&remote.url, FAST);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
@@ -15264,7 +17172,8 @@ mod tests {
         let client = RemoteClient::new_test_with_budgets(&remote.url, FAST);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let message = runtime.block_on(client.fetch_object("ab")).expect_err("no answer is not a success");
+        let message =
+            runtime.block_on(client.fetch_object("ab")).expect_err("no answer is not a success");
 
         assert!(message.contains(CONNECTION_FAILED), "{}", message);
         assert_eq!(remote.connections(), 3);
@@ -15284,7 +17193,9 @@ mod tests {
         let client = RemoteClient::new_test_with_budgets(&remote.url, budgets);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let message = runtime.block_on(client.fetch_object("ab")).expect_err("the late drop is not resent into the 200");
+        let message = runtime
+            .block_on(client.fetch_object("ab"))
+            .expect_err("the late drop is not resent into the 200");
 
         assert!(message.contains(CONNECTION_FAILED), "{}", message);
         assert_eq!(remote.connections(), 1);
@@ -15297,7 +17208,10 @@ mod tests {
     fn a_head_deadline_get_whose_connection_drops_before_any_answer_is_sent_again() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         for no_redirect in [false, true] {
-            let remote = CommitRemote::start(vec![CommitAnswer::Drop, CommitAnswer::Reply("HTTP/1.1 404 Not Found")]);
+            let remote = CommitRemote::start(vec![
+                CommitAnswer::Drop,
+                CommitAnswer::Reply("HTTP/1.1 404 Not Found"),
+            ]);
             let client = RemoteClient::new_test_with_budgets(&remote.url, FAST);
             let head = client.retryable_head_budget();
             let posture = if no_redirect {
@@ -15307,13 +17221,23 @@ mod tests {
             };
 
             let outcome = runtime.block_on(client.send_waiting_out(
-                posture, reqwest::Method::GET, "/v1/objects/ab", SendBody::Empty, "the probe"
+                posture,
+                reqwest::Method::GET,
+                "/v1/objects/ab",
+                SendBody::Empty,
+                "the probe",
             ));
 
             match outcome {
-                Ok(SendOutcome::Sent(response)) => assert_eq!(response.status(), 404, "no_redirect {}", no_redirect),
-                Ok(SendOutcome::Transport(error)) => panic!("no_redirect {}: not resent: {}", no_redirect, error),
-                Ok(SendOutcome::HeadWaitExpired { budget }) => panic!("no_redirect {}: head wait {:?}", no_redirect, budget),
+                Ok(SendOutcome::Sent(response)) => {
+                    assert_eq!(response.status(), 404, "no_redirect {}", no_redirect)
+                }
+                Ok(SendOutcome::Transport(error)) => {
+                    panic!("no_redirect {}: not resent: {}", no_redirect, error)
+                }
+                Ok(SendOutcome::HeadWaitExpired { budget }) => {
+                    panic!("no_redirect {}: head wait {:?}", no_redirect, budget)
+                }
                 Err(error) => panic!("no_redirect {}: {}", no_redirect, error),
             }
             assert_eq!(remote.connections(), 2, "no_redirect {}", no_redirect);
@@ -15324,11 +17248,13 @@ mod tests {
     /// here, even one that only reads.
     #[test]
     fn a_post_whose_connection_drops_before_any_answer_is_not_sent_again() {
-        let remote = CommitRemote::start(vec![CommitAnswer::Drop, CommitAnswer::Reply("HTTP/1.1 200 OK")]);
+        let remote =
+            CommitRemote::start(vec![CommitAnswer::Drop, CommitAnswer::Reply("HTTP/1.1 200 OK")]);
         let client = RemoteClient::new_test_with_budgets(&remote.url, FAST);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let message = runtime.block_on(client.missing_objects(&[String::from("ab")]))
+        let message = runtime
+            .block_on(client.missing_objects(&[String::from("ab")]))
             .expect_err("the dropped POST is not retried into the 200");
 
         assert!(message.contains(CONNECTION_FAILED), "{}", message);
@@ -15338,7 +17264,8 @@ mod tests {
     /// A `GET` that timed out is not sent again: another attempt would wait out the same silence.
     #[test]
     fn a_get_that_timed_out_is_not_sent_again() {
-        let remote = CommitRemote::start(vec![CommitAnswer::Wedge, CommitAnswer::Reply("HTTP/1.1 200 OK")]);
+        let remote =
+            CommitRemote::start(vec![CommitAnswer::Wedge, CommitAnswer::Reply("HTTP/1.1 200 OK")]);
         let client = RemoteClient::new_test_with_budgets(&remote.url, FAST);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
@@ -15363,7 +17290,8 @@ mod tests {
         };
         let dropped = CommitRemote::start(vec![CommitAnswer::Drop]);
 
-        let refused = runtime.block_on(client.get(&refused_url).send()).expect_err("nothing listens");
+        let refused =
+            runtime.block_on(client.get(&refused_url).send()).expect_err("nothing listens");
         let dropped = runtime.block_on(client.get(&dropped.url).send()).expect_err("no answer");
 
         assert!(!RemoteClient::connection_failed(&refused).is_empty(), "{:?}", refused);
@@ -15391,14 +17319,16 @@ mod tests {
         let hard_ceiling = std::time::Duration::from_secs(10);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let outcome = runtime.block_on(async {
-            tokio::time::timeout(hard_ceiling, client.fetch_info()).await
-        });
+        let outcome = runtime
+            .block_on(async { tokio::time::timeout(hard_ceiling, client.fetch_info()).await });
 
-        let inner = outcome.unwrap_or_else(|_| panic!(
-            "fetch_info hung past the test's own {:?} ceiling — a refused connection must fail \
-            promptly, never hang", hard_ceiling
-        ));
+        let inner = outcome.unwrap_or_else(|_| {
+            panic!(
+                "fetch_info hung past the test's own {:?} ceiling — a refused connection must fail \
+            promptly, never hang",
+                hard_ceiling
+            )
+        });
         let message = match inner {
             Err(message) => message,
             Ok(_) => panic!("a refused connection must not appear to succeed"),
@@ -15410,11 +17340,16 @@ mod tests {
             message
         );
         assert!(
-            message.to_lowercase().contains("refused") || message.to_lowercase().contains("connect"),
+            message.to_lowercase().contains("refused")
+                || message.to_lowercase().contains("connect"),
             "must name something useful about the actual cause, not a generic wrapper message: {}",
             message
         );
-        assert!(is_transient_failure(&message), "a refused connection is worth retrying as is: {}", message);
+        assert!(
+            is_transient_failure(&message),
+            "a refused connection is worth retrying as is: {}",
+            message
+        );
     }
 
     /// A transport failure that is not a dropped connection repeats when retried unchanged, so it
@@ -15491,21 +17426,21 @@ mod tests {
         let client = fast_client(&remote.url);
         let effective_budget = FAST.connect + FAST.read;
         let rival_production_read_budget = FAST.connect + TEST_TIGHT_READ_TIMEOUT;
-        let upper_bound =
-            effective_budget + (rival_production_read_budget - effective_budget) / 2;
+        let upper_bound = effective_budget + (rival_production_read_budget - effective_budget) / 2;
         let hard_ceiling = effective_budget + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let outcome = runtime.block_on(async {
-            tokio::time::timeout(hard_ceiling, client.fetch_info()).await
-        });
+        let outcome = runtime
+            .block_on(async { tokio::time::timeout(hard_ceiling, client.fetch_info()).await });
         let elapsed = started.elapsed();
 
-        let inner = outcome.unwrap_or_else(|_| panic!(
-            "fetch_info hung past the test's own {:?} ceiling — no timeout fired at all",
-            hard_ceiling
-        ));
+        let inner = outcome.unwrap_or_else(|_| {
+            panic!(
+                "fetch_info hung past the test's own {:?} ceiling — no timeout fired at all",
+                hard_ceiling
+            )
+        });
         let message = match inner {
             Err(message) => message,
             Ok(_) => panic!("a silent remote must not appear to succeed"),
@@ -15513,20 +17448,26 @@ mod tests {
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         // The message must name the *effective* bound (connect + silence) that actually
         // governs, not the raw silence budget alone.
         assert!(
             message.contains(&format!("{:?}", effective_budget)),
-            "must name the effective bound {:?}, not some other figure: {}", effective_budget, message
+            "must name the effective bound {:?}, not some other figure: {}",
+            effective_budget,
+            message
         );
         assert!(
             elapsed < upper_bound,
             "elapsed {:?} is past {:?} (the midpoint between this client's read budget {:?} and \
             the {:?} the production read timeout would arm) — the tight client is not armed with \
             this client's budgets",
-            elapsed, upper_bound, effective_budget, rival_production_read_budget
+            elapsed,
+            upper_bound,
+            effective_budget,
+            rival_production_read_budget
         );
     }
 
@@ -15537,8 +17478,7 @@ mod tests {
     fn fetch_signature_times_out_against_a_silent_remote() {
         let remote = SilentRemote::start();
         let client = fast_client(&remote.url);
-        let hard_ceiling = FAST.connect + FAST.read
-            + std::time::Duration::from_secs(15);
+        let hard_ceiling = FAST.connect + FAST.read + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
@@ -15554,7 +17494,8 @@ mod tests {
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
     }
 
@@ -15565,10 +17506,11 @@ mod tests {
         let remote = SilentRemote::start();
         let client = fast_client(&remote.url);
         let dest = std::env::temp_dir().join(format!(
-            "forklift-fetch-bundle-to-silent-{}-{}", std::process::id(), line!()
+            "forklift-fetch-bundle-to-silent-{}-{}",
+            std::process::id(),
+            line!()
         ));
-        let hard_ceiling = FAST.connect + FAST.read
-            + std::time::Duration::from_secs(15);
+        let hard_ceiling = FAST.connect + FAST.read + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
@@ -15584,7 +17526,8 @@ mod tests {
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         // A silent remote never gets past headers, so no file is ever created here — the
         // dedicated test below is what actually exercises the mid-download cleanup.
@@ -15638,7 +17581,8 @@ mod tests {
         assert!(
             names.is_empty(),
             "a silent remote must degrade resolve to its designed fallback (pseudonyms, an \
-            empty map), not somehow produce names: {:?}", names
+            empty map), not somehow produce names: {:?}",
+            names
         );
     }
 
@@ -15658,9 +17602,11 @@ mod tests {
 
     /// [`start_continuously_trickling_remote`] with its headers held back for `head_delay` after
     /// the request is read.
-    fn start_trickling_remote_after(head_delay: std::time::Duration,
-                                    total_bytes: usize,
-                                    gap: std::time::Duration) -> String {
+    fn start_trickling_remote_after(
+        head_delay: std::time::Duration,
+        total_bytes: usize,
+        gap: std::time::Duration,
+    ) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
 
@@ -15737,10 +17683,15 @@ mod tests {
                 // for `RequestBuilder::timeout` state it runs "until the response body has
                 // finished", so it is the `.bytes()` await — not the send — that must be what
                 // observes the cutoff.
-                let response = match client.send_on(
-                    Posture::TotalDeadline(deadline), reqwest::Method::GET, "/v1/probe",
-                    SendBody::Empty,
-                ).await {
+                let response = match client
+                    .send_on(
+                        Posture::TotalDeadline(deadline),
+                        reqwest::Method::GET,
+                        "/v1/probe",
+                        SendBody::Empty,
+                    )
+                    .await
+                {
                     SendOutcome::Sent(response) => response,
                     SendOutcome::Transport(e) => return Err(e),
                     // Unreachable for a `TotalDeadline` posture — only
@@ -15755,26 +17706,32 @@ mod tests {
                     ),
                 };
 
-                #[allow(clippy::disallowed_methods)] // probes the transport bound itself, not a production read
+                #[allow(clippy::disallowed_methods)]
+                // probes the transport bound itself, not a production read
                 response.bytes().await
-            }).await
+            })
+            .await
         });
 
-        let inner = outcome.unwrap_or_else(|_| panic!(
-            "send_on(TotalDeadline) hung past the test's own {:?} outer ceiling — the total \
+        let inner = outcome.unwrap_or_else(|_| {
+            panic!(
+                "send_on(TotalDeadline) hung past the test's own {:?} outer ceiling — the total \
             deadline never fired at all, even though the remote never stopped writing bytes",
-            hard_ceiling
-        ));
+                hard_ceiling
+            )
+        });
 
         let error = inner.expect_err(&format!(
             "a remote making continuous progress every 100ms must still be cut off by this \
             call's {:?} total deadline — if the full body arrived, the deadline was never \
-            actually applied", deadline
+            actually applied",
+            deadline
         ));
 
         assert!(
             error.is_timeout(),
-            "must fail specifically with a timeout, not some other transport error: {}", error
+            "must fail specifically with a timeout, not some other transport error: {}",
+            error
         );
     }
 
@@ -15823,18 +17780,22 @@ mod tests {
         assert!(
             body_duration > head * 2,
             "the fixture's own body ({:?}) must genuinely outlast the head budget ({:?}), or this \
-            test cannot tell a head deadline from a total one at all", body_duration, head
+            test cannot tell a head deadline from a total one at all",
+            body_duration,
+            head
         );
 
         let url = start_continuously_trickling_remote(body_bytes, gap);
         let client = RemoteClient::new_test_with_budgets(
-            &url, Budgets { connect: connect_timeout, ..Budgets::production(false) },
+            &url,
+            Budgets { connect: connect_timeout, ..Budgets::production(false) },
         );
         let hard_ceiling = body_duration + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let bytes = runtime.block_on(async {
-            tokio::time::timeout(hard_ceiling, async {
+        let bytes = runtime
+            .block_on(async {
+                tokio::time::timeout(hard_ceiling, async {
                 let posture = Posture::HeadDeadlineNoRedirect { head };
                 let response = match client.send_on(
                     posture, reqwest::Method::POST, "/v1/objects/batch", SendBody::Empty,
@@ -15853,19 +17814,22 @@ mod tests {
                 #[allow(clippy::disallowed_methods)] // probes the transport bound itself, not a production read
                 response.bytes().await
             }).await
-        })
-            .unwrap_or_else(|_| panic!(
-                "the call hung past the test's own {:?} ceiling", hard_ceiling
-            ))
-            .unwrap_or_else(|e| panic!(
-                "a body still arriving {:?} after headers must not be cut off by a {:?} \
+            })
+            .unwrap_or_else(|_| {
+                panic!("the call hung past the test's own {:?} ceiling", hard_ceiling)
+            })
+            .unwrap_or_else(|e| {
+                panic!(
+                    "a body still arriving {:?} after headers must not be cut off by a {:?} \
                 *head*-wait budget — that failure is what a total deadline of the same size \
                 would produce, and the whole reason this posture is not one: {}",
-                body_duration, head, e
-            ));
+                    body_duration, head, e
+                )
+            });
 
         assert_eq!(
-            bytes.len(), body_bytes,
+            bytes.len(),
+            body_bytes,
             "the full body must arrive, not a prefix of it: a truncated read is the other shape \
             a wrongly-scoped bound produces"
         );
@@ -16002,7 +17966,8 @@ mod tests {
         let valid = connect_timeout + std::time::Duration::from_secs(45);
 
         assert_eq!(
-            clients::clamp_head_deadline_payload(valid, connect_timeout), valid,
+            clients::clamp_head_deadline_payload(valid, connect_timeout),
+            valid,
             "a payload that already clears connect_timeout must be armed exactly as the producer \
             built it — every real call takes this branch, so a clamp that re-sized it would \
             silently change the bound the wording then names"
@@ -16010,7 +17975,8 @@ mod tests {
 
         let equal = clients::clamp_head_deadline_payload(connect_timeout, connect_timeout);
         let lesser = clients::clamp_head_deadline_payload(
-            std::time::Duration::from_secs(1), connect_timeout
+            std::time::Duration::from_secs(1),
+            connect_timeout,
         );
 
         assert_eq!(
@@ -16025,7 +17991,8 @@ mod tests {
                 "a payload {} ({:?}) must be raised strictly above it, not merely to it: at \
                 exactly connect_timeout the head timer still races the connector, which is the \
                 whole state this clamp exists to make unreachable",
-                label, repaired
+                label,
+                repaired
             );
         }
     }
@@ -16073,36 +18040,43 @@ mod tests {
         // (`rival_flat_budget`) falls below it, and hardcoding the production connect bound or
         // the production read budget in place of this instance's lands above it.
         let connect_timeout = std::time::Duration::from_millis(2_450);
-        let client = RemoteClient::new_test_with_budgets(
-            &url, Budgets { connect: connect_timeout, ..FAST },
-        );
+        let client =
+            RemoteClient::new_test_with_budgets(&url, Budgets { connect: connect_timeout, ..FAST });
         let true_budget = connect_timeout + FAST.read;
         let rival_flat_budget = FAST.read;
         let rival_production_connect_budget = TEST_DIRECT_CONNECT_TIMEOUT + FAST.read;
         let rival_production_read_budget = connect_timeout + TEST_TIGHT_READ_TIMEOUT;
-        assert!(rival_flat_budget < true_budget && true_budget < rival_production_connect_budget
-            && rival_production_connect_budget < rival_production_read_budget);
+        assert!(
+            rival_flat_budget < true_budget
+                && true_budget < rival_production_connect_budget
+                && rival_production_connect_budget < rival_production_read_budget
+        );
         let lower_bound = rival_flat_budget + (true_budget - rival_flat_budget) / 2;
         let upper_bound = true_budget + (rival_production_connect_budget - true_budget) / 2;
         let hard_ceiling = rival_production_read_budget + std::time::Duration::from_secs(3);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let names = runtime.block_on(async {
-            tokio::time::timeout(hard_ceiling, client.resolve(vec!["agent-1".to_string()])).await
-        })
-            .unwrap_or_else(|_| panic!(
-                "resolve hung past the test's own {:?} ceiling — no total deadline fired at \
+        let names = runtime
+            .block_on(async {
+                tokio::time::timeout(hard_ceiling, client.resolve(vec!["agent-1".to_string()]))
+                    .await
+            })
+            .unwrap_or_else(|_| {
+                panic!(
+                    "resolve hung past the test's own {:?} ceiling — no total deadline fired at \
                 all, even though the remote never stopped writing bytes",
-                hard_ceiling
-            ));
+                    hard_ceiling
+                )
+            });
         let elapsed = started.elapsed();
 
         assert!(
             names.is_empty(),
             "a remote making continuous progress must still be cut off by resolve's own total \
             deadline and degrade to its designed fallback (pseudonyms, an empty map), not \
-            somehow produce names: {:?}", names
+            somehow produce names: {:?}",
+            names
         );
 
         assert!(
@@ -16110,14 +18084,20 @@ mod tests {
             "elapsed {:?} is under {:?} (the midpoint between the flat rival budget {:?} and the \
             true budget {:?}) — resolve returned close to a call site that drops \
             self.budgets.connect rather than folding it in via resolve_budget()",
-            elapsed, lower_bound, rival_flat_budget, true_budget
+            elapsed,
+            lower_bound,
+            rival_flat_budget,
+            true_budget
         );
         assert!(
             elapsed < upper_bound,
             "elapsed {:?} is past {:?} (the midpoint between the true budget {:?} and the {:?} \
             a hardcoded REMOTE_CONNECT_TIMEOUT would arm) — resolve_budget() is reading a \
             production constant rather than this instance's budgets",
-            elapsed, upper_bound, true_budget, rival_production_connect_budget
+            elapsed,
+            upper_bound,
+            true_budget,
+            rival_production_connect_budget
         );
     }
 
@@ -16133,10 +18113,11 @@ mod tests {
         let remote = LyingContentLengthRemote::start();
         let client = fast_client(&remote.url);
         let dest = std::env::temp_dir().join(format!(
-            "forklift-fetch-bundle-to-truncated-{}-{}", std::process::id(), line!()
+            "forklift-fetch-bundle-to-truncated-{}-{}",
+            std::process::id(),
+            line!()
         ));
-        let hard_ceiling = FAST.connect + FAST.read
-            + std::time::Duration::from_secs(15);
+        let hard_ceiling = FAST.connect + FAST.read + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
@@ -16152,7 +18133,8 @@ mod tests {
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert!(
             !dest.exists(),
@@ -16173,7 +18155,9 @@ mod tests {
         let remote = CannedBodyRemote::start(b"a complete bundle");
         let client = fast_client(&remote.url);
         let dest = std::env::temp_dir().join(format!(
-            "forklift-fetch-bundle-to-complete-{}-{}", std::process::id(), line!()
+            "forklift-fetch-bundle-to-complete-{}-{}",
+            std::process::id(),
+            line!()
         ));
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -16185,7 +18169,10 @@ mod tests {
     }
 
     /// Download the bundle with nothing kept and no record to checkpoint into.
-    async fn download_whole_bundle(client: &RemoteClient, path: &std::path::Path) -> Result<BundleDownload, String> {
+    async fn download_whole_bundle(
+        client: &RemoteClient,
+        path: &std::path::Path,
+    ) -> Result<BundleDownload, String> {
         client.download_bundle(path, None, BUNDLE_CHECKPOINT_BYTES, &mut |_| Ok(())).await
     }
 
@@ -16246,8 +18233,11 @@ mod tests {
     fn whole_bundle_answer(tag: Option<&str>, body: &[u8], sent: usize) -> Vec<u8> {
         let tag = tag.map(|tag| format!("ETag: {}\r\n", tag)).unwrap_or_default();
         let mut answer = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n", body.len(), tag
-        ).into_bytes();
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+            body.len(),
+            tag
+        )
+        .into_bytes();
         answer.extend_from_slice(&body[..sent]);
         answer
     }
@@ -16264,23 +18254,32 @@ mod tests {
 
     /// The value of `name` in a recorded (lowercased) request head.
     fn head_value(head: &str, name: &str) -> Option<String> {
-        head.lines().find_map(|line| line.strip_prefix(&format!("{}:", name)).map(|value| value.trim().to_string()))
+        head.lines().find_map(|line| {
+            line.strip_prefix(&format!("{}:", name)).map(|value| value.trim().to_string())
+        })
     }
 
     const BUNDLE_BODY: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCD";
 
     /// Run one download of `path` against `remote`, collecting every checkpoint.
-    fn download_with(remote: &ScriptedBundleRemote,
-                     path: &std::path::Path,
-                     kept: Option<&PartialBundle>,
-                     checkpoint_bytes: u64) -> (Result<BundleDownload, String>, Vec<Option<PartialBundle>>) {
+    fn download_with(
+        remote: &ScriptedBundleRemote,
+        path: &std::path::Path,
+        kept: Option<&PartialBundle>,
+        checkpoint_bytes: u64,
+    ) -> (Result<BundleDownload, String>, Vec<Option<PartialBundle>>) {
         let client = fast_client(&remote.url);
         let mut checkpoints = Vec::new();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let outcome = runtime.block_on(client.download_bundle(path, kept, checkpoint_bytes, &mut |partial| {
-            checkpoints.push(partial.cloned());
-            Ok(())
-        }));
+        let outcome = runtime.block_on(client.download_bundle(
+            path,
+            kept,
+            checkpoint_bytes,
+            &mut |partial| {
+                checkpoints.push(partial.cloned());
+                Ok(())
+            },
+        ));
 
         (outcome, checkpoints)
     }
@@ -16301,14 +18300,19 @@ mod tests {
         let tag = "\"v1\"";
 
         // The interval never comes round: only the checkpoint after the failure records the 21.
-        let remote = ScriptedBundleRemote::start(vec![whole_bundle_answer(Some(tag), BUNDLE_BODY, 21)]);
+        let remote =
+            ScriptedBundleRemote::start(vec![whole_bundle_answer(Some(tag), BUNDLE_BODY, 21)]);
         let (outcome, checkpoints) = download_with(&remote, &path, None, u64::MAX);
         assert!(outcome.is_err(), "{:?}", outcome);
         assert_eq!(checkpoints, vec![Some(kept_bundle(tag, 0)), Some(kept_bundle(tag, 21))]);
         assert_eq!(std::fs::read(&path).unwrap(), &BUNDLE_BODY[..21]);
 
         // Bytes past what was recorded are not trusted: they are cut before the rest is appended.
-        std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&path).unwrap(), b"junk").unwrap();
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new().append(true).open(&path).unwrap(),
+            b"junk",
+        )
+        .unwrap();
         let rest = rest_of_bundle_answer(tag, BUNDLE_BODY, 21, "bytes 21-39/40");
         let remote = ScriptedBundleRemote::start(vec![rest]);
         let (outcome, checkpoints) = download_with(&remote, &path, Some(&kept_bundle(tag, 21)), 8);
@@ -16346,16 +18350,27 @@ mod tests {
         ] {
             std::fs::write(&path, &BUNDLE_BODY[..21]).unwrap();
             let remote = ScriptedBundleRemote::start(vec![answer, fresh.clone()]);
-            let (outcome, checkpoints) = download_with(&remote, &path, Some(&kept_bundle(tag, 21)), 8);
+            let (outcome, checkpoints) =
+                download_with(&remote, &path, Some(&kept_bundle(tag, 21)), 8);
 
             assert_eq!(outcome, Ok(BundleDownload::Complete { resumed: false }), "{}", label);
             assert_eq!(std::fs::read(&path).unwrap(), BUNDLE_BODY, "{}", label);
-            assert_eq!(checkpoints.first(), Some(&None), "{}: the kept download is dropped first", label);
+            assert_eq!(
+                checkpoints.first(),
+                Some(&None),
+                "{}: the kept download is dropped first",
+                label
+            );
             assert_eq!(checkpoints.last(), Some(&Some(kept_bundle("\"v2\"", 40))), "{}", label);
 
             let heads = remote.heads();
             assert_eq!(heads.len(), 2, "{}", label);
-            assert_eq!(head_value(&heads[1], "range"), None, "{}: the fallback asks for the whole bundle", label);
+            assert_eq!(
+                head_value(&heads[1], "range"),
+                None,
+                "{}: the fallback asks for the whole bundle",
+                label
+            );
         }
 
         // A rebuilt bundle comes back whole under its new tag, and replaces the kept bytes.
@@ -16379,22 +18394,26 @@ mod tests {
         std::fs::write(&path, BUNDLE_BODY).unwrap();
 
         let remote = ScriptedBundleRemote::start(Vec::new());
-        let (outcome, checkpoints) = download_with(&remote, &path, Some(&kept_bundle("\"v1\"", 40)), 8);
+        let (outcome, checkpoints) =
+            download_with(&remote, &path, Some(&kept_bundle("\"v1\"", 40)), 8);
         assert_eq!(outcome, Ok(BundleDownload::Complete { resumed: true }));
         assert!(checkpoints.is_empty());
         assert!(remote.heads().is_empty());
 
         // One shorter than recorded is not kept: it is dropped and downloaded afresh.
         std::fs::write(&path, &BUNDLE_BODY[..39]).unwrap();
-        let remote = ScriptedBundleRemote::start(vec![whole_bundle_answer(Some("\"v1\""), BUNDLE_BODY, 40)]);
-        let (outcome, checkpoints) = download_with(&remote, &path, Some(&kept_bundle("\"v1\"", 40)), 8);
+        let remote =
+            ScriptedBundleRemote::start(vec![whole_bundle_answer(Some("\"v1\""), BUNDLE_BODY, 40)]);
+        let (outcome, checkpoints) =
+            download_with(&remote, &path, Some(&kept_bundle("\"v1\"", 40)), 8);
         assert_eq!(outcome, Ok(BundleDownload::Complete { resumed: false }));
         assert_eq!(checkpoints.first(), Some(&None));
         assert_eq!(head_value(&remote.heads()[0], "range"), None);
 
         // Nothing kept yet is no resume: the bundle is asked for whole, and comes in one piece.
         std::fs::write(&path, b"").unwrap();
-        let remote = ScriptedBundleRemote::start(vec![whole_bundle_answer(Some("\"v1\""), BUNDLE_BODY, 40)]);
+        let remote =
+            ScriptedBundleRemote::start(vec![whole_bundle_answer(Some("\"v1\""), BUNDLE_BODY, 40)]);
         let (outcome, _) = download_with(&remote, &path, Some(&kept_bundle("\"v1\"", 0)), 8);
         assert_eq!(outcome, Ok(BundleDownload::Complete { resumed: false }));
         assert_eq!(head_value(&remote.heads()[0], "range"), None);
@@ -16411,22 +18430,35 @@ mod tests {
         let scratch = Scratch::new("bundle-no-validator");
         let path = scratch.root.join("partial");
 
-        for (label, tag) in [("no tag", None), ("a weak tag", Some("W/\"v1\"")), ("an unquoted tag", Some("v1"))] {
+        for (label, tag) in
+            [("no tag", None), ("a weak tag", Some("W/\"v1\"")), ("an unquoted tag", Some("v1"))]
+        {
             for kept in [None, Some(kept_bundle("\"v1\"", 21))] {
                 if kept.is_some() {
                     std::fs::write(&path, &BUNDLE_BODY[..21]).unwrap();
                 }
 
-                let remote = ScriptedBundleRemote::start(vec![whole_bundle_answer(tag, BUNDLE_BODY, 21)]);
+                let remote =
+                    ScriptedBundleRemote::start(vec![whole_bundle_answer(tag, BUNDLE_BODY, 21)]);
                 let (outcome, checkpoints) = download_with(&remote, &path, kept.as_ref(), 8);
                 assert!(outcome.is_err(), "{}: {:?}", label, outcome);
-                assert!(!path.exists(), "{}: a download nothing can resume is not left behind", label);
-                assert!(!checkpoints.is_empty() && checkpoints.iter().all(Option::is_none), "{}: {:?}", label, checkpoints);
+                assert!(
+                    !path.exists(),
+                    "{}: a download nothing can resume is not left behind",
+                    label
+                );
+                assert!(
+                    !checkpoints.is_empty() && checkpoints.iter().all(Option::is_none),
+                    "{}: {:?}",
+                    label,
+                    checkpoints
+                );
             }
         }
 
         // No declared length: the bytes are read to the end of the connection, and not kept.
-        let mut undeclared = b"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n".to_vec();
+        let mut undeclared =
+            b"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n".to_vec();
         undeclared.extend_from_slice(BUNDLE_BODY);
         let remote = ScriptedBundleRemote::start(vec![undeclared]);
         let (outcome, checkpoints) = download_with(&remote, &path, None, 8);
@@ -16442,9 +18474,11 @@ mod tests {
         let path = scratch.root.join("partial");
         std::fs::write(&path, &BUNDLE_BODY[..21]).unwrap();
 
-        let gone = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let gone =
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
         let remote = ScriptedBundleRemote::start(vec![gone]);
-        let (outcome, checkpoints) = download_with(&remote, &path, Some(&kept_bundle("\"v1\"", 21)), 8);
+        let (outcome, checkpoints) =
+            download_with(&remote, &path, Some(&kept_bundle("\"v1\"", 21)), 8);
         assert_eq!(outcome, Ok(BundleDownload::Absent));
         assert!(!path.exists());
         assert_eq!(checkpoints, vec![None]);
@@ -16453,12 +18487,26 @@ mod tests {
     /// A download is kept only under a strong, short tag of visible ASCII.
     #[test]
     fn only_strong_short_visible_tags_are_resumable() {
-        for tag in ["\"\"", "\"v1\"", "\"0123456789abcdef0123456789abcdef\"", &format!("\"{}\"", "a".repeat(254))] {
+        for tag in [
+            "\"\"",
+            "\"v1\"",
+            "\"0123456789abcdef0123456789abcdef\"",
+            &format!("\"{}\"", "a".repeat(254)),
+        ] {
             assert!(is_resumable_bundle_tag(tag), "{}", tag);
         }
 
-        for tag in ["", "\"", "v1", "W/\"v1\"", "\"v 1\"", "\"v\"1\"", "\"v\u{e9}\"", "\"v\t\"",
-                    &format!("\"{}\"", "a".repeat(255))] {
+        for tag in [
+            "",
+            "\"",
+            "v1",
+            "W/\"v1\"",
+            "\"v 1\"",
+            "\"v\"1\"",
+            "\"v\u{e9}\"",
+            "\"v\t\"",
+            &format!("\"{}\"", "a".repeat(255)),
+        ] {
             assert!(!is_resumable_bundle_tag(tag), "{}", tag);
         }
     }
@@ -16532,21 +18580,27 @@ mod tests {
         let started = std::time::Instant::now();
         let outcome = runtime.block_on(async {
             tokio::time::timeout(
-                hard_ceiling, client.upload_signature(&"c".repeat(64), vec![1u8; 64])
-            ).await
+                hard_ceiling,
+                client.upload_signature(&"c".repeat(64), vec![1u8; 64]),
+            )
+            .await
         });
         let elapsed = started.elapsed();
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "upload_signature hung past the test's own {:?} ceiling — no head-wait bound \
-                fired at all", hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "upload_signature hung past the test's own {:?} ceiling — no head-wait bound \
+                fired at all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a silent remote must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert!(
             elapsed >= lower_bound,
@@ -16554,14 +18608,20 @@ mod tests {
             {:?} and the true budget {:?}) — upload_signature returned close to a call site that \
             ignores self.budgets.connect, dropping it entirely, rather than folding it in via \
             retryable_head_budget()",
-            elapsed, lower_bound, rival_flat_budget, effective_budget
+            elapsed,
+            lower_bound,
+            rival_flat_budget,
+            effective_budget
         );
         assert!(
             elapsed < upper_bound,
             "elapsed {:?} is past {:?} (the midpoint between the true budget {:?} and the {:?} a \
             hardcoded REMOTE_CONNECT_TIMEOUT would arm) — retryable_head_budget() is reading a \
             production constant rather than this instance's budgets",
-            elapsed, upper_bound, effective_budget, rival_production_budget
+            elapsed,
+            upper_bound,
+            effective_budget,
+            rival_production_budget
         );
     }
 
@@ -16593,15 +18653,19 @@ mod tests {
         let elapsed = started.elapsed();
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "put_trust hung past the test's own {:?} ceiling — no head-wait bound fired at \
-                all", hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "put_trust hung past the test's own {:?} ceiling — no head-wait bound fired at \
+                all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a silent remote must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert!(
             elapsed >= lower_bound,
@@ -16609,14 +18673,20 @@ mod tests {
             {:?} and the true budget {:?}) — put_trust returned close to a call site that \
             ignores self.budgets.connect, dropping it entirely, rather than folding it in via \
             retryable_head_budget()",
-            elapsed, lower_bound, rival_flat_budget, effective_budget
+            elapsed,
+            lower_bound,
+            rival_flat_budget,
+            effective_budget
         );
         assert!(
             elapsed < upper_bound,
             "elapsed {:?} is past {:?} (the midpoint between the true budget {:?} and the {:?} a \
             hardcoded REMOTE_CONNECT_TIMEOUT would arm) — retryable_head_budget() is reading a \
             production constant rather than this instance's budgets",
-            elapsed, upper_bound, effective_budget, rival_production_budget
+            elapsed,
+            upper_bound,
+            effective_budget,
+            rival_production_budget
         );
     }
 
@@ -16651,27 +18721,34 @@ mod tests {
         let elapsed = started.elapsed();
 
         let outcome = outcome
-            .unwrap_or_else(|_| panic!(
-                "fetch_batch hung past the test's own {:?} ceiling — the head-wait bound never \
-                fired at all", hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "fetch_batch hung past the test's own {:?} ceiling — the head-wait bound never \
+                fired at all",
+                    hard_ceiling
+                )
+            })
             .unwrap_or_else(|e| panic!("a head that is only slow must degrade, not fail: {}", e));
 
         assert!(matches!(outcome, BatchOutcome::Degraded), "{:?}", outcome);
         assert!(!client.batch_lane_open(), "a degraded batch closes the lane");
         assert!(!clone.batch_lane_open(), "the lane is shared with every clone of the client");
         assert_eq!(
-            clone.batch_lane_closure(), Some(BatchLaneClosure::Degraded),
+            clone.batch_lane_closure(),
+            Some(BatchLaneClosure::Degraded),
             "the reason is shared with the lane, and a slow head is not an absent endpoint"
         );
         assert!(
             elapsed >= effective_budget,
-            "elapsed {:?} is under the head budget {:?}", elapsed, effective_budget
+            "elapsed {:?} is under the head budget {:?}",
+            elapsed,
+            effective_budget
         );
         assert!(
             elapsed < silence_budget,
             "elapsed {:?} reached the silence budget {:?}: the batch waited on the wrong bound",
-            elapsed, silence_budget
+            elapsed,
+            silence_budget
         );
     }
 
@@ -16816,23 +18893,28 @@ mod tests {
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert!(
             message.contains(&format!("{:?}", effective_budget)),
             "must name the effective silence budget {:?} exactly, not the tight read budget and \
-            not some other figure: {}", effective_budget, message
+            not some other figure: {}",
+            effective_budget,
+            message
         );
         assert!(
             message.to_lowercase().contains("at least"),
             "a resetting silence budget only ever guarantees the gap was at least this long — the \
-            figure must be hedged, unlike the head-wait timer's: {}", message
+            figure must be hedged, unlike the head-wait timer's: {}",
+            message
         );
         assert!(
             message.to_lowercase().contains("headers"),
             "the wording must say the response headers had already arrived, which is what names \
             *which* of fetch_batch's two stations stalled — they share one action string and one \
-            figure: {}", message
+            figure: {}",
+            message
         );
     }
 
@@ -16874,8 +18956,7 @@ mod tests {
         let redirected = RedirectThenStalledBodyRemote::start();
         let direct_client = fast_client(&direct.url);
         let redirect_client = fast_client(&redirected.url);
-        let hard_ceiling = FAST.connect + FAST.object_read
-            + std::time::Duration::from_secs(20);
+        let hard_ceiling = FAST.connect + FAST.object_read + std::time::Duration::from_secs(20);
 
         let direct_hashes = vec!["a".repeat(64)];
         let redirect_hashes = vec!["b".repeat(64)];
@@ -16898,7 +18979,9 @@ mod tests {
             direct_message.to_lowercase().contains("timed out")
                 && redirect_message.to_lowercase().contains("timed out"),
             "both stations must fail with a timeout before their wording can be compared at all: \
-            direct {:?}, redirect {:?}", direct_message, redirect_message
+            direct {:?}, redirect {:?}",
+            direct_message,
+            redirect_message
         );
         let shared_action = "reading the batch response";
         assert!(
@@ -16906,7 +18989,8 @@ mod tests {
             "both stalls must reach the *body-read* composer call, the one both stations share — \
             a message naming any other action means this fixture stalled at the wrong phase and \
             the comparison below would be vacuous: direct {:?}, redirect {:?}",
-            direct_message, redirect_message
+            direct_message,
+            redirect_message
         );
         assert_ne!(
             direct_message, redirect_message,
@@ -16945,12 +19029,17 @@ mod tests {
             total_duration > effective_silence_budget && total_duration > effective_head_budget,
             "the fixture ({:?}) must outlast both of this call's bounds — the silence budget {:?} \
             and the head budget {:?} — or it cannot tell a resetting per-gap bound from either of \
-            the rival mechanisms", total_duration, effective_silence_budget, effective_head_budget
+            the rival mechanisms",
+            total_duration,
+            effective_silence_budget,
+            effective_head_budget
         );
         assert!(
             gap < effective_silence_budget,
             "no single gap ({:?}) may approach the silence budget ({:?}), or this fixture would \
-            fail against the correct implementation too", gap, effective_silence_budget
+            fail against the correct implementation too",
+            gap,
+            effective_silence_budget
         );
 
         let url = start_steady_drip_remote(chunks, gap);
@@ -16963,19 +19052,25 @@ mod tests {
         });
 
         let stats = outcome
-            .unwrap_or_else(|_| panic!(
-                "fetch_batch hung past its own generous outer ceiling {:?}", outer_ceiling
-            ))
-            .unwrap_or_else(|e| panic!(
-                "a body that was never silent for more than {:?} must never be treated as a \
-                stall, however long the whole transfer took: {}", gap, e
-            ))
+            .unwrap_or_else(|_| {
+                panic!("fetch_batch hung past its own generous outer ceiling {:?}", outer_ceiling)
+            })
+            .unwrap_or_else(|e| {
+                panic!(
+                    "a body that was never silent for more than {:?} must never be treated as a \
+                stall, however long the whole transfer took: {}",
+                    gap, e
+                )
+            })
             .expect("a served bundle is not the absence signal");
 
         // A prefix of the bundle — the other shape a wrongly-scoped bound produces — now fails
         // the import outright, so arriving intact is the object landing.
         assert_eq!(stats.stored_objects, 1, "the full body must arrive intact, not a prefix of it");
-        assert!(file_utils::does_object_exist(&hash).unwrap(), "the dripped object landed in this store");
+        assert!(
+            file_utils::does_object_exist(&hash).unwrap(),
+            "the dripped object landed in this store"
+        );
     }
 
     /// A roster past the server's per-request limit resolves in several requests, each within the
@@ -16997,11 +19092,18 @@ mod tests {
                 let request: ResolveRequest = serde_json::from_slice(&body).unwrap();
                 seen.lock().unwrap().push(request.identifiers.len());
 
-                let names: BTreeMap<String, String> = request.identifiers.iter()
-                    .map(|id| (id.clone(), format!("Name of {}", id))).collect();
+                let names: BTreeMap<String, String> = request
+                    .identifiers
+                    .iter()
+                    .map(|id| (id.clone(), format!("Name of {}", id)))
+                    .collect();
                 let answer = serde_json::json!({ "names": names }).to_string();
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    answer.len(), answer);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    answer.len(),
+                    answer
+                );
             }
         });
 
@@ -17015,9 +19117,17 @@ mod tests {
 
         assert_eq!(names.len(), distinct, "every distinct identifier resolves");
         let batches = batches.lock().unwrap().clone();
-        assert_eq!(batches.iter().sum::<usize>(), distinct, "each identifier is asked about once: {:?}", batches);
-        assert!(batches.iter().all(|&n| n <= crate::model::remote::MAX_RESOLVE_IDENTIFIERS),
-            "no request exceeds the server's limit: {:?}", batches);
+        assert_eq!(
+            batches.iter().sum::<usize>(),
+            distinct,
+            "each identifier is asked about once: {:?}",
+            batches
+        );
+        assert!(
+            batches.iter().all(|&n| n <= crate::model::remote::MAX_RESOLVE_IDENTIFIERS),
+            "no request exceeds the server's limit: {:?}",
+            batches
+        );
     }
 
     /// Long identifiers split a roster by bytes, not just by count; exactly
@@ -17045,8 +19155,11 @@ mod tests {
                     let Some((_, _, _, body)) = read_test_request(&mut stream) else { return };
                     seen.lock().unwrap().push(body.len());
                     let request: ResolveRequest = serde_json::from_slice(&body).unwrap();
-                    let mut names: BTreeMap<String, String> = request.identifiers.iter()
-                        .map(|id| (id.clone(), "Named".to_string())).collect();
+                    let mut names: BTreeMap<String, String> = request
+                        .identifiers
+                        .iter()
+                        .map(|id| (id.clone(), "Named".to_string()))
+                        .collect();
                     names.insert("never-asked".to_string(), "Intruder".to_string());
                     let answer = serde_json::json!({ "names": names }).to_string();
 
@@ -17055,39 +19168,58 @@ mod tests {
                     // exceeding it and one under it never fills a round.
                     let (lock, changed) = &*gauge;
                     let mut counts = lock.lock().unwrap();
-                    let round_full = (counts.2 / RESOLVE_REQUESTS_IN_FLIGHT + 1) * RESOLVE_REQUESTS_IN_FLIGHT;
+                    let round_full =
+                        (counts.2 / RESOLVE_REQUESTS_IN_FLIGHT + 1) * RESOLVE_REQUESTS_IN_FLIGHT;
                     counts.0 += 1;
                     counts.1 = counts.1.max(counts.0);
                     counts.2 += 1;
                     changed.notify_all();
-                    let (mut counts, _) = changed.wait_timeout_while(counts, std::time::Duration::from_secs(10),
-                        |counts| counts.2 < round_full).unwrap();
+                    let (mut counts, _) = changed
+                        .wait_timeout_while(counts, std::time::Duration::from_secs(10), |counts| {
+                            counts.2 < round_full
+                        })
+                        .unwrap();
                     drop(counts);
                     std::thread::sleep(std::time::Duration::from_millis(300));
                     counts = lock.lock().unwrap();
                     counts.0 -= 1;
                     drop(counts);
 
-                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        answer.len(), answer);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        answer.len(),
+                        answer
+                    );
                 });
             }
         });
 
         // 261 thousand-byte identifiers fill a request by bytes (each serialises to 1,003), so 2,088
         // of them are exactly two rounds of four requests, far under the count limit.
-        let identifiers: Vec<String> = (0..2088).map(|i| format!("{:04}{}", i, "x".repeat(996))).collect();
+        let identifiers: Vec<String> =
+            (0..2088).map(|i| format!("{:04}{}", i, "x".repeat(996))).collect();
         let client = RemoteClient::new(&url, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let names = runtime.block_on(client.resolve(identifiers));
 
         assert_eq!(names.len(), 2088, "every asked identifier resolves, and nothing else");
-        assert!(!names.contains_key("never-asked"), "a name for an identifier no request asked about is dropped");
+        assert!(
+            !names.contains_key("never-asked"),
+            "a name for an identifier no request asked about is dropped"
+        );
         let batches = batches.lock().unwrap().clone();
         assert_eq!(batches.len(), 2 * RESOLVE_REQUESTS_IN_FLIGHT, "split by bytes: {:?}", batches);
-        assert!(batches.iter().all(|&bytes| bytes <= RESOLVE_REQUEST_IDENTIFIER_BYTES + 64), "{:?}", batches);
-        assert_eq!(open.0.lock().unwrap().1, RESOLVE_REQUESTS_IN_FLIGHT,
-            "the requests run at once, never more of them than the limit");
+        assert!(
+            batches.iter().all(|&bytes| bytes <= RESOLVE_REQUEST_IDENTIFIER_BYTES + 64),
+            "{:?}",
+            batches
+        );
+        assert_eq!(
+            open.0.lock().unwrap().1,
+            RESOLVE_REQUESTS_IN_FLIGHT,
+            "the requests run at once, never more of them than the limit"
+        );
     }
 
     /// An importer that refuses the bundle stops the transfer at once: a remote that sends a
@@ -17105,8 +19237,12 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept() {
                 let _ = read_test_request(&mut stream);
                 let chunk = "forklift-bundle 2026-07-06\n";
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
-                    chunk.len(), chunk);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n",
+                    chunk.len(),
+                    chunk
+                );
                 let _ = stream.flush();
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }
@@ -17116,17 +19252,31 @@ mod tests {
         let silence_budget = FAST.connect + FAST.object_read;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let outcome = runtime.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(20), client.fetch_batch(&["a".repeat(64)])).await
-        }).expect("fetch_batch hung past its outer ceiling");
+        let outcome = runtime
+            .block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(20),
+                    client.fetch_batch(&["a".repeat(64)]),
+                )
+                .await
+            })
+            .expect("fetch_batch hung past its outer ceiling");
 
         let message = match outcome {
             Err(message) => message,
             Ok(_) => panic!("a refused bundle must not import"),
         };
-        assert!(message.contains("refusing to import it"), "the importer's refusal is reported: {}", message);
-        assert!(started.elapsed() < silence_budget,
-            "the refusal must not wait out the silence budget {:?}: took {:?}", silence_budget, started.elapsed());
+        assert!(
+            message.contains("refusing to import it"),
+            "the importer's refusal is reported: {}",
+            message
+        );
+        assert!(
+            started.elapsed() < silence_budget,
+            "the refusal must not wait out the silence budget {:?}: took {:?}",
+            silence_budget,
+            started.elapsed()
+        );
     }
 
     /// A remote that accepts the connection, reads the request, sends response headers claiming
@@ -17188,20 +19338,25 @@ mod tests {
         });
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "fetch_object hung past the test's own {:?} ceiling — no timeout fired at all",
-                hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "fetch_object hung past the test's own {:?} ceiling — no timeout fired at all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a body that never completes must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert!(
             message.contains(&format!("at least {:?}", effective_budget)),
             "must name this client's effective object-read silence budget {:?}, hedged with \
-            \"at least\": {}", effective_budget, message
+            \"at least\": {}",
+            effective_budget,
+            message
         );
     }
 
@@ -17315,10 +19470,13 @@ mod tests {
         let elapsed = started.elapsed();
 
         let error = outcome
-            .unwrap_or_else(|_| panic!(
-                "missing_objects hung past the test's own {:?} outer ceiling — the error-body \
-                read is unbounded", outer_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "missing_objects hung past the test's own {:?} outer ceiling — the error-body \
+                read is unbounded",
+                    outer_ceiling
+                )
+            })
             .expect_err("a 500 status must surface as an error, not succeed");
 
         assert!(
@@ -17326,7 +19484,8 @@ mod tests {
             "elapsed {:?} is under the {:?} the folded budget (connect timeout + error-body-read \
             timeout) requires — error_of is no longer calling error_body_read_budget, it's using \
             the bare error-body-read timeout (or less)",
-            elapsed, lower_bound
+            elapsed,
+            lower_bound
         );
         // The other side: a misarm that waits longer (the production error-body allowance folded
         // with this connect bound, say, or the call's own head-wait bound) would still clear the
@@ -17336,17 +19495,18 @@ mod tests {
             "elapsed {:?} is past {:?} (the midpoint between this client's error-body budget {:?} \
             and {:?}, the nearest longer budget a misarm could fire at) — the error-body read is \
             not armed with this instance's budget",
-            elapsed, upper_bound, lower_bound, nearest_rival
+            elapsed,
+            upper_bound,
+            lower_bound,
+            nearest_rival
         );
 
-        assert!(
-            error.contains("(500)"),
-            "must name the actual status: {}", error
-        );
+        assert!(error.contains("(500)"), "must name the actual status: {}", error);
         assert!(
             error.contains("Internal Server Error"),
             "on a timed-out/unparseable body, must fall back to the canonical reason — the same \
-            fallback already used for a parse failure: {}", error
+            fallback already used for a parse failure: {}",
+            error
         );
     }
 
@@ -17369,20 +19529,41 @@ mod tests {
         let started = std::time::Instant::now();
 
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(outer_ceiling, client.commit_lift("session", &[], &[], false, attempt)).await
+            tokio::time::timeout(
+                outer_ceiling,
+                client.commit_lift("session", &[], &[], false, attempt),
+            )
+            .await
         });
         let elapsed = started.elapsed();
 
         let message = match outcome {
             Ok(Err(message)) => message,
             Ok(Ok(attempt)) => panic!("a 422 is terminal, not {:?}", attempt),
-            Err(_) => panic!("the stalled body held the lift past {:?}: its read is unbounded", outer_ceiling),
+            Err(_) => panic!(
+                "the stalled body held the lift past {:?}: its read is unbounded",
+                outer_ceiling
+            ),
         };
-        assert!(message.contains("(422): Unprocessable Entity"), "the status stands in for the body: {}", message);
-        assert!(elapsed >= lower_bound, "the error-body budget fired early ({:?} < {:?})", elapsed, lower_bound);
-        assert!(elapsed < upper_bound,
+        assert!(
+            message.contains("(422): Unprocessable Entity"),
+            "the status stands in for the body: {}",
+            message
+        );
+        assert!(
+            elapsed >= lower_bound,
+            "the error-body budget fired early ({:?} < {:?})",
+            elapsed,
+            lower_bound
+        );
+        assert!(
+            elapsed < upper_bound,
             "elapsed {:?} is past {:?}, the midpoint toward {:?}: the lift commit's error-body read \
-            is not armed with this instance's budget", elapsed, upper_bound, nearest_rival);
+            is not armed with this instance's budget",
+            elapsed,
+            upper_bound,
+            nearest_rival
+        );
     }
 
     /// A Tor-mode fixture (this test's predecessor,
@@ -17466,8 +19647,11 @@ mod tests {
     fn error_body_budget_is_70s_for_a_real_tor_mode_client() {
         let tor = TorSettings { mode: TorMode::On, proxy: DEFAULT_TOR_PROXY.to_string() };
         let client = RemoteClient::new_with_tor(
-            "http://forklift-fork-49-error-body-budget-tor-endpoint-test.invalid", None, tor,
-        ).unwrap();
+            "http://forklift-fork-49-error-body-budget-tor-endpoint-test.invalid",
+            None,
+            tor,
+        )
+        .unwrap();
 
         assert_eq!(
             client.error_body_budget(),
@@ -17531,8 +19715,11 @@ mod tests {
     fn resolve_budget_is_70s_for_a_real_tor_mode_client() {
         let tor = TorSettings { mode: TorMode::On, proxy: DEFAULT_TOR_PROXY.to_string() };
         let client = RemoteClient::new_with_tor(
-            "http://forklift-fork-96-resolve-budget-tor-endpoint-test.invalid", None, tor,
-        ).unwrap();
+            "http://forklift-fork-96-resolve-budget-tor-endpoint-test.invalid",
+            None,
+            tor,
+        )
+        .unwrap();
 
         assert_eq!(
             client.resolve_budget(),
@@ -17605,8 +19792,11 @@ mod tests {
     fn batch_head_budget_is_105s_for_a_real_tor_mode_client() {
         let tor = TorSettings { mode: TorMode::On, proxy: DEFAULT_TOR_PROXY.to_string() };
         let client = RemoteClient::new_with_tor(
-            "http://forklift-fork-104-batch-head-budget-tor-endpoint-test.invalid", None, tor,
-        ).unwrap();
+            "http://forklift-fork-104-batch-head-budget-tor-endpoint-test.invalid",
+            None,
+            tor,
+        )
+        .unwrap();
 
         assert_eq!(
             client.batch_head_budget(),
@@ -17640,18 +19830,21 @@ mod tests {
     /// from production constants rather than `self.budgets` names neither.
     #[test]
     fn presence_body_budget_is_the_silence_budget_plus_the_cap_at_the_body_rate() {
-        let production = RemoteClient::new_test_with_budgets("http://127.0.0.1:1", PRODUCTION_MIRROR);
+        let production =
+            RemoteClient::new_test_with_budgets("http://127.0.0.1:1", PRODUCTION_MIRROR);
         assert_eq!(
-            production.presence_body_budget(
-                body_utils::per_item_body_cap(MAX_MISSING_BATCH, MISSING_BODY_BYTES_PER_HASH)
-            ),
+            production.presence_body_budget(body_utils::per_item_body_cap(
+                MAX_MISSING_BATCH,
+                MISSING_BODY_BYTES_PER_HASH
+            )),
             std::time::Duration::from_secs_f64(65.0 + 20.53125),
             "a full missing batch: 65s of silence budget plus 1,345,536 bytes at 64 KiB/s"
         );
         assert_eq!(
-            production.presence_body_budget(
-                body_utils::per_item_body_cap(MAX_UPLOAD_TARGETS_BATCH, UPLOAD_TARGETS_BODY_BYTES_PER_HASH)
-            ),
+            production.presence_body_budget(body_utils::per_item_body_cap(
+                MAX_UPLOAD_TARGETS_BATCH,
+                UPLOAD_TARGETS_BODY_BYTES_PER_HASH
+            )),
             std::time::Duration::from_secs(191),
             "a full upload-targets batch: 65s of silence budget plus 8,257,536 bytes at 64 KiB/s"
         );
@@ -17672,7 +19865,8 @@ mod tests {
         let per_hash = std::time::Duration::from_secs_f64(PRESENCE_ALLOWANCE_MS_PER_OP / 1000.0);
         let crossover = 6_000;
         assert_eq!(
-            per_hash * crossover as u32, TEST_RETRYABLE_HEAD_PATIENCE,
+            per_hash * crossover as u32,
+            TEST_RETRYABLE_HEAD_PATIENCE,
             "sanity: 6,000 hashes at the per-hash rate cost exactly the floor"
         );
 
@@ -17681,7 +19875,8 @@ mod tests {
                 client.presence_negotiation_budget(n),
                 TEST_DIRECT_CONNECT_TIMEOUT + TEST_RETRYABLE_HEAD_PATIENCE,
                 "at n={} the scaled cost does not exceed the floor, so the budget is the floor \
-                alone — not floor plus scaled cost", n
+                alone — not floor plus scaled cost",
+                n
             );
         }
         assert_eq!(
@@ -17747,8 +19942,11 @@ mod tests {
     fn presence_negotiation_budget_is_110s_for_a_real_tor_mode_client_at_the_missing_batch_cap() {
         let tor = TorSettings { mode: TorMode::On, proxy: DEFAULT_TOR_PROXY.to_string() };
         let client = RemoteClient::new_with_tor(
-            "http://forklift-fork-92-presence-budget-tor-endpoint-test.invalid", None, tor,
-        ).unwrap();
+            "http://forklift-fork-92-presence-budget-tor-endpoint-test.invalid",
+            None,
+            tor,
+        )
+        .unwrap();
 
         assert_eq!(
             client.presence_negotiation_budget(MAX_MISSING_BATCH),
@@ -17857,7 +20055,10 @@ mod tests {
             Posture::BoundedReads-shaped silence budget than its own presence_negotiation_budget \
             head-wait; a rewiring onto BoundedReads would still return an Err inside the \
             generous hard_ceiling above, so this tighter bound is what actually separates the two",
-            elapsed, upper_bound, effective_budget, rival_bounded_reads_budget
+            elapsed,
+            upper_bound,
+            effective_budget,
+            rival_bounded_reads_budget
         );
     }
 
@@ -17883,19 +20084,21 @@ mod tests {
         let started = std::time::Instant::now();
         let outcome = runtime.block_on(async {
             tokio::time::timeout(
-                hard_ceiling, client.upload_targets("session-fork-92-silent-test", &hashes)
-            ).await
+                hard_ceiling,
+                client.upload_targets("session-fork-92-silent-test", &hashes),
+            )
+            .await
         });
         let elapsed = started.elapsed();
 
-        let inner = outcome.unwrap_or_else(|_| panic!(
-            "upload_targets hung past the test's own {:?} ceiling — no head-wait bound fired \
-            at all", hard_ceiling
-        ));
-        assert!(
-            inner.is_err(),
-            "a silent remote must not appear to succeed"
-        );
+        let inner = outcome.unwrap_or_else(|_| {
+            panic!(
+                "upload_targets hung past the test's own {:?} ceiling — no head-wait bound fired \
+            at all",
+                hard_ceiling
+            )
+        });
+        assert!(inner.is_err(), "a silent remote must not appear to succeed");
         assert!(
             elapsed <= upper_bound,
             "elapsed {:?} exceeds {:?} (the midpoint between effective_budget {:?} and \
@@ -17903,7 +20106,10 @@ mod tests {
             Posture::BoundedReads-shaped silence budget than its own presence_negotiation_budget \
             head-wait; a rewiring onto BoundedReads would still return an Err inside the \
             generous hard_ceiling above, so this tighter bound is what actually separates the two",
-            elapsed, upper_bound, effective_budget, rival_bounded_reads_budget
+            elapsed,
+            upper_bound,
+            effective_budget,
+            rival_bounded_reads_budget
         );
     }
 
@@ -17949,7 +20155,8 @@ mod tests {
 
         let remote = SilentRemote::start();
         let client = RemoteClient::new_test_with_budgets(
-            &remote.url, Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
+            &remote.url,
+            Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
         );
         let hashes = vec!["a".repeat(64)];
         let expected_budget = client.presence_negotiation_budget(hashes.len());
@@ -17976,16 +20183,20 @@ mod tests {
         assert!(
             message.contains(&format!("sent no response headers within {:?}", expected_budget)),
             "must name the exact armed head-wait {:?} — read from presence_negotiation_budget \
-            itself, not a hand-written duration literal: {}", expected_budget, message
+            itself, not a hand-written duration literal: {}",
+            expected_budget,
+            message
         );
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must carry the timeout wording, not the status-quo bare format!: {}", message
+            "must carry the timeout wording, not the status-quo bare format!: {}",
+            message
         );
         assert!(
             !message.to_lowercase().contains("could not connect"),
             "must not carry the connect-timeout wording — the head-wait expired after the \
-            connection was accepted: {}", message
+            connection was accepted: {}",
+            message
         );
     }
 
@@ -18000,7 +20211,8 @@ mod tests {
 
         let remote = SilentRemote::start();
         let client = RemoteClient::new_test_with_budgets(
-            &remote.url, Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
+            &remote.url,
+            Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
         );
         let hashes = vec!["a".repeat(64)];
         let expected_budget = client.presence_negotiation_budget(hashes.len());
@@ -18009,14 +20221,19 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
             tokio::time::timeout(
-                hard_ceiling, client.upload_targets("session-composer-posture-test", &hashes)
-            ).await
+                hard_ceiling,
+                client.upload_targets("session-composer-posture-test", &hashes),
+            )
+            .await
         });
 
-        let inner = outcome.unwrap_or_else(|_| panic!(
-            "upload_targets hung past the test's own {:?} ceiling — no head-wait bound fired \
-            at all", hard_ceiling
-        ));
+        let inner = outcome.unwrap_or_else(|_| {
+            panic!(
+                "upload_targets hung past the test's own {:?} ceiling — no head-wait bound fired \
+            at all",
+                hard_ceiling
+            )
+        });
         let message = match inner {
             Err(message) => message,
             Ok(_) => panic!("a silent remote must not appear to succeed"),
@@ -18025,16 +20242,20 @@ mod tests {
         assert!(
             message.contains(&format!("sent no response headers within {:?}", expected_budget)),
             "must name the exact armed head-wait {:?} — read from presence_negotiation_budget \
-            itself, not a hand-written duration literal: {}", expected_budget, message
+            itself, not a hand-written duration literal: {}",
+            expected_budget,
+            message
         );
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must carry the timeout wording, not the status-quo bare format!: {}", message
+            "must carry the timeout wording, not the status-quo bare format!: {}",
+            message
         );
         assert!(
             !message.to_lowercase().contains("could not connect"),
             "must not carry the connect-timeout wording — the head-wait expired after the \
-            connection was accepted: {}", message
+            connection was accepted: {}",
+            message
         );
     }
 
@@ -18098,12 +20319,13 @@ mod tests {
 
         let remote = PartialJsonThenSilentRemote::start();
         let client = RemoteClient::new_test_with_budgets(
-            &remote.url, Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
+            &remote.url,
+            Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
         );
         let hashes = vec!["a".repeat(64)];
         let silence = SENTINEL_CONNECT_TIMEOUT + FAST.object_read;
-        let body_budget =
-            client.presence_body_budget(body_utils::per_item_body_cap(1, MISSING_BODY_BYTES_PER_HASH));
+        let body_budget = client
+            .presence_body_budget(body_utils::per_item_body_cap(1, MISSING_BODY_BYTES_PER_HASH));
         assert!(body_budget > silence, "the silence budget fires before the body's total");
         let hard_ceiling = body_budget + std::time::Duration::from_secs(15);
 
@@ -18113,22 +20335,27 @@ mod tests {
         });
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "missing_objects hung past the test's own {:?} ceiling — the presence answer's \
-                body read is unbounded", hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "missing_objects hung past the test's own {:?} ceiling — the presence answer's \
+                body read is unbounded",
+                    hard_ceiling
+                )
+            })
             .expect_err("a body that never completes must not appear to succeed");
 
         assert!(
             message.contains(&format!("no further bytes for at least {:?}", silence)),
             "a partial JSON body followed by silence must compose the silence message naming the \
             armed {:?}, not fall through to the unconditional \"not valid JSON\" message: {}",
-            silence, message
+            silence,
+            message
         );
         assert!(
             !message.to_lowercase().contains("not valid json"),
             "must not be the JSON-parse-failure message — the remote never finished sending, it \
-            did not send garbage: {}", message
+            did not send garbage: {}",
+            message
         );
     }
 
@@ -18156,7 +20383,8 @@ mod tests {
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(), body
+                        body.len(),
+                        body
                     );
                     let _ = stream.flush();
                 }
@@ -18192,7 +20420,8 @@ mod tests {
 
         let remote = MalformedJsonRemote::start();
         let client = RemoteClient::new_test_with_budgets(
-            &remote.url, Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..Budgets::production(false) },
+            &remote.url,
+            Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..Budgets::production(false) },
         );
         let hashes = vec!["a".repeat(64)];
         let armed_budget = client.presence_negotiation_budget(hashes.len());
@@ -18208,11 +20437,14 @@ mod tests {
             elapsed < armed_budget,
             "the failure must be observed on arrival, well inside the {:?} armed deadline — it \
             took {:?}, which means this fixture is exercising the timeout path, not the parse \
-            path this test exists for", armed_budget, elapsed
+            path this test exists for",
+            armed_budget,
+            elapsed
         );
         assert!(
             message.to_lowercase().contains("not valid json"),
-            "a complete but unparseable body must keep the parse-failure wording: {}", message
+            "a complete but unparseable body must keep the parse-failure wording: {}",
+            message
         );
     }
 
@@ -18225,16 +20457,16 @@ mod tests {
 
         let remote = MalformedJsonRemote::start();
         let client = RemoteClient::new_test_with_budgets(
-            &remote.url, Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..Budgets::production(false) },
+            &remote.url,
+            Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..Budgets::production(false) },
         );
         let hashes = vec!["a".repeat(64)];
         let armed_budget = client.presence_negotiation_budget(hashes.len());
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
-        let outcome = runtime.block_on(
-            client.upload_targets("session-composer-posture-parse-test", &hashes)
-        );
+        let outcome =
+            runtime.block_on(client.upload_targets("session-composer-posture-parse-test", &hashes));
         let elapsed = started.elapsed();
 
         let message = match outcome {
@@ -18246,11 +20478,14 @@ mod tests {
             elapsed < armed_budget,
             "the failure must be observed on arrival, well inside the {:?} armed deadline — it \
             took {:?}, which means this fixture is exercising the timeout path, not the parse \
-            path this test exists for", armed_budget, elapsed
+            path this test exists for",
+            armed_budget,
+            elapsed
         );
         assert!(
             message.to_lowercase().contains("not valid json"),
-            "a complete but unparseable body must keep the parse-failure wording: {}", message
+            "a complete but unparseable body must keep the parse-failure wording: {}",
+            message
         );
     }
 
@@ -18278,17 +20513,20 @@ mod tests {
     /// 64 KiB). Five thousand pallets, about 450 KB, must handshake.
     #[test]
     fn a_handshake_listing_thousands_of_pallets_is_read() {
-        let pallets: BTreeMap<String, String> = (0..5000)
-            .map(|i| (format!("feature/branch-number-{}", i), "a".repeat(64)))
-            .collect();
+        let pallets: BTreeMap<String, String> =
+            (0..5000).map(|i| (format!("feature/branch-number-{}", i), "a".repeat(64))).collect();
         let body = serde_json::json!({
             "protocol": PROTOCOL_VERSION, "default_pallet": "main", "pallets": pallets,
             "trust": null, "chunking": false,
-        }).to_string();
+        })
+        .to_string();
         assert!(body.len() > 400_000, "the fixture must be far past a small-body cap");
 
         let url = serve_one_answer(
-            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}", body.len()),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}",
+                body.len()
+            ),
             body,
         );
         let client = RemoteClient::new(&url, None).unwrap();
@@ -18316,8 +20554,11 @@ mod tests {
             Err(message) => message,
             Ok(_) => panic!("an over-cap handshake must not appear to succeed"),
         };
-        assert!(message.contains("handshake") && message.contains(&HANDSHAKE_BODY_CAP.to_string()),
-            "the refusal names what was refused and the cap: {}", message);
+        assert!(
+            message.contains("handshake") && message.contains(&HANDSHAKE_BODY_CAP.to_string()),
+            "the refusal names what was refused and the cap: {}",
+            message
+        );
     }
 
     /// A signature sidecar over its cap is refused in words that read: the remote's signature of
@@ -18331,8 +20572,14 @@ mod tests {
         let client = RemoteClient::new(&url, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let message = runtime.block_on(client.fetch_signature("abc")).expect_err("an over-cap sidecar is refused");
-        assert!(message.contains("The answer to the remote's signature of abc is larger than"), "{}", message);
+        let message = runtime
+            .block_on(client.fetch_signature("abc"))
+            .expect_err("an over-cap sidecar is refused");
+        assert!(
+            message.contains("The answer to the remote's signature of abc is larger than"),
+            "{}",
+            message
+        );
     }
 
     /// A lift-commit refusal whose description runs past the small-answer cap is still read (it
@@ -18343,7 +20590,10 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let refusal = |length: u64| {
             let url = serve_one_answer(
-                format!("HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}", length),
+                format!(
+                    "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}",
+                    length
+                ),
                 if length <= ERROR_BODY_CAP {
                     let error = "b".repeat(length as usize - r#"{"error":""}"#.len());
                     serde_json::json!({ "error": error }).to_string()
@@ -18352,7 +20602,13 @@ mod tests {
                 },
             );
             let client = RemoteClient::new(&url, None).unwrap();
-            match runtime.block_on(client.commit_lift("session", &[], &[], false, std::time::Duration::from_secs(30))) {
+            match runtime.block_on(client.commit_lift(
+                "session",
+                &[],
+                &[],
+                false,
+                std::time::Duration::from_secs(30),
+            )) {
                 Err(message) => message,
                 Ok(_) => panic!("a 422 is refused"),
             }
@@ -18424,7 +20680,11 @@ mod tests {
 
                     match answer {
                         CommitAnswer::Reply(head) => {
-                            let _ = write!(stream, "{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", head);
+                            let _ = write!(
+                                stream,
+                                "{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                head
+                            );
                         }
                         CommitAnswer::CutOff(bytes) => {
                             let _ = stream.write_all(bytes.as_bytes());
@@ -18434,7 +20694,12 @@ mod tests {
                         CommitAnswer::DropAfter(after) => std::thread::sleep(after),
                         CommitAnswer::Slow { head, head_after, body, body_after } => {
                             std::thread::sleep(head_after);
-                            let _ = write!(stream, "{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", head, body.len());
+                            let _ = write!(
+                                stream,
+                                "{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                head,
+                                body.len()
+                            );
                             let _ = stream.flush();
                             std::thread::sleep(body_after);
                             let _ = stream.write_all(body.as_bytes());
@@ -18451,7 +20716,8 @@ mod tests {
         }
     }
 
-    const NOT_READY: &str = "HTTP/1.1 503 Service Unavailable\r\nForklift-Commit: not-ready\r\nRetry-After: 1";
+    const NOT_READY: &str =
+        "HTTP/1.1 503 Service Unavailable\r\nForklift-Commit: not-ready\r\nRetry-After: 1";
     const COMMITTED: &str = "HTTP/1.1 200 OK";
     const BARE_500: &str = "HTTP/1.1 500 Internal Server Error";
 
@@ -18468,7 +20734,8 @@ mod tests {
         let ceiling = (budgets.connect + budgets.commit_deadline) * 3;
         let started = std::time::Instant::now();
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(ceiling, commit_one_batch(&client, "session", &[], &[], false)).await
+            tokio::time::timeout(ceiling, commit_one_batch(&client, "session", &[], &[], false))
+                .await
         });
 
         (outcome.unwrap_or_else(|_| panic!("the commit outlived {:?}", ceiling)), started.elapsed())
@@ -18479,8 +20746,10 @@ mod tests {
     #[test]
     fn a_not_ready_answer_with_a_cut_off_body_is_retried_until_it_commits() {
         let remote = CommitRemote::start(vec![
-            CommitAnswer::CutOff("HTTP/1.1 503 Service Unavailable\r\nForklift-Commit: not-ready\r\n\
-                Content-Length: 400\r\n\r\n{\"error\":\"Blob"),
+            CommitAnswer::CutOff(
+                "HTTP/1.1 503 Service Unavailable\r\nForklift-Commit: not-ready\r\n\
+                Content-Length: 400\r\n\r\n{\"error\":\"Blob",
+            ),
             CommitAnswer::Reply(COMMITTED),
         ]);
 
@@ -18496,14 +20765,21 @@ mod tests {
     fn a_422_without_the_header_is_terminal_at_once() {
         let body = r#"{"error":"Blob x is gone.","code":"staged_upload_discarded","next_step":"Run it again."}"#;
         let url = serve_one_answer(
-            format!("HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}", body.len()),
+            format!(
+                "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}",
+                body.len()
+            ),
             body.to_string(),
         );
 
         let (outcome, elapsed) = commit_batch(&url, commit_budgets(5_230));
 
         let message = outcome.expect_err("a 422 is refused");
-        assert!(elapsed < std::time::Duration::from_secs(1), "a terminal answer is not retried: {:?}", elapsed);
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "a terminal answer is not retried: {:?}",
+            elapsed
+        );
         match CoreError::from(message.clone()) {
             CoreError::Refusal { code, next_step, .. } => {
                 assert_eq!(code, RefusalCode::StagedUploadDiscarded);
@@ -18531,15 +20807,28 @@ mod tests {
         let (outcome, elapsed) = commit_batch(&remote.url, budgets);
 
         let message = outcome.expect_err("a wedged remote never commits");
-        assert!(message.starts_with("Timed out while committing the lift session: no attempt got an answer"), "{}", message);
+        assert!(
+            message.starts_with(
+                "Timed out while committing the lift session: no attempt got an answer"
+            ),
+            "{}",
+            message
+        );
         assert!(message.contains("no answer arrived within"), "{}", message);
         assert!(is_transient_failure(&message), "{}", message);
         assert!(remote.connections() >= 2, "the time left after the first attempt is used");
-        assert!(elapsed >= window - budgets.connect - budgets.min_commit_attempt,
-            "the deadline was not used ({:?})", elapsed);
-        assert!(elapsed < (window + uncut) / 2,
+        assert!(
+            elapsed >= window - budgets.connect - budgets.min_commit_attempt,
+            "the deadline was not used ({:?})",
+            elapsed
+        );
+        assert!(
+            elapsed < (window + uncut) / 2,
             "elapsed {:?} is past the midpoint between the deadline {:?} and uncut attempts {:?}",
-            elapsed, window, uncut);
+            elapsed,
+            window,
+            uncut
+        );
     }
 
     /// A `303` is refused as a redirect and not followed: the remote sees one request.
@@ -18553,7 +20842,11 @@ mod tests {
         let (outcome, _) = commit_batch(&remote.url, commit_budgets(5_230));
 
         let message = outcome.expect_err("a redirect is refused");
-        assert!(message.contains("The remote redirected committing the lift session (303) to /landing"), "{}", message);
+        assert!(
+            message.contains("The remote redirected committing the lift session (303) to /landing"),
+            "{}",
+            message
+        );
         assert_eq!(remote.connections(), 1, "the redirect was followed");
     }
 
@@ -18568,7 +20861,11 @@ mod tests {
         let (outcome, elapsed) = commit_batch(&remote.url, commit_budgets(5_230));
 
         assert_eq!(outcome, Ok(()));
-        assert!(elapsed >= std::time::Duration::from_secs(1), "the Retry-After was not waited ({:?})", elapsed);
+        assert!(
+            elapsed >= std::time::Duration::from_secs(1),
+            "the Retry-After was not waited ({:?})",
+            elapsed
+        );
     }
 
     /// A `503` without the not-ready header is undetermined and retried, as before; when it carries
@@ -18584,7 +20881,11 @@ mod tests {
         let (outcome, elapsed) = commit_batch(&remote.url, commit_budgets(5_230));
 
         assert_eq!(outcome, Ok(()));
-        assert!(elapsed >= std::time::Duration::from_secs(1), "the Retry-After was not waited ({:?})", elapsed);
+        assert!(
+            elapsed >= std::time::Duration::from_secs(1),
+            "the Retry-After was not waited ({:?})",
+            elapsed
+        );
         assert_eq!(remote.connections(), 2);
     }
 
@@ -18604,12 +20905,23 @@ mod tests {
     /// retried would commit instead of failing.
     #[test]
     fn a_damaged_remote_ends_the_commit_and_any_other_unavailable_answer_is_retried() {
-        let damage = |code: RefusalCode| format!(
-            r#"{{"error":"A record is damaged.","code":"{}","next_step":"forklift heal"}}"#, code.as_str()
-        );
-        let mut rows: Vec<(String, &'static str, Option<RefusalCode>)> = crate::error::SERVED_DAMAGE.iter()
-            .map(|code| (format!("damage {}", code.as_str()), unavailable_with("", &damage(*code)), Some(*code)))
-            .collect();
+        let damage = |code: RefusalCode| {
+            format!(
+                r#"{{"error":"A record is damaged.","code":"{}","next_step":"forklift heal"}}"#,
+                code.as_str()
+            )
+        };
+        let mut rows: Vec<(String, &'static str, Option<RefusalCode>)> =
+            crate::error::SERVED_DAMAGE
+                .iter()
+                .map(|code| {
+                    (
+                        format!("damage {}", code.as_str()),
+                        unavailable_with("", &damage(*code)),
+                        Some(*code),
+                    )
+                })
+                .collect();
         rows.extend([
             ("uncoded".to_string(), unavailable_with("", r#"{"error":"Try later."}"#), None),
             ("a code that is not damage".to_string(),
@@ -18627,7 +20939,10 @@ mod tests {
         ]);
 
         for (row, answer, damaged) in rows {
-            let remote = CommitRemote::start(vec![CommitAnswer::CutOff(answer), CommitAnswer::Reply(COMMITTED)]);
+            let remote = CommitRemote::start(vec![
+                CommitAnswer::CutOff(answer),
+                CommitAnswer::Reply(COMMITTED),
+            ]);
 
             let (outcome, _) = commit_batch(&remote.url, commit_budgets(5_230));
 
@@ -18642,7 +20957,12 @@ mod tests {
             match CoreError::from(message.clone()) {
                 CoreError::Refusal { code, next_step, .. } => {
                     assert_eq!(code, expected, "{}", row);
-                    assert!(next_step.starts_with("Ask the remote's operator"), "{}: {}", row, next_step);
+                    assert!(
+                        next_step.starts_with("Ask the remote's operator"),
+                        "{}: {}",
+                        row,
+                        next_step
+                    );
                 }
                 CoreError::Other(_) => panic!("{}: the code was lost: {}", row, message),
             }
@@ -18658,10 +20978,8 @@ mod tests {
     #[test]
     fn a_damage_answer_whose_body_never_arrives_is_read_within_both_bounds() {
         let budget = std::time::Duration::from_millis(3_000);
-        let rows = [
-            ("late status line", 2_000, 4_000, 3_700),
-            ("short error-body budget", 0, 730, 2_000),
-        ];
+        let rows =
+            [("late status line", 2_000, 4_000, 3_700), ("short error-body budget", 0, 730, 2_000)];
 
         for (row, head_after, error_body_read, ceiling) in rows {
             let remote = CommitRemote::start(vec![CommitAnswer::Slow {
@@ -18670,18 +20988,38 @@ mod tests {
                 body: r#"{"error":"A record is damaged.","code":"tombstones_damaged"}"#,
                 body_after: std::time::Duration::from_secs(20),
             }]);
-            let budgets = Budgets { error_body_read: std::time::Duration::from_millis(error_body_read), ..FAST };
+            let budgets = Budgets {
+                error_body_read: std::time::Duration::from_millis(error_body_read),
+                ..FAST
+            };
             let client = RemoteClient::new_test_with_budgets(&remote.url, budgets);
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let started = std::time::Instant::now();
 
-            let attempt = runtime.block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(15), client.commit_lift("session", &[], &[], false, budget)).await
-            }).unwrap_or_else(|_| panic!("{}: the attempt never ended", row));
+            let attempt = runtime
+                .block_on(async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(15),
+                        client.commit_lift("session", &[], &[], false, budget),
+                    )
+                    .await
+                })
+                .unwrap_or_else(|_| panic!("{}: the attempt never ended", row));
 
             let elapsed = started.elapsed();
-            assert_eq!(attempt, Ok(CommitAttempt::Undetermined { status: 503, retry_after: None }), "{}", row);
-            assert!(elapsed < std::time::Duration::from_millis(ceiling), "{}: the body read took {:?}", row, elapsed);
+            assert_eq!(
+                attempt,
+                Ok(CommitAttempt::Undetermined { status: 503, retry_after: None }),
+                "{}",
+                row
+            );
+            assert!(
+                elapsed < std::time::Duration::from_millis(ceiling),
+                "{}: the body read took {:?}",
+                row,
+                elapsed
+            );
         }
     }
 
@@ -18689,14 +21027,18 @@ mod tests {
     /// headed by the throttling.
     #[test]
     fn a_retry_after_past_the_deadline_fails_at_once() {
-        let remote = CommitRemote::start(vec![
-            CommitAnswer::Reply("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30"),
-        ]);
+        let remote = CommitRemote::start(vec![CommitAnswer::Reply(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30",
+        )]);
 
         let (outcome, elapsed) = commit_batch(&remote.url, commit_budgets(5_230));
 
         let message = outcome.expect_err("the wait does not fit");
-        assert!(message.contains("last answer was 429 (rate limited), asking for a wait of 30s"), "{}", message);
+        assert!(
+            message.contains("last answer was 429 (rate limited), asking for a wait of 30s"),
+            "{}",
+            message
+        );
         assert!(elapsed < std::time::Duration::from_secs(1), "the wait was taken ({:?})", elapsed);
         assert_eq!(remote.connections(), 1);
     }
@@ -18705,7 +21047,9 @@ mod tests {
     #[test]
     fn a_throttled_commit_without_retry_after_backs_off() {
         let remote = CommitRemote::start(vec![
-            CommitAnswer::Reply("HTTP/1.1 429 Too Many Requests\r\nRetry-After: Wed, 21 Oct 2015 07:28:00 GMT"),
+            CommitAnswer::Reply(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: Wed, 21 Oct 2015 07:28:00 GMT",
+            ),
             CommitAnswer::Reply(COMMITTED),
         ]);
 
@@ -18713,7 +21057,11 @@ mod tests {
 
         assert_eq!(outcome, Ok(()));
         assert!(elapsed >= RETRY_BACKOFF_START, "no backoff was taken ({:?})", elapsed);
-        assert!(elapsed < std::time::Duration::from_secs(1), "a date was read as a wait ({:?})", elapsed);
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "a date was read as a wait ({:?})",
+            elapsed
+        );
     }
 
     /// A refused connect sent nothing and is retried: the batch commits once the remote listens.
@@ -18761,7 +21109,12 @@ mod tests {
         };
         let (refused, _) = commit_batch(&format!("http://{}", address), commit_budgets(900));
         let refused = refused.expect_err("nothing listens");
-        assert!(refused.contains("could not connect to the remote") && refused.contains("nothing was sent"), "{}", refused);
+        assert!(
+            refused.contains("could not connect to the remote")
+                && refused.contains("nothing was sent"),
+            "{}",
+            refused
+        );
 
         let remote = CommitRemote::start(vec![CommitAnswer::Drop]);
         let (dropped, _) = commit_batch(&remote.url, commit_budgets(900));
@@ -18795,17 +21148,27 @@ mod tests {
 
         let cut_short = headline(vec![CommitAnswer::Reply(NOT_READY), CommitAnswer::Wedge]);
         assert!(cut_short.contains("still holds a staged upload"), "{}", cut_short);
-        assert!(cut_short.contains("got no answer"), "the unanswered attempts are counted: {}", cut_short);
+        assert!(
+            cut_short.contains("got no answer"),
+            "the unanswered attempts are counted: {}",
+            cut_short
+        );
 
-        let then_not_ready = headline(vec![CommitAnswer::Reply(BARE_500), CommitAnswer::Reply(NOT_READY)]);
+        let then_not_ready =
+            headline(vec![CommitAnswer::Reply(BARE_500), CommitAnswer::Reply(NOT_READY)]);
         assert!(then_not_ready.contains("still holds a staged upload"), "{}", then_not_ready);
 
-        let then_500 = headline(vec![CommitAnswer::Reply(NOT_READY), CommitAnswer::Reply(BARE_500)]);
+        let then_500 =
+            headline(vec![CommitAnswer::Reply(NOT_READY), CommitAnswer::Reply(BARE_500)]);
         assert!(then_500.contains("last answer was 500"), "{}", then_500);
 
         for message in [&cut_short, &then_not_ready, &then_500] {
             assert!(message.contains("The remote's pallet was not moved"), "{}", message);
-            assert!(!message.contains("upload is safe") && !message.contains("uploads are safe"), "{}", message);
+            assert!(
+                !message.contains("upload is safe") && !message.contains("uploads are safe"),
+                "{}",
+                message
+            );
             assert!(is_transient_failure(message), "{}", message);
         }
     }
@@ -18828,21 +21191,32 @@ mod tests {
     /// not get the commit resent in a tight loop.
     #[test]
     fn a_zero_retry_after_still_backs_off() {
-        let remote = CommitRemote::start(vec![CommitAnswer::Reply("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0")]);
+        let remote = CommitRemote::start(vec![CommitAnswer::Reply(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0",
+        )]);
 
         let (outcome, _) = commit_batch(&remote.url, commit_budgets(1_870));
 
         let message = outcome.expect_err("never commits");
-        assert!(message.contains("last answer was 429 (rate limited). "), "a zero wait is not quoted: {}", message);
+        assert!(
+            message.contains("last answer was 429 (rate limited). "),
+            "a zero wait is not quoted: {}",
+            message
+        );
         // About 1.8 s of room under a backoff of 200 ms, 400 ms, 800 ms: four attempts at most.
-        assert!(remote.connections() <= 5, "{} attempts: the backoff was skipped", remote.connections());
+        assert!(
+            remote.connections() <= 5,
+            "{} attempts: the backoff was skipped",
+            remote.connections()
+        );
     }
 
     /// An answer the client cannot parse as HTTP repeats on a retry, so it ends the commit at
     /// once instead of at the deadline.
     #[test]
     fn a_garbled_answer_ends_the_commit_at_once() {
-        let remote = CommitRemote::start(vec![CommitAnswer::CutOff("this is not HTTP at all\r\n\r\n")]);
+        let remote =
+            CommitRemote::start(vec![CommitAnswer::CutOff("this is not HTTP at all\r\n\r\n")]);
 
         let (outcome, elapsed) = commit_batch(&remote.url, commit_budgets(5_230));
 
@@ -18861,7 +21235,12 @@ mod tests {
         let (outcome, _) = commit_batch("http://forklift-commit-test.invalid", commit_budgets(900));
 
         let message = outcome.expect_err("the name never resolves");
-        assert!(message.contains("could not connect to the remote") && message.contains("nothing was sent"), "{}", message);
+        assert!(
+            message.contains("could not connect to the remote")
+                && message.contains("nothing was sent"),
+            "{}",
+            message
+        );
         assert!(is_transient_failure(&message), "{}", message);
     }
 
@@ -18888,7 +21267,8 @@ mod tests {
             }
         });
 
-        let (outcome, elapsed) = commit_batch(&format!("https://{}", address), commit_budgets(5_230));
+        let (outcome, elapsed) =
+            commit_batch(&format!("https://{}", address), commit_budgets(5_230));
 
         let message = outcome.expect_err("plain HTTP is no TLS handshake");
         assert!(message.starts_with("Error while committing the lift session:"), "{}", message);
@@ -18911,7 +21291,9 @@ mod tests {
         // One attempt of connect + 570 ms = 900 ms: the status line lands inside it, and the body
         // only after it, though well inside the error-body budget counted from the status line.
         let budgets = commit_budgets(570);
-        assert!(budgets.connect + budgets.commit_deadline < std::time::Duration::from_millis(1_200));
+        assert!(
+            budgets.connect + budgets.commit_deadline < std::time::Duration::from_millis(1_200)
+        );
         assert!(error_body_read_budget(&budgets) > std::time::Duration::from_millis(900));
 
         let (outcome, _) = commit_batch(&remote.url, budgets);
@@ -18940,7 +21322,9 @@ mod tests {
         // A head-wait of connect + 570 ms = 900 ms at every call: the status line lands inside
         // it, and the body only after it, though well inside the error-body budget counted from
         // the status line.
-        let budgets = Budgets { retryable_head_patience: std::time::Duration::from_millis(570), ..FAST }.checked();
+        let budgets =
+            Budgets { retryable_head_patience: std::time::Duration::from_millis(570), ..FAST }
+                .checked();
         assert!(error_body_read_budget(&budgets) > std::time::Duration::from_millis(900));
         let anchor = TrustAnchorDto {
             genesis: "g".repeat(64),
@@ -18954,26 +21338,39 @@ mod tests {
         for call in ["missing_objects", "upload_targets", "upload_signature", "put_trust"] {
             let remote = CommitRemote::start(vec![answer.clone()]);
             let client = RemoteClient::new_test_with_budgets(&remote.url, budgets);
-            assert_eq!(client.presence_negotiation_budget(1), std::time::Duration::from_millis(900));
+            assert_eq!(
+                client.presence_negotiation_budget(1),
+                std::time::Duration::from_millis(900)
+            );
             assert_eq!(client.retryable_head_budget(), std::time::Duration::from_millis(900));
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let outcome = runtime.block_on(async {
                 tokio::time::timeout(std::time::Duration::from_secs(15), async {
                     match call {
                         "missing_objects" => client.missing_objects(&hashes).await.map(|_| ()),
-                        "upload_targets" => client.upload_targets("session", &hashes).await.map(|_| ()),
-                        "upload_signature" => client.upload_signature(&"c".repeat(64), vec![1u8; 64]).await,
+                        "upload_targets" => {
+                            client.upload_targets("session", &hashes).await.map(|_| ())
+                        }
+                        "upload_signature" => {
+                            client.upload_signature(&"c".repeat(64), vec![1u8; 64]).await
+                        }
                         _ => client.put_trust(&anchor).await,
                     }
-                }).await
+                })
+                .await
             });
 
             let message = outcome
                 .unwrap_or_else(|_| panic!("{} hung on a refusal whose body arrives", call))
                 .expect_err("a refusal");
             match CoreError::from(message.clone()) {
-                CoreError::Refusal { code, .. } => assert_eq!(code, RefusalCode::StagedUploadDiscarded, "{}", call),
-                CoreError::Other(_) => panic!("{}: the code was cut off with the body: {}", call, message),
+                CoreError::Refusal { code, .. } => {
+                    assert_eq!(code, RefusalCode::StagedUploadDiscarded, "{}", call)
+                }
+                CoreError::Other(_) => {
+                    panic!("{}: the code was cut off with the body: {}", call, message)
+                }
             }
         }
     }
@@ -19016,7 +21413,8 @@ mod tests {
         assert!(
             message.to_lowercase().contains("not valid json"),
             "a complete but unparseable handshake body must keep the parse-failure wording, not \
-            degrade to the generic transport wrapper: {}", message
+            degrade to the generic transport wrapper: {}",
+            message
         );
     }
 
@@ -19029,26 +21427,34 @@ mod tests {
 
         let remote = PartialJsonThenSilentRemote::start();
         let client = RemoteClient::new_test_with_budgets(
-            &remote.url, Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
+            &remote.url,
+            Budgets { connect: SENTINEL_CONNECT_TIMEOUT, ..FAST },
         );
         let hashes = vec!["a".repeat(64)];
         let silence = SENTINEL_CONNECT_TIMEOUT + FAST.object_read;
-        let body_budget =
-            client.presence_body_budget(body_utils::per_item_body_cap(1, UPLOAD_TARGETS_BODY_BYTES_PER_HASH));
+        let body_budget = client.presence_body_budget(body_utils::per_item_body_cap(
+            1,
+            UPLOAD_TARGETS_BODY_BYTES_PER_HASH,
+        ));
         assert!(body_budget > silence, "the silence budget fires before the body's total");
         let hard_ceiling = body_budget + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
             tokio::time::timeout(
-                hard_ceiling, client.upload_targets("session-composer-posture-json-test", &hashes)
-            ).await
+                hard_ceiling,
+                client.upload_targets("session-composer-posture-json-test", &hashes),
+            )
+            .await
         });
 
-        let inner = outcome.unwrap_or_else(|_| panic!(
-            "upload_targets hung past the test's own {:?} ceiling — the upload-target answer's \
-            body read is unbounded", hard_ceiling
-        ));
+        let inner = outcome.unwrap_or_else(|_| {
+            panic!(
+                "upload_targets hung past the test's own {:?} ceiling — the upload-target answer's \
+            body read is unbounded",
+                hard_ceiling
+            )
+        });
         let message = match inner {
             Err(message) => message,
             Ok(_) => panic!("a body that never completes must not appear to succeed"),
@@ -19058,12 +21464,14 @@ mod tests {
             message.contains(&format!("no further bytes for at least {:?}", silence)),
             "a partial JSON body followed by silence must compose the silence message naming the \
             armed {:?}, not fall through to the unconditional \"not valid JSON\" message: {}",
-            silence, message
+            silence,
+            message
         );
         assert!(
             !message.to_lowercase().contains("not valid json"),
             "must not be the JSON-parse-failure message — the remote never finished sending, it \
-            did not send garbage: {}", message
+            did not send garbage: {}",
+            message
         );
     }
 
@@ -19095,11 +21503,17 @@ mod tests {
             ("missing_objects", MISSING_BODY_BYTES_PER_HASH),
             ("upload_targets", UPLOAD_TARGETS_BODY_BYTES_PER_HASH),
         ] {
-            let url = start_trickling_remote_after(HEAD_DELAY, 100, std::time::Duration::from_millis(200));
+            let url = start_trickling_remote_after(
+                HEAD_DELAY,
+                100,
+                std::time::Duration::from_millis(200),
+            );
             let client = RemoteClient::new_test_with_budgets(&url, budgets);
-            let budget = client.presence_body_budget(body_utils::per_item_body_cap(hashes.len(), per_hash));
+            let budget =
+                client.presence_body_budget(body_utils::per_item_body_cap(hashes.len(), per_hash));
             let hard_ceiling = HEAD_DELAY + budget + std::time::Duration::from_secs(8);
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let started = std::time::Instant::now();
             let outcome = runtime.block_on(async {
                 tokio::time::timeout(hard_ceiling, async {
@@ -19107,18 +21521,30 @@ mod tests {
                         "missing_objects" => client.missing_objects(&hashes).await.map(|_| ()),
                         _ => client.upload_targets("session", &hashes).await.map(|_| ()),
                     }
-                }).await
+                })
+                .await
             });
 
             let message = outcome
-                .unwrap_or_else(|_| panic!("{}: a trickled answer held the call past {:?}", call, hard_ceiling))
+                .unwrap_or_else(|_| {
+                    panic!("{}: a trickled answer held the call past {:?}", call, hard_ceiling)
+                })
                 .expect_err("an answer that never finishes");
             let elapsed = started.elapsed();
-            assert!(message.contains(&format!("did not finish its answer within {:?}", budget)), "{}: {}", call, message);
+            assert!(
+                message.contains(&format!("did not finish its answer within {:?}", budget)),
+                "{}: {}",
+                call,
+                message
+            );
             assert!(
                 elapsed >= HEAD_DELAY + budget,
                 "{}: gave up after {:?}, before the headers' {:?} plus the body's {:?} — the total \
-                is not counted from the status line", call, elapsed, HEAD_DELAY, budget
+                is not counted from the status line",
+                call,
+                elapsed,
+                HEAD_DELAY,
+                budget
             );
         }
     }
@@ -19169,7 +21595,8 @@ mod tests {
     #[test]
     fn fetch_object_survives_a_slow_but_steadily_progressing_body() {
         let gap = std::time::Duration::from_millis(1_500);
-        let chunks: Vec<Vec<u8>> = (0..4).map(|i| format!("chunk-{}-of-the-drip", i).into_bytes()).collect();
+        let chunks: Vec<Vec<u8>> =
+            (0..4).map(|i| format!("chunk-{}-of-the-drip", i).into_bytes()).collect();
         let expected: Vec<u8> = chunks.concat();
         // Four gaps run past the effective loose budget (connect + object read) in total, while no
         // single gap comes near it.
@@ -19227,7 +21654,8 @@ mod tests {
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
                     Connection: close\r\n\r\n{}",
-                    body.len(), body
+                    body.len(),
+                    body
                 );
                 let _ = stream.flush();
             }
@@ -19247,8 +21675,7 @@ mod tests {
     /// well before this fixture ever answers.
     #[test]
     fn update_ref_outlives_the_read_metadata_timeout() {
-        let past_read_timeout = FAST.connect + FAST.read
-            + std::time::Duration::from_secs(1);
+        let past_read_timeout = FAST.connect + FAST.read + std::time::Duration::from_secs(1);
         let url = start_slow_answering_remote(past_read_timeout, "");
         let client = fast_client(&url);
         let outer_ceiling = past_read_timeout + std::time::Duration::from_secs(15);
@@ -19258,17 +21685,21 @@ mod tests {
             tokio::time::timeout(
                 outer_ceiling,
                 client.update_ref("main", None, &"a".repeat(64), None),
-            ).await
+            )
+            .await
         });
 
         outcome
-            .unwrap_or_else(|_| panic!(
-                "update_ref hung past its own generous outer ceiling {:?}", outer_ceiling
-            ))
-            .unwrap_or_else(|e| panic!(
-                "update_ref must not fail on a response that only arrived slowly, never on any \
-                timeout: {}", e
-            ));
+            .unwrap_or_else(|_| {
+                panic!("update_ref hung past its own generous outer ceiling {:?}", outer_ceiling)
+            })
+            .unwrap_or_else(|e| {
+                panic!(
+                    "update_ref must not fail on a response that only arrived slowly, never on any \
+                timeout: {}",
+                    e
+                )
+            });
     }
 
     /// **The pin that catches the one-line version of the body-read fix**, and the reason the test
@@ -19293,12 +21724,13 @@ mod tests {
     fn update_ref_stays_unbounded_against_the_loose_silence_budget() {
         let remote = SilentRemote::start();
         let client = fast_client(&remote.url);
-        let check_after = FAST.connect + FAST.object_read
-            + std::time::Duration::from_secs(1);
+        let check_after = FAST.connect + FAST.object_read + std::time::Duration::from_secs(1);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(assert_still_running(
-            "update_ref", check_after, client.update_ref("main", None, &"a".repeat(64), None),
+            "update_ref",
+            check_after,
+            client.update_ref("main", None, &"a".repeat(64), None),
         ));
     }
 
@@ -19345,7 +21777,8 @@ mod tests {
             production_budget > old_flat_bound + std::time::Duration::from_secs(1),
             "resolve's production budget {:?} must stay past the old flat bound {:?}, or a remote \
             that answered in between would fall back to pseudonyms again",
-            production_budget, old_flat_bound
+            production_budget,
+            old_flat_bound
         );
 
         // The behaviour itself: an answer that arrives past the old bound and well inside this
@@ -19361,32 +21794,42 @@ mod tests {
             delay > old_flat_bound,
             "the fixture's delay {:?} must exceed the old flat bound {:?}, or this test no \
             longer discriminates the old behavior from the new — it would pass even against the \
-            reverted fix", delay, old_flat_bound
+            reverted fix",
+            delay,
+            old_flat_bound
         );
         assert!(
             delay < new_budget,
             "the fixture's delay {:?} must stay under the new budget {:?}, or this test would \
             fail for an unrelated reason (the remote genuinely never answering in time), not the \
-            one it exists to catch", delay, new_budget
+            one it exists to catch",
+            delay,
+            new_budget
         );
 
-        let url = start_slow_answering_remote(delay, r#"{"names":{"agent-1":"Real Display Name"}}"#);
+        let url =
+            start_slow_answering_remote(delay, r#"{"names":{"agent-1":"Real Display Name"}}"#);
         let client = RemoteClient::new_test_with_budgets(&url, budgets);
         let outer_ceiling = new_budget + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let names = runtime.block_on(async {
-            tokio::time::timeout(outer_ceiling, client.resolve(vec!["agent-1".to_string()])).await
-        })
-            .unwrap_or_else(|_| panic!(
-                "resolve hung past its own generous outer ceiling {:?}", outer_ceiling
-            ));
+        let names = runtime
+            .block_on(async {
+                tokio::time::timeout(outer_ceiling, client.resolve(vec!["agent-1".to_string()]))
+                    .await
+            })
+            .unwrap_or_else(|_| {
+                panic!("resolve hung past its own generous outer ceiling {:?}", outer_ceiling)
+            });
 
         assert_eq!(
-            names.get("agent-1").map(String::as_str), Some("Real Display Name"),
+            names.get("agent-1").map(String::as_str),
+            Some("Real Display Name"),
             "a remote that answers correctly after {:?} — past the old flat 5s bound, well \
             inside the connect+read budget — must return the real mapping, not fall back to \
-            pseudonyms: got {:?}", delay, names
+            pseudonyms: got {:?}",
+            delay,
+            names
         );
     }
 
@@ -19432,17 +21875,28 @@ mod tests {
         let proxy = ParkingSocksProxy::start();
         let tor = TorSettings { mode: TorMode::On, proxy: format!("socks5h://{}", proxy.addr) };
         let client = RemoteClient::with_budgets_for(
-            "http://forklift-fork-49-tor-test.invalid", None, &tor, fast_budgets,
-        ).unwrap();
+            "http://forklift-fork-49-tor-test.invalid",
+            None,
+            &tor,
+            fast_budgets,
+        )
+        .unwrap();
 
         // Comfortably past both the old flat tight-budget bug and the direct connect budget — if
         // either were still preempting the Tor connect allowance, the call would already have
         // failed well before this fires — and still inside the Tor connect bound itself.
         let check_after = FAST.connect + FAST.read + std::time::Duration::from_millis(1_500);
-        assert!(check_after < FAST_TOR_CONNECT, "the check must land before the Tor connect bound fires");
+        assert!(
+            check_after < FAST_TOR_CONNECT,
+            "the check must land before the Tor connect bound fires"
+        );
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(assert_still_running("fetch_info (Tor-routed)", check_after, client.fetch_info()));
+        runtime.block_on(assert_still_running(
+            "fetch_info (Tor-routed)",
+            check_after,
+            client.fetch_info(),
+        ));
     }
 
     /// A connect that never completes must fail on this client's own connect bound, and the
@@ -19457,26 +21911,35 @@ mod tests {
         let proxy = ParkingSocksProxy::start();
         let tor = TorSettings { mode: TorMode::On, proxy: format!("socks5h://{}", proxy.addr) };
         let client = RemoteClient::with_budgets_for(
-            "http://forklift-connect-message-test.invalid", None, &tor, fast_budgets_wide_read,
-        ).unwrap();
+            "http://forklift-connect-message-test.invalid",
+            None,
+            &tor,
+            fast_budgets_wide_read,
+        )
+        .unwrap();
         let hard_ceiling = FAST_TOR_CONNECT + std::time::Duration::from_secs(15);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let outcome = runtime.block_on(async {
-            tokio::time::timeout(hard_ceiling, client.fetch_info()).await
-        });
-        let message = match outcome.unwrap_or_else(|_| panic!(
-            "fetch_info hung past the test's own {:?} ceiling — the connect bound never fired",
-            hard_ceiling
-        )) {
+        let outcome = runtime
+            .block_on(async { tokio::time::timeout(hard_ceiling, client.fetch_info()).await });
+        let message = match outcome.unwrap_or_else(|_| {
+            panic!(
+                "fetch_info hung past the test's own {:?} ceiling — the connect bound never fired",
+                hard_ceiling
+            )
+        }) {
             Err(message) => message,
             Ok(_) => panic!("a connect that never completes must not appear to succeed"),
         };
 
         assert!(
-            message.contains(&format!("could not connect to the remote within {:?}", FAST_TOR_CONNECT)),
+            message.contains(&format!(
+                "could not connect to the remote within {:?}",
+                FAST_TOR_CONNECT
+            )),
             "must fail as a connect timeout naming this client's connect bound {:?}: {}",
-            FAST_TOR_CONNECT, message
+            FAST_TOR_CONNECT,
+            message
         );
     }
 
@@ -19507,30 +21970,44 @@ mod tests {
                 // Greeting: VER(1) NMETHODS(1) METHODS(NMETHODS) — consume it, then unconditionally
                 // select "no auth" (0x00).
                 let mut header = [0u8; 2];
-                if stream.read_exact(&mut header).is_err() { return; }
+                if stream.read_exact(&mut header).is_err() {
+                    return;
+                }
                 let mut methods = vec![0u8; header[1] as usize];
-                if stream.read_exact(&mut methods).is_err() { return; }
-                if stream.write_all(&[0x05, 0x00]).is_err() { return; }
+                if stream.read_exact(&mut methods).is_err() {
+                    return;
+                }
+                if stream.write_all(&[0x05, 0x00]).is_err() {
+                    return;
+                }
 
                 // CONNECT request: VER(1) CMD(1) RSV(1) ATYP(1) DST.ADDR DST.PORT(2) — the address
                 // form varies by ATYP; consume whichever the client actually sent.
                 let mut req_head = [0u8; 4];
-                if stream.read_exact(&mut req_head).is_err() { return; }
+                if stream.read_exact(&mut req_head).is_err() {
+                    return;
+                }
                 let address_read = match req_head[3] {
                     0x01 => stream.read_exact(&mut [0u8; 4 + 2]),
                     0x04 => stream.read_exact(&mut [0u8; 16 + 2]),
                     0x03 => {
                         let mut len = [0u8; 1];
-                        if stream.read_exact(&mut len).is_err() { return; }
+                        if stream.read_exact(&mut len).is_err() {
+                            return;
+                        }
                         stream.read_exact(&mut vec![0u8; len[0] as usize + 2])
                     }
                     _ => return,
                 };
-                if address_read.is_err() { return; }
+                if address_read.is_err() {
+                    return;
+                }
 
                 // Success reply: VER REP=0(succeeded) RSV ATYP=IPv4 BND.ADDR=0.0.0.0 BND.PORT=0 —
                 // a minimal but valid "the tunnel is up" answer.
-                if stream.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).is_err() { return; }
+                if stream.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).is_err() {
+                    return;
+                }
 
                 // Handshake genuinely done — now park, never reading or answering the tunneled
                 // HTTP request that follows.
@@ -19556,21 +22033,26 @@ mod tests {
         let proxy = HandshakeCompletingSocksProxy::start();
         let tor = TorSettings { mode: TorMode::On, proxy: format!("socks5h://{}", proxy.addr) };
         let client = RemoteClient::with_budgets_for(
-            "http://forklift-fork-49-tor-message-test.invalid", None, &tor, fast_budgets,
-        ).unwrap();
+            "http://forklift-fork-49-tor-message-test.invalid",
+            None,
+            &tor,
+            fast_budgets,
+        )
+        .unwrap();
 
         let effective_budget = FAST_TOR_CONNECT + FAST.read;
         let hard_ceiling = effective_budget + std::time::Duration::from_secs(20);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let outcome = runtime.block_on(async {
-            tokio::time::timeout(hard_ceiling, client.fetch_info()).await
-        });
+        let outcome = runtime
+            .block_on(async { tokio::time::timeout(hard_ceiling, client.fetch_info()).await });
 
-        let inner = outcome.unwrap_or_else(|_| panic!(
-            "fetch_info hung past the test's own {:?} ceiling — no timeout fired at all",
-            hard_ceiling
-        ));
+        let inner = outcome.unwrap_or_else(|_| {
+            panic!(
+                "fetch_info hung past the test's own {:?} ceiling — no timeout fired at all",
+                hard_ceiling
+            )
+        });
         let message = match inner {
             Err(message) => message,
             Ok(_) => panic!("a parked proxy must not appear to succeed"),
@@ -19578,18 +22060,22 @@ mod tests {
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout: {}", message
+            "must fail specifically with a timeout: {}",
+            message
         );
         assert!(
             !message.to_lowercase().contains("could not connect"),
             "must land in the read-silence branch, not the connect branch — the SOCKS handshake \
-            completed successfully in this fixture: {}", message
+            completed successfully in this fixture: {}",
+            message
         );
         assert!(
             message.contains(&format!("{:?}", effective_budget)),
             "must name the effective Tor bound {:?} (Tor connect + read silence), not some other \
             figure — an operator on an onion remote needs the real number to decide whether to \
-            retry or raise a bound: {}", effective_budget, message
+            retry or raise a bound: {}",
+            effective_budget,
+            message
         );
     }
 
@@ -19609,8 +22095,11 @@ mod tests {
     fn new_with_tor_selects_the_60s_connect_budget() {
         let tor = TorSettings { mode: TorMode::On, proxy: DEFAULT_TOR_PROXY.to_string() };
         let client = RemoteClient::new_with_tor(
-            "http://forklift-fork-49-tor-connect-budget-test.invalid", None, tor,
-        ).unwrap();
+            "http://forklift-fork-49-tor-connect-budget-test.invalid",
+            None,
+            tor,
+        )
+        .unwrap();
 
         assert_eq!(
             client.budgets.connect, TEST_TOR_CONNECT_TIMEOUT,
@@ -19716,27 +22205,31 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(
-                hard_ceiling, client.upload_object(&hash, oversized_upload_body()),
-            ).await
+            tokio::time::timeout(hard_ceiling, client.upload_object(&hash, oversized_upload_body()))
+                .await
         });
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "upload_object hung past the test's own {:?} ceiling — no timeout fired at all",
-                hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "upload_object hung past the test's own {:?} ceiling — no timeout fired at all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a wedged remote must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert_eq!(
-            message, RemoteClient::mutation_read_timeout_message(&action),
+            message,
+            RemoteClient::mutation_read_timeout_message(&action),
             "the watchdog kill must carry the same mutation-uncertainty wording as a real \
             reqwest::Error of the same shape, composed through the same function, not some \
-            generic or ad hoc message: {}", message
+            generic or ad hoc message: {}",
+            message
         );
     }
 
@@ -19758,26 +22251,30 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(
-                hard_ceiling, client.put_presigned(&url, oversized_upload_body()),
-            ).await
+            tokio::time::timeout(hard_ceiling, client.put_presigned(&url, oversized_upload_body()))
+                .await
         });
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "put_presigned hung past the test's own {:?} ceiling — no timeout fired at all",
-                hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "put_presigned hung past the test's own {:?} ceiling — no timeout fired at all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a wedged remote must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert_eq!(
-            message, RemoteClient::mutation_read_timeout_message(action),
+            message,
+            RemoteClient::mutation_read_timeout_message(action),
             "the watchdog kill must carry the same mutation-uncertainty wording as a real \
-            reqwest::Error of the same shape: {}", message
+            reqwest::Error of the same shape: {}",
+            message
         );
     }
 
@@ -19822,7 +22319,8 @@ mod tests {
         // Deliberately small — the whole point is that this bound is tight for an ordinary-sized
         // object, not that it needs a huge body to exercise (that's the *send*-phase tests' job).
         let body = vec![9u8; 64 * 1024];
-        let phase2_budget = FAST.connect + FAST.upload_silence
+        let phase2_budget = FAST.connect
+            + FAST.upload_silence
             + post_send_verify_budget(FAST.retryable_head_patience, body.len());
         let hard_ceiling = phase2_budget + std::time::Duration::from_secs(20);
 
@@ -19832,27 +22330,33 @@ mod tests {
         });
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "upload_object hung past the test's own {:?} ceiling — no timeout fired at all",
-                hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "upload_object hung past the test's own {:?} ceiling — no timeout fired at all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a remote that never responds must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert_eq!(
-            message, RemoteClient::mutation_post_send_timeout_message(&action, phase2_budget),
+            message,
+            RemoteClient::mutation_post_send_timeout_message(&action, phase2_budget),
             "a post-send wedge must carry the post-send wording (transmission known-complete, \
             verification may have already happened) and name the full phase-2 budget (connect + \
-            silence + verify, not verify alone), not the mid-body composer's: {}", message
+            silence + verify, not verify alone), not the mid-body composer's: {}",
+            message
         );
         assert!(
             message.contains("finished streaming the request body")
                 && message.contains("may already have received, verified, and stored"),
             "must not understate what's known (the full body really was handed off), nor \
-            overstate it (claiming the bytes are certainly \"on the wire\"): {}", message
+            overstate it (claiming the bytes are certainly \"on the wire\"): {}",
+            message
         );
     }
 
@@ -19868,7 +22372,8 @@ mod tests {
         let client = fast_client(&remote.url);
         let action = "uploading to a staging URL";
         let body = vec![9u8; 64 * 1024];
-        let phase2_budget = FAST.connect + FAST.upload_silence
+        let phase2_budget = FAST.connect
+            + FAST.upload_silence
             + post_send_verify_budget(FAST.retryable_head_patience, body.len());
         let hard_ceiling = phase2_budget + std::time::Duration::from_secs(20);
         let url = remote.url.clone();
@@ -19879,19 +22384,24 @@ mod tests {
         });
 
         let message = outcome
-            .unwrap_or_else(|_| panic!(
-                "put_presigned hung past the test's own {:?} ceiling — no timeout fired at all",
-                hard_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "put_presigned hung past the test's own {:?} ceiling — no timeout fired at all",
+                    hard_ceiling
+                )
+            })
             .expect_err("a remote that never responds must not appear to succeed");
 
         assert!(
             message.to_lowercase().contains("timed out"),
-            "must fail specifically with a timeout, not some other transport error: {}", message
+            "must fail specifically with a timeout, not some other transport error: {}",
+            message
         );
         assert_eq!(
-            message, RemoteClient::mutation_post_send_timeout_message(action, phase2_budget),
-            "a post-send wedge must carry the post-send wording: {}", message
+            message,
+            RemoteClient::mutation_post_send_timeout_message(action, phase2_budget),
+            "a post-send wedge must carry the post-send wording: {}",
+            message
         );
     }
 
@@ -19928,7 +22438,8 @@ mod tests {
                 };
 
                 let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-                let content_length: usize = head.lines()
+                let content_length: usize = head
+                    .lines()
                     .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
                     .and_then(|line| line.split_once(':'))
                     .and_then(|(_, value)| value.trim().parse().ok())
@@ -19951,7 +22462,8 @@ mod tests {
                 }
 
                 let _ = write!(
-                    stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
                 let _ = stream.flush();
             }
@@ -19977,7 +22489,8 @@ mod tests {
         assert!(
             total_duration_floor > effective_budget,
             "the fixture must actually outlast the budget under test: {:?} vs {:?}",
-            total_duration_floor, effective_budget
+            total_duration_floor,
+            effective_budget
         );
         assert!(
             gap < effective_budget,
@@ -19997,13 +22510,16 @@ mod tests {
         });
 
         outcome
-            .unwrap_or_else(|_| panic!(
-                "upload_object hung past its own generous outer ceiling {:?}", outer_ceiling
-            ))
-            .unwrap_or_else(|e| panic!(
-                "a slow-but-steady upload must succeed — it was never silent, so it must never \
-                be treated as a stall: {}", e
-            ));
+            .unwrap_or_else(|_| {
+                panic!("upload_object hung past its own generous outer ceiling {:?}", outer_ceiling)
+            })
+            .unwrap_or_else(|e| {
+                panic!(
+                    "a slow-but-steady upload must succeed — it was never silent, so it must never \
+                be treated as a stall: {}",
+                    e
+                )
+            });
     }
 
     /// A remote that fully drains a request (headers and body, like `read_test_request`),
@@ -20033,7 +22549,8 @@ mod tests {
                 };
 
                 let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-                let content_length: usize = head.lines()
+                let content_length: usize = head
+                    .lines()
                     .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
                     .and_then(|line| line.split_once(':'))
                     .and_then(|(_, value)| value.trim().parse().ok())
@@ -20050,7 +22567,8 @@ mod tests {
                 let _ = tx.send(head);
 
                 let _ = write!(
-                    stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
                 let _ = stream.flush();
             }
@@ -20073,22 +22591,26 @@ mod tests {
         let expected_len = body.len();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(client.upload_object(&hash, body))
+        runtime
+            .block_on(client.upload_object(&hash, body))
             .expect("a fully-draining remote must let the upload succeed");
 
-        let headers = rx.recv_timeout(std::time::Duration::from_secs(5))
+        let headers = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the fixture must have captured request headers by the time the call returned");
         let lower = headers.to_ascii_lowercase();
 
         assert!(
             lower.contains(&format!("content-length: {}", expected_len)),
             "the streamed upload must carry an explicit Content-Length matching the real body \
-            size, not rely on chunked framing: {}", headers
+            size, not rely on chunked framing: {}",
+            headers
         );
         assert!(
             !lower.contains("transfer-encoding"),
             "must never fall back to chunked transfer-encoding — a presigned S3 PUT rejects it \
-            outright: {}", headers
+            outright: {}",
+            headers
         );
     }
 
@@ -20123,9 +22645,11 @@ mod tests {
             prior_genesis: None,
             adopts: None,
         };
-        runtime.block_on(json_client.put_trust(&anchor))
+        runtime
+            .block_on(json_client.put_trust(&anchor))
             .expect("a 200-answering remote must let put_trust succeed");
-        let json_headers = json_rx.recv_timeout(std::time::Duration::from_secs(5))
+        let json_headers = json_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the fixture must have captured request headers by the time the call returned");
 
         assert!(
@@ -20137,9 +22661,11 @@ mod tests {
 
         let (bytes_url, bytes_rx) = start_header_capturing_remote();
         let bytes_client = RemoteClient::new(&bytes_url, None).unwrap();
-        runtime.block_on(bytes_client.upload_signature(&"d".repeat(64), vec![9u8; 64]))
+        runtime
+            .block_on(bytes_client.upload_signature(&"d".repeat(64), vec![9u8; 64]))
             .expect("a 200-answering remote must let upload_signature succeed");
-        let bytes_headers = bytes_rx.recv_timeout(std::time::Duration::from_secs(5))
+        let bytes_headers = bytes_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the fixture must have captured request headers by the time the call returned");
 
         assert!(
@@ -20191,7 +22717,8 @@ mod tests {
                 };
 
                 let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-                let content_length: usize = head.lines()
+                let content_length: usize = head
+                    .lines()
                     .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
                     .and_then(|line| line.split_once(':'))
                     .and_then(|(_, value)| value.trim().parse().ok())
@@ -20210,7 +22737,8 @@ mod tests {
                 }
 
                 let _ = write!(
-                    stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
                 let _ = stream.flush();
             }
@@ -20258,13 +22786,16 @@ mod tests {
         });
 
         outcome
-            .unwrap_or_else(|_| panic!(
-                "upload_object hung past its own generous outer ceiling {:?}", outer_ceiling
-            ))
-            .unwrap_or_else(|e| panic!(
-                "a remote that is genuinely still working (just invisibly to the client) must \
-                not be treated as a stall: {}", e
-            ));
+            .unwrap_or_else(|_| {
+                panic!("upload_object hung past its own generous outer ceiling {:?}", outer_ceiling)
+            })
+            .unwrap_or_else(|e| {
+                panic!(
+                    "a remote that is genuinely still working (just invisibly to the client) must \
+                not be treated as a stall: {}",
+                    e
+                )
+            });
     }
 
     // -----------------------------------------------------------------------------------
@@ -20323,21 +22854,21 @@ mod tests {
         let client = RemoteClient::new(&url, None).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.put_presigned(&url, vec![1u8; 4096]))
+        let error = runtime
+            .block_on(client.put_presigned(&url, vec![1u8; 4096]))
             .expect_err("a redirect must not appear to succeed");
 
         assert!(
             error.to_lowercase().contains("redirect"),
-            "must name what actually happened, not a bare status code: {}", error
+            "must name what actually happened, not a bare status code: {}",
+            error
         );
-        assert!(
-            error.contains("307"),
-            "must name the actual status: {}", error
-        );
+        assert!(error.contains("307"), "must name the actual status: {}", error);
         assert!(
             error.contains(location),
             "must surface the Location header so the caller can see exactly where the remote \
-            pointed, not just that a redirect happened: {}", error
+            pointed, not just that a redirect happened: {}",
+            error
         );
     }
 
@@ -20354,12 +22885,16 @@ mod tests {
         let hash = "a".repeat(64);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.upload_object(&hash, vec![1u8; 4096]))
+        let error = runtime
+            .block_on(client.upload_object(&hash, vec![1u8; 4096]))
             .expect_err("a redirect must not appear to succeed");
 
         assert!(
-            error.to_lowercase().contains("redirect") && error.contains("302") && error.contains(location),
-            "must name the redirect, its status, and its target: {}", error
+            error.to_lowercase().contains("redirect")
+                && error.contains("302")
+                && error.contains(location),
+            "must name the redirect, its status, and its target: {}",
+            error
         );
     }
 
@@ -20418,12 +22953,16 @@ mod tests {
         let client = RemoteClient::new(&url, None).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.put_presigned(&url, vec![1u8; 4096]))
+        let error = runtime
+            .block_on(client.put_presigned(&url, vec![1u8; 4096]))
             .expect_err("a 303 must not be silently followed to a 2xx landing");
 
         assert!(
-            error.to_lowercase().contains("redirect") && error.contains("303") && error.contains(&landing_url),
-            "must name the redirect, its status, and its target: {}", error
+            error.to_lowercase().contains("redirect")
+                && error.contains("303")
+                && error.contains(&landing_url),
+            "must name the redirect, its status, and its target: {}",
+            error
         );
         assert!(
             !landed.load(std::sync::atomic::Ordering::SeqCst),
@@ -20445,12 +22984,16 @@ mod tests {
         let hash = "b".repeat(64);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.upload_object(&hash, vec![1u8; 4096]))
+        let error = runtime
+            .block_on(client.upload_object(&hash, vec![1u8; 4096]))
             .expect_err("a 303 must not be silently followed to a 2xx landing");
 
         assert!(
-            error.to_lowercase().contains("redirect") && error.contains("303") && error.contains(&landing_url),
-            "must name the redirect, its status, and its target: {}", error
+            error.to_lowercase().contains("redirect")
+                && error.contains("303")
+                && error.contains(&landing_url),
+            "must name the redirect, its status, and its target: {}",
+            error
         );
         assert!(
             !landed.load(std::sync::atomic::Ordering::SeqCst),
@@ -20485,12 +23028,16 @@ mod tests {
         let client = RemoteClient::new(&url, None).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.update_ref("main", None, &"a".repeat(64), None))
+        let error = runtime
+            .block_on(client.update_ref("main", None, &"a".repeat(64), None))
             .expect_err("a 303 must not be silently followed to a 2xx landing");
 
         assert!(
-            error.to_lowercase().contains("redirect") && error.contains("303") && error.contains(&landing_url),
-            "must name the redirect, its status, and its target: {}", error
+            error.to_lowercase().contains("redirect")
+                && error.contains("303")
+                && error.contains(&landing_url),
+            "must name the redirect, its status, and its target: {}",
+            error
         );
         assert!(
             !landed.load(std::sync::atomic::Ordering::SeqCst),
@@ -20513,12 +23060,16 @@ mod tests {
         let client = RemoteClient::new(&url, None).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.update_ref("main", None, &"a".repeat(64), None))
+        let error = runtime
+            .block_on(client.update_ref("main", None, &"a".repeat(64), None))
             .expect_err("a 302 must not be silently followed to a 2xx landing");
 
         assert!(
-            error.to_lowercase().contains("redirect") && error.contains("302") && error.contains(&landing_url),
-            "must name the redirect, its status, and its target: {}", error
+            error.to_lowercase().contains("redirect")
+                && error.contains("302")
+                && error.contains(&landing_url),
+            "must name the redirect, its status, and its target: {}",
+            error
         );
         assert!(
             !landed.load(std::sync::atomic::Ordering::SeqCst),
@@ -20537,12 +23088,16 @@ mod tests {
         let client = RemoteClient::new(&url, None).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.upload_signature(&"c".repeat(64), vec![1u8; 64]))
+        let error = runtime
+            .block_on(client.upload_signature(&"c".repeat(64), vec![1u8; 64]))
             .expect_err("a 303 must not be silently followed to a 2xx landing");
 
         assert!(
-            error.to_lowercase().contains("redirect") && error.contains("303") && error.contains(&landing_url),
-            "must name the redirect, its status, and its target: {}", error
+            error.to_lowercase().contains("redirect")
+                && error.contains("303")
+                && error.contains(&landing_url),
+            "must name the redirect, its status, and its target: {}",
+            error
         );
         assert!(
             !landed.load(std::sync::atomic::Ordering::SeqCst),
@@ -20567,12 +23122,16 @@ mod tests {
         };
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let error = runtime.block_on(client.put_trust(&anchor))
+        let error = runtime
+            .block_on(client.put_trust(&anchor))
             .expect_err("a 303 must not be silently followed to a 2xx landing");
 
         assert!(
-            error.to_lowercase().contains("redirect") && error.contains("303") && error.contains(&landing_url),
-            "must name the redirect, its status, and its target: {}", error
+            error.to_lowercase().contains("redirect")
+                && error.contains("303")
+                && error.contains(&landing_url),
+            "must name the redirect, its status, and its target: {}",
+            error
         );
         assert!(
             !landed.load(std::sync::atomic::Ordering::SeqCst),
@@ -20598,16 +23157,19 @@ mod tests {
         assert!(
             message.contains("may or may not have fully reached the remote"),
             "must carry the mutation-uncertainty wording, spanning the whole zero-to-full range, \
-            not claim nothing happened: {}", message
+            not claim nothing happened: {}",
+            message
         );
         assert!(
             message.contains("retrying is safe"),
-            "must tell the caller retrying converges: {}", message
+            "must tell the caller retrying converges: {}",
+            message
         );
         assert!(
             !message.to_lowercase().contains("nothing was sent"),
             "a body-send stall means the request was (or may have been) partly sent — must never \
-            claim nothing was sent, that is the connect-timeout wording: {}", message
+            claim nothing was sent, that is the connect-timeout wording: {}",
+            message
         );
         assert!(
             !message.contains("the request was sent"),
@@ -20627,25 +23189,30 @@ mod tests {
     #[test]
     fn mutation_post_send_timeout_message_carries_the_uncertainty_wording() {
         let budget = std::time::Duration::from_secs(17);
-        let message = RemoteClient::mutation_post_send_timeout_message("uploading object aaaa", budget);
+        let message =
+            RemoteClient::mutation_post_send_timeout_message("uploading object aaaa", budget);
 
         assert!(
             message.contains("finished streaming the request body"),
             "must state only the locally-observable fact (handed off to hyper), not a claim \
-            about what the remote received: {}", message
+            about what the remote received: {}",
+            message
         );
         assert!(
             message.contains("may already have received, verified, and stored the bytes"),
-            "must carry the mutation-uncertainty wording, properly hedged with \"may\": {}", message
+            "must carry the mutation-uncertainty wording, properly hedged with \"may\": {}",
+            message
         );
         assert!(
             !message.contains("the bytes are on the wire"),
             "must not overclaim active transmission — the peer may have read zero bytes if fully \
-            wedged, which is exactly what `is_exhausted()` cannot rule out: {}", message
+            wedged, which is exactly what `is_exhausted()` cannot rule out: {}",
+            message
         );
         assert!(
             message.contains(&format!("{:?}", budget)),
-            "must name the actual budget that governed, not a generic phrase: {}", message
+            "must name the actual budget that governed, not a generic phrase: {}",
+            message
         );
     }
 
@@ -20669,7 +23236,8 @@ mod tests {
         }
 
         fn blob(content: &str) -> String {
-            let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+            let mut object =
+                LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
             object.store().unwrap();
             object.hash
         }
@@ -20703,16 +23271,19 @@ mod tests {
             };
             let mut object = LooseObjectBuilder::build_parcel(&parcel);
             object.store().unwrap();
-            sign_utils::store_parcel_signature(&object.hash, &sign_utils::ParcelSignature {
-                key_id: "k".repeat(64),
-                signature: vec![0; 64],
-            }).unwrap();
+            sign_utils::store_parcel_signature(
+                &object.hash,
+                &sign_utils::ParcelSignature { key_id: "k".repeat(64), signature: vec![0; 64] },
+            )
+            .unwrap();
             object.hash
         }
 
         /// A sparse warehouse scoped to `src` whose `main` holds one parcel. Returns that parcel.
         fn sparse_main() -> String {
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let head = parcel("main", Vec::new());
             pallet_utils::update_pallet_head("main", None, &head, &RefPreconditions::NONE).unwrap();
@@ -20729,8 +23300,12 @@ mod tests {
         }
 
         fn expand(base: &str, added: &[&str]) -> Expansion {
-            Expansion::new("main", base, scope_utils::read_fetch_scope().unwrap(),
-                           added.iter().map(|prefix| prefix.to_string()).collect())
+            Expansion::new(
+                "main",
+                base,
+                scope_utils::read_fetch_scope().unwrap(),
+                added.iter().map(|prefix| prefix.to_string()).collect(),
+            )
         }
 
         // T11. Revert: record the head only after the transfer succeeds → the ledger stays empty.
@@ -20740,17 +23315,30 @@ mod tests {
             sparse_main();
             let head = "c".repeat(64);
 
-            let error = runtime().block_on(fetch_history_scoped(&unreachable(), &head, "other", &Progress::NONE));
+            let error = runtime().block_on(fetch_history_scoped(
+                &unreachable(),
+                &head,
+                "other",
+                &Progress::NONE,
+            ));
 
             assert!(error.is_err(), "nothing serves the head");
-            assert_eq!(fetch_ledger::read_ledger().unwrap(), vec![LedgerEntry { head, pallet: "other".to_string() }]);
+            assert_eq!(
+                fetch_ledger::read_ledger().unwrap(),
+                vec![LedgerEntry { head, pallet: "other".to_string() }]
+            );
         }
 
         #[test]
         fn a_full_warehouse_records_nothing() {
             let _scratch = Scratch::new("ledger-full");
 
-            let _ = runtime().block_on(fetch_history_scoped(&unreachable(), &"c".repeat(64), "main", &Progress::NONE));
+            let _ = runtime().block_on(fetch_history_scoped(
+                &unreachable(),
+                &"c".repeat(64),
+                "main",
+                &Progress::NONE,
+            ));
 
             assert!(!globals::forklift_root().join("fetched-heads").exists());
         }
@@ -20764,21 +23352,29 @@ mod tests {
             let head = "c".repeat(64);
             let mut scopes: Vec<Vec<String>> = Vec::new();
 
-            runtime().block_on(fetch_recorded(&head, "other", async |scope: &PathScope| {
-                scopes.push(scope.prefixes().to_vec());
+            runtime()
+                .block_on(fetch_recorded(&head, "other", async |scope: &PathScope| {
+                    scopes.push(scope.prefixes().to_vec());
 
-                if scopes.len() == 1 {
-                    // An expand commits while this transfer runs, dropping the head it found absent.
-                    let lock = RefLock::acquire().unwrap();
-                    fetch_ledger::write_ledger(&lock, &[]).unwrap();
-                    crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
-                    scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src", "web"])).unwrap();
-                }
+                    if scopes.len() == 1 {
+                        // An expand commits while this transfer runs, dropping the head it found absent.
+                        let lock = RefLock::acquire().unwrap();
+                        fetch_ledger::write_ledger(&lock, &[]).unwrap();
+                        crate::util::warehouse_utils::mark_for_test(
+                            crate::util::warehouse_utils::WarehouseMode::Sparse,
+                        );
+                        scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src", "web"]))
+                            .unwrap();
+                    }
 
-                Ok(FetchStats::default())
-            })).unwrap();
+                    Ok(FetchStats::default())
+                }))
+                .unwrap();
 
-            assert_eq!(scopes, vec![vec!["src".to_string()], vec!["src".to_string(), "web".to_string()]]);
+            assert_eq!(
+                scopes,
+                vec![vec!["src".to_string()], vec!["src".to_string(), "web".to_string()]]
+            );
             assert_eq!(ledger_heads(), vec![head]);
         }
 
@@ -20787,13 +23383,16 @@ mod tests {
             let _scratch = Scratch::new("expand-refs");
             let base = sparse_main();
             let other = parcel("other", Vec::new());
-            pallet_utils::update_pallet_head("other", None, &other, &RefPreconditions::NONE).unwrap();
+            pallet_utils::update_pallet_head("other", None, &other, &RefPreconditions::NONE)
+                .unwrap();
 
             let mut expansion = expand(&base, &["web"]);
             runtime().block_on(expansion.walk(&unreachable())).unwrap();
             expansion.walk_new_ref_heads_locally().unwrap();
 
-            assert!(expansion.walked_heads.contains(&base) && expansion.walked_heads.contains(&other));
+            assert!(
+                expansion.walked_heads.contains(&base) && expansion.walked_heads.contains(&other)
+            );
             assert!(matches!(expansion.commit().unwrap(), ExpandCommit::Written(_)));
             assert_eq!(scope_utils::read_fetch_scope().unwrap().prefixes(), ["src", "web"]);
         }
@@ -20810,7 +23409,11 @@ mod tests {
             record(&late, "late");
 
             assert!(matches!(expansion.commit().unwrap(), ExpandCommit::Retry));
-            assert_eq!(scope_utils::read_fetch_scope().unwrap().prefixes(), ["src"], "nothing written");
+            assert_eq!(
+                scope_utils::read_fetch_scope().unwrap().prefixes(),
+                ["src"],
+                "nothing written"
+            );
 
             runtime().block_on(expansion.walk(&unreachable())).unwrap();
             assert!(expansion.walked_heads.contains(&late));
@@ -20826,7 +23429,9 @@ mod tests {
             let mut expansion = expand(&base, &["web"]);
             runtime().block_on(expansion.walk(&unreachable())).unwrap();
 
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src", "docs"])).unwrap();
 
             assert!(matches!(expansion.commit().unwrap(), ExpandCommit::Retry));
@@ -20842,7 +23447,9 @@ mod tests {
             let mut expansion = expand(&base, &["web"]);
             runtime().block_on(expansion.walk(&unreachable())).unwrap();
 
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src", "web"])).unwrap();
 
             assert!(matches!(expansion.commit().unwrap(), ExpandCommit::Covered(_)));
@@ -20859,7 +23466,10 @@ mod tests {
             let mut expansion = expand(&base, &["web"]);
             runtime().block_on(expansion.walk(&unreachable())).unwrap();
 
-            assert!(!expansion.walked_heads.contains(&absent) && !expansion.unwalkable.contains(&absent));
+            assert!(
+                !expansion.walked_heads.contains(&absent)
+                    && !expansion.unwalkable.contains(&absent)
+            );
             assert!(matches!(expansion.commit().unwrap(), ExpandCommit::Written(_)));
             assert!(ledger_heads().is_empty());
             assert!(!file_utils::does_object_exist(&absent).unwrap(), "nothing fetched it");
@@ -20902,8 +23512,13 @@ mod tests {
             assert!(matches!(expansion.commit().unwrap(), ExpandCommit::Written(_)));
             assert!(ledger_heads().is_empty());
 
-            let refused = pallet_utils::update_pallet_head("x", None, &head, &RefPreconditions::NONE);
-            assert!(matches!(refused, Err(RefUpdateError::Incomplete { .. })), "{:?}", refused.map_err(|e| e.to_string()));
+            let refused =
+                pallet_utils::update_pallet_head("x", None, &head, &RefPreconditions::NONE);
+            assert!(
+                matches!(refused, Err(RefUpdateError::Incomplete { .. })),
+                "{:?}",
+                refused.map_err(|e| e.to_string())
+            );
         }
 
         // Revert: skip the closure check at the head compare-and-set → the part-way head is
@@ -20915,8 +23530,13 @@ mod tests {
             let base = sparse_main();
             let head = part_way(&base);
 
-            let refused = pallet_utils::update_pallet_head("x", None, &head, &RefPreconditions::NONE);
-            assert!(matches!(refused, Err(RefUpdateError::Incomplete { .. })), "{:?}", refused.map_err(|e| e.to_string()));
+            let refused =
+                pallet_utils::update_pallet_head("x", None, &head, &RefPreconditions::NONE);
+            assert!(
+                matches!(refused, Err(RefUpdateError::Incomplete { .. })),
+                "{:?}",
+                refused.map_err(|e| e.to_string())
+            );
             assert_eq!(pallet_utils::get_pallet_head("x").unwrap(), None, "nothing was written");
 
             // The fetch completes: the missing tree arrives.
@@ -20931,11 +23551,13 @@ mod tests {
             let _scratch = Scratch::new("ref-leaves");
             let base = sparse_main();
             let side = parcel("side", Vec::new());
-            pallet_utils::update_pallet_head("main", Some(&base), &side, &RefPreconditions::NONE).unwrap();
+            pallet_utils::update_pallet_head("main", Some(&base), &side, &RefPreconditions::NONE)
+                .unwrap();
             assert_eq!(ledger_heads(), vec![base.clone()], "the write left `base` unreached");
 
             let child = parcel("child", vec![side.clone()]);
-            pallet_utils::update_pallet_head("main", Some(&side), &child, &RefPreconditions::NONE).unwrap();
+            pallet_utils::update_pallet_head("main", Some(&side), &child, &RefPreconditions::NONE)
+                .unwrap();
             assert_eq!(ledger_heads(), vec![base.clone()], "a fast-forward leaves `side` reached");
 
             let mut expansion = expand(&child, &["web"]);
@@ -20949,7 +23571,8 @@ mod tests {
             let base = parcel("main", Vec::new());
             pallet_utils::update_pallet_head("main", None, &base, &RefPreconditions::NONE).unwrap();
             let side = parcel("side", Vec::new());
-            pallet_utils::update_pallet_head("main", Some(&base), &side, &RefPreconditions::NONE).unwrap();
+            pallet_utils::update_pallet_head("main", Some(&base), &side, &RefPreconditions::NONE)
+                .unwrap();
 
             assert!(!globals::forklift_root().join("fetched-heads").exists());
         }
@@ -20971,7 +23594,8 @@ mod tests {
             runtime().block_on(expansion.walk(&unreachable())).unwrap();
 
             let elsewhere = parcel("elsewhere", Vec::new());
-            pallet_utils::update_pallet_head("z", Some(&kept), &elsewhere, &RefPreconditions::NONE).unwrap();
+            pallet_utils::update_pallet_head("z", Some(&kept), &elsewhere, &RefPreconditions::NONE)
+                .unwrap();
             expansion.walk_new_ref_heads_locally().unwrap();
 
             assert!(matches!(expansion.commit().unwrap(), ExpandCommit::Written(_)));
@@ -20985,7 +23609,8 @@ mod tests {
             let _scratch = Scratch::new("ledger-prune-base");
             let base = sparse_main();
             let child = parcel("child", vec![base.clone()]);
-            pallet_utils::update_pallet_head("main", Some(&base), &child, &RefPreconditions::NONE).unwrap();
+            pallet_utils::update_pallet_head("main", Some(&base), &child, &RefPreconditions::NONE)
+                .unwrap();
             record(&base, "main");
 
             let mut expansion = expand(&child, &["web"]);
@@ -21047,19 +23672,39 @@ mod tests {
 
     #[test]
     fn a_lift_refusal_names_remove_and_stack_only_from_a_bay_that_can_run_them() {
-        let at = |pallet: &str, base: Option<&str>| Some(pallet_utils::BayPosition::new(pallet, base.map(str::to_string)));
+        let at = |pallet: &str, base: Option<&str>| {
+            Some(pallet_utils::BayPosition::new(pallet, base.map(str::to_string)))
+        };
         let full = || Some(PathScope::full());
 
-        assert!(stacks_here("main", "h1", "secret.env", at("main", Some("h1")), full), "this bay, at the head, in scope");
+        assert!(
+            stacks_here("main", "h1", "secret.env", at("main", Some("h1")), full),
+            "this bay, at the head, in scope"
+        );
 
-        assert!(!stacks_here("main", "h1", "secret.env", at("main", Some("h0")), full), "another bay stacked past this base");
-        assert!(!stacks_here("main", "h1", "secret.env", at("side", Some("h1")), full), "a bay on another pallet");
+        assert!(
+            !stacks_here("main", "h1", "secret.env", at("main", Some("h0")), full),
+            "another bay stacked past this base"
+        );
+        assert!(
+            !stacks_here("main", "h1", "secret.env", at("side", Some("h1")), full),
+            "a bay on another pallet"
+        );
         assert!(!stacks_here("main", "h1", "secret.env", at("main", None), full), "an unborn base");
         assert!(!stacks_here("main", "h1", "secret.env", None, full), "no position read");
 
         let docs = || Some(PathScope::from_prefixes(["docs"]));
-        assert!(!stacks_here("main", "h1", "secret.env", at("main", Some("h1")), docs), "outside this bay's scope");
-        assert!(stacks_here("main", "h1", "docs/secret.env", at("main", Some("h1")), docs), "inside it");
-        assert!(!stacks_here("main", "h1", "docs/secret.env", at("main", Some("h1")), || None), "no scope read");
+        assert!(
+            !stacks_here("main", "h1", "secret.env", at("main", Some("h1")), docs),
+            "outside this bay's scope"
+        );
+        assert!(
+            stacks_here("main", "h1", "docs/secret.env", at("main", Some("h1")), docs),
+            "inside it"
+        );
+        assert!(
+            !stacks_here("main", "h1", "docs/secret.env", at("main", Some("h1")), || None),
+            "no scope read"
+        );
     }
 }

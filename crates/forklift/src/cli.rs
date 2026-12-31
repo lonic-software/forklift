@@ -63,7 +63,6 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-
     /// Verify the warehouse's signed history offline
     #[command(
         long_about = "Verify the warehouse's signed history offline: the office chain back to the \
@@ -85,14 +84,12 @@ pub enum Command {
     },
 
     /// Manage bays: parallel working directories bound to this warehouse
-    #[command(
-        long_about = "Manage bays: additional working directories bound to this warehouse. \
+    #[command(long_about = "Manage bays: additional working directories bound to this warehouse. \
                       A bay shares the object store, the refs and trust, but keeps its own working \
                       tree, inventory, current pallet and lock — so several agents (or you and an \
                       agent) work one machine without cloning the objects N times or fighting one \
                       lock. Like git worktrees, designed in. Without a subcommand, the bays are \
-                      listed."
-    )]
+                      listed.")]
     Bay {
         #[command(subcommand)]
         action: Option<BayAction>,
@@ -120,15 +117,13 @@ pub enum Command {
     },
 
     /// Clone a remote warehouse into a new directory
-    #[command(
-        long_about = "Clone a remote warehouse: prepare a fresh warehouse in \
+    #[command(long_about = "Clone a remote warehouse: prepare a fresh warehouse in \
                       the target directory, remember the remote, adopt its trust anchor, download \
                       the history (using the remote's bundle when it has one) and materialize the \
                       chosen pallet in the working directory. With --only, clone sparsely: \
                       fetch the full signed history but only the named subtree(s) of content, \
                       leaving the rest sealed by hash. With --cache, mark the warehouse as a \
-                      cache, which may lack content its history reaches."
-    )]
+                      cache, which may lack content its history reaches.")]
     Clone {
         /// The URL of the remote warehouse (e.g. http://forklift.example.com:9418)
         url: String,
@@ -598,14 +593,12 @@ pub enum Command {
     },
 
     /// Serve the command surface to an AI agent as MCP tools (stdio)
-    #[command(
-        long_about = "Run a Model Context Protocol server on stdin/stdout, \
+    #[command(long_about = "Run a Model Context Protocol server on stdin/stdout, \
                       exposing forklift's commands as schema-typed MCP tools so an agent calls \
                       tools instead of shelling out and scraping prose. Each tool re-runs forklift \
                       with --json, so the tools return the same structured output the CLI does. \
                       Point an MCP client (e.g. an AI coding tool) at \"forklift mcp\" with the \
-                      warehouse as the working directory, or pass --root to target one directly."
-    )]
+                      warehouse as the working directory, or pass --root to target one directly.")]
     Mcp {
         /// The warehouse to serve (default: the current directory, discovered upward)
         #[arg(long)]
@@ -705,22 +698,19 @@ pub enum Command {
     Upgrade,
 
     /// Manage identity profiles (named operator ids) and select one per warehouse
-    #[command(
-        long_about = "Manage identity profiles: named operator ids stored in the global \
+    #[command(long_about = "Manage identity profiles: named operator ids stored in the global \
                       configuration. A warehouse selects one \
                       with \"forklift profile use\", so one machine can act as different operators in \
                       different warehouses — e.g. a personal identity and one per organization. \
                       \"forklift profile keygen\" generates a signing key for one. Without a \
-                      subcommand, the profiles are listed."
-    )]
+                      subcommand, the profiles are listed.")]
     Profile {
         #[command(subcommand)]
         action: Option<ProfileAction>,
     },
 
     /// Query parcel history by signed identity, signer and parcel facts
-    #[command(
-        long_about = "Filter parcel history on its signed dimensions — identity class, \
+    #[command(long_about = "Filter parcel history on its signed dimensions — identity class, \
                       supervisor, role, signing key, recorded machine-authorship provenance, \
                       signed tags — plus parcel-local facts (dates, description, merge-ness, \
                       touched paths). By default identity answers are VERIFIED: the \
@@ -737,8 +727,7 @@ pub enum Command {
                       backdate, or the key's holder kept signing after the revocation), or \
                       unresolved (a partial clone lacks a boundary head or an ancestor of one, so \
                       the question cannot be answered here; never read it as suspect). A \
-                      --where leaf on signer.boundary filters on vouched or suspect."
-    )]
+                      --where leaf on signer.boundary filters on vouched or suspect.")]
     Query {
         /// Walk from these revisions (pallet names or parcel hashes; default: the current
         /// pallet's head)
@@ -905,16 +894,14 @@ pub enum Command {
     },
 
     /// Print a file's content at a revision, as git show does for REV:PATH
-    #[command(
-        long_about = "Print a file's content at a revision in one invocation: \
+    #[command(long_about = "Print a file's content at a revision in one invocation: \
                       \"<revision>:<path>\", split on the first \":\" (a revision — a pallet \
                       name, an \"@\"-qualified meta pallet, or a parcel hash prefix — can never \
                       contain \":\", so the split is unambiguous even when the path itself has \
                       one). A chunked large file reports its metadata (content hash, size, chunk \
                       count) instead of assembling it; non-text content is reported binary. With \
                       --json, the envelope carries the resolved parcel hash, the tree entry's own \
-                      hash, the binary/chunked signal, and the content when it is text."
-    )]
+                      hash, the binary/chunked signal, and the content when it is text.")]
     Show {
         /// "<revision>:<path>"
         #[arg(value_name = "REVISION:PATH")]
@@ -991,15 +978,13 @@ pub enum Command {
     },
 
     /// Manage signed tags: named, admin-signed pointers at a parcel (releases)
-    #[command(
-        long_about = "Manage tags: named, signed pointers at a parcel — releases and \
+    #[command(long_about = "Manage tags: named, signed pointers at a parcel — releases and \
                       milestones. A tag is a signed record on the \"@tags\" meta pallet, so who \
                       cut it is the parcel's signature (forge-proof), verifiable offline against \
                       the office chain. The release convention: a tag is signed by an admin key, \
                       so creating one requires an admin. In a warehouse that never enrolled, a \
                       tag is unsigned and names its tagger's declared operator. Tag names are immutable. Without a \
-                      subcommand, the tags are listed."
-    )]
+                      subcommand, the tags are listed.")]
     Tag {
         #[command(subcommand)]
         action: Option<TagAction>,
@@ -1103,15 +1088,13 @@ pub enum DocgenTarget {
 #[derive(Subcommand)]
 pub enum SelfAction {
     /// Manage the `fl` short alias for this binary
-    #[command(
-        long_about = "Manage the `fl` short alias: a shell-agnostic symlink \
+    #[command(long_about = "Manage the `fl` short alias: a shell-agnostic symlink \
                       (a shim on Windows) placed next to this binary, not a per-shell alias — it \
                       works in scripts, non-interactive shells and every shell dialect alike, and \
                       is trivially discoverable and removable. This is the one implementation \
                       every install method (the curl script, pult, `cargo install`) calls, so the \
                       alias never drifts between install paths. Without a subcommand, reports \
-                      whether the alias is installed and where."
-    )]
+                      whether the alias is installed and where.")]
     Alias {
         #[command(subcommand)]
         action: Option<AliasAction>,
@@ -1129,13 +1112,11 @@ pub enum SelfAction {
     Schema,
 
     /// Check for a newer release and update this binary (client only)
-    #[command(
-        long_about = "Check the latest published release against this binary and, for a \
+    #[command(long_about = "Check the latest published release against this binary and, for a \
                       script/manual install, update in place by re-running the verified install \
                       script. A package-manager install (cargo/brew) is never overwritten — \
                       self update shows the right upgrade command instead. There is deliberately \
-                      no server self update: a server is redeployed, not self-mutated."
-    )]
+                      no server self update: a server is redeployed, not self-mutated.")]
     Update {
         /// Only report whether an update is available and how to get it; change nothing
         #[arg(long)]
@@ -1146,29 +1127,25 @@ pub enum SelfAction {
 #[derive(Subcommand)]
 pub enum AliasAction {
     /// Create the alias next to this binary (default name: "fl")
-    #[command(
-        long_about = "Create the alias next to this binary: on Unix, a symlink; on Windows \
+    #[command(long_about = "Create the alias next to this binary: on Unix, a symlink; on Windows \
                       (where a symlink needs elevated privilege), a `.cmd` shim that forwards to \
                       this binary. Resolves this binary's own path (`current_exe`), so it always \
                       points at whichever `forklift` is actually running the command. Idempotent: \
                       an alias that already points here succeeds without change. Refuses — without \
                       a --force, there isn't one — if the name is already taken by something else \
                       (a real file, or a symlink to a different target): removing an unrelated \
-                      file automatically would be a surprise no flag should paper over."
-    )]
+                      file automatically would be a surprise no flag should paper over.")]
     Install {
         /// The alias name (default: "fl")
         name: Option<String>,
     },
 
     /// Remove the alias next to this binary (default name: "fl")
-    #[command(
-        long_about = "Remove the alias next to this binary. A no-op (success) if it is not \
+    #[command(long_about = "Remove the alias next to this binary. A no-op (success) if it is not \
                       installed. Refuses if the name exists but was not created by this command \
                       (a real file, e.g.). A symlink (Unix) or a recognized shim (Windows) is \
                       removed even if it points at a different forklift binary — deleting a \
-                      symlink can never lose data, unlike a real file."
-    )]
+                      symlink can never lose data, unlike a real file.")]
     Uninstall {
         /// The alias name (default: "fl")
         name: Option<String>,
@@ -1392,8 +1369,7 @@ pub enum StoreAction {
     )]
     Status,
     /// Compact the object store: pack loose objects into a few dense pack files
-    #[command(
-        long_about = "Compact the object store: sweep the loose objects (each its own \
+    #[command(long_about = "Compact the object store: sweep the loose objects (each its own \
                       zstd-compressed file) into a few dense pack files — an append-only data \
                       file plus a sorted index. At scale that turns hundreds of thousands of \
                       tiny files into a handful of large ones, so a history walk stops paying an \
@@ -1406,8 +1382,7 @@ pub enum StoreAction {
                       objects that were stuck in packs and consolidate many packs into few — a \
                       heavier full repack, worth running occasionally. Add --redelta to a full \
                       repack to also re-delta-compress every object instead of copying already-\
-                      packed records verbatim — denser, but a one-shot CPU-bound pass."
-    )]
+                      packed records verbatim — denser, but a one-shot CPU-bound pass.")]
     Compact {
         /// Repack existing packs too: drop unreachable objects and consolidate (a full repack)
         #[arg(long)]
@@ -1463,8 +1438,7 @@ pub enum StoreAction {
 #[derive(Subcommand)]
 pub enum GitAction {
     /// Import a git repository's history into this warehouse (one-way migration)
-    #[command(
-        long_about = "One-way migration of a git repository's history into this warehouse: \
+    #[command(long_about = "One-way migration of a git repository's history into this warehouse: \
                       git commits become parcels, trees become trees, blobs become blobs, and each \
                       local branch becomes a pallet. The imported history is unsigned (it predates \
                       trust), so import into a fresh warehouse and then run \"forklift office enroll\" to \
@@ -1472,8 +1446,7 @@ pub enum GitAction {
                       the checked-out working tree already holds the imported HEAD. Forklift \
                       converts nothing on checkout, so a file git converted (line endings, ident, \
                       a filter) reads as modified, and the import warns about it. Requires git \
-                      on PATH."
-    )]
+                      on PATH.")]
     Import {
         /// The git repository to import from (e.g. \".\")
         path: String,
@@ -2175,8 +2148,7 @@ pub enum ProfileAction {
     },
 
     /// Generate a keypair locally and print its public half + proof-of-possession
-    #[command(
-        long_about = "Generate a keypair locally and print its public half plus a \
+    #[command(long_about = "Generate a keypair locally and print its public half plus a \
                       proof-of-possession (a self-signature binding the key to an operator id). \
                       The private key stays on this machine. Hand the printed admit line to an \
                       office admin to be enrolled, or the printed link line to a machine that \
@@ -2186,8 +2158,7 @@ pub enum ProfileAction {
                       enclosing warehouse selects, else the globally selected profile, else the \
                       warehouse's operator.identifier, else the global one (the default \
                       identity). It says which one it used. Runs outside a warehouse \
-                      too, and records nothing in one."
-    )]
+                      too, and records nothing in one.")]
     Keygen {
         /// The profile whose operator id the key belongs to; omit it for the current identity
         name: Option<String>,
@@ -2335,11 +2306,23 @@ impl Command {
                 | Command::Load { .. }
                 | Command::Lower { .. }
                 | Command::Haul { .. }
-                | Command::Pallet { action: Some(PalletAction::Create { .. } | PalletAction::Delete { .. } | PalletAction::Restore { .. }) }
+                | Command::Pallet {
+                    action: Some(
+                        PalletAction::Create { .. }
+                            | PalletAction::Delete { .. }
+                            | PalletAction::Restore { .. }
+                    )
+                }
                 | Command::Park { .. }
                 | Command::Remove { .. }
                 | Command::Restore { .. }
-                | Command::Scope { action: Some(ScopeAction::Fetch { .. } | ScopeAction::Narrow { .. } | ScopeAction::Prune { .. }) }
+                | Command::Scope {
+                    action: Some(
+                        ScopeAction::Fetch { .. }
+                            | ScopeAction::Narrow { .. }
+                            | ScopeAction::Prune { .. }
+                    )
+                }
                 | Command::Store { action: Some(StoreAction::Evict { .. }) }
                 | Command::Shift { .. }
                 | Command::Stack { .. }
@@ -2378,12 +2361,22 @@ impl Command {
                 | Command::Remove { .. }
                 | Command::Remote { action: Some(_) }
                 | Command::Restore { .. }
-                | Command::Scope { action: Some(ScopeAction::Fetch { .. } | ScopeAction::Narrow { .. } | ScopeAction::Prune { .. }) }
-                | Command::Store { action: Some(StoreAction::Compact { .. } | StoreAction::Evict { .. }) }
+                | Command::Scope {
+                    action: Some(
+                        ScopeAction::Fetch { .. }
+                            | ScopeAction::Narrow { .. }
+                            | ScopeAction::Prune { .. }
+                    )
+                }
+                | Command::Store {
+                    action: Some(StoreAction::Compact { .. } | StoreAction::Evict { .. })
+                }
                 | Command::Shift { .. }
                 | Command::Stack { .. }
                 | Command::Tag { .. }
-                | Command::Redact { action: Some(RedactAction::Record { .. } | RedactAction::Apply) }
+                | Command::Redact {
+                    action: Some(RedactAction::Record { .. } | RedactAction::Apply)
+                }
                 | Command::Undo { .. }
                 | Command::Unload { .. }
         )
@@ -2415,9 +2408,12 @@ impl Command {
         self.requires_warehouse_lock()
             && !matches!(
                 self,
-                Command::Store { action: Some(StoreAction::Compact { .. } | StoreAction::Evict { .. }) }
-                    | Command::Scope { action: Some(ScopeAction::Prune { .. }) }
-                    | Command::Redact { action: Some(RedactAction::Record { .. } | RedactAction::Apply) }
+                Command::Store {
+                    action: Some(StoreAction::Compact { .. } | StoreAction::Evict { .. })
+                } | Command::Scope { action: Some(ScopeAction::Prune { .. }) }
+                    | Command::Redact {
+                        action: Some(RedactAction::Record { .. } | RedactAction::Apply)
+                    }
             )
             && !matches!(self, Command::Heal { fetch_scope, .. } if !fetch_scope.is_empty())
     }
@@ -2437,8 +2433,9 @@ impl Command {
         self.requires_warehouse_lock()
             && !matches!(
                 self,
-                Command::Store { action: Some(StoreAction::Compact { .. } | StoreAction::Evict { .. }) }
-                    | Command::Git { action: GitAction::Import { .. } }
+                Command::Store {
+                    action: Some(StoreAction::Compact { .. } | StoreAction::Evict { .. })
+                } | Command::Git { action: GitAction::Import { .. } }
             )
     }
 

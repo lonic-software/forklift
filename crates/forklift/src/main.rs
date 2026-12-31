@@ -1,10 +1,13 @@
-use std::ffi::OsString;
+use crate::cli::{
+    Cli, Command, GitAction, OfficeAction, PalletAction, ParkAction, ProfileAction, RemoteAction,
+    ScopeAction, SelfAction, StoreAction,
+};
+use crate::output::{ErrorCode, ForkliftError, OutputMode};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches};
-use forklift_core::util::{lock_utils, warehouse_utils};
 use forklift_core::util::fanout_utils::block_on_worker_stack;
-use crate::cli::{Cli, Command, GitAction, OfficeAction, PalletAction, ParkAction, ProfileAction, RemoteAction, ScopeAction, SelfAction, StoreAction};
-use crate::output::{ErrorCode, ForkliftError, OutputMode};
+use forklift_core::util::{lock_utils, warehouse_utils};
+use std::ffi::OsString;
 
 pub mod cache_fetch;
 pub mod cli;
@@ -97,7 +100,10 @@ async fn async_main() {
     // boundary, that a skip actually fired — not just that its output happens to be correct
     // (which the rest of those tests already cover independently).
     if std::env::var("FORKLIFT_DEBUG_ROLLUP_SKIP_COUNT").is_ok() {
-        eprintln!("rollup-skip-count: {}", forklift_core::util::inventory_utils::rollup_skip_count());
+        eprintln!(
+            "rollup-skip-count: {}",
+            forklift_core::util::inventory_utils::rollup_skip_count()
+        );
     }
 
     // Undocumented, test-only debug hook, same shape as the one above: lets the durability-barrier
@@ -113,8 +119,14 @@ async fn async_main() {
     if std::env::var("FORKLIFT_DEBUG_PACK_COUNTS").is_ok() {
         eprintln!("pack-set-reads: {}", forklift_core::util::pack_utils::pack_set_read_count());
         eprintln!("pack-preloads: {}", forklift_core::util::pack_utils::pack_preload_count());
-        eprintln!("pack-buckets-validated: {}", forklift_core::util::pack_utils::pack_buckets_validated());
-        eprintln!("pack-full-validations: {}", forklift_core::util::pack_utils::pack_full_validations());
+        eprintln!(
+            "pack-buckets-validated: {}",
+            forklift_core::util::pack_utils::pack_buckets_validated()
+        );
+        eprintln!(
+            "pack-full-validations: {}",
+            forklift_core::util::pack_utils::pack_full_validations()
+        );
     }
 
     // Undocumented, test-only debug hook, same shape again: lets the commit-graph tests prove a
@@ -160,27 +172,27 @@ fn parse_or_exit() -> Cli {
     };
     let error = match expanded {
         Err(error) => error,
-        Ok(()) => {
-            match command.try_get_matches_from_mut(&args) {
-                Ok(mut matches) => {
-                    output::set_command(matches.subcommand_name());
+        Ok(()) => match command.try_get_matches_from_mut(&args) {
+            Ok(mut matches) => {
+                output::set_command(matches.subcommand_name());
 
-                    match bare_only_error(&command, &matches) {
-                        Some(error) => error,
-                        None => match Cli::from_arg_matches_mut(&mut matches) {
-                            Ok(cli) => return cli,
-                            Err(error) => error,
-                        },
-                    }
+                match bare_only_error(&command, &matches) {
+                    Some(error) => error,
+                    None => match Cli::from_arg_matches_mut(&mut matches) {
+                        Ok(cli) => return cli,
+                        Err(error) => error,
+                    },
                 }
-                Err(error) => error,
             }
-        }
+            Err(error) => error,
+        },
     };
 
     // The parse failed, so `cli.json` does not exist: read the flag off the raw arguments. It is
     // global, so it may sit anywhere before a `--` terminator.
-    let json = args.iter().skip(1)
+    let json = args
+        .iter()
+        .skip(1)
         .take_while(|arg| arg.as_os_str() != "--")
         .any(|arg| arg.as_os_str() == "--json");
 
@@ -198,12 +210,16 @@ fn parse_or_exit() -> Cli {
 fn knows_option(level: &clap::Command, word: &str) -> bool {
     if let Some(long) = word.strip_prefix("--") {
         let long = long.split_once('=').map_or(long, |(name, _)| name);
-        return level.get_arguments().any(|arg| arg.get_long() == Some(long)
-            || arg.get_all_aliases().is_some_and(|aliases| aliases.contains(&long)));
+        return level.get_arguments().any(|arg| {
+            arg.get_long() == Some(long)
+                || arg.get_all_aliases().is_some_and(|aliases| aliases.contains(&long))
+        });
     }
     for letter in word[1..].chars() {
-        let Some(arg) = level.get_arguments().find(|arg| arg.get_short() == Some(letter)
-            || arg.get_all_short_aliases().is_some_and(|aliases| aliases.contains(&letter))) else {
+        let Some(arg) = level.get_arguments().find(|arg| {
+            arg.get_short() == Some(letter)
+                || arg.get_all_short_aliases().is_some_and(|aliases| aliases.contains(&letter))
+        }) else {
             return false;
         };
         if arg.get_action().takes_values() {
@@ -313,7 +329,9 @@ fn named_command(args: &[OsString]) -> Option<String> {
     };
 
     let cli = Cli::command();
-    let mut words = args.iter().skip(1)
+    let mut words = args
+        .iter()
+        .skip(1)
         .map(|arg| arg.to_string_lossy())
         .take_while(|arg| !asks_help_or_version(arg));
     let token = loop {
@@ -348,7 +366,8 @@ fn report_usage_error(error: &clap::Error) -> ! {
         message: first.strip_prefix("error: ").unwrap_or(first).to_string(),
         next_step: Some(
             "Run \"forklift --help\" for the commands, or \"forklift <command> --help\" for a \
-             command's arguments.".to_string()
+             command's arguments."
+                .to_string(),
         ),
         details: Some(serde_json::json!({ "usage": text.trim_end() })),
     });
@@ -452,7 +471,9 @@ async fn forklift(cli: Cli) -> Result<(), ForkliftError> {
     // throughout: a journaling problem must never block or fail a command. A missed entry costs
     // only undo's reach — undo refuses an older entry once the bay no longer matches it — and an
     // unreadable journal is reported by undo itself.
-    let journal_pre = cli.command.journal_op()
+    let journal_pre = cli
+        .command
+        .journal_op()
         .and_then(|op| forklift_core::util::journal_utils::capture().ok().map(|pre| (op, pre)));
 
     // A mutating command adds loose objects; captured before `dispatch` consumes `cli`.
@@ -474,7 +495,6 @@ async fn forklift(cli: Cli) -> Result<(), ForkliftError> {
     drop(store_access);
 
     if result.is_ok() {
-
         // Now that the command has succeeded, keep the object store healthy if it has
         // accumulated enough loose objects or packs to warrant it (git's gc --auto). Runs
         // synchronously under the warehouse lock we still hold — see `maintenance::run_if_due`.
@@ -504,7 +524,10 @@ pub(crate) fn announce_store_access_wait() {
 /// the command's shared store-access hold, when it takes one ([`Command::holds_store_access`]): a
 /// handler that has published everything it writes may release it early, as `lower` does before
 /// it deletes redacted copies, which needs the store exclusive.
-async fn dispatch(cli: Cli, store_access: &mut Option<lock_utils::StoreAccessLock>) -> Result<(), String> {
+async fn dispatch(
+    cli: Cli,
+    store_access: &mut Option<lock_utils::StoreAccessLock>,
+) -> Result<(), String> {
     match cli.command {
         Command::Audit { pallet, full } => commands::audit::handle_command(pallet, full),
         Command::Blame { path, rev } => commands::blame::handle_command(&path, rev).await,

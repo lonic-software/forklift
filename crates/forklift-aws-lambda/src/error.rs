@@ -87,7 +87,12 @@ pub type HeadResult<T> = Result<T, HeadError>;
 
 impl HeadError {
     fn with(status: Status, message: impl Into<String>) -> HeadError {
-        HeadError { status, message: message.into(), commit_not_ready: false, retry_after_seconds: None }
+        HeadError {
+            status,
+            message: message.into(),
+            commit_not_ready: false,
+            retry_after_seconds: None,
+        }
     }
 
     /// A `404 Not Found`.
@@ -120,8 +125,10 @@ impl HeadError {
     /// A lifted office chain that did not verify: a `403` when a parcel the lift brings
     /// oversteps its signer's privileges, a `422` otherwise (see
     /// `audit_utils::classify_office_lift_refusal`).
-    pub fn office_lift(error: forklift_core::util::audit_utils::OfficeChainError,
-                       held_head: Option<&str>) -> HeadError {
+    pub fn office_lift(
+        error: forklift_core::util::audit_utils::OfficeChainError,
+        held_head: Option<&str>,
+    ) -> HeadError {
         use forklift_core::util::audit_utils::{self, OfficeLiftRefusal};
 
         match audit_utils::classify_office_lift_refusal(error, held_head) {
@@ -158,7 +165,10 @@ impl HeadError {
     /// A `503 Service Unavailable` answered with `Retry-After: seconds`: the request may succeed
     /// once work this head has started finishes, with nothing the client sent having changed.
     pub fn retry_after(message: impl Into<String>, seconds: u32) -> HeadError {
-        HeadError { retry_after_seconds: Some(seconds), ..HeadError::with(Status::ServiceUnavailable, message) }
+        HeadError {
+            retry_after_seconds: Some(seconds),
+            ..HeadError::with(Status::ServiceUnavailable, message)
+        }
     }
 
     /// A `500 Internal Server Error` — a storage-layer failure. Storage errors bubble up

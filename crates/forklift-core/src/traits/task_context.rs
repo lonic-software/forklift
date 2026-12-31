@@ -1,7 +1,7 @@
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use crate::model::task::base_task_context::BaseTaskContext;
 use crate::types::task::Task;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 pub trait TaskContext<O: Send, E: Clone + Send> {
     /// Get the base task context.
@@ -31,8 +31,6 @@ pub trait TaskContext<O: Send, E: Clone + Send> {
         let base_context = self.get_base_context();
         base_context.task_counter.fetch_add(1, Ordering::SeqCst);
 
-        base_context.task_sender.send(task).map_err(|e|
-            format!("Error while sending task: {}", e)
-        )
+        base_context.task_sender.send(task).map_err(|e| format!("Error while sending task: {}", e))
     }
 }

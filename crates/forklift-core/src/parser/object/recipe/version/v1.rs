@@ -31,11 +31,17 @@ pub fn parse(offset: usize, input: &[u8]) -> Result<Recipe, String> {
     let content_hash = read_hash(&mut cursor, input)?;
 
     let total_size = byte_utils::number_from_vlq_bytes(cursor, input)
-        .map(|(value, read)| { cursor += read; value })
+        .map(|(value, read)| {
+            cursor += read;
+            value
+        })
         .map_err(|e| format!("Failed to parse recipe total size: {}", e))?;
 
     let chunk_count = byte_utils::number_from_vlq_bytes(cursor, input)
-        .map(|(value, read)| { cursor += read; value })
+        .map(|(value, read)| {
+            cursor += read;
+            value
+        })
         .map_err(|e| format!("Failed to parse recipe chunk count: {}", e))?;
 
     // Reserve only as many chunks as the bytes left can spell (a hash and at least one size byte
@@ -49,7 +55,10 @@ pub fn parse(offset: usize, input: &[u8]) -> Result<Recipe, String> {
         let hash = read_hash(&mut cursor, input)?;
 
         let size = byte_utils::number_from_vlq_bytes(cursor, input)
-            .map(|(value, read)| { cursor += read; value })
+            .map(|(value, read)| {
+                cursor += read;
+                value
+            })
             .map_err(|e| format!("Failed to parse the size of chunk {}: {}", index, e))?;
 
         // A chunk larger than the frozen per-chunk ceiling is malformed (no legitimate writer
@@ -61,9 +70,9 @@ pub fn parse(offset: usize, input: &[u8]) -> Result<Recipe, String> {
             ));
         }
 
-        size_sum = size_sum.checked_add(size).ok_or_else(||
-            "Recipe chunk sizes overflow a 64-bit total.".to_string()
-        )?;
+        size_sum = size_sum
+            .checked_add(size)
+            .ok_or_else(|| "Recipe chunk sizes overflow a 64-bit total.".to_string())?;
 
         chunks.push(RecipeChunk { hash, size });
     }
@@ -73,7 +82,8 @@ pub fn parse(offset: usize, input: &[u8]) -> Result<Recipe, String> {
     if cursor != input.len() {
         return Err(format!(
             "Recipe has {} trailing bytes after its {} chunks.",
-            input.len() - cursor, chunk_count
+            input.len() - cursor,
+            chunk_count
         ));
     }
 
@@ -92,11 +102,13 @@ pub fn parse(offset: usize, input: &[u8]) -> Result<Recipe, String> {
 /// truncated or non-hex hash. Only the canonical spelling, lowercase hex, is legal: the chunk is
 /// looked up by this string, and the store answers for no other spelling.
 fn read_hash(cursor: &mut usize, input: &[u8]) -> Result<String, String> {
-    let end = cursor.checked_add(HASH_HEX_LEN)
+    let end = cursor
+        .checked_add(HASH_HEX_LEN)
         .filter(|end| *end <= input.len())
         .ok_or_else(|| "Recipe hash is truncated.".to_string())?;
 
-    let hash = std::str::from_utf8(&input[*cursor..end]).ok()
+    let hash = std::str::from_utf8(&input[*cursor..end])
+        .ok()
         .filter(|text| object_utils::is_object_hash(text))
         .ok_or_else(|| "Recipe hash is not lowercase hex.".to_string())?
         .to_string();
@@ -148,8 +160,14 @@ mod tests {
         bytes.extend(byte_utils::number_to_vlq_bytes(1u64 << 40));
         let (result, peak) = crate::util::peak_alloc::measure(|| parse_payload(&bytes));
         result.expect_err("a recipe missing its declared chunks must be refused");
-        crate::util::peak_alloc::assert_within("recipe v1", "2^40 chunks declared, none present",
-            bytes.len(), peak, 16, 4096);
+        crate::util::peak_alloc::assert_within(
+            "recipe v1",
+            "2^40 chunks declared, none present",
+            bytes.len(),
+            peak,
+            16,
+            4096,
+        );
     }
 
     #[test]
@@ -196,7 +214,10 @@ mod tests {
         // The chunk is looked up by this string, and the store answers for the lowercase spelling
         // alone; an uppercase one would be found or missed depending on the file system.
         let upper = CONTENT_HASH.to_ascii_uppercase();
-        assert!(parse_payload(&payload(CONTENT_HASH, 100, &[(CONTENT_HASH, 100)])).is_ok(), "the control parses");
+        assert!(
+            parse_payload(&payload(CONTENT_HASH, 100, &[(CONTENT_HASH, 100)])).is_ok(),
+            "the control parses"
+        );
         let bytes = payload(CONTENT_HASH, 100, &[(&upper, 100)]);
         let err = parse_payload(&bytes).expect_err("an uppercase chunk hash must be rejected");
         assert!(err.contains("lowercase hex"), "unexpected error: {}", err);

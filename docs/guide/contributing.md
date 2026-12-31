@@ -103,7 +103,7 @@ Notes:
 - CI (`.github/workflows/ci.yml`) splits the Windows tests across four runners,
   each running its share with nextest's `--partition count:K/N`; Linux and macOS
   run theirs in one job each. The last share of each OS also runs the doc-tests
-  and Clippy; the formatting guard runs on Linux and the split-debuginfo guard on
+  and Clippy; the formatting check runs on Linux and the split-debuginfo guard on
   macOS. The `ci passed` check is green only when every share and the
   generated-docs check passed, or the run was docs-only; gate a merge on it, not
   on the individual shares. To rerun a failed share, say
@@ -458,27 +458,19 @@ machine does not tell you what Windows will take.
 
 ### Formatting
 
-Forklift is formatted by hand. **Do not run `cargo fmt` or `rustfmt`**; match the
-formatting of the code around your change instead. A construct stays on one line
-whenever it fits the width, and doc comments are wrapped by hand.
+`rustfmt` formats the Rust code, with the settings in `rustfmt.toml`. Run `bin/fmt`
+before you commit. It covers every Rust file, while `cargo fmt` alone leaves out
+`tools/proof-load-desktop`. `bin/check` and CI run `bin/fmt --check`, which fails
+when a file is not formatted.
 
-No stable rustfmt configuration matches this style. The closest one tried
-(`use_small_heuristics = "Max"`, no import or module reordering) still disagreed
-with about half the tree, and the options that would close the gap (comment
-wrapping, import grouping and granularity) are nightly-only. So the root
-`rustfmt.toml` sets `disable_all_formatting = true`, which makes an accidental
-`cargo fmt`, or an editor's format-on-save through rustfmt, a no-op rather than a
-reflow of files the change never touched. An editor that formats Rust with its own
-formatter rather than rustfmt (RustRover's default) does not read `rustfmt.toml`,
-so turn its reformat-on-save off for this project.
+`rustfmt` does not wrap comments, long strings, or some code inside macro calls.
+Wrap those by hand at 100 columns. An expression that it cannot format, it leaves as
+written, and the check does not report it. The causes seen here are a string or a macro
+call too long for the line, and a comment in an unusual place. Break the string with `\`
+at the line's end, move a part of the macro call into a variable, or move the comment.
 
-`bin/check` and CI enforce the guard with `bin/fmt-guard`. It fails if the root
-`rustfmt.toml` holds anything but comments and `disable_all_formatting = true`,
-or if a second `rustfmt.toml` or `.rustfmt.toml` exists anywhere in the tree
-outside build output, `.git` and `.claude/` (ignored files included), since a
-second config would switch rustfmt back on for some files beneath it. It also
-runs `cargo fmt --all --check`, which needs the rustfmt component installed. It
-never formats anything itself.
+Editors should format through `rustfmt`: RustRover's own formatter, its default,
+does not read `rustfmt.toml`.
 
 ### Maintainer commands (pult)
 
@@ -488,7 +480,7 @@ so the operational commands are one launcher away; the real logic lives in `bin/
 
 | Command | What it does |
 | --- | --- |
-| `pult check` | `bin/check` — the [formatting guard](#formatting) + build + test + clippy, the same checks CI runs (CI runs the tests under cargo-nextest and skips them on docs-only pull requests), plus docs freshness. A test that reads a file under `docs/` must name it by its literal repo path (e.g. `"../../docs/guide/cli.md"`), because that is how CI tells a docs-only change from one a test depends on |
+| `pult check` | `bin/check` — the [formatting check](#formatting) + build + test + clippy, the same checks CI runs (CI runs the tests under cargo-nextest and skips them on docs-only pull requests), plus docs freshness. A test that reads a file under `docs/` must name it by its literal repo path (e.g. `"../../docs/guide/cli.md"`), because that is how CI tells a docs-only change from one a test depends on |
 | `pult test` | just the test suite (fast loop) |
 | `pult release` | `bin/release` — preflight, bump the workspace version, roll the changelog, tag `v<x.y.z>`, push (the tag triggers `.github/workflows/release.yml`) |
 | `pult install` | build & install the CLI + server from this checkout |

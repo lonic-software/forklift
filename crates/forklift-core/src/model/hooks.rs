@@ -16,8 +16,8 @@
 //! [`crate::util::remote_utils`]'s `RETRYABLE_HEAD_PATIENCE` doc for the defect that shipped when
 //! a client budget once did exactly that.
 
-use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The hook protocol version. Carried on every request in the
 /// `x-forklift-hook-version` header; a receiver refuses versions it does not know.

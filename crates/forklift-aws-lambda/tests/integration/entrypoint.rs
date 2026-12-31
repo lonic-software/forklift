@@ -12,28 +12,28 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use http::{Request, Response};
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::memory::{MemoryObjectStore, MemoryRefStore};
+use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::store::{
-    ExpectedHead, RefHead, RefListing,
-    CasOutcome, ObjectAccess, ObjectStore, OffloadedResponse, OfficePrecondition, RedactionsPrecondition, PromoteOutcome, PutOutcome,
-    PutTarget, RefStore, SignatureOutcome, TrustOutcome, TrustWriteOutcome,
+    CasOutcome, ExpectedHead, ObjectAccess, ObjectStore, OfficePrecondition, OffloadedResponse,
+    PromoteOutcome, PutOutcome, PutTarget, RedactionsPrecondition, RefHead, RefListing, RefStore,
+    SignatureOutcome, TrustOutcome, TrustWriteOutcome,
 };
-use forklift_aws_lambda::{handle, AuthConfig, Credentials, Head, Routing, TokenDigest};
+use forklift_aws_lambda::{AuthConfig, Credentials, Head, Routing, TokenDigest, handle};
 
 use forklift_core::globals::StorageRootScope;
 use forklift_core::model::remote::{
-    HoldAnswer, HoldsRequest, HoldsResponse,
-    CommitLiftRequest, MissingObjectsRequest, MissingObjectsResponse, RefUpdateRequest,
-    ResolveResponse, TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo,
-    BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_MISSING_BATCH,
+    BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, HoldAnswer,
+    HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_MISSING_BATCH,
+    MissingObjectsRequest, MissingObjectsResponse, RefUpdateRequest, ResolveResponse,
+    TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo,
 };
 use forklift_core::util::office_utils::{self, OFFICE_PALLET_NAME};
 use forklift_core::util::pallet_utils::{self, PalletNamespace};
@@ -114,7 +114,19 @@ impl RefStore for SharedRefs {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.0.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
     fn delete_head(
         &self,
@@ -158,11 +170,17 @@ impl RefStore for SharedRefs {
         self.0.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.0.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.0.get_items_together(keys)
     }
 
@@ -284,7 +302,13 @@ fn status(response: &Response<Vec<u8>>) -> u16 {
 }
 
 fn location(response: &Response<Vec<u8>>) -> String {
-    response.headers().get(http::header::LOCATION).expect("a Location header").to_str().unwrap().to_string()
+    response
+        .headers()
+        .get(http::header::LOCATION)
+        .expect("a Location header")
+        .to_str()
+        .unwrap()
+        .to_string()
 }
 
 fn body_json<T: DeserializeOwned>(response: &Response<Vec<u8>>) -> T {
@@ -319,7 +343,8 @@ fn the_untrusted_lift_walk_maps_every_status() {
 
     // Negotiation: everything is missing.
     let all: Vec<String> = harvest.objects.keys().cloned().collect();
-    let response = fixture.call(post_json("/v1/objects/missing", &MissingObjectsRequest { hashes: all.clone() }));
+    let response = fixture
+        .call(post_json("/v1/objects/missing", &MissingObjectsRequest { hashes: all.clone() }));
     assert_eq!(status(&response), 200);
     let missing: MissingObjectsResponse = body_json(&response);
     assert_eq!(missing.missing.len(), all.len());
@@ -337,7 +362,8 @@ fn the_untrusted_lift_walk_maps_every_status() {
     assert_eq!(status(&response), 200, "an already-present object is an idempotent 200");
 
     // Nothing missing now.
-    let response = fixture.call(post_json("/v1/objects/missing", &MissingObjectsRequest { hashes: all }));
+    let response =
+        fixture.call(post_json("/v1/objects/missing", &MissingObjectsRequest { hashes: all }));
     let missing: MissingObjectsResponse = body_json(&response);
     assert!(missing.missing.is_empty());
 
@@ -374,11 +400,20 @@ fn a_pallet_delete_answers_over_http() {
     let main_head = harvest.head_of("main").expect("main head");
     let fixture = Fixture::direct();
     for (hash, bytes) in &harvest.objects {
-        assert_eq!(status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))), 201);
+        assert_eq!(
+            status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))),
+            201
+        );
     }
     for pallet in ["main", "feature"] {
-        let lift = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
-        assert_eq!(status(&fixture.call(post_json(&format!("/v1/pallets/{}", pallet), &lift))), 200, "{}", pallet);
+        let lift =
+            RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
+        assert_eq!(
+            status(&fixture.call(post_json(&format!("/v1/pallets/{}", pallet), &lift))),
+            200,
+            "{}",
+            pallet
+        );
     }
 
     let response = fixture.call(delete("/v1/pallets/feature"));
@@ -425,13 +460,17 @@ fn the_holds_endpoint_walks_the_stored_history() {
 
     let fixture = Fixture::direct();
     for (hash, bytes) in &harvest.objects {
-        assert_eq!(status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))), 201);
+        assert_eq!(
+            status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))),
+            201
+        );
     }
     let commit = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
     assert_eq!(status(&fixture.call(post_json("/v1/pallets/main", &commit))), 200);
 
     let stranger = "0".repeat(64);
-    let request = HoldsRequest { candidates: vec![main_head.clone(), first.clone(), stranger.clone()] };
+    let request =
+        HoldsRequest { candidates: vec![main_head.clone(), first.clone(), stranger.clone()] };
 
     let response = fixture.call(post_json("/v1/holds/main", &request));
     assert_eq!(status(&response), 200);
@@ -441,7 +480,11 @@ fn the_holds_endpoint_walks_the_stored_history() {
     assert_eq!(holds.holds[&stranger], HoldAnswer::NotHeld, "the whole history was read");
 
     let holds: HoldsResponse = body_json(&fixture.call(post_json("/v1/holds/elsewhere", &request)));
-    assert_eq!(holds.holds[&main_head], HoldAnswer::NotHeld, "a pallet the warehouse lacks holds nothing");
+    assert_eq!(
+        holds.holds[&main_head],
+        HoldAnswer::NotHeld,
+        "a pallet the warehouse lacks holds nothing"
+    );
 
     let over_cap = HoldsRequest { candidates: (0..17).map(|n| format!("{:064x}", n)).collect() };
     assert_eq!(status(&fixture.call(post_json("/v1/holds/main", &over_cap))), 422);
@@ -466,7 +509,10 @@ fn a_pallet_named_with_a_slash_routes_as_literal_segments() {
 
     let fixture = Fixture::direct();
     for (hash, bytes) in &harvest.objects {
-        assert_eq!(status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))), 201);
+        assert_eq!(
+            status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))),
+            201
+        );
     }
 
     let commit = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
@@ -475,13 +521,21 @@ fn a_pallet_named_with_a_slash_routes_as_literal_segments() {
 
     let info: WarehouseInfo = body_json(&fixture.call(get("/v1/warehouse")));
     assert_eq!(info.pallets.get("feature/x"), Some(&main_head));
-    assert_eq!(info.pallets.get("main/holds"), Some(&main_head), "a ref update of the pallet main/holds");
+    assert_eq!(
+        info.pallets.get("main/holds"),
+        Some(&main_head),
+        "a ref update of the pallet main/holds"
+    );
     assert_eq!(info.pallets.get("feature"), None);
     assert_eq!(info.pallets.get("main"), None);
 
     let request = HoldsRequest { candidates: vec![main_head.clone()] };
     let holds: HoldsResponse = body_json(&fixture.call(post_json("/v1/holds/feature/x", &request)));
-    assert_eq!(holds.holds[&main_head], HoldAnswer::Held, "the holds of feature/x, not of a prefix");
+    assert_eq!(
+        holds.holds[&main_head],
+        HoldAnswer::Held,
+        "the holds of feature/x, not of a prefix"
+    );
 
     let response = fixture.call(delete(&format!("/v1/pallets/feature/x?old_head={}", main_head)));
     assert_eq!(status(&response), 200);
@@ -510,16 +564,29 @@ fn a_tail_naming_no_valid_pallet_is_refused_on_every_route() {
 
     let fixture = Fixture::direct();
     for (hash, bytes) in &harvest.objects {
-        assert_eq!(status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))), 201);
+        assert_eq!(
+            status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))),
+            201
+        );
     }
     let create = RefUpdateRequest { old_head: None, new_head: head.clone(), tombstone: None };
     for name in ["feature/x", "main"] {
-        assert_eq!(status(&fixture.call(post_json(&format!("/v1/pallets/{}", name), &create))), 200);
+        assert_eq!(
+            status(&fixture.call(post_json(&format!("/v1/pallets/{}", name), &create))),
+            200
+        );
     }
 
     let request = HoldsRequest { candidates: vec![head.clone()] };
     for tail in [
-        "feature/..", "../main", "..%2Fmain", "feature/./x", "feature/X", "feature//x", "feature/x/", "/main",
+        "feature/..",
+        "../main",
+        "..%2Fmain",
+        "feature/./x",
+        "feature/X",
+        "feature//x",
+        "feature/x/",
+        "/main",
     ] {
         let update = fixture.call(post_json(&format!("/v1/pallets/{}", tail), &create));
         assert_eq!(status(&update), 422, "update {}", tail);
@@ -563,7 +630,12 @@ fn an_empty_segment_outside_a_pallet_name_matches_no_route() {
     }
 
     let fixture = Fixture::multi();
-    for uri in ["/warehouses/", "/warehouses//v1/warehouse", "/warehouses/acme/", "/warehouses/acme/v1/warehouse/"] {
+    for uri in [
+        "/warehouses/",
+        "/warehouses//v1/warehouse",
+        "/warehouses/acme/",
+        "/warehouses/acme/v1/warehouse/",
+    ] {
         assert_eq!(status(&fixture.call(get(uri))), 404, "{}", uri);
     }
 }
@@ -583,25 +655,27 @@ fn captured_segments_and_the_session_query_are_percent_decoded() {
     assert_eq!(status(&fixture.call(get(&format!("/v1/objects/{}", encoded_hash)))), 307);
 
     // An encoded session decodes to the staging key of the session it names.
-    let response =
-        fixture.call(put_bytes(&format!("/v1/objects/{}?session=lift%2D1", hash), b"ignored".to_vec()));
+    let response = fixture
+        .call(put_bytes(&format!("/v1/objects/{}?session=lift%2D1", hash), b"ignored".to_vec()));
     assert_eq!(status(&response), 307);
     assert_eq!(location(&response), format!("https://s3.example/bucket/staging/lift-1/{}", hash));
 
-    let response =
-        fixture.call(put_bytes(&format!("/v1/objects/{}?session=lift-1%2Fx", hash), b"ignored".to_vec()));
+    let response = fixture
+        .call(put_bytes(&format!("/v1/objects/{}?session=lift-1%2Fx", hash), b"ignored".to_vec()));
     assert_eq!(status(&response), 422, "a session decoding to a '/' is refused on upload");
     let response =
         fixture.call(put_bytes(&format!("/v1/objects/{}?session=%FF", hash), b"ignored".to_vec()));
     assert_eq!(status(&response), 422, "a session decoding to no UTF-8 is refused on upload");
 
     for session in ["lift-1/x", ""] {
-        let request = UploadTargetsRequest { session: session.to_string(), hashes: vec![hash.clone()] };
+        let request =
+            UploadTargetsRequest { session: session.to_string(), hashes: vec![hash.clone()] };
         let response = fixture.call(post_json("/v1/objects/upload-targets", &request));
         assert_eq!(status(&response), 422, "the upload-targets session {:?} is refused", session);
     }
 
-    let commit = CommitLiftRequest { control_plane: vec![hash.clone()], blobs: vec![], more: false };
+    let commit =
+        CommitLiftRequest { control_plane: vec![hash.clone()], blobs: vec![], more: false };
     assert_eq!(status(&fixture.call(post_json("/v1/lift/lift-1%2Fx/commit", &commit))), 422);
     assert_eq!(status(&fixture.call(post_json("/v1/lift/%FF/commit", &commit))), 422);
 }
@@ -616,7 +690,8 @@ fn a_ref_update_to_a_mixed_case_pallet_is_a_422() {
     let response = fixture.call(post_json("/v1/pallets/Main", &request));
     assert_eq!(status(&response), 422);
     let error: serde_json::Value = body_json(&response);
-    let message = error.get("error").and_then(|value| value.as_str()).unwrap_or_default().to_string();
+    let message =
+        error.get("error").and_then(|value| value.as_str()).unwrap_or_default().to_string();
     assert!(message.contains("\"Main\" is not a valid pallet name"), "{}", message);
 
     let info: WarehouseInfo = body_json(&fixture.call(get("/v1/warehouse")));
@@ -628,7 +703,8 @@ fn a_ref_update_to_a_mixed_case_pallet_is_a_422() {
 fn a_tampered_upload_is_a_422() {
     let fixture = Fixture::direct();
 
-    let response = fixture.call(put_bytes(&format!("/v1/objects/{}", "a".repeat(64)), b"not that content".to_vec()));
+    let response = fixture
+        .call(put_bytes(&format!("/v1/objects/{}", "a".repeat(64)), b"not that content".to_vec()));
     assert_eq!(status(&response), 422);
 }
 
@@ -687,7 +763,8 @@ fn the_staging_byte_plane_answers_307_and_refuses_a_session_less_put() {
     assert_eq!(location(&response), format!("https://s3.example/bucket/objects/{}", hash));
 
     // A session upload redirects to the staging key, never `/objects/`.
-    let response = fixture.call(put_bytes(&format!("/v1/objects/{}?session=lift-1", hash), b"ignored".to_vec()));
+    let response = fixture
+        .call(put_bytes(&format!("/v1/objects/{}?session=lift-1", hash), b"ignored".to_vec()));
     assert_eq!(status(&response), 307);
     let target = location(&response);
     assert_eq!(target, format!("https://s3.example/bucket/staging/lift-1/{}", hash));
@@ -717,11 +794,12 @@ fn an_empty_session_query_value_is_treated_as_absent() {
 
     // Confirm it is genuinely the "no session" path, not some other 422: the identical request
     // with a real session redirects, and one with no `?session` at all fails the same way.
-    let with_real_session =
-        fixture.call(put_bytes(&format!("/v1/objects/{}?session=lift-1", hash), b"ignored".to_vec()));
+    let with_real_session = fixture
+        .call(put_bytes(&format!("/v1/objects/{}?session=lift-1", hash), b"ignored".to_vec()));
     assert_eq!(status(&with_real_session), 307);
 
-    let with_no_session = fixture.call(put_bytes(&format!("/v1/objects/{}", hash), b"ignored".to_vec()));
+    let with_no_session =
+        fixture.call(put_bytes(&format!("/v1/objects/{}", hash), b"ignored".to_vec()));
     assert_eq!(status(&with_no_session), status(&response), "empty and absent answer identically");
 }
 
@@ -806,7 +884,8 @@ fn commit_lift_verifies_and_promotes_over_http() {
     assert_eq!(status(&fixture.call(post_json("/v1/lift/lift-1/commit", &commit))), 422);
 
     // A commit over only the good object promotes it — via the un-versioned spelling.
-    let commit = CommitLiftRequest { control_plane: vec![good_hash.clone()], blobs: vec![], more: false };
+    let commit =
+        CommitLiftRequest { control_plane: vec![good_hash.clone()], blobs: vec![], more: false };
     assert_eq!(status(&fixture.call(post_json("/lift/lift-1/commit", &commit))), 200);
 
     // Now — and only now — it is fetchable (as a redirect to the canonical key).
@@ -827,7 +906,10 @@ fn a_not_ready_commit_is_a_503_with_the_commit_header_and_retry_after() {
     let commit = CommitLiftRequest { control_plane: vec![], blobs: vec![staged], more: false };
     let response = fixture.call(post_json("/v1/lift/lift-1/commit", &commit));
     assert_eq!(status(&response), 503);
-    assert_eq!(response.headers().get(LIFT_COMMIT_HEADER).and_then(|v| v.to_str().ok()), Some(LIFT_COMMIT_NOT_READY));
+    assert_eq!(
+        response.headers().get(LIFT_COMMIT_HEADER).and_then(|v| v.to_str().ok()),
+        Some(LIFT_COMMIT_NOT_READY)
+    );
     assert_eq!(response.headers().get("retry-after").and_then(|v| v.to_str().ok()), Some("1"));
 
     let gone = object_utils::hash_object_bytes(b"never uploaded");
@@ -885,7 +967,8 @@ fn batch_offloads_or_streams_by_store() {
     for (hash, bytes) in &harvest.objects {
         direct.objects.put_verified(hash, bytes).expect("seed");
     }
-    let response = direct.call(post_json("/v1/objects/batch", &MissingObjectsRequest { hashes: hashes.clone() }));
+    let response = direct
+        .call(post_json("/v1/objects/batch", &MissingObjectsRequest { hashes: hashes.clone() }));
     assert_eq!(status(&response), 200);
     assert_eq!(
         response.headers().get(http::header::CONTENT_TYPE).unwrap(),
@@ -900,7 +983,11 @@ fn batch_offloads_or_streams_by_store() {
         staging.objects.put_verified(hash, bytes).expect("seed");
     }
     let response = staging.call(post_json("/v1/objects/batch", &MissingObjectsRequest { hashes }));
-    assert_eq!(status(&response), 303, "a POST redirecting to a GET-only target answers 303, not 307");
+    assert_eq!(
+        status(&response),
+        303,
+        "a POST redirecting to a GET-only target answers 303, not 307"
+    );
     let url = location(&response);
     assert!(url.starts_with("https://s3.example/bucket/responses/"), "{}", url);
     assert!(!url.contains("/objects/"), "a response body is never an object");
@@ -997,11 +1084,13 @@ fn a_trusted_lift_runs_the_audit_through_http() {
     assert_eq!(status(&fixture.call(put_json("/v1/trust", &anchor))), 200);
 
     // A user lift before the office is refused: the audit has no keys (422).
-    let premature = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
+    let premature =
+        RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
     assert_eq!(status(&fixture.call(post_json("/v1/pallets/main", &premature))), 422);
 
     // The office lifts to its meta path, then the working pallet audits clean.
-    let office = RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None };
+    let office =
+        RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None };
     assert_eq!(
         status(&fixture.call(post_json(&format!("/v1/pallets/@{}", OFFICE_PALLET_NAME), &office))),
         200
@@ -1089,12 +1178,17 @@ fn a_shared_bearer_holder_may_move_any_pallet_including_the_office() {
     // real HTTP office-pallet endpoint, from an unborn office ref.
     let office_fixture = seeded_fixture();
     assert_eq!(
-        status(&office_fixture.call(bearer("PUT", "/v1/trust", serde_json::to_vec(&anchor).unwrap()))),
+        status(&office_fixture.call(bearer(
+            "PUT",
+            "/v1/trust",
+            serde_json::to_vec(&anchor).unwrap()
+        ))),
         201,
         "trust established on the shared bearer alone"
     );
 
-    let office = RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None };
+    let office =
+        RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None };
     assert_eq!(
         status(&office_fixture.call(bearer(
             "POST",
@@ -1110,7 +1204,11 @@ fn a_shared_bearer_holder_may_move_any_pallet_including_the_office() {
     // exercises, so this assertion is independent of assertion 1's outcome.
     let main_fixture = seeded_fixture();
     assert_eq!(
-        status(&main_fixture.call(bearer("PUT", "/v1/trust", serde_json::to_vec(&anchor).unwrap()))),
+        status(&main_fixture.call(bearer(
+            "PUT",
+            "/v1/trust",
+            serde_json::to_vec(&anchor).unwrap()
+        ))),
         201
     );
     // Anchor first: no head plants an anchor over an office that has none.
@@ -1127,7 +1225,12 @@ fn a_shared_bearer_holder_may_move_any_pallet_including_the_office() {
                 RedactionsPrecondition::NotConsumed,
                 Some(stored_anchor.as_str()),
                 None,
-                forklift_aws_lambda::store::RefStore::get_item(&*main_fixture.refs, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
+                forklift_aws_lambda::store::RefStore::get_item(
+                    &*main_fixture.refs,
+                    forklift_aws_lambda::store::ItemKey::TrustSeal
+                )
+                .expect("read the trust seal")
+                .as_deref(),
                 &forklift_aws_lambda::format::gate(&*main_fixture.refs).expect("format gate"),
                 &request_token(),
             )
@@ -1138,7 +1241,11 @@ fn a_shared_bearer_holder_may_move_any_pallet_including_the_office() {
 
     let main = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
     assert_eq!(
-        status(&main_fixture.call(bearer("POST", "/v1/pallets/main", serde_json::to_vec(&main).unwrap()))),
+        status(&main_fixture.call(bearer(
+            "POST",
+            "/v1/pallets/main",
+            serde_json::to_vec(&main).unwrap()
+        ))),
         200,
         "an ordinary pallet moved on the identical bearer, independently of the office push above"
     );
@@ -1164,7 +1271,8 @@ fn enroll(area: &Area, dir: &str, identifier: &str, role_args: &[&str]) {
     let keygen = area.forklift_stdout(dir, &["profile", "keygen"]);
     area.forklift(dir, &["config", "set", "operator.identifier", "tester@forklift"]);
 
-    let admit: Vec<&str> = keygen.lines()
+    let admit: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -1179,11 +1287,14 @@ fn enroll(area: &Area, dir: &str, identifier: &str, role_args: &[&str]) {
 /// The tokens the operator tests configure: the shared bearer and one token per operator, of
 /// whom `nobody@forklift` is never enrolled.
 fn operator_credentials() -> AuthConfig {
-    credentials(Some("admin-secret"), &[
-        ("wes-token", "wes@forklift"),
-        ("rea-token", "rea@forklift"),
-        ("nobody-token", "nobody@forklift"),
-    ])
+    credentials(
+        Some("admin-secret"),
+        &[
+            ("wes-token", "wes@forklift"),
+            ("rea-token", "rea@forklift"),
+            ("nobody-token", "nobody@forklift"),
+        ],
+    )
 }
 
 /// A trusted warehouse whose office enrolls `tester@forklift` (admin), `wes@forklift` (a writer
@@ -1218,37 +1329,72 @@ fn seeded(harvest: &Harvest) -> Fixture {
 
 /// Every route by which bytes or refs reach storage, as `token`, against a trusted warehouse
 /// with its office lifted. Each answer is collected, not asserted, so a test reads as a table.
-fn write_routes(fixture: &Fixture, token: &str, office_head: &str, main_head: &str) -> Vec<(&'static str, u16)> {
+fn write_routes(
+    fixture: &Fixture,
+    token: &str,
+    office_head: &str,
+    main_head: &str,
+) -> Vec<(&'static str, u16)> {
     let fresh = object_utils::blob_bytes(b"bytes this operator wants stored");
     let fresh_hash = object_utils::hash_object_bytes(&fresh);
     let signed = fixture.objects.get_signature(main_head).expect("read").expect("main is signed");
     let call = |request| status(&fixture.call(bearing(token, request)));
 
     vec![
-        ("upload-targets", call(post_json(
-            "/v1/objects/upload-targets",
-            &UploadTargetsRequest { session: "lift-1".to_string(), hashes: vec![fresh_hash.clone()] },
-        ))),
+        (
+            "upload-targets",
+            call(post_json(
+                "/v1/objects/upload-targets",
+                &UploadTargetsRequest {
+                    session: "lift-1".to_string(),
+                    hashes: vec![fresh_hash.clone()],
+                },
+            )),
+        ),
         ("object put", call(put_bytes(&format!("/v1/objects/{}", fresh_hash), fresh))),
         ("signature put", call(put_bytes(&format!("/v1/signatures/{}", main_head), signed))),
-        ("commit", call(post_json(
-            "/v1/lift/lift-1/commit",
-            &CommitLiftRequest { control_plane: vec![], blobs: vec![], more: false },
-        ))),
-        ("move main", call(post_json(
-            "/v1/pallets/main",
-            &RefUpdateRequest { old_head: None, new_head: main_head.to_string(), tombstone: None },
-        ))),
-        ("move side", call(post_json(
-            "/v1/pallets/side",
-            &RefUpdateRequest { old_head: None, new_head: main_head.to_string(), tombstone: None },
-        ))),
+        (
+            "commit",
+            call(post_json(
+                "/v1/lift/lift-1/commit",
+                &CommitLiftRequest { control_plane: vec![], blobs: vec![], more: false },
+            )),
+        ),
+        (
+            "move main",
+            call(post_json(
+                "/v1/pallets/main",
+                &RefUpdateRequest {
+                    old_head: None,
+                    new_head: main_head.to_string(),
+                    tombstone: None,
+                },
+            )),
+        ),
+        (
+            "move side",
+            call(post_json(
+                "/v1/pallets/side",
+                &RefUpdateRequest {
+                    old_head: None,
+                    new_head: main_head.to_string(),
+                    tombstone: None,
+                },
+            )),
+        ),
         // Moving the office to a head that is not even an object: any caller the gate lets
         // through is refused 422 for the spelling, so a 403 here is the gate's alone.
-        ("move the office", call(post_json(
-            &format!("/v1/pallets/@{}", OFFICE_PALLET_NAME),
-            &RefUpdateRequest { old_head: Some(office_head.to_string()), new_head: "not-a-hash".to_string(), tombstone: None },
-        ))),
+        (
+            "move the office",
+            call(post_json(
+                &format!("/v1/pallets/@{}", OFFICE_PALLET_NAME),
+                &RefUpdateRequest {
+                    old_head: Some(office_head.to_string()),
+                    new_head: "not-a-hash".to_string(),
+                    tombstone: None,
+                },
+            )),
+        ),
     ]
 }
 
@@ -1258,9 +1404,13 @@ fn lifted_office(harvest: &Harvest, office_head: &str) -> Fixture {
     let anchor = harvest.trust.clone().expect("trust established");
 
     assert_eq!(status(&fixture.call(bearing("admin-secret", put_json("/v1/trust", &anchor)))), 201);
-    let office = RefUpdateRequest { old_head: None, new_head: office_head.to_string(), tombstone: None };
+    let office =
+        RefUpdateRequest { old_head: None, new_head: office_head.to_string(), tombstone: None };
     assert_eq!(
-        status(&fixture.call(bearing("admin-secret", post_json(&format!("/v1/pallets/@{}", OFFICE_PALLET_NAME), &office)))),
+        status(&fixture.call(bearing(
+            "admin-secret",
+            post_json(&format!("/v1/pallets/@{}", OFFICE_PALLET_NAME), &office)
+        ))),
         200
     );
     fixture
@@ -1280,7 +1430,8 @@ fn an_operator_reader_or_stranger_is_refused_on_every_write_route() {
             assert_eq!(answer, 403, "{} by {}", route, token);
         }
 
-        let info: WarehouseInfo = body_json(&fixture.call(bearing("admin-secret", get("/v1/warehouse"))));
+        let info: WarehouseInfo =
+            body_json(&fixture.call(bearing("admin-secret", get("/v1/warehouse"))));
         assert_eq!(info.pallets.get("main"), None, "nothing moved for {}", token);
     }
 }
@@ -1294,7 +1445,8 @@ fn an_operator_writer_moves_only_the_pallets_it_is_granted() {
     let (harvest, office_head, main_head) = rostered_warehouse(&area);
     let fixture = lifted_office(&harvest, &office_head);
 
-    let answers: HashMap<&str, u16> = write_routes(&fixture, "wes-token", &office_head, &main_head).into_iter().collect();
+    let answers: HashMap<&str, u16> =
+        write_routes(&fixture, "wes-token", &office_head, &main_head).into_iter().collect();
 
     assert_eq!(answers["upload-targets"], 200);
     assert_eq!(answers["object put"], 201);
@@ -1304,7 +1456,8 @@ fn an_operator_writer_moves_only_the_pallets_it_is_granted() {
     assert_eq!(answers["move side"], 403, "side is not");
     assert_eq!(answers["move the office"], 422, "a writer passes the meta-pallet gate");
 
-    let info: WarehouseInfo = body_json(&fixture.call(bearing("admin-secret", get("/v1/warehouse"))));
+    let info: WarehouseInfo =
+        body_json(&fixture.call(bearing("admin-secret", get("/v1/warehouse"))));
     assert_eq!(info.pallets.get("main"), Some(&main_head));
     assert_eq!(info.pallets.get("side"), None);
 }
@@ -1332,7 +1485,10 @@ fn an_operator_re_genesis_is_refused_and_the_shared_bearers_is_not() {
         assert_eq!(status(&response), 403, "a re-genesis by {}", token);
     }
 
-    assert_eq!(status(&fixture.call(bearing("admin-secret", put_json("/v1/trust", &replacement)))), 201);
+    assert_eq!(
+        status(&fixture.call(bearing("admin-secret", put_json("/v1/trust", &replacement)))),
+        201
+    );
 }
 
 /// With no trust there is no office to consult, so the token is the whole gate: any configured
@@ -1351,10 +1507,19 @@ fn an_untrusted_warehouse_admits_any_operator() {
 
     let fresh = object_utils::blob_bytes(b"bytes from a stranger");
     let fresh_hash = object_utils::hash_object_bytes(&fresh);
-    assert_eq!(status(&fixture.call(bearing("nobody-token", put_bytes(&format!("/v1/objects/{}", fresh_hash), fresh)))), 201);
+    assert_eq!(
+        status(&fixture.call(bearing(
+            "nobody-token",
+            put_bytes(&format!("/v1/objects/{}", fresh_hash), fresh)
+        ))),
+        201
+    );
 
     let main = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
-    assert_eq!(status(&fixture.call(bearing("nobody-token", post_json("/v1/pallets/main", &main)))), 200);
+    assert_eq!(
+        status(&fixture.call(bearing("nobody-token", post_json("/v1/pallets/main", &main)))),
+        200
+    );
 }
 
 /// Multi-warehouse routing answers every id, so an id nobody has set up is not open to an
@@ -1373,28 +1538,52 @@ fn in_multi_warehouse_routing_an_operator_writes_only_where_the_administrator_se
     let main = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
 
     for token in ["wes-token", "nobody-token"] {
-        assert_eq!(status(&fixture.call(bearing(token, put_json("/warehouses/new/v1/trust", &anchor)))), 403, "{}", token);
+        assert_eq!(
+            status(&fixture.call(bearing(token, put_json("/warehouses/new/v1/trust", &anchor)))),
+            403,
+            "{}",
+            token
+        );
         assert_eq!(status(&fixture.call(bearing(token, object()))), 403, "{}", token);
         assert_eq!(
-            status(&fixture.call(bearing(token, post_json("/warehouses/new/v1/pallets/main", &main)))),
+            status(
+                &fixture.call(bearing(token, post_json("/warehouses/new/v1/pallets/main", &main)))
+            ),
             403,
             "{}",
             token
         );
         assert_eq!(
-            status(&fixture.call(bearing(token, delete(&format!("/warehouses/new/v1/pallets/main?old_head={}", main_head))))),
+            status(&fixture.call(bearing(
+                token,
+                delete(&format!("/warehouses/new/v1/pallets/main?old_head={}", main_head))
+            ))),
             403,
             "{}",
             token
         );
-        assert_eq!(status(&fixture.call(bearing(token, get("/warehouses/new/v1/warehouse")))), 200, "reads stay open");
+        assert_eq!(
+            status(&fixture.call(bearing(token, get("/warehouses/new/v1/warehouse")))),
+            200,
+            "reads stay open"
+        );
     }
 
-    let info: WarehouseInfo = body_json(&fixture.call(bearing("admin-secret", get("/warehouses/new/v1/warehouse"))));
+    let info: WarehouseInfo =
+        body_json(&fixture.call(bearing("admin-secret", get("/warehouses/new/v1/warehouse"))));
     assert!(info.trust.is_none(), "no operator established trust");
 
-    assert_eq!(status(&fixture.call(bearing("admin-secret", put_json("/warehouses/new/v1/trust", &anchor)))), 201);
-    assert_eq!(status(&fixture.call(bearing("nobody-token", object()))), 201, "set up, with no roster yet");
+    assert_eq!(
+        status(
+            &fixture.call(bearing("admin-secret", put_json("/warehouses/new/v1/trust", &anchor)))
+        ),
+        201
+    );
+    assert_eq!(
+        status(&fixture.call(bearing("nobody-token", object()))),
+        201,
+        "set up, with no roster yet"
+    );
 }
 
 /// Trust established, office not yet lifted: there is no roster, so the gate admits every
@@ -1411,8 +1600,10 @@ fn before_the_office_is_lifted_an_operator_moves_neither_a_working_nor_a_meta_pa
     assert_eq!(status(&fixture.call(bearing("admin-secret", put_json("/v1/trust", &anchor)))), 201);
 
     for pallet in ["main", "@haul"] {
-        let request = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
-        let response = fixture.call(bearing("rea-token", post_json(&format!("/v1/pallets/{}", pallet), &request)));
+        let request =
+            RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
+        let response = fixture
+            .call(bearing("rea-token", post_json(&format!("/v1/pallets/{}", pallet), &request)));
 
         assert_eq!(status(&response), 422, "{}", pallet);
         let body: serde_json::Value = body_json(&response);
@@ -1420,7 +1611,8 @@ fn before_the_office_is_lifted_an_operator_moves_neither_a_working_nor_a_meta_pa
         assert!(message.contains("office"), "{}: {}", pallet, message);
     }
 
-    let info: WarehouseInfo = body_json(&fixture.call(bearing("admin-secret", get("/v1/warehouse"))));
+    let info: WarehouseInfo =
+        body_json(&fixture.call(bearing("admin-secret", get("/v1/warehouse"))));
     assert!(info.pallets.is_empty(), "{:?}", info.pallets);
 }
 
@@ -1460,14 +1652,24 @@ fn bundle_latest_is_404_and_resolve_is_an_empty_map() {
 
     // The identifier limit holds on this hookless head as on any other; a repeat counts once.
     let many: Vec<String> = (0..=forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS)
-        .map(|i| format!("op-{}", i)).collect();
-    let refused = fixture.call(post_json("/v1/resolve", &serde_json::json!({ "identifiers": many })));
+        .map(|i| format!("op-{}", i))
+        .collect();
+    let refused =
+        fixture.call(post_json("/v1/resolve", &serde_json::json!({ "identifiers": many })));
     assert_eq!(status(&refused), 422);
     let refusal = String::from_utf8_lossy(refused.body()).to_string();
-    assert!(refusal.contains(&format!("names {} distinct identifiers", forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS + 1)), "the refusal names its count: {}", refusal);
+    assert!(
+        refusal.contains(&format!(
+            "names {} distinct identifiers",
+            forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS + 1
+        )),
+        "the refusal names its count: {}",
+        refusal
+    );
 
     let repeated = vec!["op-0"; forklift_core::model::remote::MAX_RESOLVE_IDENTIFIERS * 2];
-    let accepted = fixture.call(post_json("/v1/resolve", &serde_json::json!({ "identifiers": repeated })));
+    let accepted =
+        fixture.call(post_json("/v1/resolve", &serde_json::json!({ "identifiers": repeated })));
     assert_eq!(status(&accepted), 200);
 }
 
@@ -1564,9 +1766,14 @@ fn an_internal_error_is_redacted_at_the_edge_not_forwarded_verbatim() {
 /// configured as a deployment configures them: by digest.
 fn credentials(static_token: Option<&str>, operators: &[(&str, &str)]) -> AuthConfig {
     let digest = |token: &str| TokenDigest::of_token(token).expect("a non-blank token");
-    let operators = operators.iter().map(|(token, identifier)| (digest(token), identifier.to_string())).collect();
+    let operators = operators
+        .iter()
+        .map(|(token, identifier)| (digest(token), identifier.to_string()))
+        .collect();
 
-    AuthConfig::Credentials(Credentials::new(static_token.map(digest), operators).expect("valid credentials"))
+    AuthConfig::Credentials(
+        Credentials::new(static_token.map(digest), operators).expect("valid credentials"),
+    )
 }
 
 /// Route one request through `handle` with an explicit `AuthConfig`, over a fresh empty store.
@@ -1821,7 +2028,19 @@ impl RefStore for MarkedMidRequest {
         request_token: &str,
     ) -> Result<CasOutcome, String> {
         self.0.set_format(Some(MARKED_MID_REQUEST));
-        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.0.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
     fn delete_head(
         &self,
@@ -1865,11 +2084,17 @@ impl RefStore for MarkedMidRequest {
         self.0.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.0.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.0.get_items_together(keys)
     }
 
@@ -1914,18 +2139,37 @@ fn every_request_is_gated_on_the_warehouse_format() {
 
     assert_eq!(fixture.refs.read_format().unwrap(), None);
     for (hash, bytes) in &harvest.objects {
-        assert_eq!(status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))), 201);
+        assert_eq!(
+            status(&fixture.call(put_bytes(&format!("/v1/objects/{}", hash), bytes.clone()))),
+            201
+        );
     }
     let lift = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
     assert_eq!(status(&fixture.call(post_json("/v1/pallets/main", &lift))), 200);
-    assert_eq!(fixture.refs.read_format().unwrap().as_deref(), Some(now.as_str()), "the first write stamps the format");
+    assert_eq!(
+        fixture.refs.read_format().unwrap().as_deref(),
+        Some(now.as_str()),
+        "the first write stamps the format"
+    );
 
-    let live = format!("{}>{} operator 0 {}", now, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
+    let live = format!(
+        "{}>{} operator 0 {}",
+        now,
+        AWS_FORMAT + 1,
+        format::epoch_now() + format::MARK_LEASE
+    );
     let lapsed = format!("{}>{} operator 0 1", now, AWS_FORMAT + 1);
     let four_fields = format!("{}>{} operator 0", now, AWS_FORMAT + 1);
-    let (next, older, oldest) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string(), (format::CHAIN.floor() - 1).to_string());
+    let (next, older, oldest) = (
+        (AWS_FORMAT + 1).to_string(),
+        (AWS_FORMAT - 1).to_string(),
+        (format::CHAIN.floor() - 1).to_string(),
+    );
     for (state, says) in [
-        (Some(live.as_str()), format!("being upgraded from format {} to format {} by a version", now, AWS_FORMAT + 1)),
+        (
+            Some(live.as_str()),
+            format!("being upgraded from format {} to format {} by a version", now, AWS_FORMAT + 1),
+        ),
         (Some(lapsed.as_str()), "may have stopped".to_string()),
         (Some(four_fields.as_str()), "cannot read".to_string()),
         (Some(next.as_str()), format!("newer than format {}", now)),
@@ -1942,19 +2186,37 @@ fn every_request_is_gated_on_the_warehouse_format() {
             assert!(response.headers().get("retry-after").is_none(), "{:?}", state);
             let body: serde_json::Value = body_json(&response);
             assert!(body["error"].as_str().unwrap().contains(&says), "{:?}: {}", state, body);
-            assert!(body["error"].as_str().unwrap().ends_with("Nothing in it was changed."), "{:?}: {}", state, body);
+            assert!(
+                body["error"].as_str().unwrap().ends_with("Nothing in it was changed."),
+                "{:?}: {}",
+                state,
+                body
+            );
         }
     }
 
     // A live lease on the upgrade this build's chain does is the one refusal a wait ends.
-    let upgrading = format!("{}>{} operator 0 {}", AWS_FORMAT - 1, now, format::epoch_now() + format::MARK_LEASE);
+    let upgrading = format!(
+        "{}>{} operator 0 {}",
+        AWS_FORMAT - 1,
+        now,
+        format::epoch_now() + format::MARK_LEASE
+    );
     fixture.refs.set_format(Some(&upgrading));
     for request in [get("/v1/warehouse"), post_json("/v1/pallets/feature", &lift)] {
         let response = fixture.call(request);
         assert_eq!(status(&response), 503);
         assert_eq!(response.headers().get("retry-after").and_then(|v| v.to_str().ok()), Some("30"));
         let body: serde_json::Value = body_json(&response);
-        assert!(body["error"].as_str().unwrap().contains(&format!("being upgraded from format {} to format {}. Try again", AWS_FORMAT - 1, now)), "{}", body);
+        assert!(
+            body["error"].as_str().unwrap().contains(&format!(
+                "being upgraded from format {} to format {}. Try again",
+                AWS_FORMAT - 1,
+                now
+            )),
+            "{}",
+            body
+        );
     }
 
     fixture.refs.set_format(Some(&now));
@@ -1973,7 +2235,18 @@ fn every_request_is_gated_on_the_warehouse_format() {
     assert!(response.headers().get("retry-after").is_none());
     let body: serde_json::Value = body_json(&response);
     assert!(body["error"].as_str().unwrap().contains("being upgraded"), "{}", body);
-    assert!(body["error"].as_str().unwrap().ends_with("The request stopped before this write; what it wrote before then stays."), "{}", body);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("The request stopped before this write; what it wrote before then stays."),
+        "{}",
+        body
+    );
     assert_eq!(fixture.refs.get_head(PalletNamespace::User, "feature").unwrap(), RefHead::Absent);
-    assert_eq!(fixture.refs.read_format().unwrap().as_deref(), Some(MARKED_MID_REQUEST), "the mark stands");
+    assert_eq!(
+        fixture.refs.read_format().unwrap().as_deref(),
+        Some(MARKED_MID_REQUEST),
+        "the mark stands"
+    );
 }

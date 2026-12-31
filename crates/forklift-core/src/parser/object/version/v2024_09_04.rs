@@ -1,10 +1,10 @@
-use crate::enums::object_type::ObjectType;
-use crate::{globals, parser};
 use crate::enums::object::parsed_object::ParsedObject;
+use crate::enums::object_type::ObjectType;
 use crate::model::blob::Blob;
 use crate::model::parcel::Parcel;
 use crate::model::tree_item::TreeItem;
 use crate::util::byte_utils;
+use crate::{globals, parser};
 
 /// The header of a loose object (version `v2024_09_04`).
 struct ObjectHeader {
@@ -29,7 +29,7 @@ pub fn parse_parcel(offset: usize, content: &[u8]) -> Result<Parcel, String> {
 
     let parcel = parser::object::parcel::compact_parcel_parser::parse_compact_parcel(
         offset + cursor,
-        content
+        content,
     );
 
     parcel
@@ -51,10 +51,7 @@ pub fn parse_blob(offset: usize, content: &[u8]) -> Result<Blob, String> {
     validate_header(offset + cursor, content, ObjectType::Blob)
         .inspect(|bytes_read| cursor += bytes_read)?;
 
-    let blob = parser::object::blob::blob_parser::parse_blob(
-        offset + cursor,
-        content
-    );
+    let blob = parser::object::blob::blob_parser::parse_blob(offset + cursor, content);
 
     blob
 }
@@ -75,10 +72,7 @@ pub fn parse_tree(offset: usize, content: &[u8]) -> Result<TreeItem, String> {
     validate_header(offset + cursor, content, ObjectType::Tree)
         .inspect(|bytes_read| cursor += bytes_read)?;
 
-    let tree = parser::object::tree::tree_parser::parse_tree(
-        offset + cursor,
-        content
-    );
+    let tree = parser::object::tree::tree_parser::parse_tree(offset + cursor, content);
 
     tree
 }
@@ -96,38 +90,29 @@ pub fn parse_tree(offset: usize, content: &[u8]) -> Result<TreeItem, String> {
 pub fn parse(offset: usize, content: &[u8]) -> Result<ParsedObject, String> {
     let mut cursor = 0;
 
-    let object_header = read_header(offset + cursor, content)
-        .map(|(value, bytes_read)| {
-            cursor += bytes_read;
-            value
-        })?;
+    let object_header = read_header(offset + cursor, content).map(|(value, bytes_read)| {
+        cursor += bytes_read;
+        value
+    })?;
 
     let parsed_object = match object_header.object_type {
-        ObjectType::Blob =>
-            parser::object::blob::blob_parser::parse_blob(
-                offset + cursor,
-                content
-            ).map(ParsedObject::Blob),
-        ObjectType::Parcel =>
-            parser::object::parcel::compact_parcel_parser::parse_compact_parcel(
-                offset + cursor,
-                content
-            ).map(ParsedObject::Parcel),
-        ObjectType::Tree =>
-            parser::object::tree::tree_parser::parse_tree(
-                offset + cursor,
-                content
-            ).map(ParsedObject::Tree),
-        ObjectType::Recipe =>
-            parser::object::recipe::recipe_parser::parse_recipe(
-                offset + cursor,
-                content
-            ).map(ParsedObject::Recipe),
-        ObjectType::Chunk =>
-            parser::object::chunk::chunk_parser::parse_chunk(
-                offset + cursor,
-                content
-            ).map(ParsedObject::Chunk),
+        ObjectType::Blob => parser::object::blob::blob_parser::parse_blob(offset + cursor, content)
+            .map(ParsedObject::Blob),
+        ObjectType::Parcel => parser::object::parcel::compact_parcel_parser::parse_compact_parcel(
+            offset + cursor,
+            content,
+        )
+        .map(ParsedObject::Parcel),
+        ObjectType::Tree => parser::object::tree::tree_parser::parse_tree(offset + cursor, content)
+            .map(ParsedObject::Tree),
+        ObjectType::Recipe => {
+            parser::object::recipe::recipe_parser::parse_recipe(offset + cursor, content)
+                .map(ParsedObject::Recipe)
+        }
+        ObjectType::Chunk => {
+            parser::object::chunk::chunk_parser::parse_chunk(offset + cursor, content)
+                .map(ParsedObject::Chunk)
+        }
     };
 
     parsed_object
@@ -147,9 +132,12 @@ pub fn check(offset: usize, content: &[u8]) -> Result<(), String> {
     let (object_header, bytes_read) = read_header(offset, content)?;
 
     match object_header.object_type {
-        ObjectType::Tree => parser::object::tree::tree_parser::check_tree(offset + bytes_read, content),
-        ObjectType::Blob | ObjectType::Parcel | ObjectType::Recipe | ObjectType::Chunk =>
-            parse(offset, content).map(|_| ()),
+        ObjectType::Tree => {
+            parser::object::tree::tree_parser::check_tree(offset + bytes_read, content)
+        }
+        ObjectType::Blob | ObjectType::Parcel | ObjectType::Recipe | ObjectType::Chunk => {
+            parse(offset, content).map(|_| ())
+        }
     }
 }
 
@@ -192,7 +180,10 @@ fn read_header(offset: usize, content: &[u8]) -> Result<(ObjectHeader, usize), S
         .map_err(|e| format!("Failed to parse object content length: {}", e))?;
 
     if content.get(offset + cursor) != Some(&globals::BYTE_NULL) {
-        return Err("The object header does not end in a null byte right after its content length.".to_string());
+        return Err(
+            "The object header does not end in a null byte right after its content length."
+                .to_string(),
+        );
     }
     cursor += 1;
 
@@ -204,9 +195,7 @@ fn read_header(offset: usize, content: &[u8]) -> Result<(ObjectHeader, usize), S
         ));
     }
 
-    let header = ObjectHeader {
-        object_type,
-    };
+    let header = ObjectHeader { object_type };
 
     Ok((header, cursor))
 }
@@ -222,22 +211,22 @@ fn read_header(offset: usize, content: &[u8]) -> Result<(ObjectHeader, usize), S
 /// # Returns
 /// * `usize`       - The number of bytes read.
 /// * `Err(String)` - The error message.
-fn validate_header(offset: usize,
-                   content: &[u8],
-                   expected_type: ObjectType) -> Result<usize, String> {
+fn validate_header(
+    offset: usize,
+    content: &[u8],
+    expected_type: ObjectType,
+) -> Result<usize, String> {
     let mut cursor: usize = 0;
 
-    let object_header = read_header(offset, content)
-        .map(|(value, bytes_read)| {
-            cursor += bytes_read;
-            value
-        })?;
+    let object_header = read_header(offset, content).map(|(value, bytes_read)| {
+        cursor += bytes_read;
+        value
+    })?;
 
     if object_header.object_type != expected_type {
         return Err(format!(
             "Expected object type {} but got {}",
-            expected_type,
-            object_header.object_type
+            expected_type, object_header.object_type
         ));
     }
 

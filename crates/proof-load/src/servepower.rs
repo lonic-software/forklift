@@ -29,16 +29,18 @@
 //! of what the history's own requests left unsynced is not this lane's to find.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::corpus::Corpus;
 use crate::damage::Warehouse;
 use crate::faulted::{self, Context, Expected, Graded, Made, Programs};
 use crate::host::Host;
-use crate::kill::{self, Settings, ATTEMPTS};
-use crate::power::{self, Collector, Crash, GradedCrash, Image, Model, Moment, Replay, Requested, ScenarioPower};
+use crate::kill::{self, ATTEMPTS, Settings};
+use crate::power::{
+    self, Collector, Crash, GradedCrash, Image, Model, Moment, Replay, Requested, ScenarioPower,
+};
 use crate::proxy::{Exchange, Fault};
 use crate::routes::RouteTable;
 use crate::runner::{self, RunError};
@@ -88,54 +90,122 @@ fn discard(scratch: &Scratch) {
 /// dumping trace attached; cut, when given, at the request of that number among the faulted
 /// command's, counted from 0.
 #[allow(clippy::too_many_arguments)]
-fn traced(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings: &Settings, template: &Scratch, cut: Option<usize>, label: &str) -> Result<Ran, RunError> {
+fn traced(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    cut: Option<usize>,
+    label: &str,
+) -> Result<Ran, RunError> {
     let io = |error: std::io::Error| RunError::Io(error.to_string());
-    let scratch = Scratch::create(Path::new(&format!("{}-{}", template.root().display(), label))).map_err(|error| RunError::Io(error.to_string()))?;
+    let scratch = Scratch::create(Path::new(&format!("{}-{}", template.root().display(), label)))
+        .map_err(|error| RunError::Io(error.to_string()))?;
     let environment = kill::environment_of(settings, &scratch)?;
-    let mut built = runner::build(scenario, corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), &scratch, &environment, settings.limit, None)?;
+    let mut built = runner::build(
+        scenario,
+        corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        &scratch,
+        &environment,
+        settings.limit,
+        None,
+    )?;
     let (expected, faulted) = faulted::expected(scenario, corpus, &built, Warehouse::Host)?;
-    let host = built.host.take().ok_or_else(|| RunError::Io(format!("scenario {} hosts no warehouse", scenario.id)))?;
+    let host = built
+        .host
+        .take()
+        .ok_or_else(|| RunError::Io(format!("scenario {} hosts no warehouse", scenario.id)))?;
     // The server is idle between its build and the faulted command, so this is what it holds.
     let fixture = power::scan(host.root()).map_err(io)?;
     let area = Root::of(host.root()).map_err(io)?;
-    let name = scratch.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = scratch
+        .root()
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let dumps = ["-e".to_string(), "write=all".to_string()];
     host.trace_once(settings.strace, &settings.traces.join(&name), &dumps, settings.limit)
         .map_err(|said| RunError::Io(format!("strace could not attach to the server: {}", said)))?;
-    let pid = host.pid().ok_or_else(|| RunError::Io("the traced server is not running".to_string()))?;
+    let pid =
+        host.pid().ok_or_else(|| RunError::Io("the traced server is not running".to_string()))?;
     let first = host.proxy.requests();
     if let Some(at) = cut {
         host.proxy.arm(Fault::Crash, at);
     }
     let context = Context {
-        tool: Tool::Forklift, corpus, programs, scratch: &scratch, environment: &environment, limit: settings.limit, then: &scenario.then,
-        url: Some(host.url.as_str()), host: Some(&host), scope: scenario.scope(), via_host: true, history: None,
+        tool: Tool::Forklift,
+        corpus,
+        programs,
+        scratch: &scratch,
+        environment: &environment,
+        limit: settings.limit,
+        then: &scenario.then,
+        url: Some(host.url.as_str()),
+        host: Some(&host),
+        scope: scenario.scope(),
+        via_host: true,
+        history: None,
     };
     let mut steps = Vec::new();
     let made = context.record(faulted, &mut steps)?;
-    let acknowledged = Made::of(&steps, context.acknowledging()?, context.lines(faulted)?.len()).acknowledged;
+    let acknowledged =
+        Made::of(&steps, context.acknowledging()?, context.lines(faulted)?.len()).acknowledged;
     if cut.is_none() {
         if !made {
-            let refused = steps.last().map(|outcome| outcome.arguments.join(" ")).unwrap_or_default();
-            return Err(RunError::Io(format!("the faulted command refused against a traced server: {}", refused)));
+            let refused =
+                steps.last().map(|outcome| outcome.arguments.join(" ")).unwrap_or_default();
+            return Err(RunError::Io(format!(
+                "the faulted command refused against a traced server: {}",
+                refused
+            )));
         }
         std::thread::sleep(SETTLE);
     }
     if let Some(status) = host.ended() {
-        return Err(RunError::Io(format!("the server ended on its own ({}) while the faulted command ran", status)));
+        return Err(RunError::Io(format!(
+            "the server ended on its own ({}) while the faulted command ran",
+            status
+        )));
     }
     let unreached = cut.is_some() && host.proxy.disarm();
     let traces = host.end_traces();
-    let exchanges: Vec<Exchange> = host.proxy.log().into_iter().filter(|exchange| exchange.index >= first).collect();
+    let exchanges: Vec<Exchange> =
+        host.proxy.log().into_iter().filter(|exchange| exchange.index >= first).collect();
     if let (true, Some(at)) = (unreached, cut) {
         discard(&scratch);
-        return Ok(Ran::NotReached(format!("the faulted command made {} requests this time, never request {}", exchanges.len(), at + 1)));
+        return Ok(Ran::NotReached(format!(
+            "the faulted command made {} requests this time, never request {}",
+            exchanges.len(),
+            at + 1
+        )));
     }
-    let text = traces.into_iter().next().ok_or_else(|| RunError::Io("the traced server left no trace".to_string()))?.map_err(RunError::Io)?;
+    let text = traces
+        .into_iter()
+        .next()
+        .ok_or_else(|| RunError::Io("the traced server left no trace".to_string()))?
+        .map_err(RunError::Io)?;
     servekill::keep(settings, &name, &text);
     let calls = trace::parse(&text).map_err(RunError::Io)?;
     let left = power::scan(host.root()).map_err(io)?;
-    Ok(Ran::Traced(Box::new(Traced { scratch, environment, host, expected, faulted, steps, acknowledged, exchanges, calls, pid, fixture, area, left })))
+    Ok(Ran::Traced(Box::new(Traced {
+        scratch,
+        environment,
+        host,
+        expected,
+        faulted,
+        steps,
+        acknowledged,
+        exchanges,
+        calls,
+        pid,
+        fixture,
+        area,
+        left,
+    })))
 }
 
 /// The moment a run's crash states start from: the answer to the request before its cut, or to
@@ -149,7 +219,10 @@ fn opening(exchanges: &[Exchange], cut: Option<usize>) -> Result<u64, String> {
             None => return Ok(0),
         },
     };
-    exchanges.get(before).and_then(|exchange| exchange.answered).ok_or_else(|| format!("request {} was never answered before the run's end", before + 1))
+    exchanges
+        .get(before)
+        .and_then(|exchange| exchange.answered)
+        .ok_or_else(|| format!("request {} was never answered before the run's end", before + 1))
 }
 
 /// The calls a run's crash states are taken before: the server's first past `from`, and every
@@ -157,14 +230,29 @@ fn opening(exchanges: &[Exchange], cut: Option<usize>) -> Result<u64, String> {
 fn marked(calls: &[Call], from: u64) -> std::collections::BTreeSet<usize> {
     let past = |call: &Call| call.when.is_some_and(|when| when > from);
     let first = calls.iter().position(past);
-    calls.iter().enumerate()
-        .filter(|(_, call)| past(call) && power::SYNCS.contains(&call.name.as_str()) && matches!(call.returned, Returned::Value(_)))
-        .map(|(index, _)| index).chain(first).collect()
+    calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| {
+            past(call)
+                && power::SYNCS.contains(&call.name.as_str())
+                && matches!(call.returned, Returned::Value(_))
+        })
+        .map(|(index, _)| index)
+        .chain(first)
+        .collect()
 }
 
 /// Every distinct state a power loss can leave in a run cut at `cut`, `variants` seeded ones drawn
 /// among them, and how many of each kind between were asked for; or what refuses the run.
-fn states(run: &Traced, cut: Option<usize>, route: &str, umask: u32, variants: usize, seed: u64) -> Result<(Vec<Crash>, Requested), Vec<String>> {
+fn states(
+    run: &Traced,
+    cut: Option<usize>,
+    route: &str,
+    umask: u32,
+    variants: usize,
+    seed: u64,
+) -> Result<(Vec<Crash>, Requested), Vec<String>> {
     let start = run.scratch.root().to_string_lossy().into_owned();
     // Any call the table cannot read, or any write outside the warehouse, refuses: the replay
     // would not see it.
@@ -173,12 +261,23 @@ fn states(run: &Traced, cut: Option<usize>, route: &str, umask: u32, variants: u
     let marked = marked(&run.calls, from);
     let mut collector = Collector::new(marked.len() + 1, variants, seed);
     let moment = |when: String| Moment::Served { request: cut, route: route.to_string(), when };
-    let mut replay = Replay::new(Model::of(&run.fixture).map_err(|why| vec![why])?, run.area.clone(), umask);
-    replay.attached(&run.calls, run.pid, &start, |index, model| {
-        if marked.contains(&index) {
-            collector.record(moment(format!("before {} at traced call {}", run.calls[index].name, index + 1)), model, run.acknowledged);
-        }
-    }).map_err(|why| vec![why])?;
+    let mut replay =
+        Replay::new(Model::of(&run.fixture).map_err(|why| vec![why])?, run.area.clone(), umask);
+    replay
+        .attached(&run.calls, run.pid, &start, |index, model| {
+            if marked.contains(&index) {
+                collector.record(
+                    moment(format!(
+                        "before {} at traced call {}",
+                        run.calls[index].name,
+                        index + 1
+                    )),
+                    model,
+                    run.acknowledged,
+                );
+            }
+        })
+        .map_err(|why| vec![why])?;
     collector.record(moment("as the server died".to_string()), &replay.model, run.acknowledged);
     if let Some(why) = power::difference(&replay.model.volatile_image(), &run.left) {
         return Err(vec![format!("the replay does not reproduce the server's run: {}", why)]);
@@ -187,12 +286,22 @@ fn states(run: &Traced, cut: Option<usize>, route: &str, umask: u32, variants: u
 }
 
 /// Grades each of `crashes` on `run`'s own area, restored before each, its warehouse the state.
-fn grade(run: Traced, crashes: Vec<Crash>, corpus: &Corpus, scenario: &Scenario, programs: &Programs, settings: &Settings) -> (Vec<GradedCrash>, Vec<String>) {
+fn grade(
+    run: Traced,
+    crashes: Vec<Crash>,
+    corpus: &Corpus,
+    scenario: &Scenario,
+    programs: &Programs,
+    settings: &Settings,
+) -> (Vec<GradedCrash>, Vec<String>) {
     let (mut graded, mut errors) = (Vec::new(), Vec::new());
-    let saved = match run.scratch.copy_to(Path::new(&format!("{}-saved", run.scratch.root().display()))) {
-        Ok(saved) => saved,
-        Err(error) => return (graded, vec![format!("the run's area could not be saved: {}", error)]),
-    };
+    let saved =
+        match run.scratch.copy_to(Path::new(&format!("{}-saved", run.scratch.root().display()))) {
+            Ok(saved) => saved,
+            Err(error) => {
+                return (graded, vec![format!("the run's area could not be saved: {}", error)]);
+            }
+        };
     for (index, mut crash) in crashes.into_iter().enumerate() {
         let result = grade_one(&run, &saved, &crash, index, corpus, scenario, programs, settings);
         crash.image = std::sync::Arc::default();
@@ -207,19 +316,43 @@ fn grade(run: Traced, crashes: Vec<Crash>, corpus: &Corpus, scenario: &Scenario,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn grade_one(run: &Traced, saved: &Scratch, crash: &Crash, index: usize, corpus: &Corpus, scenario: &Scenario, programs: &Programs, settings: &Settings) -> Result<Graded, RunError> {
+fn grade_one(
+    run: &Traced,
+    saved: &Scratch,
+    crash: &Crash,
+    index: usize,
+    corpus: &Corpus,
+    scenario: &Scenario,
+    programs: &Programs,
+    settings: &Settings,
+) -> Result<Graded, RunError> {
     let io = |error: std::io::Error| RunError::Io(error.to_string());
     power::remove_tree(run.scratch.root()).map_err(io)?;
-    let restored = saved.copy_to(run.scratch.root()).map_err(|error| RunError::Io(error.to_string()))?;
+    let restored =
+        saved.copy_to(run.scratch.root()).map_err(|error| RunError::Io(error.to_string()))?;
     power::materialize(&crash.image, run.host.root()).map_err(io)?;
     let context = Context {
-        tool: Tool::Forklift, corpus, programs, scratch: &restored, environment: &run.environment, limit: settings.limit, then: &scenario.then,
-        url: Some(run.host.url.as_str()), host: Some(&run.host), scope: scenario.scope(), via_host: true, history: None,
+        tool: Tool::Forklift,
+        corpus,
+        programs,
+        scratch: &restored,
+        environment: &run.environment,
+        limit: settings.limit,
+        then: &scenario.then,
+        url: Some(run.host.url.as_str()),
+        host: Some(&run.host),
+        scope: scenario.scope(),
+        via_host: true,
+        history: None,
     };
     let mut restarted = None;
     let graded = faulted::grade_after(&context, &run.expected, run.faulted, |_, first| {
         first.extend(run.steps.iter().cloned());
-        restarted = Some(run.host.restart(&restored, &run.environment, settings.limit).map_err(RunError::Tool)?);
+        restarted = Some(
+            run.host
+                .restart(&restored, &run.environment, settings.limit)
+                .map_err(RunError::Tool)?,
+        );
         Ok(())
     });
     run.host.kill();
@@ -229,7 +362,11 @@ fn grade_one(run: &Traced, saved: &Scratch, crash: &Crash, index: usize, corpus:
     }
     // A state that did not grade well is kept for diagnosis, beside the run's area.
     if graded.grade.is_failure() {
-        let _ = restored.copy_to(Path::new(&format!("{}-state-{}", run.scratch.root().display(), index)));
+        let _ = restored.copy_to(Path::new(&format!(
+            "{}-state-{}",
+            run.scratch.root().display(),
+            index
+        )));
     }
     Ok(graded)
 }
@@ -243,7 +380,16 @@ fn shares(variants: usize, runs: usize) -> Vec<usize> {
 /// Grades every state a power loss of the host's machine can leave while `scenario`'s faulted
 /// command runs, `variants` seeded ones among them, each run on a fresh build beside `template`.
 #[allow(clippy::too_many_arguments)]
-pub fn run(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings: &Settings, template: &Scratch, table: Option<&RouteTable>, variants: usize, seed: u64) -> ScenarioPower {
+pub fn run(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    table: Option<&RouteTable>,
+    variants: usize,
+    seed: u64,
+) -> ScenarioPower {
     let mut power = ScenarioPower { scenario: scenario.id.clone(), ..Default::default() };
     if !scenario.hosts() {
         power.not_run = Some("hosts no warehouse".to_string());
@@ -258,7 +404,12 @@ pub fn run(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings: 
         }
     };
     // Each scenario draws its own variants, not the same corners of every scenario's server.
-    let drawn = seed ^ u64::from_le_bytes(blake3::hash(format!("server {}", scenario.id).as_bytes()).as_bytes()[..8].try_into().expect("eight bytes"));
+    let drawn = seed
+        ^ u64::from_le_bytes(
+            blake3::hash(format!("server {}", scenario.id).as_bytes()).as_bytes()[..8]
+                .try_into()
+                .expect("eight bytes"),
+        );
     // The run to its end first: it says how many requests there are to cut at.
     let end = match traced(scenario, &corpus, programs, settings, template, None, "end") {
         Ok(Ran::Traced(end)) => end,
@@ -277,7 +428,10 @@ pub fn run(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings: 
     let one = |cut: Option<usize>, run: Box<Traced>| -> Share {
         let at = cut.unwrap_or(requests);
         // The route this run's own request took: a fresh build may order its requests otherwise.
-        let route = cut.and_then(|cut| run.exchanges.get(cut)).map(|exchange| servekill::route_of(exchange, table)).unwrap_or_default();
+        let route = cut
+            .and_then(|cut| run.exchanges.get(cut))
+            .map(|exchange| servekill::route_of(exchange, table))
+            .unwrap_or_default();
         match states(&run, cut, &route, umask, shares[at], drawn ^ at as u64) {
             Ok((crashes, requested)) => {
                 let (graded, errors) = grade(*run, crashes, &corpus, scenario, programs, settings);
@@ -292,43 +446,68 @@ pub fn run(scenario: &Scenario, corpus: &Corpus, programs: &Programs, settings: 
     let workers = settings.jobs.clamp(1, requests + 1);
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let cut = next.fetch_add(1, Ordering::SeqCst);
-                if cut > requests {
-                    break;
-                }
-                if cut == requests {
-                    let end = end.lock().expect("no worker panics holding the lock").take().expect("the run to its end is graded once");
-                    let outcome = one(None, end);
-                    results.lock().expect("no worker panics holding the lock").push((cut, outcome));
-                    continue;
-                }
-                let mut outcome = Share::NotReached(String::new());
-                for attempt in 1..=ATTEMPTS {
-                    outcome = match traced(scenario, &corpus, programs, settings, template, Some(cut), &format!("cut-{}-{}", cut, attempt)) {
-                        Ok(Ran::Traced(run)) => one(Some(cut), run),
-                        Ok(Ran::NotReached(why)) => Share::NotReached(format!("{} after {} attempts", why, attempt)),
-                        Err(error) => Share::Failed(error.to_string()),
-                    };
-                    if !matches!(outcome, Share::NotReached(_)) {
+            scope.spawn(|| {
+                loop {
+                    let cut = next.fetch_add(1, Ordering::SeqCst);
+                    if cut > requests {
                         break;
                     }
+                    if cut == requests {
+                        let end = end
+                            .lock()
+                            .expect("no worker panics holding the lock")
+                            .take()
+                            .expect("the run to its end is graded once");
+                        let outcome = one(None, end);
+                        results
+                            .lock()
+                            .expect("no worker panics holding the lock")
+                            .push((cut, outcome));
+                        continue;
+                    }
+                    let mut outcome = Share::NotReached(String::new());
+                    for attempt in 1..=ATTEMPTS {
+                        outcome = match traced(
+                            scenario,
+                            &corpus,
+                            programs,
+                            settings,
+                            template,
+                            Some(cut),
+                            &format!("cut-{}-{}", cut, attempt),
+                        ) {
+                            Ok(Ran::Traced(run)) => one(Some(cut), run),
+                            Ok(Ran::NotReached(why)) => {
+                                Share::NotReached(format!("{} after {} attempts", why, attempt))
+                            }
+                            Err(error) => Share::Failed(error.to_string()),
+                        };
+                        if !matches!(outcome, Share::NotReached(_)) {
+                            break;
+                        }
+                    }
+                    results.lock().expect("no worker panics holding the lock").push((cut, outcome));
                 }
-                results.lock().expect("no worker panics holding the lock").push((cut, outcome));
             });
         }
     });
     let mut results = results.into_inner().expect("no worker panics holding the lock");
     results.sort_by_key(|(at, _)| *at);
     for (at, outcome) in results {
-        let run = if at == requests { "the run to its end".to_string() } else { format!("the run cut at request {}", at + 1) };
+        let run = if at == requests {
+            "the run to its end".to_string()
+        } else {
+            format!("the run cut at request {}", at + 1)
+        };
         match outcome {
             Share::Graded(graded, errors, requested) => {
                 power.requested.add(requested);
                 power.crashes.extend(graded);
                 power.errors.extend(errors);
             }
-            Share::Refused(refusals) => power.refusals.extend(refusals.into_iter().map(|refusal| format!("{}: {}", run, refusal))),
+            Share::Refused(refusals) => power
+                .refusals
+                .extend(refusals.into_iter().map(|refusal| format!("{}: {}", run, refusal))),
             Share::NotReached(why) => power.not_reached.push(format!("{}: {}", run, why)),
             Share::Failed(error) => power.errors.push(format!("{}: {}", run, error)),
         }
@@ -349,7 +528,15 @@ mod tests {
     use super::*;
 
     fn exchange(index: usize, answered: Option<u64>) -> Exchange {
-        Exchange { index, method: "POST".to_string(), path: "/v1/x".to_string(), status: Some(200), fault: None, forwarded: Some(1), answered }
+        Exchange {
+            index,
+            method: "POST".to_string(),
+            path: "/v1/x".to_string(),
+            status: Some(200),
+            fault: None,
+            forwarded: Some(1),
+            answered,
+        }
     }
 
     /// A cut run's states start at the answer to the request before its cut, the first's at the

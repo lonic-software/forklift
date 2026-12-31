@@ -40,12 +40,12 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::enums::object_type::ObjectType;
 use crate::model::object::loose_object::LooseObject;
 
-use crate::util::{
-    applied_redactions, audit_utils, bundle_utils, byte_utils, delta_utils, fanout_utils, file_utils, graph_utils,
-    lock_utils, object_utils, pallet_utils, redaction_deleter, sign_utils,
-};
-use crate::util::signature_table::{self, SignatureTable, FILE_EXTENSION_SIGNATURE_TABLE};
+use crate::util::signature_table::{self, FILE_EXTENSION_SIGNATURE_TABLE, SignatureTable};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{
+    applied_redactions, audit_utils, bundle_utils, byte_utils, delta_utils, fanout_utils,
+    file_utils, graph_utils, lock_utils, object_utils, pallet_utils, redaction_deleter, sign_utils,
+};
 
 /// The folder under the object store that holds packs.
 pub(crate) const FOLDER_NAME_PACK: &str = "pack";
@@ -186,9 +186,14 @@ fn auto_compaction_action_bounded(table_bound: usize) -> Result<AutoCompaction, 
     }
 
     // Thresholds are configurable (like git's gc.auto / gc.autoPackLimit) but default sensibly.
-    let loose_threshold = config_threshold(config_utils::KEY_MAINTENANCE_LOOSE, AUTO_LOOSE_THRESHOLD)?;
-    let pack_threshold = config_threshold(config_utils::KEY_MAINTENANCE_PACKS, AUTO_PACK_THRESHOLD)?;
-    let table_threshold = config_threshold(config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES, AUTO_SIGNATURE_TABLE_THRESHOLD)?;
+    let loose_threshold =
+        config_threshold(config_utils::KEY_MAINTENANCE_LOOSE, AUTO_LOOSE_THRESHOLD)?;
+    let pack_threshold =
+        config_threshold(config_utils::KEY_MAINTENANCE_PACKS, AUTO_PACK_THRESHOLD)?;
+    let table_threshold = config_threshold(
+        config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES,
+        AUTO_SIGNATURE_TABLE_THRESHOLD,
+    )?;
 
     // Loose objects or signatures have accumulated → pack them.
     if estimate_loose_count()? > loose_threshold {
@@ -196,7 +201,10 @@ fn auto_compaction_action_bounded(table_bound: usize) -> Result<AutoCompaction, 
     }
 
     // Small signature tables have accumulated → merge them.
-    if signature_tables_due(count_partial_signature_tables(table_threshold, table_bound)?, table_threshold) {
+    if signature_tables_due(
+        count_partial_signature_tables(table_threshold, table_bound)?,
+        table_threshold,
+    ) {
         return Ok(AutoCompaction::Incremental);
     }
 
@@ -341,32 +349,48 @@ pub fn store_status() -> Result<StoreStatus, String> {
         match classify_sidecar(&set, &hash, &path) {
             SidecarState::Pending => loose_signatures += 1,
             SidecarState::Conflict(reason) => signature_conflicts.push(SignatureConflict {
-                parcel: hash, sidecar_path: path.to_string_lossy().into_owned(), reason,
+                parcel: hash,
+                sidecar_path: path.to_string_lossy().into_owned(),
+                reason,
             }),
             SidecarState::Leftover | SidecarState::Undecidable => {}
         }
     }
 
     let PackSet {
-        packs: loaded, quarantined, unenumerable, damaged, signature_tables, unreadable_signature_tables, ..
+        packs: loaded,
+        quarantined,
+        unenumerable,
+        damaged,
+        signature_tables,
+        unreadable_signature_tables,
+        ..
     } = set;
-    let partial_signature_tables = signature_tables.iter()
+    let partial_signature_tables = signature_tables
+        .iter()
         .filter(|loaded| loaded.table.count() < signature_table::MAX_TABLE_ENTRIES)
         .count();
-    let unreadable_signature_tables = unreadable_signature_tables.into_iter().map(|t| PackIndexProblem {
-        index_path: t.path.to_string_lossy().into_owned(),
-        error: t.message,
-    }).collect();
+    let unreadable_signature_tables = unreadable_signature_tables
+        .into_iter()
+        .map(|t| PackIndexProblem {
+            index_path: t.path.to_string_lossy().into_owned(),
+            error: t.message,
+        })
+        .collect();
 
     let mut packs = Vec::new();
     for pack in loaded {
         // A record leads with its kind byte; a delta is `RECORD_DELTA`. The full load already
         // validated every record against the data file's length.
-        let deltas = pack.records()?.iter()
+        let deltas = pack
+            .records()?
+            .iter()
             .filter(|record| pack.data.get(record.offset as usize) == Some(&RECORD_DELTA))
             .count();
 
-        let id = pack.data_path.file_stem()
+        let id = pack
+            .data_path
+            .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
 
@@ -384,32 +408,48 @@ pub fn store_status() -> Result<StoreStatus, String> {
 
     // Maintenance thresholds and the current verdict, from the exact counts above.
     let auto_enabled = maintenance_auto_enabled()?;
-    let loose_threshold = config_threshold(crate::util::config_utils::KEY_MAINTENANCE_LOOSE, AUTO_LOOSE_THRESHOLD)?;
-    let pack_threshold = config_threshold(crate::util::config_utils::KEY_MAINTENANCE_PACKS, AUTO_PACK_THRESHOLD)?;
+    let loose_threshold =
+        config_threshold(crate::util::config_utils::KEY_MAINTENANCE_LOOSE, AUTO_LOOSE_THRESHOLD)?;
+    let pack_threshold =
+        config_threshold(crate::util::config_utils::KEY_MAINTENANCE_PACKS, AUTO_PACK_THRESHOLD)?;
     let signature_table_threshold = config_threshold(
-        crate::util::config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES, AUTO_SIGNATURE_TABLE_THRESHOLD
+        crate::util::config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES,
+        AUTO_SIGNATURE_TABLE_THRESHOLD,
     )?;
     let incremental_due = loose_objects + loose_signatures > loose_threshold
         || signature_tables_due(partial_signature_tables, signature_table_threshold);
     let repack_due = packs.len() > pack_threshold;
 
-    let quarantined_packs = quarantined.into_iter().map(|q| PackIndexProblem {
-        index_path: q.index_path.to_string_lossy().into_owned(),
-        error: q.error,
-    }).collect();
-    let (foreign, unenumerable): (Vec<_>, Vec<_>) = unenumerable.into_iter().partition(|u| u.foreign_version);
-    let unenumerable_indexes = unenumerable.into_iter().map(|u| PackIndexProblem {
-        index_path: u.index_path.to_string_lossy().into_owned(),
-        error: u.error,
-    }).collect();
-    let foreign_version_indexes = foreign.into_iter().map(|u| PackIndexProblem {
-        index_path: u.index_path.to_string_lossy().into_owned(),
-        error: u.error,
-    }).collect();
-    let damaged_packs = damaged.into_iter().map(|d| PackIndexProblem {
-        index_path: d.index_path.to_string_lossy().into_owned(),
-        error: d.error,
-    }).collect();
+    let quarantined_packs = quarantined
+        .into_iter()
+        .map(|q| PackIndexProblem {
+            index_path: q.index_path.to_string_lossy().into_owned(),
+            error: q.error,
+        })
+        .collect();
+    let (foreign, unenumerable): (Vec<_>, Vec<_>) =
+        unenumerable.into_iter().partition(|u| u.foreign_version);
+    let unenumerable_indexes = unenumerable
+        .into_iter()
+        .map(|u| PackIndexProblem {
+            index_path: u.index_path.to_string_lossy().into_owned(),
+            error: u.error,
+        })
+        .collect();
+    let foreign_version_indexes = foreign
+        .into_iter()
+        .map(|u| PackIndexProblem {
+            index_path: u.index_path.to_string_lossy().into_owned(),
+            error: u.error,
+        })
+        .collect();
+    let damaged_packs = damaged
+        .into_iter()
+        .map(|d| PackIndexProblem {
+            index_path: d.index_path.to_string_lossy().into_owned(),
+            error: d.error,
+        })
+        .collect();
 
     Ok(StoreStatus {
         loose_objects,
@@ -489,7 +529,8 @@ fn estimate_loose_count() -> Result<usize, String> {
 
     if !sidecars.is_empty() {
         let set = loaded_packs()?;
-        count += sidecars.iter()
+        count += sidecars
+            .iter()
             .filter(|(hash, path)| classify_sidecar(&set, hash, path) == SidecarState::Pending)
             .count();
     }
@@ -527,7 +568,8 @@ fn classify_sidecar(set: &PackSet, hash: &str, path: &Path) -> SidecarState {
     match signature_in_set(set, &hash_bytes) {
         TabledSignature::Found(entry) if entry == bytes => SidecarState::Leftover,
         TabledSignature::Found(_) => SidecarState::Conflict(
-            "it differs from the signature already tabled for this parcel, which stands".to_string()
+            "it differs from the signature already tabled for this parcel, which stands"
+                .to_string(),
         ),
         TabledSignature::Missing => SidecarState::Pending,
         TabledSignature::Unreadable(_) => SidecarState::Undecidable,
@@ -547,13 +589,15 @@ fn count_partial_signature_tables(threshold: usize, bound: usize) -> Result<usiz
 
     let mut partial = Vec::new();
     for entry in entries {
-        let path = entry.map_err(|e| format!("Error while counting signature tables: {}", e))?.path();
+        let path =
+            entry.map_err(|e| format!("Error while counting signature tables: {}", e))?.path();
         if path.extension().and_then(|e| e.to_str()) != Some(FILE_EXTENSION_SIGNATURE_TABLE) {
             continue;
         }
         let mut header = [0u8; 16];
         let read = std::fs::File::open(&path).and_then(|mut file| file.read_exact(&mut header));
-        if read.is_ok() && signature_table::header_count(&header).is_some_and(|count| count < bound) {
+        if read.is_ok() && signature_table::header_count(&header).is_some_and(|count| count < bound)
+        {
             partial.push(path);
         }
     }
@@ -562,10 +606,14 @@ fn count_partial_signature_tables(threshold: usize, bound: usize) -> Result<usiz
         return Ok(partial.len());
     }
 
-    Ok(partial.iter()
-        .filter(|path| std::fs::read(path).ok()
-            .and_then(|bytes| SignatureTable::open(bytes).ok())
-            .is_some_and(|table| table.all_entries().is_ok()))
+    Ok(partial
+        .iter()
+        .filter(|path| {
+            std::fs::read(path)
+                .ok()
+                .and_then(|bytes| SignatureTable::open(bytes).ok())
+                .is_some_and(|table| table.all_entries().is_ok())
+        })
         .count())
 }
 
@@ -715,10 +763,12 @@ mod index_format {
     use std::collections::HashSet;
     use std::ops::Range;
     use std::path::Path;
-    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-    use super::{read_u32_le, read_u64_le, HASH_LEN, INDEX_RECORD_LEN, PACK_DATA_HEADER_LEN,
-                PACK_FORMAT_VERSION, PACK_INDEX_MAGIC};
+    use super::{
+        HASH_LEN, INDEX_RECORD_LEN, PACK_DATA_HEADER_LEN, PACK_FORMAT_VERSION, PACK_INDEX_MAGIC,
+        read_u32_le, read_u64_le,
+    };
 
     /// The fixed header: magic (8), version (4), count (4), fanout bits (1), zero (3), crc (4).
     const HEADER_LEN: usize = 24;
@@ -753,8 +803,9 @@ mod index_format {
         if bytes.len() < IDENTITY_LEN || &bytes[0..8] != PACK_INDEX_MAGIC {
             return None;
         }
-        Some(read_u32_le(bytes, 8))
-            .filter(|version| *version != PACK_FORMAT_VERSION && (1..PLAUSIBLE_VERSION_LIMIT).contains(version))
+        Some(read_u32_le(bytes, 8)).filter(|version| {
+            *version != PACK_FORMAT_VERSION && (1..PLAUSIBLE_VERSION_LIMIT).contains(version)
+        })
     }
 
     /// The error for a bucket of the index at `path` that failed validation.
@@ -774,7 +825,9 @@ mod index_format {
 
     /// The exact file length of an index of `count` records with `bits` fanout bits.
     const fn len_with(count: u64, bits: u32) -> u64 {
-        HEADER_LEN as u64 + FANOUT_ENTRY_LEN as u64 * (1u64 << bits) + INDEX_RECORD_LEN as u64 * count
+        HEADER_LEN as u64
+            + FANOUT_ENTRY_LEN as u64 * (1u64 << bits)
+            + INDEX_RECORD_LEN as u64 * count
     }
 
     /// The exact file length of the index the writer produces for `count` records.
@@ -867,15 +920,25 @@ mod index_format {
         /// the zero bytes, the exact file length, the header crc, and that the bucket ends never
         /// decrease and finish at the record count. Reads no record.
         pub(super) fn parse(bytes: &[u8], path: &Path) -> Result<Layout, String> {
-            let corrupt = || format!("Pack index \"{}\" is corrupt or has an unknown format.", path.to_string_lossy());
+            let corrupt = || {
+                format!(
+                    "Pack index \"{}\" is corrupt or has an unknown format.",
+                    path.to_string_lossy()
+                )
+            };
 
             if let Some(version) = foreign_version(bytes) {
                 return Err(format!(
                     "Pack index \"{}\" has format version {}, but this build reads only version {}.",
-                    path.to_string_lossy(), version, PACK_FORMAT_VERSION
+                    path.to_string_lossy(),
+                    version,
+                    PACK_FORMAT_VERSION
                 ));
             }
-            if bytes.len() < HEADER_LEN || &bytes[0..8] != PACK_INDEX_MAGIC || read_u32_le(bytes, 8) != PACK_FORMAT_VERSION {
+            if bytes.len() < HEADER_LEN
+                || &bytes[0..8] != PACK_INDEX_MAGIC
+                || read_u32_le(bytes, 8) != PACK_FORMAT_VERSION
+            {
                 return Err(corrupt());
             }
 
@@ -958,8 +1021,11 @@ mod index_format {
     impl<B: AsRef<[u8]>> CheckedIndex<B> {
         /// Wrap `bytes`, which `layout` was parsed from.
         pub(super) fn new(bytes: B, layout: Layout, data_len: Option<u64>) -> CheckedIndex<B> {
-            assert_eq!(bytes.as_ref().len() as u64, len_with(layout.count as u64, layout.bits),
-                "an index's layout must come from its own bytes");
+            assert_eq!(
+                bytes.as_ref().len() as u64,
+                len_with(layout.count as u64, layout.bits),
+                "an index's layout must come from its own bytes"
+            );
             let verdicts = (0..1usize << layout.bits).map(|_| AtomicU8::new(UNCHECKED)).collect();
             CheckedIndex { bytes, layout, data_len, verdicts }
         }
@@ -1045,8 +1111,8 @@ mod index_format {
                 }
 
                 if let Some(data_len) = self.data_len {
-                    let in_bounds = record.offset.checked_add(record.length)
-                        .is_some_and(|end| end <= data_len);
+                    let in_bounds =
+                        record.offset.checked_add(record.length).is_some_and(|end| end <= data_len);
                     if record.length == 0 || record.offset < PACK_DATA_HEADER_LEN || !in_bounds {
                         return false;
                     }
@@ -1071,7 +1137,9 @@ mod index_format {
                 match record.hash.cmp(hash.as_slice()) {
                     std::cmp::Ordering::Less => low = mid + 1,
                     std::cmp::Ordering::Greater => high = mid,
-                    std::cmp::Ordering::Equal => return Located::Found(record.offset, record.length),
+                    std::cmp::Ordering::Equal => {
+                        return Located::Found(record.offset, record.length);
+                    }
                 }
             }
 
@@ -1083,7 +1151,9 @@ mod index_format {
         /// hash).
         fn buckets_for_hex_prefix(&self, prefix: &str) -> Range<usize> {
             let bits = self.layout.bits;
-            if prefix.len() > HASH_LEN * 2 || !prefix.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+            if prefix.len() > HASH_LEN * 2
+                || !prefix.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+            {
                 return 0..0;
             }
 
@@ -1109,7 +1179,10 @@ mod index_format {
 
         /// The records of every bucket a hash starting with `prefix` could be in, validating each
         /// of those buckets first. `Err(bucket)` names the first that failed.
-        pub(super) fn records_for_hex_prefix(&self, prefix: &str) -> Result<Vec<Record<'_>>, usize> {
+        pub(super) fn records_for_hex_prefix(
+            &self,
+            prefix: &str,
+        ) -> Result<Vec<Record<'_>>, usize> {
             let mut records = Vec::new();
             for bucket in self.buckets_for_hex_prefix(prefix) {
                 if !self.bucket_is_valid(bucket) {
@@ -1136,7 +1209,9 @@ mod index_format {
         pub(super) fn valid_bucket_records(&self) -> Vec<Record<'_>> {
             (0..self.buckets())
                 .filter(|&bucket| self.bucket_is_valid(bucket))
-                .flat_map(|bucket| self.bucket_span(bucket).map(|position| self.record_at(position)))
+                .flat_map(|bucket| {
+                    self.bucket_span(bucket).map(|position| self.record_at(position))
+                })
                 .collect()
         }
 
@@ -1144,11 +1219,13 @@ mod index_format {
         /// table or any bucket's verdict: every hash a damaged index could be naming, whatever
         /// its corruption.
         pub(super) fn raw_record_hashes(&self) -> HashSet<[u8; HASH_LEN]> {
-            (0..self.count()).map(|position| {
-                let mut hash = [0u8; HASH_LEN];
-                hash.copy_from_slice(self.record_at(position).hash);
-                hash
-            }).collect()
+            (0..self.count())
+                .map(|position| {
+                    let mut hash = [0u8; HASH_LEN];
+                    hash.copy_from_slice(self.record_at(position).hash);
+                    hash
+                })
+                .collect()
         }
 
         /// Where record `position` starts in the file, so a test can corrupt it.
@@ -1176,7 +1253,12 @@ mod index_format {
 
         /// Record `position`, which must be below [`Self::len`].
         pub(super) fn get(&self, position: usize) -> Record<'a> {
-            assert!(position < self.len(), "record position {} is past the index's {} records", position, self.len());
+            assert!(
+                position < self.len(),
+                "record position {} is past the index's {} records",
+                position,
+                self.len()
+            );
             self.index.record_at(position)
         }
 
@@ -1188,7 +1270,8 @@ mod index_format {
         /// once, with no gap or overlap: the check that makes every byte of a published pack
         /// accountable to one hash. It needs every record, so only whole-pack consumers run it.
         pub(super) fn tile(&self, data_len: u64) -> bool {
-            let mut ranges: Vec<(u64, u64)> = self.iter()
+            let mut ranges: Vec<(u64, u64)> = self
+                .iter()
                 .map(|record| (record.offset, record.offset.saturating_add(record.length)))
                 .collect();
             super::sort_ranges_by_start(&mut ranges);
@@ -1293,19 +1376,26 @@ impl LoadedPack {
     /// Every record, after [`Self::validate_full`] passes.
     fn records(&self) -> Result<index_format::AllRecords<'_, memmap2::Mmap>, String> {
         self.validate_full()?;
-        self.index.all_records().map_err(|bucket| index_format::corrupt_bucket_message(&self.index_path(), bucket))
+        self.index
+            .all_records()
+            .map_err(|bucket| index_format::corrupt_bucket_message(&self.index_path(), bucket))
     }
 
     /// A borrowed slice of `length` bytes at `offset` in this pack's mapped data file — no copy,
     /// no syscall. Bounds-checked so a corrupt index offset is a clean error, not a fault.
     fn slice(&self, offset: u64, length: u64) -> Result<&[u8], String> {
         let start = offset as usize;
-        let end = start.checked_add(length as usize)
+        let end = start
+            .checked_add(length as usize)
             .filter(|end| *end <= self.data.len())
-            .ok_or_else(|| format!(
-                "Pack \"{}\" record at offset {} length {} is out of bounds.",
-                self.data_path.to_string_lossy(), offset, length
-            ))?;
+            .ok_or_else(|| {
+                format!(
+                    "Pack \"{}\" record at offset {} length {} is out of bounds.",
+                    self.data_path.to_string_lossy(),
+                    offset,
+                    length
+                )
+            })?;
         Ok(&self.data[start..end])
     }
 }
@@ -1382,7 +1472,11 @@ enum FileStamp {
     /// `stat` itself failed with something other than not-found. Equal to itself, so a file that
     /// stays unstatable is not re-read on every miss.
     Unstatable,
-    Present { len: u64, modified: Option<SystemTime>, inode: u64 },
+    Present {
+        len: u64,
+        modified: Option<SystemTime>,
+        inode: u64,
+    },
 }
 
 fn file_stamp(path: &Path) -> FileStamp {
@@ -1433,9 +1527,12 @@ fn pair_stamp(index_path: &Path) -> PairStamp {
     let index = file_stamp(index_path);
     let data = file_stamp(&index_path.with_extension(FILE_EXTENSION_PACK_DATA));
 
-    let settles_at = [&index, &data].into_iter()
+    let settles_at = [&index, &data]
+        .into_iter()
         .filter_map(|stamp| match stamp {
-            FileStamp::Present { modified: Some(modified), .. } => Some(*modified + MTIME_GRANULARITY),
+            FileStamp::Present { modified: Some(modified), .. } => {
+                Some(*modified + MTIME_GRANULARITY)
+            }
             _ => None,
         })
         .filter(|settles| *settles >= read_at)
@@ -1655,12 +1752,15 @@ impl PackSetLocation {
         let handle = std::thread::Builder::new()
             .name("forklift-pack-preload".to_string())
             .spawn(move || {
-                if registry().lock().expect("the pack registry lock is poisoned").contains_key(&key) {
+                if registry().lock().expect("the pack registry lock is poisoned").contains_key(&key)
+                {
                     return;
                 }
 
                 if let Ok(packs) = load_packs_from_disk(&folder, IndexCheck::Lazy) {
-                    registry().lock().expect("the pack registry lock is poisoned")
+                    registry()
+                        .lock()
+                        .expect("the pack registry lock is poisoned")
                         .entry(key)
                         .or_insert_with(|| {
                             PACK_PRELOAD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1698,8 +1798,7 @@ fn reload_packs() -> Result<Arc<PackSet>, String> {
     let key = file_utils::get_path_objects_root();
     let packs = Arc::new(load_packs_from_disk(&pack_folder(), IndexCheck::Lazy)?);
 
-    registry().lock().expect("the pack registry lock is poisoned")
-        .insert(key, Arc::clone(&packs));
+    registry().lock().expect("the pack registry lock is poisoned").insert(key, Arc::clone(&packs));
 
     Ok(packs)
 }
@@ -1736,12 +1835,19 @@ fn reloaded_if_stale(cached: &PackSet) -> Result<Option<Arc<PackSet>>, String> {
     // finds the same set stale, and each would otherwise read every index into its own copy. A
     // thread that waited here takes the set the thread before it loaded, if that one is current.
     let key = file_utils::get_path_objects_root();
-    let reload_lock = Arc::clone(RELOAD_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
-        .lock().expect("the pack reload locks are poisoned")
-        .entry(key.clone()).or_default());
+    let reload_lock = Arc::clone(
+        RELOAD_LOCKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("the pack reload locks are poisoned")
+            .entry(key.clone())
+            .or_default(),
+    );
     let _reloading = reload_lock.lock().expect("the pack reload lock is poisoned");
 
-    let newer = registry().lock().expect("the pack registry lock is poisoned")
+    let newer = registry()
+        .lock()
+        .expect("the pack registry lock is poisoned")
         .get(&key)
         .filter(|entry| !std::ptr::eq(Arc::as_ptr(entry), cached))
         .map(Arc::clone);
@@ -1762,13 +1868,27 @@ static RELOAD_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLoc
 /// The check behind [`reloaded_if_stale`]. A `stat` or listing failure on the folder reads as
 /// "not current", so the reload that follows reports it as the environment failure it is.
 fn pack_set_is_current(set: &PackSet, folder: &Path) -> Result<bool, String> {
-    let broken = set.quarantined.iter()
-        .map(|q| (&q.index_path, &q.stamp, q.failure, q.attempted_at, q.index_path.with_extension(FILE_EXTENSION_PACK_DATA)))
-        .chain(set.unenumerable.iter()
-            .map(|u| (&u.index_path, &u.stamp, u.failure, u.attempted_at, u.index_path.clone())))
-        // A table has no data file, so its stamp's data half stays `Absent` on both sides.
-        .chain(set.unreadable_signature_tables.iter()
-            .map(|t| (&t.path, &t.stamp, t.failure, t.attempted_at, t.path.clone())));
+    let broken =
+        set.quarantined
+            .iter()
+            .map(|q| {
+                (
+                    &q.index_path,
+                    &q.stamp,
+                    q.failure,
+                    q.attempted_at,
+                    q.index_path.with_extension(FILE_EXTENSION_PACK_DATA),
+                )
+            })
+            .chain(set.unenumerable.iter().map(|u| {
+                (&u.index_path, &u.stamp, u.failure, u.attempted_at, u.index_path.clone())
+            }))
+            // A table has no data file, so its stamp's data half stays `Absent` on both sides.
+            .chain(
+                set.unreadable_signature_tables
+                    .iter()
+                    .map(|t| (&t.path, &t.stamp, t.failure, t.attempted_at, t.path.clone())),
+            );
 
     for (index_path, stamp, failure, attempted_at, open_probe) in broken {
         if broken_pair_changed(index_path, stamp, failure, attempted_at, &open_probe) {
@@ -1813,7 +1933,8 @@ fn pack_set_is_current(set: &PackSet, folder: &Path) -> Result<bool, String> {
         return Ok(false);
     }
 
-    *set.stamp.times.lock().expect("the pack stamp lock is poisoned") = StampTimes { modified, read_at };
+    *set.stamp.times.lock().expect("the pack stamp lock is poisoned") =
+        StampTimes { modified, read_at };
     Ok(true)
 }
 
@@ -1827,11 +1948,13 @@ fn pack_set_is_current(set: &PackSet, folder: &Path) -> Result<bool, String> {
 /// `open_probe` is the file whose `open` decides the pair's classification: the index for an
 /// unenumerable pair (its index is what could not be read), the data file for a quarantined one
 /// (its index was read; a data file that opens is what would load it).
-fn broken_pair_changed(index_path: &Path,
-                       stamp: &PairStamp,
-                       failure: FailureKind,
-                       attempted_at: Instant,
-                       open_probe: &Path) -> bool {
+fn broken_pair_changed(
+    index_path: &Path,
+    stamp: &PairStamp,
+    failure: FailureKind,
+    attempted_at: Instant,
+    open_probe: &Path,
+) -> bool {
     if !pair_stamp(index_path).files_match(stamp) {
         return true;
     }
@@ -1870,7 +1993,9 @@ fn broken_pair_changed(index_path: &Path,
 ///   its error.
 /// * `Ok(None)`          - No quarantined index names `hash`, and no foreign-version index exists.
 /// * `Err(String)`       - The pack registry itself could not be loaded.
-pub(crate) fn quarantine_reason(hash: &str) -> Result<Option<(String, file_utils::Unreadable)>, String> {
+pub(crate) fn quarantine_reason(
+    hash: &str,
+) -> Result<Option<(String, file_utils::Unreadable)>, String> {
     let Some(hash_bytes) = hash_to_bytes(hash) else {
         return Ok(None);
     };
@@ -1879,19 +2004,27 @@ pub(crate) fn quarantine_reason(hash: &str) -> Result<Option<(String, file_utils
 
     for quarantined in pack_set.quarantined.iter() {
         if quarantined.contains(&hash_bytes) {
-            return Ok(Some((format!(
-                "named by pack index \"{}\" whose data file could not be loaded: {}",
-                quarantined.index_path.to_string_lossy(), quarantined.error
-            ), file_utils::Unreadable::PackDamage)));
+            return Ok(Some((
+                format!(
+                    "named by pack index \"{}\" whose data file could not be loaded: {}",
+                    quarantined.index_path.to_string_lossy(),
+                    quarantined.error
+                ),
+                file_utils::Unreadable::PackDamage,
+            )));
         }
     }
 
     // A pack index of another format version may hold any hash, so it can rule none out.
     if let Some(foreign) = pack_set.unenumerable.iter().find(|pack| pack.foreign_version) {
-        return Ok(Some((format!(
-            "possibly held by pack index \"{}\", which this build cannot read: {}",
-            foreign.index_path.to_string_lossy(), foreign.error
-        ), file_utils::Unreadable::Other)));
+        return Ok(Some((
+            format!(
+                "possibly held by pack index \"{}\", which this build cannot read: {}",
+                foreign.index_path.to_string_lossy(),
+                foreign.error
+            ),
+            file_utils::Unreadable::Other,
+        )));
     }
 
     Ok(None)
@@ -1936,7 +2069,8 @@ pub(crate) fn sweep_unreadable_reason(hash: &str) -> Result<Option<String>, Stri
         return Ok(Some(format!(
             "possibly held by pack index \"{}\", which could not be parsed: {}; restore it, or move \
             it out of the pack folder if it holds nothing this warehouse needs",
-            unparsed.index_path.to_string_lossy(), unparsed.error
+            unparsed.index_path.to_string_lossy(),
+            unparsed.error
         )));
     }
 
@@ -1960,7 +2094,9 @@ pub(crate) fn unindexed_holders() -> Result<Vec<PathBuf>, String> {
     }
 
     let pack_set = loaded_packs()?;
-    let mut holders: Vec<PathBuf> = pack_set.unenumerable.iter()
+    let mut holders: Vec<PathBuf> = pack_set
+        .unenumerable
+        .iter()
         .filter(|pack| !pack.foreign_version)
         .map(|pack| pack.index_path.clone())
         .collect();
@@ -2010,12 +2146,15 @@ pub(crate) fn unlisted_packs() -> Result<UnlistedPacks, String> {
     let every_prefix = match packs.unenumerable.first() {
         Some(unread) => Some(format!(
             "pack index \"{}\" may hold an object it may be, and could not be read: {}",
-            unread.index_path.to_string_lossy(), unread.error
+            unread.index_path.to_string_lossy(),
+            unread.error
         )),
-        None => orphan_data_files(&pack_folder(), &packs.stamp.names).first().map(|orphan| format!(
-            "pack data file \"{}\" may hold an object it may be, and has no index beside it",
-            orphan.to_string_lossy()
-        )),
+        None => orphan_data_files(&pack_folder(), &packs.stamp.names).first().map(|orphan| {
+            format!(
+                "pack data file \"{}\" may hold an object it may be, and has no index beside it",
+                orphan.to_string_lossy()
+            )
+        }),
     };
 
     Ok(UnlistedPacks { packs, every_prefix })
@@ -2035,8 +2174,17 @@ impl UnlistedPacks {
         for quarantined in self.packs.quarantined.iter() {
             let path = quarantined.index_path.to_string_lossy();
             match quarantined.index.records_for_hex_prefix(prefix) {
-                Err(bucket) => return Some(index_format::corrupt_bucket_message(&quarantined.index_path, bucket)),
-                Ok(records) if records.iter().any(|record| sign_utils::to_hex(record.hash).starts_with(prefix)) => {
+                Err(bucket) => {
+                    return Some(index_format::corrupt_bucket_message(
+                        &quarantined.index_path,
+                        bucket,
+                    ));
+                }
+                Ok(records)
+                    if records
+                        .iter()
+                        .any(|record| sign_utils::to_hex(record.hash).starts_with(prefix)) =>
+                {
                     return Some(format!(
                         "pack index \"{}\" names an object it may be, and its data file could not be loaded: {}",
                         path, quarantined.error
@@ -2052,7 +2200,8 @@ impl UnlistedPacks {
 
 /// Every data file among `names` (a pack folder's listing) with no index of the same stem.
 fn orphan_data_files(folder: &Path, names: &[OsString]) -> Vec<PathBuf> {
-    let mut orphans: Vec<PathBuf> = names.iter()
+    let mut orphans: Vec<PathBuf> = names
+        .iter()
         .map(|name| folder.join(name))
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
         .filter(|data| {
@@ -2087,7 +2236,8 @@ enum Salvaged {
 fn is_exonerated_by_salvage(index_path: &Path, hash_bytes: &[u8; HASH_LEN]) -> bool {
     let registry = SALVAGE_REGISTRY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     registry.iter().any(|(path, salvaged)| {
-        path == index_path && matches!(salvaged, Salvaged::Complete(raw_table) if !raw_table.contains(hash_bytes))
+        path == index_path
+            && matches!(salvaged, Salvaged::Complete(raw_table) if !raw_table.contains(hash_bytes))
     })
 }
 
@@ -2095,7 +2245,9 @@ fn is_exonerated_by_salvage(index_path: &Path, hash_bytes: &[u8; HASH_LEN]) -> b
 /// [`SALVAGE_REGISTRY`]).
 fn is_incompletely_salvaged(index_path: &Path) -> bool {
     let registry = SALVAGE_REGISTRY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    registry.iter().any(|(path, salvaged)| path == index_path && matches!(salvaged, Salvaged::Incomplete))
+    registry
+        .iter()
+        .any(|(path, salvaged)| path == index_path && matches!(salvaged, Salvaged::Incomplete))
 }
 
 /// The registration of a full repack's salvage verdicts in [`SALVAGE_REGISTRY`], removed again on
@@ -2158,8 +2310,10 @@ pub(crate) struct PackHealthSnapshot {
 ///                              failure — see [`load_packs_from_disk`]).
 pub(crate) fn pack_health_snapshot() -> Result<PackHealthSnapshot, String> {
     let folder = pack_folder();
-    let PackSet { quarantined, unenumerable, damaged, stamp, .. } = load_packs_from_disk(&folder, IndexCheck::Full)?;
-    let (foreign, unenumerable): (Vec<_>, Vec<_>) = unenumerable.into_iter().partition(|u| u.foreign_version);
+    let PackSet { quarantined, unenumerable, damaged, stamp, .. } =
+        load_packs_from_disk(&folder, IndexCheck::Full)?;
+    let (foreign, unenumerable): (Vec<_>, Vec<_>) =
+        unenumerable.into_iter().partition(|u| u.foreign_version);
 
     Ok(PackHealthSnapshot {
         quarantined: quarantined.into_iter().map(|q| (q.index_path, q.error)).collect(),
@@ -2192,7 +2346,9 @@ pub(crate) fn pack_health_snapshot() -> Result<PackHealthSnapshot, String> {
 /// `pub` (not `pub(crate)`) so a caller in the `forklift` binary crate — `clone`, dropping the
 /// mappings its run loaded — can call it too; every other caller here is within this crate.
 pub fn invalidate_cache() {
-    registry().lock().expect("the pack registry lock is poisoned")
+    registry()
+        .lock()
+        .expect("the pack registry lock is poisoned")
         .remove(&file_utils::get_path_objects_root());
     // Bytes reconstructed against the old mapping may be wrong (a record since rewritten); they
     // are only ever a delta's dictionary, so keeping them is never wrong, but it would make every
@@ -2210,7 +2366,9 @@ pub fn invalidate_cache() {
 /// warehouse's entries go, so the next one served pays nothing for it.
 pub fn forget_warehouse() {
     invalidate_cache();
-    RELOAD_LOCKS.get_or_init(|| Mutex::new(HashMap::new())).lock()
+    RELOAD_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
         .expect("the pack reload lock map is poisoned")
         .remove(&file_utils::get_path_objects_root());
     file_utils::forget_cached_objects();
@@ -2291,7 +2449,8 @@ fn load_packs_from_disk(pack_folder: &Path, check: IndexCheck) -> Result<PackSet
         "The pack folder \"{}\" kept changing while it was read: {} times in a row, a file it listed \
         was gone before it could be opened. Try again once the other process writing to it (a compact, \
         most likely) has finished.",
-        pack_folder.to_string_lossy(), LISTING_ATTEMPTS
+        pack_folder.to_string_lossy(),
+        LISTING_ATTEMPTS
     ))
 }
 
@@ -2308,11 +2467,16 @@ const LISTING_ATTEMPTS: usize = 8;
 /// never makes a load start over forever. A data file the listing did not name is no evidence:
 /// an index that stands without its data is how a damaged pair looks.
 fn listing_went_stale(set: &PackSet) -> bool {
-    let listed = |path: &Path| path.file_name()
-        .is_some_and(|name| set.stamp.names.binary_search_by(|listed| listed.as_os_str().cmp(name)).is_ok());
-    let gone = |path: &Path| matches!(
-        std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    );
+    let listed = |path: &Path| {
+        path.file_name().is_some_and(|name| {
+            set.stamp.names.binary_search_by(|listed| listed.as_os_str().cmp(name)).is_ok()
+        })
+    };
+    let gone = |path: &Path| {
+        matches!(
+            std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    };
     let vanished = |path: &Path| listed(path) && gone(path);
     let pair_vanished = |index_path: &Path| {
         vanished(index_path) || vanished(&index_path.with_extension(FILE_EXTENSION_PACK_DATA))
@@ -2361,25 +2525,32 @@ impl Drop for ListingStep {
 /// signature table the listing just named and publishes the next. Returns how many have run.
 /// Writes the first table into the active pack folder.
 #[cfg(test)]
-pub(crate) fn churn_next_listings(times: u8, only: Option<IndexCheck>) -> std::rc::Rc<std::cell::Cell<u8>> {
+pub(crate) fn churn_next_listings(
+    times: u8,
+    only: Option<IndexCheck>,
+) -> std::rc::Rc<std::cell::Cell<u8>> {
     fn table(seed: u8) -> (PathBuf, Vec<u8>) {
         let mut parcel = [seed; HASH_LEN];
         parcel[0] = 0xc5;
         let entries = vec![(parcel, vec![seed; 64])];
-        let name = format!("{}.{}", signature_table::table_id(&entries), FILE_EXTENSION_SIGNATURE_TABLE);
+        let name =
+            format!("{}.{}", signature_table::table_id(&entries), FILE_EXTENSION_SIGNATURE_TABLE);
         (pack_folder().join(name), signature_table::build(&entries))
     }
     fn arm(steps: std::rc::Rc<std::cell::Cell<u8>>, times: u8, only: Option<IndexCheck>) {
-        std::mem::forget(arm_listing_step(only, Box::new(move || {
-            let seed = steps.get() + 1;
-            crate::util::file_utils::remove_file(&table(seed).0).unwrap();
-            let (next, bytes) = table(seed + 1);
-            std::fs::write(next, bytes).unwrap();
-            steps.set(seed);
-            if seed < times {
-                arm(steps, times, only);
-            }
-        })));
+        std::mem::forget(arm_listing_step(
+            only,
+            Box::new(move || {
+                let seed = steps.get() + 1;
+                crate::util::file_utils::remove_file(&table(seed).0).unwrap();
+                let (next, bytes) = table(seed + 1);
+                std::fs::write(next, bytes).unwrap();
+                steps.set(seed);
+                if seed < times {
+                    arm(steps, times, only);
+                }
+            }),
+        ));
     }
 
     let (first, bytes) = table(1);
@@ -2409,15 +2580,25 @@ fn load_listed_packs(pack_folder: &Path, check: IndexCheck) -> Result<PackSet, S
     let entries = match std::fs::read_dir(pack_folder) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let stamp = FolderStamp { names, times: Mutex::new(StampTimes { modified: None, read_at }) };
+            let stamp =
+                FolderStamp { names, times: Mutex::new(StampTimes { modified: None, read_at }) };
             return Ok(PackSet {
-                packs, quarantined, unenumerable, damaged, signature_tables: Vec::new(),
-                unreadable_signature_tables: Vec::new(), stamp,
+                packs,
+                quarantined,
+                unenumerable,
+                damaged,
+                signature_tables: Vec::new(),
+                unreadable_signature_tables: Vec::new(),
+                stamp,
             });
         }
-        Err(error) => return Err(format!(
-            "Error while reading the pack folder \"{}\": {}", pack_folder.to_string_lossy(), error
-        )),
+        Err(error) => {
+            return Err(format!(
+                "Error while reading the pack folder \"{}\": {}",
+                pack_folder.to_string_lossy(),
+                error
+            ));
+        }
     };
 
     // The whole listing first, then the opens, so what "the listing named" means is one moment.
@@ -2472,8 +2653,17 @@ fn load_listed_packs(pack_folder: &Path, check: IndexCheck) -> Result<PackSet, S
     unreadable_signature_tables.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()));
     names.sort();
 
-    let stamp = FolderStamp { names, times: Mutex::new(StampTimes { modified: Some(modified), read_at }) };
-    Ok(PackSet { packs, quarantined, unenumerable, damaged, signature_tables, unreadable_signature_tables, stamp })
+    let stamp =
+        FolderStamp { names, times: Mutex::new(StampTimes { modified: Some(modified), read_at }) };
+    Ok(PackSet {
+        packs,
+        quarantined,
+        unenumerable,
+        damaged,
+        signature_tables,
+        unreadable_signature_tables,
+        stamp,
+    })
 }
 
 /// Whether `path` names a pack index, pack data file or signature table — the names a
@@ -2481,39 +2671,57 @@ fn load_listed_packs(pack_folder: &Path, check: IndexCheck) -> Result<PackSet, S
 fn is_pack_file_name(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
-        Some(FILE_EXTENSION_PACK_INDEX) | Some(FILE_EXTENSION_PACK_DATA) | Some(FILE_EXTENSION_SIGNATURE_TABLE)
+        Some(FILE_EXTENSION_PACK_INDEX)
+            | Some(FILE_EXTENSION_PACK_DATA)
+            | Some(FILE_EXTENSION_SIGNATURE_TABLE)
     )
 }
 
 /// Open the signature table at `path` for the registry, mapped. Stamped before it is opened, as a
 /// pack pair is. Under [`IndexCheck::Full`] every bucket and entry is checked too, so a census
 /// reports a table a lookup would fail on.
-fn open_signature_table(path: &Path, check: IndexCheck) -> Result<LoadedSignatureTable, UnreadableSignatureTable> {
+fn open_signature_table(
+    path: &Path,
+    check: IndexCheck,
+) -> Result<LoadedSignatureTable, UnreadableSignatureTable> {
     let stamp = pair_stamp(path);
     let attempted_at = Instant::now();
     let unreadable = |message: String, failure: FailureKind| UnreadableSignatureTable {
-        path: path.to_path_buf(), message, stamp: stamp.clone(), failure, attempted_at,
+        path: path.to_path_buf(),
+        message,
+        stamp: stamp.clone(),
+        failure,
+        attempted_at,
     };
     let io_message = |error: &dyn std::fmt::Display| signature_table::io_message(path, error);
 
-    let file = open_pack_file(path).map_err(|failure| unreadable(io_message(&failure.error), failure.kind))?;
+    let file = open_pack_file(path)
+        .map_err(|failure| unreadable(io_message(&failure.error), failure.kind))?;
     let len = file.metadata().map_err(|e| unreadable(io_message(&e), FailureKind::Io))?.len();
     // Mapping an empty file fails on some platforms with an error that would read as an I/O fault.
     if len == 0 {
         let error = signature_table::TableError::Corrupt("empty".to_string());
-        return Err(unreadable(signature_table::unreadable_message(path, &error), FailureKind::Fixed));
+        return Err(unreadable(
+            signature_table::unreadable_message(path, &error),
+            FailureKind::Fixed,
+        ));
     }
     // SAFETY: a published table is write-once: it is created under a temp name, renamed into
     // place, and never modified again, only deleted (as a pack index is).
-    let bytes = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| unreadable(io_message(&e), FailureKind::Io))?;
+    let bytes = unsafe { memmap2::Mmap::map(&file) }
+        .map_err(|e| unreadable(io_message(&e), FailureKind::Io))?;
 
-    let table = SignatureTable::open(bytes)
-        .map_err(|error| unreadable(signature_table::unreadable_message(path, &error), FailureKind::Fixed))?;
+    let table = SignatureTable::open(bytes).map_err(|error| {
+        unreadable(signature_table::unreadable_message(path, &error), FailureKind::Fixed)
+    })?;
 
     if check == IndexCheck::Full {
         if let Err(detail) = table.all_entries() {
             let error = signature_table::TableError::Corrupt(detail);
-            return Err(unreadable(signature_table::unreadable_message(path, &error), FailureKind::Fixed));
+            return Err(unreadable(
+                signature_table::unreadable_message(path, &error),
+                FailureKind::Fixed,
+            ));
         }
     }
 
@@ -2559,14 +2767,18 @@ fn signature_in_set(set: &PackSet, hash_bytes: &[u8; HASH_LEN]) -> TabledSignatu
             signature_table::Lookup::Found(entry) => return TabledSignature::Found(entry.to_vec()),
             signature_table::Lookup::Missing => {}
             signature_table::Lookup::Corrupt(detail) => {
-                unreadable.get_or_insert_with(|| signature_table::unreadable_message(
-                    &loaded.path, &signature_table::TableError::Corrupt(detail)
-                ));
+                unreadable.get_or_insert_with(|| {
+                    signature_table::unreadable_message(
+                        &loaded.path,
+                        &signature_table::TableError::Corrupt(detail),
+                    )
+                });
             }
         }
     }
 
-    match unreadable.or_else(|| set.unreadable_signature_tables.first().map(|t| t.message.clone())) {
+    match unreadable.or_else(|| set.unreadable_signature_tables.first().map(|t| t.message.clone()))
+    {
         Some(message) => TabledSignature::Unreadable(message),
         None => TabledSignature::Missing,
     }
@@ -2581,7 +2793,9 @@ fn folder_modified(pack_folder: &Path) -> Result<Option<SystemTime>, String> {
         Ok(metadata) => Ok(metadata.modified().ok()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!(
-            "Error while reading the pack folder \"{}\": {}", pack_folder.to_string_lossy(), error
+            "Error while reading the pack folder \"{}\": {}",
+            pack_folder.to_string_lossy(),
+            error
         )),
     }
 }
@@ -2625,10 +2839,15 @@ fn classify_pack_pair(index_path: &Path, check: IndexCheck) -> PairOutcome {
     let pair_failure = match load_pack_pair_classified(&data_path, index_path) {
         Ok(pack) => match check {
             IndexCheck::Lazy => return PairOutcome::Loaded(pack),
-            IndexCheck::Full => return match pack.validate_full() {
-                Ok(()) => PairOutcome::Loaded(pack),
-                Err(error) => PairOutcome::Damaged(DamagedPack { index_path: index_path.to_path_buf(), error }),
-            },
+            IndexCheck::Full => {
+                return match pack.validate_full() {
+                    Ok(()) => PairOutcome::Loaded(pack),
+                    Err(error) => PairOutcome::Damaged(DamagedPack {
+                        index_path: index_path.to_path_buf(),
+                        error,
+                    }),
+                };
+            }
         },
         Err(failure) => failure,
     };
@@ -2654,7 +2873,11 @@ fn classify_pack_pair(index_path: &Path, check: IndexCheck) -> PairOutcome {
         },
         Err(read_failure) => PairOutcome::Unenumerable(UnenumerablePack {
             index_path: index_path.to_path_buf(),
-            error: format!("Error while reading pack index \"{}\": {}", index_path.to_string_lossy(), read_failure.error),
+            error: format!(
+                "Error while reading pack index \"{}\": {}",
+                index_path.to_string_lossy(),
+                read_failure.error
+            ),
             foreign_version: false,
             stamp,
             failure: read_failure.kind,
@@ -2673,7 +2896,11 @@ struct PackReadFailure {
 /// [`FailureKind::Open`].
 fn open_pack_file(path: &Path) -> Result<std::fs::File, PackReadFailure> {
     std::fs::File::open(path).map_err(|error| {
-        let kind = if error.kind() == std::io::ErrorKind::NotFound { FailureKind::Fixed } else { FailureKind::Open };
+        let kind = if error.kind() == std::io::ErrorKind::NotFound {
+            FailureKind::Fixed
+        } else {
+            FailureKind::Open
+        };
         PackReadFailure { error, kind }
     })
 }
@@ -2683,7 +2910,8 @@ fn open_pack_file(path: &Path) -> Result<std::fs::File, PackReadFailure> {
 fn read_pack_file(path: &Path) -> Result<Vec<u8>, PackReadFailure> {
     let mut file = open_pack_file(path)?;
     let mut bytes = Vec::with_capacity(file.metadata().map(|m| m.len() as usize).unwrap_or(0));
-    file.read_to_end(&mut bytes).map_err(|error| PackReadFailure { error, kind: FailureKind::Io })?;
+    file.read_to_end(&mut bytes)
+        .map_err(|error| PackReadFailure { error, kind: FailureKind::Io })?;
     Ok(bytes)
 }
 
@@ -2708,46 +2936,72 @@ impl PairFailure {
 
 /// [`load_pack_pair`], keeping its failure's [`FailureKind`]. Checks the index's header and fanout
 /// table and the data file's header; no record is read (see [`IndexCheck`]).
-fn load_pack_pair_classified(data_path: &Path, index_path: &Path) -> Result<LoadedPack, PairFailure> {
+fn load_pack_pair_classified(
+    data_path: &Path,
+    index_path: &Path,
+) -> Result<LoadedPack, PairFailure> {
     let index_file = open_pack_file(index_path).map_err(|failure| PairFailure {
-        message: format!("Error while reading pack index \"{}\": {}", index_path.to_string_lossy(), failure.error),
+        message: format!(
+            "Error while reading pack index \"{}\": {}",
+            index_path.to_string_lossy(),
+            failure.error
+        ),
         kind: failure.kind,
     })?;
-    let index_len = index_file.metadata().map_err(|e| PairFailure {
-        message: format!("Error while reading pack index \"{}\": {}", index_path.to_string_lossy(), e),
-        kind: FailureKind::Io,
-    })?.len();
+    let index_len = index_file
+        .metadata()
+        .map_err(|e| PairFailure {
+            message: format!(
+                "Error while reading pack index \"{}\": {}",
+                index_path.to_string_lossy(),
+                e
+            ),
+            kind: FailureKind::Io,
+        })?
+        .len();
     // Too short to name its version: refuse it here, since mapping an empty file fails on some
     // platforms with an error that would read as an I/O fault rather than a corrupt index.
     if index_len < index_format::IDENTITY_LEN as u64 {
         return Err(PairFailure::fixed(format!(
-            "Pack index \"{}\" is corrupt or has an unknown format.", index_path.to_string_lossy()
+            "Pack index \"{}\" is corrupt or has an unknown format.",
+            index_path.to_string_lossy()
         )));
     }
     // SAFETY: as for the data file below: a published index is write-once, and a transport
     // staging index is closed and never modified again before this mapping is dropped.
-    let index = unsafe { memmap2::Mmap::map(&index_file) }
-        .map_err(|e| PairFailure {
-            message: format!("Error while mapping pack index \"{}\": {}", index_path.to_string_lossy(), e),
-            kind: FailureKind::Io,
-        })?;
+    let index = unsafe { memmap2::Mmap::map(&index_file) }.map_err(|e| PairFailure {
+        message: format!(
+            "Error while mapping pack index \"{}\": {}",
+            index_path.to_string_lossy(),
+            e
+        ),
+        kind: FailureKind::Io,
+    })?;
     let layout = index_format::Layout::parse(&index, index_path).map_err(PairFailure::fixed)?;
 
     let file = open_pack_file(data_path).map_err(|failure| PairFailure {
-        message: format!("Error while opening pack data \"{}\": {}", data_path.to_string_lossy(), failure.error),
+        message: format!(
+            "Error while opening pack data \"{}\": {}",
+            data_path.to_string_lossy(),
+            failure.error
+        ),
         kind: failure.kind,
     })?;
     // SAFETY: callers only pass immutable pack data: a published pack is write-once, and a
     // transport staging file is closed and never modified again before this mapping is dropped.
-    let data = unsafe { memmap2::Mmap::map(&file) }
-        .map_err(|e| PairFailure {
-            message: format!("Error while mapping pack data \"{}\": {}", data_path.to_string_lossy(), e),
-            kind: FailureKind::Io,
-        })?;
+    let data = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| PairFailure {
+        message: format!(
+            "Error while mapping pack data \"{}\": {}",
+            data_path.to_string_lossy(),
+            e
+        ),
+        kind: FailureKind::Io,
+    })?;
 
     if data.len() < PACK_DATA_HEADER_LEN as usize || &data[0..8] != PACK_DATA_MAGIC {
         return Err(PairFailure::fixed(format!(
-            "Pack data \"{}\" is corrupt or has an unknown format.", data_path.to_string_lossy()
+            "Pack data \"{}\" is corrupt or has an unknown format.",
+            data_path.to_string_lossy()
         )));
     }
 
@@ -2755,7 +3009,9 @@ fn load_pack_pair_classified(data_path: &Path, index_path: &Path) -> Result<Load
     if data_version != PACK_FORMAT_VERSION {
         return Err(PairFailure::fixed(format!(
             "Pack data \"{}\" has format version {}, but this build reads only version {}.",
-            data_path.to_string_lossy(), data_version, PACK_FORMAT_VERSION
+            data_path.to_string_lossy(),
+            data_version,
+            PACK_FORMAT_VERSION
         )));
     }
 
@@ -2866,7 +3122,8 @@ pub(crate) fn import_transport_packs<R: Read, T>(
     if sections.len() > MAX_TRANSPORT_PACKS {
         return Err(format!(
             "The bundle declares {} native packs, above the {}-pack limit.",
-            sections.len(), MAX_TRANSPORT_PACKS
+            sections.len(),
+            MAX_TRANSPORT_PACKS
         ));
     }
 
@@ -2898,7 +3155,8 @@ pub(crate) fn import_transport_packs<R: Read, T>(
             copy_exact_to_file(reader, *index_len, &pair.index_path, "pack index")?;
         }
 
-        let incoming: Vec<LoadedPack> = staged.iter()
+        let incoming: Vec<LoadedPack> = staged
+            .iter()
             .map(|pair| load_pack_pair(&pair.data_path, &pair.index_path))
             .collect::<Result<_, _>>()?;
         // Every byte of an incoming pack is accounted for before any of it is trusted: each index
@@ -2941,7 +3199,8 @@ pub(crate) fn import_transport_packs<R: Read, T>(
 
         // A taint already standing refuses the install before anything below is removed or
         // renamed; the staged pairs are removed after this closure, as on every other refusal.
-        let finals: Vec<DurablePath> = pack_ids.iter()
+        let finals: Vec<DurablePath> = pack_ids
+            .iter()
             .flat_map(|pack_id| [DurablePath::pack(pack_id), DurablePath::pack_index(pack_id)])
             .collect();
         file_utils::refuse_if_taint_standing(&finals.iter().collect::<Vec<_>>())?;
@@ -2968,10 +3227,17 @@ pub(crate) fn import_transport_packs<R: Read, T>(
                 // is replaced by this one. On a failure, what this run already put in place, and a
                 // data file that landed, is synced or tainted before the error returns.
                 _ => {
-                    if let Err((file, e)) = publish_pack_pair(&pair.data_path, data_final, &pair.index_path, index_final,
-                                                              |from, to| file_utils::rename(from, to)) {
+                    if let Err((file, e)) = publish_pack_pair(
+                        &pair.data_path,
+                        data_final,
+                        &pair.index_path,
+                        index_final,
+                        |from, to| file_utils::rename(from, to),
+                    ) {
                         let error = match file {
-                            PackFile::Data => format!("Error while publishing bundle pack data: {}", e),
+                            PackFile::Data => {
+                                format!("Error while publishing bundle pack data: {}", e)
+                            }
                             PackFile::Index => {
                                 published_this_run.push(data.clone());
                                 format!("Error while publishing bundle pack index: {}", e)
@@ -3009,10 +3275,12 @@ pub(crate) fn import_transport_packs<R: Read, T>(
 
 /// Copy exactly `length` bytes into a fresh staging file without trusting the section length for
 /// allocation. The bundle itself is already on disk, but this remains streaming and memory-bounded.
-fn copy_exact_to_file(reader: &mut impl Read,
-                      length: u64,
-                      path: &Path,
-                      what: &str) -> Result<(), String> {
+fn copy_exact_to_file(
+    reader: &mut impl Read,
+    length: u64,
+    path: &Path,
+    what: &str,
+) -> Result<(), String> {
     let mut file = std::fs::File::create(path)
         .map_err(|e| format!("Error while creating bundle {} staging file: {}", what, e))?;
     let copied = std::io::copy(&mut reader.take(length), &mut file)
@@ -3034,7 +3302,9 @@ fn sync_file(path: &Path, what: &str) -> Result<(), String> {
     }
     // A *write* handle, not a read-only one: Windows refuses FlushFileBuffers on a handle
     // without write access (POSIX fsyncs any descriptor).
-    std::fs::OpenOptions::new().write(true).open(path)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
         .and_then(|file| file.sync_all())
         .map_err(|e| format!("Error while syncing {}: {}", what, e))
 }
@@ -3042,7 +3312,9 @@ fn sync_file(path: &Path, what: &str) -> Result<(), String> {
 /// Derive the native pack filename from the index's sorted `(hash, offset, length)` records — the
 /// same layout identity `PackWriter::finalize` used when the server built it.
 fn pack_id_of(pack: &LoadedPack) -> Result<String, String> {
-    let records: Vec<([u8; HASH_LEN], u64, u64)> = pack.records()?.iter()
+    let records: Vec<([u8; HASH_LEN], u64, u64)> = pack
+        .records()?
+        .iter()
         .map(|record| {
             let mut hash = [0u8; HASH_LEN];
             hash.copy_from_slice(record.hash);
@@ -3061,8 +3333,9 @@ fn pack_id_of(pack: &LoadedPack) -> Result<String, String> {
 /// kept in hex, the form the signature section names them in. The cache is deliberately bounded: it
 /// accelerates delta chains, but a hostile pack cannot make verification retain the whole
 /// decompressed store in RAM.
-fn verify_incoming_packs(packs: &[LoadedPack])
-                         -> Result<(Vec<[u8; HASH_LEN]>, HashSet<String>), String> {
+fn verify_incoming_packs(
+    packs: &[LoadedPack],
+) -> Result<(Vec<[u8; HASH_LEN]>, HashSet<String>), String> {
     let locator = IncomingLocator::build(packs)?;
 
     let mut hashes = Vec::with_capacity(locator.entries.len());
@@ -3120,7 +3393,8 @@ impl<'a> IncomingLocator<'a> {
             }
         }
 
-        let hash_of = |entry: &(u32, u32)| -> &[u8] { records[entry.0 as usize].get(entry.1 as usize).hash };
+        let hash_of =
+            |entry: &(u32, u32)| -> &[u8] { records[entry.0 as usize].get(entry.1 as usize).hash };
         entries.sort_unstable_by(|a, b| hash_of(a).cmp(hash_of(b)));
 
         for pair in entries.windows(2) {
@@ -3141,9 +3415,8 @@ impl<'a> IncomingLocator<'a> {
 
     /// Locate a hash in the incoming set: its pack and the record's `(offset, length)` there.
     fn locate(&self, hash: &[u8; HASH_LEN]) -> Option<(&'a LoadedPack, u64, u64)> {
-        let position = self.entries
-            .binary_search_by(|entry| self.hash_of(*entry).cmp(hash))
-            .ok()?;
+        let position =
+            self.entries.binary_search_by(|entry| self.hash_of(*entry).cmp(hash)).ok()?;
         let (pack_position, record_position) = self.entries[position];
         let record = self.records[pack_position as usize].get(record_position as usize);
 
@@ -3184,11 +3457,13 @@ impl IncomingVerificationCache {
 /// Resolve one incoming native-pack object against the quarantined pack set (falling back to an
 /// already-present local base for incremental compatibility), then enforce content addressing and
 /// import ceilings. Delta recursion is cycle-checked and hard-bounded independently of the writer.
-fn resolve_incoming_object(hash: &[u8; HASH_LEN],
-                           locator: &IncomingLocator<'_>,
-                           cache: &mut IncomingVerificationCache,
-                           visiting: &mut HashSet<[u8; HASH_LEN]>,
-                           depth: u32) -> Result<Arc<Vec<u8>>, String> {
+fn resolve_incoming_object(
+    hash: &[u8; HASH_LEN],
+    locator: &IncomingLocator<'_>,
+    cache: &mut IncomingVerificationCache,
+    visiting: &mut HashSet<[u8; HASH_LEN]>,
+    depth: u32,
+) -> Result<Arc<Vec<u8>>, String> {
     if let Some(bytes) = cache.get(hash) {
         return Ok(bytes);
     }
@@ -3198,7 +3473,8 @@ fn resolve_incoming_object(hash: &[u8; HASH_LEN],
 
     if depth > MAX_DELTA_CHAIN {
         return Err(format!(
-            "Packed delta {} exceeds the reconstruction depth limit (corrupt bundle?).", hex
+            "Packed delta {} exceeds the reconstruction depth limit (corrupt bundle?).",
+            hex
         ));
     }
     if !visiting.insert(*hash) {
@@ -3211,7 +3487,8 @@ fn resolve_incoming_object(hash: &[u8; HASH_LEN],
         };
         let record = pack.slice(offset, length)?;
 
-        let (&kind, body) = record.split_first()
+        let (&kind, body) = record
+            .split_first()
             .ok_or_else(|| format!("Packed object {} has an empty record.", hex))?;
 
         match kind {
@@ -3224,9 +3501,11 @@ fn resolve_incoming_object(hash: &[u8; HASH_LEN],
                 let mut base_hash = [0u8; HASH_LEN];
                 base_hash.copy_from_slice(&body[..HASH_LEN]);
                 let (target_len, read) = byte_utils::number_from_vlq_bytes(HASH_LEN, body)?;
-                let target_len = usize::try_from(target_len)
-                    .map_err(|_| format!("Packed delta {} declares an unrepresentable length.", hex))?;
-                let payload_start = HASH_LEN.checked_add(read)
+                let target_len = usize::try_from(target_len).map_err(|_| {
+                    format!("Packed delta {} declares an unrepresentable length.", hex)
+                })?;
+                let payload_start = HASH_LEN
+                    .checked_add(read)
                     .filter(|start| *start <= body.len())
                     .ok_or_else(|| format!("Packed delta {} is truncated.", hex))?;
 
@@ -3237,7 +3516,8 @@ fn resolve_incoming_object(hash: &[u8; HASH_LEN],
                 let payload = &body[payload_start..];
                 if !object_utils::is_one_zstd_frame(payload) {
                     return Err(format!(
-                        "Packed delta {} is not exactly one zstd frame; refusing the bundle.", hex
+                        "Packed delta {} is not exactly one zstd frame; refusing the bundle.",
+                        hex
                     ));
                 }
 
@@ -3269,7 +3549,8 @@ fn decode_full_transport_record(record: &[u8], hash: &str) -> Result<Vec<u8>, St
     // of the record goes unread into the published pack.
     if !object_utils::is_one_zstd_frame(record) {
         return Err(format!(
-            "Packed object {} is not exactly one zstd frame; refusing the bundle.", hash
+            "Packed object {} is not exactly one zstd frame; refusing the bundle.",
+            hash
         ));
     }
 
@@ -3279,7 +3560,8 @@ fn decode_full_transport_record(record: &[u8], hash: &str) -> Result<Vec<u8>, St
         }
         object_utils::BoundedDecodeError::OverCeiling => format!(
             "Packed object {} expands above the {}-byte object ceiling; refusing the bundle.",
-            hash, object_utils::MAX_OBJECT_BYTES
+            hash,
+            object_utils::MAX_OBJECT_BYTES
         ),
     })
 }
@@ -3370,7 +3652,11 @@ pub(crate) fn packed_header(hash: &str) -> Option<Vec<u8>> {
 }
 
 /// [`retrieve_from_packs`] against one already-loaded set, with no revalidation.
-fn retrieve_from(packs: &PackSet, hash_bytes: &[u8; HASH_LEN], hash: &str) -> Result<PackRetrieval, String> {
+fn retrieve_from(
+    packs: &PackSet,
+    hash_bytes: &[u8; HASH_LEN],
+    hash: &str,
+) -> Result<PackRetrieval, String> {
     let mut first_error: Option<(String, file_utils::Unreadable)> = None;
     let mut first_damage: Option<String> = None;
 
@@ -3400,8 +3686,12 @@ fn retrieve_from(packs: &PackSet, hash_bytes: &[u8; HASH_LEN], hash: &str) -> Re
             // A copy whose failure says nothing about its record outranks a damaged one: it may
             // still rebuild, so the object is not judged damaged while it stands.
             Err(e) => {
-                let damaged_first = first_error.as_ref().is_some_and(|(_, cause)| *cause == file_utils::Unreadable::RecordDamage);
-                if first_error.is_none() || (damaged_first && e.1 != file_utils::Unreadable::RecordDamage) {
+                let damaged_first = first_error
+                    .as_ref()
+                    .is_some_and(|(_, cause)| *cause == file_utils::Unreadable::RecordDamage);
+                if first_error.is_none()
+                    || (damaged_first && e.1 != file_utils::Unreadable::RecordDamage)
+                {
                     first_error = Some(e);
                 }
             }
@@ -3589,48 +3879,72 @@ fn record_damage(message: String) -> (String, file_utils::Unreadable) {
 /// so this object cannot be rebuilt either); a base read that fails uncoded (an index of another
 /// format version, or the store not consulted) is [`file_utils::Unreadable::Other`], since it
 /// says nothing about this record.
-fn reconstruct_record(record: &[u8], hash: &str, bases: Bases) -> Result<Vec<u8>, (String, file_utils::Unreadable)> {
+fn reconstruct_record(
+    record: &[u8],
+    hash: &str,
+    bases: Bases,
+) -> Result<Vec<u8>, (String, file_utils::Unreadable)> {
     // Trusted bytes: a local pack record is self-written or transport-verified (see
     // `decode_full_transport_record`), and a grandfathered giant must stay readable — bounding
     // this read would make a pre-existing over-ceiling packed object unreadable.
     #[allow(clippy::disallowed_methods)]
-    let decode_full = |blob: &[u8]| zstd::stream::decode_all(blob)
-        .map_err(|e| format!("Error while decompressing packed object {}: {}", hash, e));
+    let decode_full = |blob: &[u8]| {
+        zstd::stream::decode_all(blob)
+            .map_err(|e| format!("Error while decompressing packed object {}: {}", hash, e))
+    };
 
-    let (&kind, body) = record.split_first()
+    let (&kind, body) = record
+        .split_first()
         .ok_or_else(|| record_damage(format!("Packed object {} has an empty record.", hash)))?;
 
     match kind {
         RECORD_FULL => decode_full(body).map_err(record_damage),
         RECORD_DELTA => {
             if body.len() < HASH_LEN {
-                return Err(record_damage(format!("Packed delta {} is truncated (no base hash).", hash)));
+                return Err(record_damage(format!(
+                    "Packed delta {} is truncated (no base hash).",
+                    hash
+                )));
             }
 
-            let depth = RECONSTRUCT_DEPTH.with(|d| { let n = d.get() + 1; d.set(n); n });
+            let depth = RECONSTRUCT_DEPTH.with(|d| {
+                let n = d.get() + 1;
+                d.set(n);
+                n
+            });
             let _guard = DepthGuard;
             if depth > MAX_RECONSTRUCT_DEPTH {
                 return Err(record_damage(format!(
-                    "Packed delta {} exceeds the reconstruction depth limit (corrupt pack?).", hash
+                    "Packed delta {} exceeds the reconstruction depth limit (corrupt pack?).",
+                    hash
                 )));
             }
 
             let base_bytes: [u8; HASH_LEN] = body[0..HASH_LEN].try_into().expect("checked above");
             let base_hash = sign_utils::to_hex(&base_bytes);
-            let (target_len, read) = byte_utils::number_from_vlq_bytes(HASH_LEN, body).map_err(record_damage)?;
+            let (target_len, read) =
+                byte_utils::number_from_vlq_bytes(HASH_LEN, body).map_err(record_damage)?;
             let payload = &body[HASH_LEN + read..];
 
             // Borrow-only: the delta base is only read to reconstruct against, so share the
             // cached `Arc` instead of copying the base out (hot on packed-delta reads and compact).
             let base = match bases {
-                Bases::Verified => file_utils::retrieve_object_by_hash_shared_classified(&base_hash)
-                    .map_err(|(error, cause)| delta_base_failure(&base_hash, error, cause))?,
-                Bases::Unverified => unverified_delta_base(&base_hash, &base_bytes).map_err(record_damage)?,
+                Bases::Verified => {
+                    file_utils::retrieve_object_by_hash_shared_classified(&base_hash)
+                        .map_err(|(error, cause)| delta_base_failure(&base_hash, error, cause))?
+                }
+                Bases::Unverified => {
+                    unverified_delta_base(&base_hash, &base_bytes).map_err(record_damage)?
+                }
             };
 
-            delta_utils::decompress_delta(&base, payload, target_len as usize).map_err(record_damage)
+            delta_utils::decompress_delta(&base, payload, target_len as usize)
+                .map_err(record_damage)
         }
-        other => Err(record_damage(format!("Packed object {} has an unknown record kind {}.", hash, other))),
+        other => Err(record_damage(format!(
+            "Packed object {} has an unknown record kind {}.",
+            hash, other
+        ))),
     }
 }
 
@@ -3640,14 +3954,19 @@ fn reconstruct_record(record: &[u8], hash: &str, bases: Bases) -> Result<Vec<u8>
 /// damaged, leaves the delta damaged with it, and a base behind a damaged index heal can rebuild
 /// leaves it with that cause: each is reworded to name the base. Any other failure says nothing
 /// about this record and keeps the base's own wording.
-fn delta_base_failure(base_hash: &str, error: String, cause: Option<file_utils::Unreadable>) -> (String, file_utils::Unreadable) {
+fn delta_base_failure(
+    base_hash: &str,
+    error: String,
+    cause: Option<file_utils::Unreadable>,
+) -> (String, file_utils::Unreadable) {
     let unreadable = crate::error::deframe(&error)
         .filter(|(code, _, _)| *code == crate::error::RefusalCode::ObjectUnreadable.as_str())
         .map(|(_, message, _)| message.to_string());
     match (cause, unreadable) {
-        (Some(file_utils::Unreadable::RecordDamage | file_utils::Unreadable::LooseCorrupt), Some(message)) => {
-            record_damage(format!("its delta base {} cannot be read: {}", base_hash, message))
-        }
+        (
+            Some(file_utils::Unreadable::RecordDamage | file_utils::Unreadable::LooseCorrupt),
+            Some(message),
+        ) => record_damage(format!("its delta base {} cannot be read: {}", base_hash, message)),
         (None, Some(message)) => {
             record_damage(format!("its delta base {} is not in this store: {}", base_hash, message))
         }
@@ -3685,7 +4004,10 @@ fn unverified_delta_base(hash: &str, hash_bytes: &[u8; HASH_LEN]) -> Result<Arc<
     let packs = loaded_packs()?;
     for pack in packs.packs.iter() {
         let Some((offset, length)) = pack.locate(hash_bytes).found() else { continue };
-        let bytes = Arc::new(reconstruct_record(pack.slice(offset, length)?, hash, Bases::Unverified).map_err(|(error, _)| error)?);
+        let bytes = Arc::new(
+            reconstruct_record(pack.slice(offset, length)?, hash, Bases::Unverified)
+                .map_err(|(error, _)| error)?,
+        );
         let weight = bytes.len();
         unverified_base_cache().put(&key, Arc::clone(&bytes), weight);
         return Ok(bytes);
@@ -3701,9 +4023,12 @@ fn unverified_delta_base(hash: &str, hash_bytes: &[u8; HASH_LEN]) -> Result<Arc<
 /// every object on top of it.
 fn unverified_base_cache() -> &'static super::two_gen_cache::TwoGenCache<Vec<u8>> {
     static CACHE: OnceLock<super::two_gen_cache::TwoGenCache<Vec<u8>>> = OnceLock::new();
-    CACHE.get_or_init(|| super::two_gen_cache::TwoGenCache::new(
-        file_utils::READ_CACHE_BUDGET, file_utils::READ_CACHE_MAX_ENTRY
-    ))
+    CACHE.get_or_init(|| {
+        super::two_gen_cache::TwoGenCache::new(
+            file_utils::READ_CACHE_BUDGET,
+            file_utils::READ_CACHE_MAX_ENTRY,
+        )
+    })
 }
 
 /// Every packed object hash (hex) that begins with `prefix`. The pack-aware half of
@@ -3728,7 +4053,9 @@ pub fn find_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
     let mut matches = Vec::new();
 
     for pack in packs.packs.iter() {
-        let records = pack.index.records_for_hex_prefix(prefix)
+        let records = pack
+            .index
+            .records_for_hex_prefix(prefix)
             .map_err(|bucket| pack.corrupt_bucket_error(bucket))?;
         for record in records {
             let hash = sign_utils::to_hex(record.hash);
@@ -3761,11 +4088,14 @@ pub fn find_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
 /// * `Ok(Vec<String>)` - Every hex hash the index names, in its stored (sorted) order.
 /// * `Err(String)`      - The index file could not be read, or is corrupt / an unrecognized format.
 pub(crate) fn hashes_in_index_file(index_path: &Path) -> Result<Vec<String>, String> {
-    let index = std::fs::read(index_path)
-        .map_err(|e| format!("Error while reading pack index \"{}\": {}", index_path.to_string_lossy(), e))?;
+    let index = std::fs::read(index_path).map_err(|e| {
+        format!("Error while reading pack index \"{}\": {}", index_path.to_string_lossy(), e)
+    })?;
     let layout = index_format::Layout::parse(&index, index_path)?;
     let index = CheckedIndex::new(index, layout, None);
-    let records = index.all_records().map_err(|bucket| index_format::corrupt_bucket_message(index_path, bucket))?;
+    let records = index
+        .all_records()
+        .map_err(|bucket| index_format::corrupt_bucket_message(index_path, bucket))?;
 
     Ok(records.iter().map(|record| sign_utils::to_hex(record.hash)).collect())
 }
@@ -3840,8 +4170,7 @@ impl PackScanError {
                 "{} cannot run while a pack in this warehouse cannot be read, {}; {}. Run \"forklift store compact --all\" to salvage a damaged pack; \
                 otherwise restore the pack, or move it out of the pack folder only if it holds nothing this warehouse needs, and do not bring it back \
                 once a sweep has run. {}",
-                command, why, outcome,
-                e
+                command, why, outcome, e
             ),
             PackScanError::ForeignVersion(e) => format!(
                 "{} cannot run while a pack in this warehouse was written by another forklift version, {}; {}. \
@@ -3868,7 +4197,8 @@ impl PackScanError {
 ///   would leave that pack, and any such delta in it, as found. [`PackScanError::Registry`] if the
 ///   pack registry could not be loaded.
 pub fn any_packed_delta_against(bases: &HashSet<String>) -> Result<bool, PackScanError> {
-    let wanted: HashSet<[u8; HASH_LEN]> = bases.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
+    let wanted: HashSet<[u8; HASH_LEN]> =
+        bases.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
 
     let packs = loaded_packs().map_err(PackScanError::Registry)?;
     refuse_unscannable_packs(&packs)?;
@@ -3880,7 +4210,8 @@ pub fn any_packed_delta_against(bases: &HashSet<String>) -> Result<bool, PackSca
             continue;
         }
         for record in records.iter() {
-            let header = read_record_header(pack, record.offset, record.length).map_err(PackScanError::Damaged)?;
+            let header = read_record_header(pack, record.offset, record.length)
+                .map_err(PackScanError::Damaged)?;
             if header.base.is_some_and(|base| wanted.contains(&base)) {
                 found = true;
                 break;
@@ -3914,7 +4245,8 @@ pub(crate) fn packed_delta_bases() -> Result<PackedDeltaBases, PackScanError> {
     for pack in packs.packs.iter() {
         let records = pack.records().map_err(PackScanError::Damaged)?;
         for record in records.iter() {
-            let header = read_record_header(pack, record.offset, record.length).map_err(PackScanError::Damaged)?;
+            let header = read_record_header(pack, record.offset, record.length)
+                .map_err(PackScanError::Damaged)?;
             bases.extend(header.base);
         }
     }
@@ -3950,11 +4282,15 @@ pub(crate) fn undecodable_records() -> Result<Vec<UndecodableRecord>, String> {
     // changed the packs since the registry was cached.
     invalidate_cache();
     let packs = loaded_packs()?;
-    let records: Vec<(&LoadedPack, [u8; HASH_LEN], u64, u64)> = packs.packs.iter()
-        .flat_map(|pack| pack.index.valid_bucket_records().into_iter().filter_map(move |record| {
-            let hash: [u8; HASH_LEN] = record.hash.try_into().ok()?;
-            Some((pack, hash, record.offset, record.length))
-        }))
+    let records: Vec<(&LoadedPack, [u8; HASH_LEN], u64, u64)> = packs
+        .packs
+        .iter()
+        .flat_map(|pack| {
+            pack.index.valid_bucket_records().into_iter().filter_map(move |record| {
+                let hash: [u8; HASH_LEN] = record.hash.try_into().ok()?;
+                Some((pack, hash, record.offset, record.length))
+            })
+        })
         .collect();
 
     let judge = |(pack, hash_bytes, offset, length): &(&LoadedPack, [u8; HASH_LEN], u64, u64)| {
@@ -3965,10 +4301,11 @@ pub(crate) fn undecodable_records() -> Result<Vec<UndecodableRecord>, String> {
         };
         Some(UndecodableRecord { hash, why })
     };
-    let judged: Vec<Option<UndecodableRecord>> = match records.len() >= PARALLEL_RECORD_SCAN_THRESHOLD {
-        true => fanout_utils::fanout_map(&records, judge),
-        false => records.iter().map(judge).collect(),
-    };
+    let judged: Vec<Option<UndecodableRecord>> =
+        match records.len() >= PARALLEL_RECORD_SCAN_THRESHOLD {
+            true => fanout_utils::fanout_map(&records, judge),
+            false => records.iter().map(judge).collect(),
+        };
     Ok(judged.into_iter().flatten().collect())
 }
 
@@ -3976,13 +4313,25 @@ pub(crate) fn undecodable_records() -> Result<Vec<UndecodableRecord>, String> {
 /// come back.
 fn refuse_unscannable_packs(packs: &PackSet) -> Result<(), PackScanError> {
     if let Some(pack) = packs.unenumerable.iter().find(|pack| pack.foreign_version) {
-        return Err(PackScanError::ForeignVersion(format!("Pack index {}: {}", pack.index_path.display(), pack.error)));
+        return Err(PackScanError::ForeignVersion(format!(
+            "Pack index {}: {}",
+            pack.index_path.display(),
+            pack.error
+        )));
     }
     if let Some(pack) = packs.quarantined.first() {
-        return Err(PackScanError::Damaged(format!("Pack index {}: {}", pack.index_path.display(), pack.error)));
+        return Err(PackScanError::Damaged(format!(
+            "Pack index {}: {}",
+            pack.index_path.display(),
+            pack.error
+        )));
     }
     if let Some(pack) = packs.unenumerable.first() {
-        return Err(PackScanError::Damaged(format!("Pack index {}: {}", pack.index_path.display(), pack.error)));
+        return Err(PackScanError::Damaged(format!(
+            "Pack index {}: {}",
+            pack.index_path.display(),
+            pack.error
+        )));
     }
 
     Ok(())
@@ -4121,17 +4470,24 @@ struct WindowEntry {
 ///                        ever runs. A later `heal_utils::heal_if_tainted` call restages exactly
 ///                        the affected paths and clears the taint once they are durable again —
 ///                        `compact`'s own destructive sweep stays refused until then either way.
-pub fn compact(all: bool, redelta: bool, salvage: bool, progress: &Progress) -> Result<CompactStats, String> {
+pub fn compact(
+    all: bool,
+    redelta: bool,
+    salvage: bool,
+    progress: &Progress,
+) -> Result<CompactStats, String> {
     compact_bounded(all, redelta, salvage, progress, signature_table::MAX_TABLE_ENTRIES)
 }
 
 /// [`compact`], with the most entries a signature table it writes may hold as a parameter, so a
 /// test can reach the bound with a handful of signatures.
-fn compact_bounded(all: bool,
-                   redelta: bool,
-                   salvage: bool,
-                   progress: &Progress,
-                   table_bound: usize) -> Result<CompactStats, String> {
+fn compact_bounded(
+    all: bool,
+    redelta: bool,
+    salvage: bool,
+    progress: &Progress,
+    table_bound: usize,
+) -> Result<CompactStats, String> {
     let pack_folder = pack_folder();
     file_utils::create_folder_if_not_exists(&pack_folder)?;
 
@@ -4150,11 +4506,7 @@ fn compact_bounded(all: bool,
     // re-sends a loose copy that would survive. Incremental compaction drops nothing and stays
     // allowed. Auto-maintenance ignores a compaction error, so it simply skips the repack while
     // the root is served.
-    let _serve_lock = if all {
-        Some(lock_utils::ServeLock::acquire()?)
-    } else {
-        None
-    };
+    let _serve_lock = if all { Some(lock_utils::ServeLock::acquire()?) } else { None };
 
     // A repack drops every packed object outside the live set it is about to compute, so no
     // writer may be between a dedup decision and the root that publishes it while that set is
@@ -4171,7 +4523,15 @@ fn compact_bounded(all: bool,
         (None, Some(lock_utils::StoreAccessLock::try_shared()?))
     };
 
-    let stats = compact_held(all, redelta, salvage, progress, table_bound, &HashSet::new(), &HashSet::new())?;
+    let stats = compact_held(
+        all,
+        redelta,
+        salvage,
+        progress,
+        table_bound,
+        &HashSet::new(),
+        &HashSet::new(),
+    )?;
 
     // A full repack holds exclusive store access, so it also drops what the unavailable record
     // lists that is present again, or that nothing names any more when the live walk was whole. Its
@@ -4206,13 +4566,23 @@ fn compact_bounded(all: bool,
 /// # Returns
 /// * `Ok(CompactStats)` - What was repacked and how many pack bytes it freed.
 /// * `Err(String)`      - As [`compact`]: no object outside `evicted` is lost on failure.
-pub fn repack_evicting(evicted: &HashSet<String>,
-                       _store_lock: &lock_utils::StoreLock,
-                       _serve_lock: &lock_utils::ServeLock,
-                       _store_access: &lock_utils::StoreAccessExclusive,
-                       progress: &Progress) -> Result<CompactStats, String> {
+pub fn repack_evicting(
+    evicted: &HashSet<String>,
+    _store_lock: &lock_utils::StoreLock,
+    _serve_lock: &lock_utils::ServeLock,
+    _store_access: &lock_utils::StoreAccessExclusive,
+    progress: &Progress,
+) -> Result<CompactStats, String> {
     file_utils::create_folder_if_not_exists(&pack_folder())?;
-    compact_held(true, false, false, progress, signature_table::MAX_TABLE_ENTRIES, evicted, &HashSet::new())
+    compact_held(
+        true,
+        false,
+        false,
+        progress,
+        signature_table::MAX_TABLE_ENTRIES,
+        evicted,
+        &HashSet::new(),
+    )
 }
 
 /// A full repack for a redaction's deletion: [`repack_evicting`] with `redacted` as what goes, and
@@ -4233,12 +4603,14 @@ pub fn repack_evicting(evicted: &HashSet<String>,
 /// # Returns
 /// * `Ok(CompactStats)` - What was repacked and how many pack bytes it freed.
 /// * `Err(String)`      - As [`compact`]: no object outside `redacted` is lost on failure.
-pub(crate) fn repack_redacting(redacted: &HashSet<String>,
-                               kept: &HashSet<String>,
-                               _store_lock: &lock_utils::StoreLock,
-                               _serve_lock: &lock_utils::ServeLock,
-                               _store_access: &lock_utils::StoreAccessExclusive,
-                               progress: &Progress) -> Result<CompactStats, String> {
+pub(crate) fn repack_redacting(
+    redacted: &HashSet<String>,
+    kept: &HashSet<String>,
+    _store_lock: &lock_utils::StoreLock,
+    _serve_lock: &lock_utils::ServeLock,
+    _store_access: &lock_utils::StoreAccessExclusive,
+    progress: &Progress,
+) -> Result<CompactStats, String> {
     file_utils::create_folder_if_not_exists(&pack_folder())?;
     compact_held(true, false, false, progress, signature_table::MAX_TABLE_ENTRIES, redacted, kept)
 }
@@ -4246,13 +4618,15 @@ pub(crate) fn repack_redacting(redacted: &HashSet<String>,
 /// The body of [`compact_bounded`], [`repack_evicting`] and [`repack_redacting`], once the caller
 /// holds the locks the run needs. `evicted` is subtracted from a full repack's live set and `kept`
 /// added to it; both must be empty unless `all`.
-fn compact_held(all: bool,
-                redelta: bool,
-                salvage: bool,
-                progress: &Progress,
-                table_bound: usize,
-                evicted: &HashSet<String>,
-                kept: &HashSet<String>) -> Result<CompactStats, String> {
+fn compact_held(
+    all: bool,
+    redelta: bool,
+    salvage: bool,
+    progress: &Progress,
+    table_bound: usize,
+    evicted: &HashSet<String>,
+    kept: &HashSet<String>,
+) -> Result<CompactStats, String> {
     let pack_folder = pack_folder();
     remove_stale_temp_files(&pack_folder);
     adopt_index_less_packs(&pack_folder);
@@ -4260,11 +4634,8 @@ fn compact_held(all: bool,
     // A repack rewrites every signature table, so one it cannot read would be lost with the rest
     // of the rewrite: refuse before anything is written, naming it. The checked tables are kept
     // for the signature phase at the end.
-    let checked_signature_tables = if all {
-        Some(refuse_unreadable_signature_tables(&pack_folder)?)
-    } else {
-        None
-    };
+    let checked_signature_tables =
+        if all { Some(refuse_unreadable_signature_tables(&pack_folder)?) } else { None };
 
     progress.status("Collecting objects");
 
@@ -4274,7 +4645,8 @@ fn compact_held(all: bool,
     let applied: HashSet<String> = applied_redactions::read_applied()?.hashes().cloned().collect();
     let mut never_bases = evicted.clone();
     never_bases.extend(applied.iter().cloned());
-    let never_base_bytes: HashSet<[u8; HASH_LEN]> = never_bases.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
+    let never_base_bytes: HashSet<[u8; HASH_LEN]> =
+        never_bases.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
 
     // The objects to pack, and the old pack files a repack supersedes.
     //
@@ -4284,12 +4656,26 @@ fn compact_held(all: bool,
     // whole reachability phase, which collapses those (~5 per parcel) re-reads to one decode each
     // and is dropped before the parallel batch loop below. `source_packs` are the existing packs,
     // kept mapped for the run so a `CopyRecord` copies its bytes straight from the mmap.
-    let (targets, old_packs, source_packs, depth_packs, path_bases, damaged_packs_dropped, damaged_packs_kept,
-        damaged_packs_skipped, salvage_registration) = {
+    let (
+        targets,
+        old_packs,
+        source_packs,
+        depth_packs,
+        path_bases,
+        damaged_packs_dropped,
+        damaged_packs_kept,
+        damaged_packs_skipped,
+        salvage_registration,
+    ) = {
         let _parcel_memo = object_utils::ParcelReadMemo::activate();
 
         let CollectedTargets {
-            targets, old_packs, source_packs, damaged_packs_dropped, damaged_packs_kept, damaged_packs_skipped,
+            targets,
+            old_packs,
+            source_packs,
+            damaged_packs_dropped,
+            damaged_packs_kept,
+            damaged_packs_skipped,
             salvage_registration,
         } = collect_targets(all, redelta, salvage, evicted, kept, &applied)?;
 
@@ -4317,9 +4703,11 @@ fn compact_held(all: bool,
         // always ordered before it (`PathBases::sequence`) — so the depth ledger below can
         // resolve every chain forward in one pass, a base's true depth always already known by
         // the time its dependent asks for it, regardless of how the two compare in size.
-        let (mut chain_targets, mut root_targets): (Vec<PackTarget>, Vec<PackTarget>) = targets
-            .into_iter()
-            .partition(|t| !matches!(t.source, Source::CopyRecord { .. }) && path_bases.base_of.contains_key(&t.hash));
+        let (mut chain_targets, mut root_targets): (Vec<PackTarget>, Vec<PackTarget>) =
+            targets.into_iter().partition(|t| {
+                !matches!(t.source, Source::CopyRecord { .. })
+                    && path_bases.base_of.contains_key(&t.hash)
+            });
 
         // Largest first, with the object hash as a total tie-breaker so the packing order — and
         // therefore every record's offset — is deterministic. Without it, equal-size objects kept
@@ -4329,21 +4717,45 @@ fn compact_held(all: bool,
         // stops a steady-state repack from churning the pack onto a fresh name (rewrite + delete)
         // each run and lets it land on the same name.
         root_targets.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.hash.cmp(&b.hash)));
-        chain_targets.sort_by_key(|t| *path_bases.sequence.get(&t.hash)
-            .expect("a chain target's hash was recorded by the same walk that gave it a base_of entry"));
+        chain_targets.sort_by_key(|t| {
+            *path_bases.sequence.get(&t.hash).expect(
+                "a chain target's hash was recorded by the same walk that gave it a base_of entry",
+            )
+        });
 
         root_targets.extend(chain_targets);
         let targets = root_targets;
 
-        (targets, old_packs, source_packs, depth_packs, path_bases, damaged_packs_dropped, damaged_packs_kept,
-            damaged_packs_skipped, salvage_registration)
+        (
+            targets,
+            old_packs,
+            source_packs,
+            depth_packs,
+            path_bases,
+            damaged_packs_dropped,
+            damaged_packs_kept,
+            damaged_packs_skipped,
+            salvage_registration,
+        )
     };
 
     let mut stats = CompactStats {
-        objects_packed: 0, packs_written: 0, loose_removed: 0, deltas: 0, bytes_packed: 0,
-        corrupt_skipped: 0, over_ceiling_skipped: 0, damaged_packs_dropped, damaged_packs_kept,
-        damaged_packs_skipped, pack_bytes_freed: 0, signature_tables_written: 0, signatures_moved: 0,
-        signature_leftovers_removed: 0, signatures_dropped: 0, signature_conflicts: Vec::new(),
+        objects_packed: 0,
+        packs_written: 0,
+        loose_removed: 0,
+        deltas: 0,
+        bytes_packed: 0,
+        corrupt_skipped: 0,
+        over_ceiling_skipped: 0,
+        damaged_packs_dropped,
+        damaged_packs_kept,
+        damaged_packs_skipped,
+        pack_bytes_freed: 0,
+        signature_tables_written: 0,
+        signatures_moved: 0,
+        signature_leftovers_removed: 0,
+        signatures_dropped: 0,
+        signature_conflicts: Vec::new(),
         signature_tables_unreadable: Vec::new(),
     };
     let mut writer: Option<PackWriter> = None;
@@ -4484,14 +4896,19 @@ fn compact_held(all: bool,
             // because its only guaranteed copy may be in a pack this run deletes — a demoted
             // `Reconstruct` target that happens to be a chunk falls through and is packed instead.
             if matches!(target.source, Source::Loose(_))
-                && prepared[i].as_ready().is_some_and(|prep| is_chunk(&prep.raw)) {
+                && prepared[i].as_ready().is_some_and(|prep| is_chunk(&prep.raw))
+            {
                 continue;
             }
 
             let pack = match writer.as_mut() {
                 Some(pack) => pack,
                 None => {
-                    debug_assert_eq!(PackPlace::Store.folder(), pack_folder, "a compaction's packs are written in the folder it lists and syncs");
+                    debug_assert_eq!(
+                        PackPlace::Store.folder(),
+                        pack_folder,
+                        "a compaction's packs are written in the folder it lists and syncs"
+                    );
                     writer.insert(PackWriter::new(PackPlace::Store)?)
                 }
             };
@@ -4511,7 +4928,11 @@ fn compact_held(all: bool,
                 if pack.should_roll_over() {
                     let finalized = writer.take().unwrap().finalize(&new_pack_durable)?;
                     packed_sources.extend(finalized.sources);
-                    note_new_pack_files(&mut new_pack_files, &mut new_pack_durable, finalized.durable);
+                    note_new_pack_files(
+                        &mut new_pack_files,
+                        &mut new_pack_durable,
+                        finalized.durable,
+                    );
                     stats.packs_written += 1;
                 }
                 continue;
@@ -4545,7 +4966,13 @@ fn compact_held(all: bool,
             //    computed (in parallel) off the write path.
             let mut path_delta = false;
             if let Some((base, payload)) = &prep.path_delta {
-                let written = pack.append_delta(target.hash, *base, prep.raw.len() as u64, payload, loose_path.clone())?;
+                let written = pack.append_delta(
+                    target.hash,
+                    *base,
+                    prep.raw.len() as u64,
+                    payload,
+                    loose_path.clone(),
+                )?;
                 stats.deltas += 1;
                 stats.bytes_packed += written;
                 path_delta = true;
@@ -4564,8 +4991,16 @@ fn compact_held(all: bool,
                 };
 
                 match best {
-                    Some((base_hash, payload, base_depth)) if payload.len() < prep.compressed.len() => {
-                        let written = pack.append_delta(target.hash, base_hash, prep.raw.len() as u64, &payload, loose_path.clone())?;
+                    Some((base_hash, payload, base_depth))
+                        if payload.len() < prep.compressed.len() =>
+                    {
+                        let written = pack.append_delta(
+                            target.hash,
+                            base_hash,
+                            prep.raw.len() as u64,
+                            &payload,
+                            loose_path.clone(),
+                        )?;
                         stats.deltas += 1;
                         stats.bytes_packed += written;
                         window_depth = base_depth + 1;
@@ -4574,7 +5009,8 @@ fn compact_held(all: bool,
                         }
                     }
                     _ => {
-                        let written = pack.append_full(target.hash, &prep.compressed, loose_path.clone())?;
+                        let written =
+                            pack.append_full(target.hash, &prep.compressed, loose_path.clone())?;
                         stats.bytes_packed += written;
                         if !is_chain_target {
                             known_depth.insert(target.hash, 0);
@@ -4600,10 +5036,20 @@ fn compact_held(all: bool,
             // only guarantee that by construction if only fallback-full/window objects ever
             // enter it (see `is_chain_target`'s doc comment above). Nor does an applied
             // redaction's object, which `never_bases` holds: no new delta may stand on it.
-            if !path_delta && prep.deltable && !is_chain_target && !never_base_bytes.contains(&target.hash) {
+            if !path_delta
+                && prep.deltable
+                && !is_chain_target
+                && !never_base_bytes.contains(&target.hash)
+            {
                 window_bytes += prep.raw.len();
-                window.push_back(WindowEntry { hash: target.hash, raw: prep.raw, depth: window_depth });
-                while window.len() > DELTA_WINDOW || (window_bytes > DELTA_WINDOW_MEMORY && window.len() > 1) {
+                window.push_back(WindowEntry {
+                    hash: target.hash,
+                    raw: prep.raw,
+                    depth: window_depth,
+                });
+                while window.len() > DELTA_WINDOW
+                    || (window_bytes > DELTA_WINDOW_MEMORY && window.len() > 1)
+                {
                     if let Some(evicted) = window.pop_front() {
                         window_bytes -= evicted.raw.len();
                     }
@@ -4660,7 +5106,8 @@ fn compact_held(all: bool,
 
     // A repack's new packs hold the loose objects packed here too, so their bytes count on the old
     // side. An incremental compaction frees no pack and reports nothing.
-    let loose_bytes_packed: u64 = packed_sources.iter()
+    let loose_bytes_packed: u64 = packed_sources
+        .iter()
         .filter(|_| all)
         .filter_map(|source| std::fs::metadata(source).ok())
         .map(|metadata| metadata.len())
@@ -4670,9 +5117,13 @@ fn compact_held(all: bool,
         match crate::util::file_utils::remove_file(source) {
             Ok(()) => stats.loose_removed += 1,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!(
-                "Error while removing loose object \"{}\": {}", source.to_string_lossy(), e
-            )),
+            Err(e) => {
+                return Err(format!(
+                    "Error while removing loose object \"{}\": {}",
+                    source.to_string_lossy(),
+                    e
+                ));
+            }
         }
     }
 
@@ -4696,9 +5147,13 @@ fn compact_held(all: bool,
         match crate::util::file_utils::remove_file(old_pack) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!(
-                "Error while removing old pack \"{}\": {}", old_pack.to_string_lossy(), e
-            )),
+            Err(e) => {
+                return Err(format!(
+                    "Error while removing old pack \"{}\": {}",
+                    old_pack.to_string_lossy(),
+                    e
+                ));
+            }
         }
     }
 
@@ -4735,9 +5190,9 @@ fn compact_held(all: bool,
 /// sidecar's path. Temp files are not among them, and a name that does not spell a hash is
 /// skipped.
 fn list_signature_sidecars(objects_root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    let read_error = |path: &Path, e: std::io::Error| format!(
-        "Error while listing signature sidecars in \"{}\": {}", path.to_string_lossy(), e
-    );
+    let read_error = |path: &Path, e: std::io::Error| {
+        format!("Error while listing signature sidecars in \"{}\": {}", path.to_string_lossy(), e)
+    };
 
     let folders = match std::fs::read_dir(objects_root) {
         Ok(folders) => folders,
@@ -4757,7 +5212,9 @@ fn list_signature_sidecars(objects_root: &Path) -> Result<Vec<(String, PathBuf)>
         for file in files {
             let file = file.map_err(|e| read_error(&folder.path(), e))?;
             let name = file.file_name();
-            let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(sign_utils::FILE_SUFFIX_SIGNATURE)) else {
+            let Some(stem) =
+                name.to_str().and_then(|name| name.strip_suffix(sign_utils::FILE_SUFFIX_SIGNATURE))
+            else {
                 continue;
             };
             let hash = format!("{}{}", prefix, stem);
@@ -4784,9 +5241,13 @@ fn open_signature_tables(pack_folder: &Path) -> Result<Vec<TableFile>, String> {
     let entries = match std::fs::read_dir(pack_folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!(
-            "Error while reading the pack folder \"{}\": {}", pack_folder.to_string_lossy(), e
-        )),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading the pack folder \"{}\": {}",
+                pack_folder.to_string_lossy(),
+                e
+            ));
+        }
     };
 
     let mut tables = Vec::new();
@@ -4818,7 +5279,9 @@ fn refuse_unreadable_signature_tables(pack_folder: &Path) -> Result<Vec<TableFil
     for file in &tables {
         let problem = match &file.table {
             Err(message) => Some(message.clone()),
-            Ok(table) => table.all_entries().err().map(|detail| corrupt_table_message(&file.path, detail)),
+            Ok(table) => {
+                table.all_entries().err().map(|detail| corrupt_table_message(&file.path, detail))
+            }
         };
 
         if let Some(message) = problem {
@@ -4883,14 +5346,21 @@ const PRESENCE_PARALLEL_THRESHOLD: usize = 1024;
 
 /// The presence of every parcel in `hashes` once a full repack's packs are final, probed in
 /// parallel ([`fanout_utils::fanout_map`]): a repack of a large history probes one per signature.
-fn parcel_presences(hashes: Vec<[u8; HASH_LEN]>) -> Result<HashMap<[u8; HASH_LEN], Presence>, String> {
+fn parcel_presences(
+    hashes: Vec<[u8; HASH_LEN]>,
+) -> Result<HashMap<[u8; HASH_LEN], Presence>, String> {
     parcel_presences_from(hashes, PRESENCE_PARALLEL_THRESHOLD)
 }
 
 /// [`parcel_presences`], probing in parallel once there are at least `parallel_from` parcels.
-fn parcel_presences_from(hashes: Vec<[u8; HASH_LEN]>, parallel_from: usize) -> Result<HashMap<[u8; HASH_LEN], Presence>, String> {
+fn parcel_presences_from(
+    hashes: Vec<[u8; HASH_LEN]>,
+    parallel_from: usize,
+) -> Result<HashMap<[u8; HASH_LEN], Presence>, String> {
     let set = loaded_packs()?;
-    let probe = |hash_bytes: &[u8; HASH_LEN]| parcel_presence(&set, &sign_utils::to_hex(hash_bytes), hash_bytes);
+    let probe = |hash_bytes: &[u8; HASH_LEN]| {
+        parcel_presence(&set, &sign_utils::to_hex(hash_bytes), hash_bytes)
+    };
 
     let presences = if hashes.len() < parallel_from {
         hashes.iter().map(probe).collect()
@@ -4918,17 +5388,20 @@ fn parcel_presences_from(hashes: Vec<[u8; HASH_LEN]>, parallel_from: usize) -> R
 ///
 /// Names derive from content, so a rewrite that changes nothing lands on the name of a table it
 /// read: a just-published name is never deleted.
-fn sweep_signatures(bound: usize,
-                    repack: bool,
-                    tables: Vec<TableFile>,
-                    stats: &mut CompactStats) -> Result<(), String> {
+fn sweep_signatures(
+    bound: usize,
+    repack: bool,
+    tables: Vec<TableFile>,
+    stats: &mut CompactStats,
+) -> Result<(), String> {
     let objects_root = file_utils::get_path_objects_root();
     let sidecars = list_signature_sidecars(&objects_root)?;
 
     // The tables this run consumes, the entries they and the sidecars contribute, and the tables
     // it only consults: full ones an incremental run leaves in place.
     let mut inputs: Vec<PathBuf> = Vec::new();
-    let mut merged: std::collections::BTreeMap<[u8; HASH_LEN], Vec<u8>> = std::collections::BTreeMap::new();
+    let mut merged: std::collections::BTreeMap<[u8; HASH_LEN], Vec<u8>> =
+        std::collections::BTreeMap::new();
     let mut consulted: Vec<(&Path, &SignatureTable<memmap2::Mmap>)> = Vec::new();
 
     for file in &tables {
@@ -4954,7 +5427,9 @@ fn sweep_signatures(bound: usize,
                 }
                 inputs.push(file.path.clone());
             }
-            Err(detail) => stats.signature_tables_unreadable.push(corrupt_table_message(&file.path, detail)),
+            Err(detail) => {
+                stats.signature_tables_unreadable.push(corrupt_table_message(&file.path, detail))
+            }
         }
     }
 
@@ -4962,7 +5437,8 @@ fn sweep_signatures(bound: usize,
         return Ok(());
     }
 
-    let sidecar_hashes: Vec<[u8; HASH_LEN]> = sidecars.iter()
+    let sidecar_hashes: Vec<[u8; HASH_LEN]> = sidecars
+        .iter()
         .map(|(hash, _)| hash_to_bytes(hash).expect("a listed sidecar names a hash"))
         .collect();
 
@@ -4974,8 +5450,9 @@ fn sweep_signatures(bound: usize,
     } else {
         None
     };
-    let present = |hash_bytes: &[u8; HASH_LEN]| presence.as_ref()
-        .map_or(Presence::Packed, |presence| presence[hash_bytes]);
+    let present = |hash_bytes: &[u8; HASH_LEN]| {
+        presence.as_ref().map_or(Presence::Packed, |presence| presence[hash_bytes])
+    };
 
     merged.retain(|hash_bytes, _| {
         let keep = present(hash_bytes) != Presence::Absent;
@@ -4992,7 +5469,9 @@ fn sweep_signatures(bound: usize,
 
     for ((hash, path), hash_bytes) in sidecars.iter().zip(sidecar_hashes) {
         let conflict = |reason: String| SignatureConflict {
-            parcel: hash.clone(), sidecar_path: path.to_string_lossy().to_string(), reason,
+            parcel: hash.clone(),
+            sidecar_path: path.to_string_lossy().to_string(),
+            reason,
         };
 
         let bytes = match std::fs::read(path) {
@@ -5026,20 +5505,29 @@ fn sweep_signatures(bound: usize,
             tabled = match table.lookup(&hash_bytes) {
                 signature_table::Lookup::Found(entry) => Some(Ok((entry, Some(*table_path)))),
                 signature_table::Lookup::Missing => None,
-                signature_table::Lookup::Corrupt(detail) => Some(Err(corrupt_table_message(table_path, detail))),
+                signature_table::Lookup::Corrupt(detail) => {
+                    Some(Err(corrupt_table_message(table_path, detail)))
+                }
             };
         }
 
         match tabled {
             Some(Ok((entry, _))) if entry == bytes.as_slice() => leftovers.push(path),
-            Some(Ok((_, table_path))) => stats.signature_conflicts.push(conflict(match table_path {
-                Some(table_path) => format!(
-                    "it differs from the signature in table \"{}\", which stands", table_path.to_string_lossy()
-                ),
-                None => "it differs from the signature already tabled for this parcel, which stands".to_string(),
-            })),
+            Some(Ok((_, table_path))) => {
+                stats.signature_conflicts.push(conflict(match table_path {
+                    Some(table_path) => format!(
+                        "it differs from the signature in table \"{}\", which stands",
+                        table_path.to_string_lossy()
+                    ),
+                    None => {
+                        "it differs from the signature already tabled for this parcel, which stands"
+                            .to_string()
+                    }
+                }))
+            }
             Some(Err(message)) => stats.signature_conflicts.push(conflict(format!(
-                "it cannot be compared with the tabled signature: {}", message
+                "it cannot be compared with the tabled signature: {}",
+                message
             ))),
             None => {
                 merged.insert(hash_bytes, bytes);
@@ -5063,7 +5551,9 @@ fn sweep_signatures(bound: usize,
     let remove = |path: &Path, what: &str| match crate::util::file_utils::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("Error while removing {} \"{}\": {}", what, path.to_string_lossy(), e)),
+        Err(e) => {
+            Err(format!("Error while removing {} \"{}\": {}", what, path.to_string_lossy(), e))
+        }
     };
 
     // A moved signature counts once its table is durable, even if its file was already gone.
@@ -5116,9 +5606,11 @@ struct PublishedTables {
 /// A name is its content, so a table that `stands` under a chunk's name already holds its bytes:
 /// it is never rewritten over itself (a rename over a file another reader has mapped fails on
 /// Windows).
-fn write_signature_tables(entries: &[([u8; HASH_LEN], Vec<u8>)],
-                          bound: usize,
-                          stands: impl Fn(&Path) -> bool) -> Result<PublishedTables, String> {
+fn write_signature_tables(
+    entries: &[([u8; HASH_LEN], Vec<u8>)],
+    bound: usize,
+    stands: impl Fn(&Path) -> bool,
+) -> Result<PublishedTables, String> {
     let pack_folder = &pack_folder();
     let mut names: HashSet<PathBuf> = HashSet::new();
     let mut written: Vec<DurablePath> = Vec::new();
@@ -5130,7 +5622,10 @@ fn write_signature_tables(entries: &[([u8; HASH_LEN], Vec<u8>)],
             names.insert(final_path.to_path_buf());
             continue;
         }
-        let temp = file_utils::UnpublishedTemp::new(temp_path(pack_folder, FILE_EXTENSION_SIGNATURE_TABLE));
+        let temp = file_utils::UnpublishedTemp::new(temp_path(
+            pack_folder,
+            FILE_EXTENSION_SIGNATURE_TABLE,
+        ));
         file_utils::write_and_sync_file(temp.path(), &signature_table::build(chunk))?;
 
         // A taint already standing refuses the publish before its first rename, and the temp
@@ -5139,9 +5634,13 @@ fn write_signature_tables(entries: &[([u8; HASH_LEN], Vec<u8>)],
             file_utils::refuse_if_taint_standing(&[&durable])?;
         }
 
-        file_utils::rename(temp.path(), final_path).map_err(|e| format!(
-            "Error while finalizing signature table \"{}\": {}", final_path.to_string_lossy(), e
-        ))?;
+        file_utils::rename(temp.path(), final_path).map_err(|e| {
+            format!(
+                "Error while finalizing signature table \"{}\": {}",
+                final_path.to_string_lossy(),
+                e
+            )
+        })?;
         temp.hand_off();
         names.insert(final_path.to_path_buf());
         written.push(durable);
@@ -5163,7 +5662,10 @@ fn write_signature_tables(entries: &[([u8; HASH_LEN], Vec<u8>)],
 /// # Returns
 /// * `Ok(usize)`   - How many tables were written.
 /// * `Err(String)` - If a table could not be written durably.
-pub(crate) fn publish_signature_tables(entries: &[([u8; HASH_LEN], Vec<u8>)], bound: usize) -> Result<usize, String> {
+pub(crate) fn publish_signature_tables(
+    entries: &[([u8; HASH_LEN], Vec<u8>)],
+    bound: usize,
+) -> Result<usize, String> {
     if entries.is_empty() {
         return Ok(0);
     }
@@ -5217,8 +5719,12 @@ fn read_target(target: &PackTarget) -> Result<ReadOutcome, String> {
 
             let raw = match object_utils::decode_object_bounded(compressed.as_slice()) {
                 Ok(raw) => raw,
-                Err(object_utils::BoundedDecodeError::Malformed(_)) => return Ok(ReadOutcome::CorruptLoose),
-                Err(object_utils::BoundedDecodeError::OverCeiling) => return Ok(ReadOutcome::OverCeiling),
+                Err(object_utils::BoundedDecodeError::Malformed(_)) => {
+                    return Ok(ReadOutcome::CorruptLoose);
+                }
+                Err(object_utils::BoundedDecodeError::OverCeiling) => {
+                    return Ok(ReadOutcome::OverCeiling);
+                }
             };
 
             if object_utils::verify_object_bytes(&sign_utils::to_hex(&target.hash), &raw).is_err() {
@@ -5233,11 +5739,13 @@ fn read_target(target: &PackTarget) -> Result<ReadOutcome, String> {
             // through (`retrieve_object_by_hash`) can fail for a live duplicated hash with no
             // servable copy, aborting the whole compact before the destructive sweep -- name the
             // failing hash and point at the remedy rather than surfacing the read's bare error.
-            let raw = file_utils::retrieve_object_by_hash(&hash_hex).map_err(|e| format!(
-                "Error while repacking object {}: {} -- no verifiable copy could be found; \
+            let raw = file_utils::retrieve_object_by_hash(&hash_hex).map_err(|e| {
+                format!(
+                    "Error while repacking object {}: {} -- no verifiable copy could be found; \
                 run \"forklift heal\" to check for a recoverable copy.",
-                hash_hex, e
-            ))?;
+                    hash_hex, e
+                )
+            })?;
             let compressed = zstd::encode_all(raw.as_slice(), 0)
                 .map_err(|e| format!("Error while compressing a repacked object: {}", e))?;
             Ok(ReadOutcome::Bytes(raw, compressed))
@@ -5305,14 +5813,15 @@ impl PrepSlot {
 /// Prepare a batch of targets, fanning the (read + path-delta compress) across the cores. A
 /// `CopyRecord` target needs no preparation (it is byte-copied on the write path), so its slot
 /// is [`PrepSlot::Copy`]. Results are positionally aligned with `batch`.
-fn prepare_batch(batch: &[PackTarget],
-                 path_bases: &HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>) -> Result<Vec<PrepSlot>, String> {
+fn prepare_batch(
+    batch: &[PackTarget],
+    path_bases: &HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>,
+) -> Result<Vec<PrepSlot>, String> {
     // Below this many objects the threads cost more than the reads/compressions they share.
     const PARALLEL_THRESHOLD: usize = 8;
 
-    let to_prepare = batch.iter()
-        .filter(|target| !matches!(target.source, Source::CopyRecord { .. }))
-        .count();
+    let to_prepare =
+        batch.iter().filter(|target| !matches!(target.source, Source::CopyRecord { .. })).count();
 
     if to_prepare < PARALLEL_THRESHOLD {
         return batch.iter().map(|target| prepare_target(target, path_bases)).collect();
@@ -5334,8 +5843,10 @@ fn prepare_batch(batch: &[PackTarget],
 /// corrupt loose object is [`PrepSlot::CorruptLoose`], and an over-ceiling one is
 /// [`PrepSlot::OverCeiling`] (see `read_target`). The window fallback is *not* done here: it
 /// depends on the objects written just before, so it stays on the sequential path.
-fn prepare_target(target: &PackTarget,
-                  path_bases: &HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>) -> Result<PrepSlot, String> {
+fn prepare_target(
+    target: &PackTarget,
+    path_bases: &HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>,
+) -> Result<PrepSlot, String> {
     if matches!(target.source, Source::CopyRecord { .. }) {
         return Ok(PrepSlot::Copy);
     }
@@ -5402,8 +5913,12 @@ fn prepare_target(target: &PackTarget,
 ///   holding every damaged pack's verdict.
 /// * `Err(String)`           - A salvaged object could not be written, or the store could not be
 ///   consulted; nothing has been deleted.
-fn salvage_damaged_packs(packs: &PackSet) -> Result<(HashSet<PathBuf>, SalvageRegistration), String> {
-    let mut salvages: Vec<PackSalvage> = packs.packs.iter()
+fn salvage_damaged_packs(
+    packs: &PackSet,
+) -> Result<(HashSet<PathBuf>, SalvageRegistration), String> {
+    let mut salvages: Vec<PackSalvage> = packs
+        .packs
+        .iter()
         .filter(|pack| pack.validate_full().is_err())
         .map(|pack| PackSalvage::walk(pack))
         .collect();
@@ -5428,7 +5943,10 @@ fn salvage_damaged_packs(packs: &PackSet) -> Result<(HashSet<PathBuf>, SalvageRe
         let index_path = salvage.pack.index_path();
         if salvage.is_complete()? {
             complete.insert(index_path.clone());
-            verdicts.push((index_path, Salvaged::Complete(Arc::new(salvage.pack.index.raw_record_hashes()))));
+            verdicts.push((
+                index_path,
+                Salvaged::Complete(Arc::new(salvage.pack.index.raw_record_hashes())),
+            ));
         } else {
             verdicts.push((index_path, Salvaged::Incomplete));
         }
@@ -5454,7 +5972,8 @@ impl<'a> PackSalvage<'a> {
         let data: &[u8] = &pack.data;
 
         // A walk that loses sync resumes only where a sound bucket says a record starts.
-        let mut resync: Vec<u64> = pack.index.valid_bucket_records().iter().map(|record| record.offset).collect();
+        let mut resync: Vec<u64> =
+            pack.index.valid_bucket_records().iter().map(|record| record.offset).collect();
         resync.sort_unstable();
         resync.dedup();
 
@@ -5488,7 +6007,10 @@ impl<'a> PackSalvage<'a> {
                     // the write whenever some unreadable copy is listed (a corrupt loose file, a
                     // bad record in another pack), leaving the object unrecovered with its bytes
                     // in hand; the forced write supersedes a corrupt loose file in one rename.
-                    if !matches!(file_utils::read_object_classified(&hash)?, file_utils::StoreReadOutcome::Verified(_)) {
+                    if !matches!(
+                        file_utils::read_object_classified(&hash)?,
+                        file_utils::StoreReadOutcome::Verified(_)
+                    ) {
                         object_utils::force_store_object_bytes(&hash, &bytes)?;
                     }
                     self.decoded.push(hash);
@@ -5508,7 +6030,10 @@ impl<'a> PackSalvage<'a> {
             return Ok(false);
         }
         for hash in &self.decoded {
-            if !matches!(file_utils::read_object_classified(hash)?, file_utils::StoreReadOutcome::Verified(_)) {
+            if !matches!(
+                file_utils::read_object_classified(hash)?,
+                file_utils::StoreReadOutcome::Verified(_)
+            ) {
                 return Ok(false);
             }
         }
@@ -5599,11 +6124,16 @@ fn decode_salvaged_record(record: &[u8]) -> Result<SalvagedRecord, String> {
             let Ok((target_len, read)) = byte_utils::number_from_vlq_bytes(HASH_LEN, body) else {
                 return Ok(SalvagedRecord::Undecodable);
             };
-            let base = match file_utils::read_object_classified(&sign_utils::to_hex(&body[..HASH_LEN]))? {
-                file_utils::StoreReadOutcome::Verified(base) => base,
-                _ => return Ok(SalvagedRecord::BaseUnreadable),
-            };
-            match delta_utils::decompress_delta(&base, &body[HASH_LEN + read..], target_len as usize) {
+            let base =
+                match file_utils::read_object_classified(&sign_utils::to_hex(&body[..HASH_LEN]))? {
+                    file_utils::StoreReadOutcome::Verified(base) => base,
+                    _ => return Ok(SalvagedRecord::BaseUnreadable),
+                };
+            match delta_utils::decompress_delta(
+                &base,
+                &body[HASH_LEN + read..],
+                target_len as usize,
+            ) {
                 Ok(bytes) => SalvagedRecord::Decoded(bytes),
                 Err(_) => SalvagedRecord::Undecodable,
             }
@@ -5659,8 +6189,9 @@ pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
     let _store = match lock_utils::StoreLock::acquire() {
         Ok(lock) => lock,
         // Readable text, not a frame: heal prints it as a note.
-        Err(held @ crate::error::CoreError::Refusal { .. }) =>
-            return Ok(IndexRebuild { skipped: Some(held.to_string()), ..IndexRebuild::default() }),
+        Err(held @ crate::error::CoreError::Refusal { .. }) => {
+            return Ok(IndexRebuild { skipped: Some(held.to_string()), ..IndexRebuild::default() });
+        }
         Err(crate::error::CoreError::Other(fault)) => return Err(fault),
     };
 
@@ -5713,19 +6244,23 @@ struct RebuildCandidate {
 /// no index, an index that does not parse and is not of another version, or an index that fails
 /// full validation. Only `<64 hex>.pack` names qualify, the names a writer gives.
 fn rebuild_candidates(folder: &Path) -> Result<Vec<RebuildCandidate>, String> {
-    let PackSet { unenumerable, damaged, stamp, .. } = load_packs_from_disk(folder, IndexCheck::Full)?;
+    let PackSet { unenumerable, damaged, stamp, .. } =
+        load_packs_from_disk(folder, IndexCheck::Full)?;
 
-    let indexed = unenumerable.iter()
+    let indexed = unenumerable
+        .iter()
         .filter(|pack| !pack.foreign_version)
         .map(|pack| &pack.index_path)
         .chain(damaged.iter().map(|pack| &pack.index_path))
         .map(|index| index.with_extension(FILE_EXTENSION_PACK_DATA))
         .filter(|data| data.is_file())
         .map(|data_path| RebuildCandidate { data_path, index_less: false });
-    let index_less = orphan_data_files(folder, &stamp.names).into_iter()
+    let index_less = orphan_data_files(folder, &stamp.names)
+        .into_iter()
         .map(|data_path| RebuildCandidate { data_path, index_less: true });
 
-    let mut candidates: Vec<RebuildCandidate> = indexed.chain(index_less)
+    let mut candidates: Vec<RebuildCandidate> = indexed
+        .chain(index_less)
         .filter(|candidate| is_written_pack_name(&candidate.data_path))
         .collect();
     candidates.sort_by(|a, b| a.data_path.cmp(&b.data_path));
@@ -5765,7 +6300,9 @@ fn rebuild_index(folder: &Path, candidate: &RebuildCandidate) -> Result<Publishe
             let synced = sync_pack_folder_again_or_taint(folder, std::slice::from_ref(&index));
             Ok(Published { set_aside: None, unsynced: synced.err() })
         }
-        IndexPlacement::AlreadyPresent => Err("an index for it appeared while it was rebuilt".to_string()),
+        IndexPlacement::AlreadyPresent => {
+            Err("an index for it appeared while it was rebuilt".to_string())
+        }
     }
 }
 
@@ -5777,14 +6314,17 @@ fn rebuild_index(folder: &Path, candidate: &RebuildCandidate) -> Result<Publishe
 /// * `Ok((String, Vec<u8>))` - The file's pack id and the bytes of its index.
 /// * `Err(String)`           - Why no index is derived for it.
 fn decode_index_from_data(data_path: &Path) -> Result<(String, Vec<u8>), String> {
-    let data = std::fs::read(data_path)
-        .map_err(|e| format!("its data file could not be read: {}", e))?;
+    let data =
+        std::fs::read(data_path).map_err(|e| format!("its data file could not be read: {}", e))?;
     if data.len() < PACK_DATA_HEADER_LEN as usize || &data[0..8] != PACK_DATA_MAGIC {
         return Err("its data file is not a pack data file".to_string());
     }
     let version = read_u32_le(&data, 8);
     if version != PACK_FORMAT_VERSION {
-        return Err(format!("its data file has format version {}, but this build reads only version {}", version, PACK_FORMAT_VERSION));
+        return Err(format!(
+            "its data file has format version {}, but this build reads only version {}",
+            version, PACK_FORMAT_VERSION
+        ));
     }
 
     let (ranges, gap) = walk_pack_records(&data, &[]);
@@ -5795,7 +6335,9 @@ fn decode_index_from_data(data_path: &Path) -> Result<(String, Vec<u8>), String>
     let records = rebuilt_records(&data, &ranges)?;
     let stem = data_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
     if compute_pack_id(&records) != stem {
-        return Err("its data file is damaged: the records it holds do not re-derive its name".to_string());
+        return Err(
+            "its data file is damaged: the records it holds do not re-derive its name".to_string()
+        );
     }
 
     Ok((stem.to_string(), build_index_bytes(&records)))
@@ -5818,16 +6360,22 @@ enum IndexPlacement {
 /// falls back to a check before a plain rename; that index then lists the same records, since a
 /// pack's id is derived from them. A rename that returns another error is read back as
 /// [`publish_pack_pair`] reads one: when it landed, the index is `Placed`, so the caller syncs it.
-fn place_index_if_absent(folder: &Path,
-                         index: &DurablePath,
-                         index_bytes: &[u8],
-                         rename_no_replace: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<IndexPlacement, String> {
+fn place_index_if_absent(
+    folder: &Path,
+    index: &DurablePath,
+    index_bytes: &[u8],
+    rename_no_replace: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<IndexPlacement, String> {
     let temp = file_utils::UnpublishedTemp::new(temp_path(folder, FILE_EXTENSION_PACK_INDEX));
     file_utils::write_and_sync_file(temp.path(), index_bytes)?;
 
     match rename_no_replace(temp.path(), index.as_path()) {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(IndexPlacement::AlreadyPresent),
-        Err(e) if !rename_landed(temp.path(), index.as_path()) => Err(format!("its rebuilt index could not be put in place: {}", e)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(IndexPlacement::AlreadyPresent)
+        }
+        Err(e) if !rename_landed(temp.path(), index.as_path()) => {
+            Err(format!("its rebuilt index could not be put in place: {}", e))
+        }
         _ => {
             temp.hand_off();
             invalidate_cache();
@@ -5847,7 +6395,9 @@ fn adopt_index_less_packs(folder: &Path) {
     let mut names: Vec<OsString> = entries.flatten().map(|entry| entry.file_name()).collect();
     names.sort();
 
-    for data_path in orphan_data_files(folder, &names).into_iter().filter(|data| is_written_pack_name(data)) {
+    for data_path in
+        orphan_data_files(folder, &names).into_iter().filter(|data| is_written_pack_name(data))
+    {
         let _ = adopt_index_less_pack(folder, &data_path);
     }
 }
@@ -5868,7 +6418,10 @@ fn adopt_index_less_pack(folder: &Path, data_path: &Path) -> Result<(), String> 
 /// Decode every record of a walked data file and give the sorted index records for it. A delta's
 /// base is looked for in the same file first, then in the store; a base found in neither leaves
 /// the file unrebuilt for this round.
-fn rebuilt_records(data: &[u8], ranges: &[std::ops::Range<usize>]) -> Result<Vec<([u8; HASH_LEN], u64, u64)>, String> {
+fn rebuilt_records(
+    data: &[u8],
+    ranges: &[std::ops::Range<usize>],
+) -> Result<Vec<([u8; HASH_LEN], u64, u64)>, String> {
     let mut hashes: Vec<Option<[u8; HASH_LEN]>> = vec![None; ranges.len()];
     let mut in_file: HashMap<[u8; HASH_LEN], usize> = HashMap::new();
 
@@ -5896,11 +6449,18 @@ fn rebuilt_records(data: &[u8], ranges: &[std::ops::Range<usize>]) -> Result<Vec
 
     let unresolved = hashes.iter().filter(|hash| hash.is_none()).count();
     if unresolved > 0 {
-        return Err(format!("{} of its delta records name a base that no readable copy holds", unresolved));
+        return Err(format!(
+            "{} of its delta records name a base that no readable copy holds",
+            unresolved
+        ));
     }
 
-    let mut records: Vec<([u8; HASH_LEN], u64, u64)> = hashes.into_iter().zip(ranges)
-        .map(|(hash, range)| (hash.expect("every record resolved"), range.start as u64, range.len() as u64))
+    let mut records: Vec<([u8; HASH_LEN], u64, u64)> = hashes
+        .into_iter()
+        .zip(ranges)
+        .map(|(hash, range)| {
+            (hash.expect("every record resolved"), range.start as u64, range.len() as u64)
+        })
         .collect();
     records.sort_by_key(|record| record.0);
     Ok(records)
@@ -5909,13 +6469,18 @@ fn rebuilt_records(data: &[u8], ranges: &[std::ops::Range<usize>]) -> Result<Vec
 /// Decode the walked record at `ranges[at]`: `Ok(None)` while its delta base reads from neither
 /// the decoded part of this file (`in_file`) nor the store. A record that does not decode refuses
 /// the whole file.
-fn decode_in_file(data: &[u8],
-                  ranges: &[std::ops::Range<usize>],
-                  in_file: &HashMap<[u8; HASH_LEN], usize>,
-                  at: usize,
-                  depth: u32) -> Result<Option<Vec<u8>>, String> {
+fn decode_in_file(
+    data: &[u8],
+    ranges: &[std::ops::Range<usize>],
+    in_file: &HashMap<[u8; HASH_LEN], usize>,
+    at: usize,
+    depth: u32,
+) -> Result<Option<Vec<u8>>, String> {
     if depth > MAX_DELTA_CHAIN {
-        return Err("its data file is damaged: a delta chain in it is longer than any writer makes".to_string());
+        return Err(
+            "its data file is damaged: a delta chain in it is longer than any writer makes"
+                .to_string(),
+        );
     }
     let undecodable = || "its data file is damaged: a record in it does not decode".to_string();
     let Some((&kind, body)) = data[ranges[at].clone()].split_first() else {
@@ -5923,16 +6488,22 @@ fn decode_in_file(data: &[u8],
     };
 
     match kind {
-        RECORD_FULL => object_utils::decode_object_bounded(body).map(Some).map_err(|_| undecodable()),
+        RECORD_FULL => {
+            object_utils::decode_object_bounded(body).map(Some).map_err(|_| undecodable())
+        }
         RECORD_DELTA if body.len() >= HASH_LEN => {
-            let (target_len, read) = byte_utils::number_from_vlq_bytes(HASH_LEN, body).map_err(|_| undecodable())?;
-            let base_hash: [u8; HASH_LEN] = body[..HASH_LEN].try_into().expect("the length was checked");
+            let (target_len, read) =
+                byte_utils::number_from_vlq_bytes(HASH_LEN, body).map_err(|_| undecodable())?;
+            let base_hash: [u8; HASH_LEN] =
+                body[..HASH_LEN].try_into().expect("the length was checked");
             let base = match in_file.get(&base_hash) {
                 Some(&base_at) => decode_in_file(data, ranges, in_file, base_at, depth + 1)?,
-                None => match file_utils::read_object_classified(&sign_utils::to_hex(&base_hash))? {
-                    file_utils::StoreReadOutcome::Verified(base) => Some(base),
-                    _ => None,
-                },
+                None => {
+                    match file_utils::read_object_classified(&sign_utils::to_hex(&base_hash))? {
+                        file_utils::StoreReadOutcome::Verified(base) => Some(base),
+                        _ => None,
+                    }
+                }
             };
             let Some(base) = base else {
                 return Ok(None);
@@ -5951,26 +6522,39 @@ fn decode_in_file(data: &[u8],
 /// standing-taint re-check: heal rebuilds while the taint it is resolving stands, and an index
 /// put in place unsynced earlier in the same rebuild records one, so the re-check would refuse
 /// every publish after it.
-fn publish_rebuilt_index(folder: &Path, index: &DurablePath, index_bytes: &[u8]) -> Result<Published, String> {
+fn publish_rebuilt_index(
+    folder: &Path,
+    index: &DurablePath,
+    index_bytes: &[u8],
+) -> Result<Published, String> {
     let index_path = index.as_path();
     let temp = temp_path(folder, FILE_EXTENSION_PACK_INDEX);
-    file_utils::write_and_sync_file(&temp, index_bytes).inspect_err(|_| { let _ = file_utils::remove_file(&temp); })?;
+    file_utils::write_and_sync_file(&temp, index_bytes).inspect_err(|_| {
+        let _ = file_utils::remove_file(&temp);
+    })?;
 
     // Any mapping of the old index goes before it is moved.
     invalidate_cache();
     let set_aside = match std::fs::symlink_metadata(index_path) {
-        Ok(_) => Some(set_index_aside(index_path).inspect_err(|_| { let _ = file_utils::remove_file(&temp); })?),
+        Ok(_) => Some(set_index_aside(index_path).inspect_err(|_| {
+            let _ = file_utils::remove_file(&temp);
+        })?),
         Err(_) => None,
     };
     // Where the replaced index now lies, for an error that leaves it there.
     let kept_at = |aside: &Option<PathBuf>| match aside {
-        Some(aside) => format!("; the index it replaces is kept at \"{}\"", aside.to_string_lossy()),
+        Some(aside) => {
+            format!("; the index it replaces is kept at \"{}\"", aside.to_string_lossy())
+        }
         None => String::new(),
     };
     if std::fs::symlink_metadata(index_path).is_ok() {
         // The index that appeared is newer than the one set aside, so it stays.
         let _ = file_utils::remove_file(&temp);
-        return Err(format!("an index for it appeared while it was rebuilt{}", kept_at(&set_aside)));
+        return Err(format!(
+            "an index for it appeared while it was rebuilt{}",
+            kept_at(&set_aside)
+        ));
     }
 
     if let Err(e) = file_utils::rename(&temp, index_path) {
@@ -5979,7 +6563,10 @@ fn publish_rebuilt_index(folder: &Path, index: &DurablePath, index_bytes: &[u8])
         // is reported by where it still lies.
         let restored = match &set_aside {
             // An index that appeared meanwhile is newer than the one set aside, so it stays.
-            Some(aside) => std::fs::symlink_metadata(index_path).is_err() && file_utils::rename(aside, index_path).is_ok(),
+            Some(aside) => {
+                std::fs::symlink_metadata(index_path).is_err()
+                    && file_utils::rename(aside, index_path).is_ok()
+            }
             None => true,
         };
         let kept = if restored { String::new() } else { kept_at(&set_aside) };
@@ -5992,12 +6579,23 @@ fn publish_rebuilt_index(folder: &Path, index: &DurablePath, index_bytes: &[u8])
 
 /// Move a replaced index aside to `<name>.damaged-<nanos>`, keeping it for inspection.
 fn set_index_aside(index_path: &Path) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_nanos()).unwrap_or_default();
-    let name = format!("{}.damaged-{}", index_path.file_name().unwrap_or_default().to_string_lossy(), stamp);
+    let stamp = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let name = format!(
+        "{}.damaged-{}",
+        index_path.file_name().unwrap_or_default().to_string_lossy(),
+        stamp
+    );
     let target = index_path.with_file_name(name);
-    file_utils::rename(index_path, &target).map_err(|e| format!(
-        "the index it replaces could not be moved aside to \"{}\": {}", target.to_string_lossy(), e
-    ))?;
+    file_utils::rename(index_path, &target).map_err(|e| {
+        format!(
+            "the index it replaces could not be moved aside to \"{}\": {}",
+            target.to_string_lossy(),
+            e
+        )
+    })?;
     Ok(target)
 }
 
@@ -6058,18 +6656,24 @@ struct CollectedTargets {
 /// deletion census root names ([`redaction_deleter::unheld`]), and an incremental compaction
 /// leaves their loose copies unpacked, for a collection to delete. `kept` is added to a repack's
 /// live set (see [`repack_redacting`]).
-fn collect_targets(all: bool,
-                   redelta: bool,
-                   salvage: bool,
-                   evicted: &HashSet<String>,
-                   kept: &HashSet<String>,
-                   applied: &HashSet<String>) -> Result<CollectedTargets, String> {
+fn collect_targets(
+    all: bool,
+    redelta: bool,
+    salvage: bool,
+    evicted: &HashSet<String>,
+    kept: &HashSet<String>,
+    applied: &HashSet<String>,
+) -> Result<CollectedTargets, String> {
     if !all {
         // An applied redaction's loose object stays loose, where a collection can delete it.
-        let applied: HashSet<[u8; HASH_LEN]> = applied.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
+        let applied: HashSet<[u8; HASH_LEN]> =
+            applied.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
 
         return Ok(CollectedTargets {
-            targets: enumerate_loose_objects()?.into_iter().filter(|target| !applied.contains(&target.hash)).collect(),
+            targets: enumerate_loose_objects()?
+                .into_iter()
+                .filter(|target| !applied.contains(&target.hash))
+                .collect(),
             old_packs: Vec::new(),
             source_packs: Arc::new(PackSet::empty()),
             damaged_packs_dropped: Vec::new(),
@@ -6138,7 +6742,8 @@ fn collect_targets(all: bool,
             }
             Err(error) => {
                 let complete = completely_salvaged.contains(&pack.index_path());
-                let unaccounted = collect_damaged_pack(pack, complete, &live, &mut targets, &mut seen)?;
+                let unaccounted =
+                    collect_damaged_pack(pack, complete, &live, &mut targets, &mut seen)?;
                 let index_path = pack.index_path().to_string_lossy().into_owned();
                 if unaccounted.is_empty() {
                     old_packs.push(pack.data_path.clone());
@@ -6189,12 +6794,17 @@ fn collect_targets(all: bool,
                     // only when this record matches it exactly; any difference means neither
                     // copy is trusted over the other, so demote to the verified read.
                     Source::CopyRecord {
-                        pack_index: existing_pack_index, offset: existing_offset, len: existing_len, ..
+                        pack_index: existing_pack_index,
+                        offset: existing_offset,
+                        len: existing_len,
+                        ..
                     } => {
-                        let existing_record = packs.packs[*existing_pack_index].slice(*existing_offset, *existing_len)?;
+                        let existing_record = packs.packs[*existing_pack_index]
+                            .slice(*existing_offset, *existing_len)?;
                         let candidate_record = pack.slice(offset, length)?;
                         if existing_record != candidate_record {
-                            targets[existing_index].source = Source::Reconstruct { loose_source: None };
+                            targets[existing_index].source =
+                                Source::Reconstruct { loose_source: None };
                         }
                     }
                 }
@@ -6214,7 +6824,8 @@ fn collect_targets(all: bool,
             // dropped); reconstruct and re-delta it. Everything else is copied as-is — unless
             // `redelta` asked for every live object to be a recompression candidate, in which
             // case always reconstruct.
-            let base_dropped = header.is_delta && header.base.is_some_and(|b| !live.contains(&sign_utils::to_hex(&b)));
+            let base_dropped = header.is_delta
+                && header.base.is_some_and(|b| !live.contains(&sign_utils::to_hex(&b)));
             let source = if redelta || base_dropped {
                 Source::Reconstruct { loose_source: None }
             } else {
@@ -6227,7 +6838,8 @@ fn collect_targets(all: bool,
             // the same one a loose object's file size already stands in for.
             let size = header.raw_len.unwrap_or(length);
 
-            if let (Source::CopyRecord { is_delta: true, .. }, Some(base)) = (&source, header.base) {
+            if let (Source::CopyRecord { is_delta: true, .. }, Some(base)) = (&source, header.base)
+            {
                 copied_deltas.push((targets.len(), base));
             }
 
@@ -6247,15 +6859,21 @@ fn collect_targets(all: bool,
     // packed after an interrupted sweep): its deltas are re-encoded once, by the `compact --all`
     // that also removes the duplicate.
     for (index, base) in copied_deltas {
-        let base_reread = seen.get(&base)
-            .is_some_and(|&base_index| matches!(targets[base_index].source, Source::Reconstruct { .. }));
+        let base_reread = seen.get(&base).is_some_and(|&base_index| {
+            matches!(targets[base_index].source, Source::Reconstruct { .. })
+        });
         if base_reread {
             targets[index].source = Source::Reconstruct { loose_source: None };
         }
     }
 
     Ok(CollectedTargets {
-        targets, old_packs, source_packs: packs, damaged_packs_dropped, damaged_packs_kept, damaged_packs_skipped,
+        targets,
+        old_packs,
+        source_packs: packs,
+        damaged_packs_dropped,
+        damaged_packs_kept,
+        damaged_packs_skipped,
         salvage_registration,
     })
 }
@@ -6315,7 +6933,8 @@ fn collect_damaged_pack(
 
         // The size is only a sort key; a header that does not parse falls back to the on-disk
         // length rather than failing a record that has just read verified.
-        let size = read_record_header(pack, record.offset, record.length).ok()
+        let size = read_record_header(pack, record.offset, record.length)
+            .ok()
             .and_then(|header| header.raw_len)
             .unwrap_or(record.length);
 
@@ -6383,7 +7002,8 @@ fn read_record_header(pack: &LoadedPack, offset: u64, len: u64) -> Result<Record
     if record.len() < 1 + HASH_LEN {
         return Err(format!(
             "Pack \"{}\" delta record at offset {} is truncated (no base hash).",
-            pack.data_path.to_string_lossy(), offset
+            pack.data_path.to_string_lossy(),
+            offset
         ));
     }
 
@@ -6403,8 +7023,13 @@ fn read_record_header(pack: &LoadedPack, offset: u64, len: u64) -> Result<Record
 /// — the same "which pack, if any" search `retrieve_from_packs`/`is_in_packs` do, factored out
 /// for the depth ledger below, which needs the pack itself (to read the record's header) rather
 /// than its resolved bytes. A pack whose bucket for `hash` is corrupt is skipped, as a miss.
-fn locate_in_packs<'a>(hash: &[u8; HASH_LEN], packs: &'a [LoadedPack]) -> Option<(&'a LoadedPack, u64, u64)> {
-    packs.iter().find_map(|pack| pack.locate(hash).found().map(|(offset, length)| (pack, offset, length)))
+fn locate_in_packs<'a>(
+    hash: &[u8; HASH_LEN],
+    packs: &'a [LoadedPack],
+) -> Option<(&'a LoadedPack, u64, u64)> {
+    packs
+        .iter()
+        .find_map(|pack| pack.locate(hash).found().map(|(offset, length)| (pack, offset, length)))
 }
 
 /// The *true* current reconstruction depth of `hash` — 0 for a full record or a loose file,
@@ -6425,7 +7050,11 @@ fn locate_in_packs<'a>(hash: &[u8; HASH_LEN], packs: &'a [LoadedPack]) -> Option
 /// risk overflow resolving it — exactly the kind of store this ledger exists to repair. Bounded by
 /// the same backstop, so a corrupt or adversarial pack that chains without end fails this compact
 /// cleanly instead of spinning forever.
-fn true_depth(hash: [u8; HASH_LEN], known: &mut HashMap<[u8; HASH_LEN], u32>, packs: &[LoadedPack]) -> Result<u32, String> {
+fn true_depth(
+    hash: [u8; HASH_LEN],
+    known: &mut HashMap<[u8; HASH_LEN], u32>,
+    packs: &[LoadedPack],
+) -> Result<u32, String> {
     if let Some(&depth) = known.get(&hash) {
         return Ok(depth);
     }
@@ -6555,8 +7184,8 @@ impl Bloom {
 /// version as its base instead; an evicted tree is still descended, since a kept object can sit
 /// beneath it.
 fn compute_path_bases(never_bases: &HashSet<String>) -> Result<PathBases, String> {
-    let heads: Vec<String> = pallet_utils::all_pallet_refs()?
-        .into_iter().map(|(_, head)| head).collect();
+    let heads: Vec<String> =
+        pallet_utils::all_pallet_refs()?.into_iter().map(|(_, head)| head).collect();
 
     let reachable = audit_utils::collect_reachable(&heads)?;
     // Oldest first, so a file's (or a directory's) earlier version is visited before the later
@@ -6648,7 +7277,11 @@ struct PathBaseWalk<'a> {
 /// dedup is *only* about children — the tree's own path base is fixed on every occurrence, same
 /// as a blob's, since even a repeated (reverted) directory is a legitimate base for whatever
 /// comes next at that path.
-fn walk_tree_for_bases(tree_hash: &str, path_prefix: &str, walk: &mut PathBaseWalk<'_>) -> Result<(), String> {
+fn walk_tree_for_bases(
+    tree_hash: &str,
+    path_prefix: &str,
+    walk: &mut PathBaseWalk<'_>,
+) -> Result<(), String> {
     let already_expanded = walk.seen_subtrees.contains(tree_hash.as_bytes());
     if !already_expanded {
         walk.seen_subtrees.insert(tree_hash.as_bytes());
@@ -6679,10 +7312,19 @@ fn walk_tree_for_bases(tree_hash: &str, path_prefix: &str, walk: &mut PathBaseWa
     // unparseable case (a corrupt tree) simply gets no path base here rather than aborting the
     // walk — the same fallback a Bloom false positive already causes, and the object read/verify
     // path is what actually guards against corruption.
-    if let Some(tree_hash_bytes) = hash_to_bytes(tree_hash).filter(|_| !walk.never_bases.contains(tree_hash)) {
-        record_path_base(tree_hash_bytes, tree_hash, path_prefix,
-                         &mut walk.seen_trees, &mut walk.latest_tree_at_path, &mut walk.base_of,
-                         &mut walk.sequence, &mut walk.next_sequence);
+    if let Some(tree_hash_bytes) =
+        hash_to_bytes(tree_hash).filter(|_| !walk.never_bases.contains(tree_hash))
+    {
+        record_path_base(
+            tree_hash_bytes,
+            tree_hash,
+            path_prefix,
+            &mut walk.seen_trees,
+            &mut walk.latest_tree_at_path,
+            &mut walk.base_of,
+            &mut walk.sequence,
+            &mut walk.next_sequence,
+        );
     }
 
     if already_expanded {
@@ -6709,9 +7351,16 @@ fn walk_tree_for_bases(tree_hash: &str, path_prefix: &str, walk: &mut PathBaseWa
             // gives an identical answer under any equivalent key encoding, but a hash-bucketed
             // probabilistic structure does not. So this call keeps hashing exactly what the
             // pre-D/P3 code hashed.
-            record_path_base(blob_hash, &file.hash, &path,
-                             &mut walk.seen_blobs, &mut walk.latest_blob_at_path, &mut walk.base_of,
-                             &mut walk.sequence, &mut walk.next_sequence);
+            record_path_base(
+                blob_hash,
+                &file.hash,
+                &path,
+                &mut walk.seen_blobs,
+                &mut walk.latest_blob_at_path,
+                &mut walk.base_of,
+                &mut walk.sequence,
+                &mut walk.next_sequence,
+            );
         }
     }
 
@@ -6740,14 +7389,16 @@ fn walk_tree_for_bases(tree_hash: &str, path_prefix: &str, walk: &mut PathBaseWa
 // (blob and tree callers pass different ones for most of them); bundling them into one struct
 // parameter would just move the same borrows behind a name without shrinking anything real.
 #[allow(clippy::too_many_arguments)]
-fn record_path_base(hash: [u8; HASH_LEN],
-                    hash_hex: &str,
-                    path: &str,
-                    seen: &mut Bloom,
-                    latest_at_path: &mut HashMap<String, ([u8; HASH_LEN], u32)>,
-                    base_of: &mut HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>,
-                    sequence: &mut HashMap<[u8; HASH_LEN], u64>,
-                    next_sequence: &mut u64) {
+fn record_path_base(
+    hash: [u8; HASH_LEN],
+    hash_hex: &str,
+    path: &str,
+    seen: &mut Bloom,
+    latest_at_path: &mut HashMap<String, ([u8; HASH_LEN], u32)>,
+    base_of: &mut HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>,
+    sequence: &mut HashMap<[u8; HASH_LEN], u64>,
+    next_sequence: &mut u64,
+) {
     let seq = *next_sequence;
     *next_sequence += 1;
     sequence.insert(hash, seq);
@@ -6780,11 +7431,7 @@ fn record_path_base(hash: [u8; HASH_LEN],
 
 /// Join a warehouse path prefix and an entry name (`""` prefix yields the bare name).
 fn join_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", prefix, name)
-    }
+    if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
 }
 
 /// A chosen delta: the base's hash, the delta payload, and the chain depth of the base.
@@ -6793,7 +7440,10 @@ type DeltaChoice = ([u8; HASH_LEN], Vec<u8>, u32);
 /// The smallest delta of `target` against any window base whose chain is not yet at the
 /// limit, as `(base hash, delta payload, base depth)` — or `None` if the window is empty.
 /// Newest (most similar) bases are tried first.
-fn best_delta(target: &[u8], window: &VecDeque<WindowEntry>) -> Result<Option<DeltaChoice>, String> {
+fn best_delta(
+    target: &[u8],
+    window: &VecDeque<WindowEntry>,
+) -> Result<Option<DeltaChoice>, String> {
     let mut best: Option<DeltaChoice> = None;
 
     for base in window.iter().rev() {
@@ -6819,7 +7469,8 @@ fn best_delta(target: &[u8], window: &VecDeque<WindowEntry>) -> Result<Option<De
 /// * `Ok((hashes, unreadable))` - The hashes, and the count of unreadable indexes skipped.
 /// * `Err(String)`              - The objects or pack folder could not be listed.
 pub(crate) fn stored_object_hashes() -> Result<(Vec<String>, usize), String> {
-    let mut hashes: std::collections::BTreeSet<String> = enumerate_loose_objects()?.iter()
+    let mut hashes: std::collections::BTreeSet<String> = enumerate_loose_objects()?
+        .iter()
         .map(|target| target.hash.iter().map(|byte| format!("{:02x}", byte)).collect())
         .collect();
     let mut unreadable = 0;
@@ -6827,8 +7478,16 @@ pub(crate) fn stored_object_hashes() -> Result<(Vec<String>, usize), String> {
     let folder = pack_folder();
     let entries = match std::fs::read_dir(&folder) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((hashes.into_iter().collect(), 0)),
-        Err(e) => return Err(format!("Error while reading the pack folder \"{}\": {}", folder.to_string_lossy(), e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((hashes.into_iter().collect(), 0));
+        }
+        Err(e) => {
+            return Err(format!(
+                "Error while reading the pack folder \"{}\": {}",
+                folder.to_string_lossy(),
+                e
+            ));
+        }
     };
 
     for entry in entries {
@@ -6852,11 +7511,14 @@ fn enumerate_loose_objects() -> Result<Vec<PackTarget>, String> {
     let objects_root = file_utils::get_path_objects_root();
     let mut loose = Vec::new();
 
-    let folders = std::fs::read_dir(&objects_root)
-        .map_err(|e| format!("Error while reading the objects folder {}: {}", objects_root.display(), e))?;
+    let folders = std::fs::read_dir(&objects_root).map_err(|e| {
+        format!("Error while reading the objects folder {}: {}", objects_root.display(), e)
+    })?;
 
     for folder in folders {
-        let folder = folder.map_err(|e| format!("Error while listing the objects folder {}: {}", objects_root.display(), e))?;
+        let folder = folder.map_err(|e| {
+            format!("Error while listing the objects folder {}: {}", objects_root.display(), e)
+        })?;
         let prefix = folder.file_name().to_string_lossy().to_string();
 
         // The object store fans out on the first two hex characters of the hash; the pack
@@ -6865,11 +7527,14 @@ fn enumerate_loose_objects() -> Result<Vec<PackTarget>, String> {
             continue;
         }
 
-        let files = std::fs::read_dir(folder.path())
-            .map_err(|e| format!("Error while reading the objects folder {}: {}", folder.path().display(), e))?;
+        let files = std::fs::read_dir(folder.path()).map_err(|e| {
+            format!("Error while reading the objects folder {}: {}", folder.path().display(), e)
+        })?;
 
         for file in files {
-            let file = file.map_err(|e| format!("Error while listing the objects folder {}: {}", folder.path().display(), e))?;
+            let file = file.map_err(|e| {
+                format!("Error while listing the objects folder {}: {}", folder.path().display(), e)
+            })?;
             let name = file.file_name().to_string_lossy().to_string();
 
             // Sidecars are not objects (the signature sweep tables them); temp files are half-written.
@@ -6879,7 +7544,8 @@ fn enumerate_loose_objects() -> Result<Vec<PackTarget>, String> {
 
             // Packed under the path builder's spelling, and only where that spelling reaches
             // the entry: elsewhere no read ever opens it.
-            let Some((prefix, name)) = file_utils::canonical_loose_entry(&folder.path(), &name) else {
+            let Some((prefix, name)) = file_utils::canonical_loose_entry(&folder.path(), &name)
+            else {
                 continue;
             };
 
@@ -6889,7 +7555,8 @@ fn enumerate_loose_objects() -> Result<Vec<PackTarget>, String> {
                 continue;
             };
 
-            let size = file.metadata()
+            let size = file
+                .metadata()
                 .map_err(|e| format!("Error while reading loose object metadata: {}", e))?
                 .len();
 
@@ -6944,14 +7611,21 @@ impl PackWriter {
     /// Start a new pack, writing to a temp data file in `place`'s folder, to be published there.
     fn new(place: PackPlace) -> Result<PackWriter, String> {
         let pack_folder = place.folder();
-        let data_temp = file_utils::UnpublishedTemp::new(temp_path(&pack_folder, FILE_EXTENSION_PACK_DATA));
-        let file = std::fs::File::create(data_temp.path()).map_err(|e| format!(
-            "Error while creating pack file \"{}\": {}", data_temp.path().to_string_lossy(), e
-        ))?;
+        let data_temp =
+            file_utils::UnpublishedTemp::new(temp_path(&pack_folder, FILE_EXTENSION_PACK_DATA));
+        let file = std::fs::File::create(data_temp.path()).map_err(|e| {
+            format!(
+                "Error while creating pack file \"{}\": {}",
+                data_temp.path().to_string_lossy(),
+                e
+            )
+        })?;
         let mut data_writer = BufWriter::new(file);
 
-        if let Err(e) = data_writer.write_all(PACK_DATA_MAGIC)
-            .and_then(|_| data_writer.write_all(&PACK_FORMAT_VERSION.to_le_bytes())) {
+        if let Err(e) = data_writer
+            .write_all(PACK_DATA_MAGIC)
+            .and_then(|_| data_writer.write_all(&PACK_FORMAT_VERSION.to_le_bytes()))
+        {
             // `data_writer` was declared after `data_temp`, so it drops first: the file is closed
             // before the guard removes it.
             return Err(format!("Error while writing pack header: {}", e));
@@ -6970,7 +7644,12 @@ impl PackWriter {
 
     /// Append a full record (`RECORD_FULL` then the object's zstd blob, as a loose file
     /// holds it). Returns the number of bytes the record occupies in the pack.
-    fn append_full(&mut self, hash: [u8; HASH_LEN], compressed: &[u8], source: Option<PathBuf>) -> Result<u64, String> {
+    fn append_full(
+        &mut self,
+        hash: [u8; HASH_LEN],
+        compressed: &[u8],
+        source: Option<PathBuf>,
+    ) -> Result<u64, String> {
         let mut record = Vec::with_capacity(1 + compressed.len());
         record.push(RECORD_FULL);
         record.extend_from_slice(compressed);
@@ -6979,12 +7658,14 @@ impl PackWriter {
 
     /// Append a delta record (`RECORD_DELTA` then `base hash (32) || target length (VLQ) ||
     /// zstd delta payload`). Returns the number of bytes the record occupies in the pack.
-    fn append_delta(&mut self,
-                    hash: [u8; HASH_LEN],
-                    base: [u8; HASH_LEN],
-                    target_len: u64,
-                    payload: &[u8],
-                    source: Option<PathBuf>) -> Result<u64, String> {
+    fn append_delta(
+        &mut self,
+        hash: [u8; HASH_LEN],
+        base: [u8; HASH_LEN],
+        target_len: u64,
+        payload: &[u8],
+        source: Option<PathBuf>,
+    ) -> Result<u64, String> {
         let length = byte_utils::number_to_vlq_bytes(target_len);
 
         let mut record = Vec::with_capacity(1 + HASH_LEN + length.len() + payload.len());
@@ -7004,8 +7685,14 @@ impl PackWriter {
     /// Write a framed record to the data file, indexing it and remembering the loose file it
     /// replaces (if any — an object repacked from an existing pack has no loose file, its old
     /// pack being removed at the end instead). Returns the record's length.
-    fn write_record(&mut self, hash: [u8; HASH_LEN], record: &[u8], source: Option<PathBuf>) -> Result<u64, String> {
-        self.data_writer.write_all(record)
+    fn write_record(
+        &mut self,
+        hash: [u8; HASH_LEN],
+        record: &[u8],
+        source: Option<PathBuf>,
+    ) -> Result<u64, String> {
+        self.data_writer
+            .write_all(record)
             .map_err(|e| format!("Error while writing to pack: {}", e))?;
 
         let length = record.len() as u64;
@@ -7058,7 +7745,9 @@ impl PackWriter {
     fn finalize(mut self, published_before: &[DurablePath]) -> Result<Finalized, String> {
         self.data_writer.flush().map_err(|e| format!("Error while flushing pack: {}", e))?;
         if file_utils::fsync_enabled() {
-            self.data_writer.get_ref().sync_all()
+            self.data_writer
+                .get_ref()
+                .sync_all()
                 .map_err(|e| format!("Error while syncing pack: {}", e))?;
         }
 
@@ -7070,19 +7759,26 @@ impl PackWriter {
 
         // Every return before the renames removes both temps: the index's through its guard, the
         // data file's through `data_temp` when `self` drops.
-        let index_temp = file_utils::UnpublishedTemp::new(temp_path(&self.pack_folder, FILE_EXTENSION_PACK_INDEX));
+        let index_temp = file_utils::UnpublishedTemp::new(temp_path(
+            &self.pack_folder,
+            FILE_EXTENSION_PACK_INDEX,
+        ));
         file_utils::write_and_sync_file(index_temp.path(), &index_bytes)?;
 
         // A store pack is renamed to its durable paths themselves, so the paths a failed folder
         // sync records are the files these renames put in place.
         let durable = match self.place {
-            PackPlace::Store => vec![DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id)],
+            PackPlace::Store => {
+                vec![DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id)]
+            }
             PackPlace::Staging(_) => Vec::new(),
         };
         let (data_final, index_final) = match durable.as_slice() {
             [data, index] => (data.as_path().to_path_buf(), index.as_path().to_path_buf()),
-            _ => (self.pack_folder.join(format!("{}.{}", pack_id, FILE_EXTENSION_PACK_DATA)),
-                self.pack_folder.join(format!("{}.{}", pack_id, FILE_EXTENSION_PACK_INDEX))),
+            _ => (
+                self.pack_folder.join(format!("{}.{}", pack_id, FILE_EXTENSION_PACK_DATA)),
+                self.pack_folder.join(format!("{}.{}", pack_id, FILE_EXTENSION_PACK_INDEX)),
+            ),
         };
 
         // A run's first store pack is refused before its renames while a taint stands, and both
@@ -7096,15 +7792,28 @@ impl PackWriter {
         // completed forward by the next compaction (`adopt_index_less_packs`). The temps' guards
         // remove only a temp still standing. The run's earlier packs, and a data file that
         // landed, are synced or tainted before the error returns.
-        if let Err((file, e)) = publish_pack_pair(self.data_temp.path(), &data_final, index_temp.path(), &index_final,
-                                                  |from, to| file_utils::rename(from, to)) {
+        if let Err((file, e)) = publish_pack_pair(
+            self.data_temp.path(),
+            &data_final,
+            index_temp.path(),
+            &index_final,
+            |from, to| file_utils::rename(from, to),
+        ) {
             let mut landed = published_before.to_vec();
             if file == PackFile::Index {
                 landed.extend(durable.first().cloned());
             }
             let error = match file {
-                PackFile::Data => format!("Error while finalizing pack data \"{}\": {}", data_final.to_string_lossy(), e),
-                PackFile::Index => format!("Error while finalizing pack index \"{}\": {}", index_final.to_string_lossy(), e),
+                PackFile::Data => format!(
+                    "Error while finalizing pack data \"{}\": {}",
+                    data_final.to_string_lossy(),
+                    e
+                ),
+                PackFile::Index => format!(
+                    "Error while finalizing pack index \"{}\": {}",
+                    index_final.to_string_lossy(),
+                    e
+                ),
             };
             return Err(sync_after_failed_publish(&self.pack_folder, &landed, error));
         }
@@ -7132,11 +7841,13 @@ enum PackFile {
 /// this live process, and only the 24-hour stale sweep removes one otherwise. A landed data rename
 /// goes on to the index rename, and a landed index rename completes the publish. Any other state,
 /// including an existence that cannot be read, returns the error as it came, naming the file.
-fn publish_pack_pair(data_temp: &Path,
-                     data_final: &Path,
-                     index_temp: &Path,
-                     index_final: &Path,
-                     rename: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), (PackFile, std::io::Error)> {
+fn publish_pack_pair(
+    data_temp: &Path,
+    data_final: &Path,
+    index_temp: &Path,
+    index_final: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), (PackFile, std::io::Error)> {
     let publish = |from: &Path, to: &Path, file: PackFile| match rename(from, to) {
         Err(_) if rename_landed(from, to) => Ok(()),
         result => result.map_err(|e| (file, e)),
@@ -7164,7 +7875,10 @@ fn sync_after_failed_publish(folder: &Path, published: &[DurablePath], error: St
     }
     match sync_pack_folder_or_taint(folder, published) {
         Ok(()) => error,
-        Err(sync_error) => format!("{} (additionally, after the files already put in place: {})", error, sync_error),
+        Err(sync_error) => format!(
+            "{} (additionally, after the files already put in place: {})",
+            error, sync_error
+        ),
     }
 }
 
@@ -7180,7 +7894,11 @@ struct Finalized {
 
 /// Note a finalized store pack's files in a repack's set of new pack files, and each one not
 /// already there in the list its folder sync records.
-fn note_new_pack_files(files: &mut HashSet<PathBuf>, durable: &mut Vec<DurablePath>, finalized: Vec<DurablePath>) {
+fn note_new_pack_files(
+    files: &mut HashSet<PathBuf>,
+    durable: &mut Vec<DurablePath>,
+    finalized: Vec<DurablePath>,
+) {
     for path in finalized {
         if files.insert(path.as_path().to_path_buf()) {
             durable.push(path);
@@ -7239,15 +7957,19 @@ impl TransportPackBuilder {
 
     /// Append a bundle delta in the native pack's framing. Both formats use the same zstd
     /// dictionary payload; only the base-hash and target-length encodings differ.
-    pub fn append_delta(&mut self,
-                        target_hash: &str,
-                        base_hash: &str,
-                        target_len: u64,
-                        payload: &[u8]) -> Result<(), String> {
-        let target = hash_to_bytes(target_hash)
-            .ok_or_else(|| format!("Cannot pack \"{}\": not a 64-character object hash.", target_hash))?;
-        let base = hash_to_bytes(base_hash)
-            .ok_or_else(|| format!("Cannot delta against \"{}\": not a 64-character object hash.", base_hash))?;
+    pub fn append_delta(
+        &mut self,
+        target_hash: &str,
+        base_hash: &str,
+        target_len: u64,
+        payload: &[u8],
+    ) -> Result<(), String> {
+        let target = hash_to_bytes(target_hash).ok_or_else(|| {
+            format!("Cannot pack \"{}\": not a 64-character object hash.", target_hash)
+        })?;
+        let base = hash_to_bytes(base_hash).ok_or_else(|| {
+            format!("Cannot delta against \"{}\": not a 64-character object hash.", base_hash)
+        })?;
         self.writer_mut()?.append_delta(target, base, target_len, payload, None)?;
         self.roll_if_needed()
     }
@@ -7289,8 +8011,10 @@ impl TransportPackBuilder {
         }
 
         self.artifacts.push(TransportPackArtifact {
-            data_path: data_path.ok_or_else(|| "A built transport pack has no data file.".to_string())?,
-            index_path: index_path.ok_or_else(|| "A built transport pack has no index file.".to_string())?,
+            data_path: data_path
+                .ok_or_else(|| "A built transport pack has no data file.".to_string())?,
+            index_path: index_path
+                .ok_or_else(|| "A built transport pack has no index file.".to_string())?,
         });
         Ok(())
     }
@@ -7381,9 +8105,11 @@ impl StoreIngest {
     /// policy is the bundle builder's: never delta an over-large target (the read-side bomb
     /// ceiling), never extend a maximal chain, and never keep a delta that is not actually
     /// smaller than the object it encodes.
-    pub fn store_with_base(&mut self,
-                           object: &LooseObject,
-                           base: Option<IngestBase<'_>>) -> Result<IngestStored, String> {
+    pub fn store_with_base(
+        &mut self,
+        object: &LooseObject,
+        base: Option<IngestBase<'_>>,
+    ) -> Result<IngestStored, String> {
         let Some(hash_bytes) = self.admit(object)? else {
             return Ok(IngestStored::AlreadyPresent);
         };
@@ -7394,14 +8120,21 @@ impl StoreIngest {
                 && base.hash != object.hash;
 
             if deltable {
-                let base_hash = hash_to_bytes(base.hash).ok_or_else(|| format!(
-                    "Cannot delta against \"{}\": not a 64-character object hash.", base.hash
-                ))?;
+                let base_hash = hash_to_bytes(base.hash).ok_or_else(|| {
+                    format!(
+                        "Cannot delta against \"{}\": not a 64-character object hash.",
+                        base.hash
+                    )
+                })?;
                 let delta = delta_utils::compress_delta(base.bytes, &object.content)?;
 
                 if delta.len() < object.content.len() {
                     self.writer_mut()?.append_delta(
-                        hash_bytes, base_hash, object.content.len() as u64, &delta, None
+                        hash_bytes,
+                        base_hash,
+                        object.content.len() as u64,
+                        &delta,
+                        None,
                     )?;
                     self.appended.insert(hash_bytes);
                     self.objects += 1;
@@ -7454,9 +8187,9 @@ impl StoreIngest {
     fn admit(&mut self, object: &LooseObject) -> Result<Option<[u8; HASH_LEN]>, String> {
         object_utils::check_object_ceiling(&object.object_type, object.content.len())?;
 
-        let hash_bytes = hash_to_bytes(&object.hash).ok_or_else(|| format!(
-            "Cannot pack \"{}\": not a 64-character object hash.", object.hash
-        ))?;
+        let hash_bytes = hash_to_bytes(&object.hash).ok_or_else(|| {
+            format!("Cannot pack \"{}\": not a 64-character object hash.", object.hash)
+        })?;
 
         if self.appended.contains(&hash_bytes) || file_utils::does_object_exist(&object.hash)? {
             return Ok(None);
@@ -7476,7 +8209,11 @@ impl StoreIngest {
 
     fn writer_mut(&mut self) -> Result<&mut PackWriter, String> {
         if self.writer.is_none() {
-            debug_assert_eq!(PackPlace::Store.folder(), self.folder, "an ingest's packs are written in the folder it created and syncs");
+            debug_assert_eq!(
+                PackPlace::Store.folder(),
+                self.folder,
+                "an ingest's packs are written in the folder it created and syncs"
+            );
             self.writer = Some(PackWriter::new(PackPlace::Store)?);
         }
         Ok(self.writer.as_mut().expect("the ingest pack writer was just created"))
@@ -7559,9 +8296,11 @@ fn remove_stale_temp_files(pack_folder: &Path) {
 
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let is_temp = name.to_str()
+        let is_temp = name
+            .to_str()
             .is_some_and(|name| name.starts_with(".compact-") && name.ends_with(".tmp"));
-        let is_stale = entry.metadata()
+        let is_stale = entry
+            .metadata()
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
@@ -7678,7 +8417,9 @@ pub(crate) mod tests {
         let right = if matches!(how, Unreadable::ForeignVersion) {
             error.contains("another forklift version") && !error.contains("move it out")
         } else {
-            error.contains("cannot be read") && error.contains("holds nothing this warehouse needs") && error.contains("do not bring it back")
+            error.contains("cannot be read")
+                && error.contains("holds nothing this warehouse needs")
+                && error.contains("do not bring it back")
         };
 
         (!right).then(|| format!("{:?}: {}", how, error))
@@ -7693,11 +8434,13 @@ pub(crate) mod tests {
     /// Run `case` once per [`Unreadable`] kind and fail with every arm's failure together, so a red
     /// run reports each arm rather than stopping at the first.
     pub(crate) fn for_each_unreadable(case: impl Fn(Unreadable) -> Option<String>) {
-        let all = [Unreadable::Quarantined, Unreadable::CorruptBucket, Unreadable::ForeignVersion, Unreadable::Unparseable];
-        let failures: Vec<String> = all
-            .into_iter()
-            .filter_map(case)
-            .collect();
+        let all = [
+            Unreadable::Quarantined,
+            Unreadable::CorruptBucket,
+            Unreadable::ForeignVersion,
+            Unreadable::Unparseable,
+        ];
+        let failures: Vec<String> = all.into_iter().filter_map(case).collect();
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
@@ -7712,9 +8455,15 @@ pub(crate) mod tests {
         };
 
         match how {
-            Unreadable::Quarantined => crate::util::file_utils::remove_file(&artifact.data_path).unwrap(),
-            Unreadable::CorruptBucket => corrupt_record_of(&artifact.index_path, &hash_to_bytes(hash).unwrap()),
-            Unreadable::ForeignVersion => rewrite_header(8, &(PACK_FORMAT_VERSION + 1).to_le_bytes()),
+            Unreadable::Quarantined => {
+                crate::util::file_utils::remove_file(&artifact.data_path).unwrap()
+            }
+            Unreadable::CorruptBucket => {
+                corrupt_record_of(&artifact.index_path, &hash_to_bytes(hash).unwrap())
+            }
+            Unreadable::ForeignVersion => {
+                rewrite_header(8, &(PACK_FORMAT_VERSION + 1).to_le_bytes())
+            }
             Unreadable::Unparseable => rewrite_header(0, b"NOTAPACK"),
         }
         invalidate_cache();
@@ -7726,10 +8475,21 @@ pub(crate) mod tests {
             Unreadable::ForeignVersion => "which this build cannot read",
             Unreadable::Unparseable => "which could not be parsed",
         };
-        assert!(!file_utils::does_object_exist(hash).unwrap(), "{:?}: the object must not read present", how);
+        assert!(
+            !file_utils::does_object_exist(hash).unwrap(),
+            "{:?}: the object must not read present",
+            how
+        );
         match file_utils::is_present_for_sweep(hash) {
-            Err(error) => assert!(error.contains(reason), "{:?}: the refusal must give its own reason: {}", how, error),
-            Ok(present) => panic!("{:?}: a sweep must not read the object absent (read {})", how, present),
+            Err(error) => assert!(
+                error.contains(reason),
+                "{:?}: the refusal must give its own reason: {}",
+                how,
+                error
+            ),
+            Ok(present) => {
+                panic!("{:?}: a sweep must not read the object absent (read {})", how, present)
+            }
         }
     }
 
@@ -7768,19 +8528,27 @@ pub(crate) mod tests {
             offset += lengths[record];
         }
 
-        let records = placed.iter().enumerate().map(|(position, (offset, length))| {
-            let mut hash = [0u8; HASH_LEN];
-            hash[..8].copy_from_slice(&((position as u64) << 48).to_be_bytes());
-            (hash, *offset, *length)
-        }).collect();
+        let records = placed
+            .iter()
+            .enumerate()
+            .map(|(position, (offset, length))| {
+                let mut hash = [0u8; HASH_LEN];
+                hash[..8].copy_from_slice(&((position as u64) << 48).to_be_bytes());
+                (hash, *offset, *length)
+            })
+            .collect();
 
         (records, offset as usize)
     }
 
     /// An index over `records`, checked against a data file of `data_len` bytes.
-    fn checked_index(records: &[([u8; HASH_LEN], u64, u64)], data_len: usize) -> CheckedIndex<Vec<u8>> {
+    fn checked_index(
+        records: &[([u8; HASH_LEN], u64, u64)],
+        data_len: usize,
+    ) -> CheckedIndex<Vec<u8>> {
         let bytes = build_index_bytes(records);
-        let layout = index_format::Layout::parse(&bytes, Path::new("test.idx")).expect("a built index must parse");
+        let layout = index_format::Layout::parse(&bytes, Path::new("test.idx"))
+            .expect("a built index must parse");
         CheckedIndex::new(bytes, layout, Some(data_len as u64))
     }
 
@@ -7795,23 +8563,30 @@ pub(crate) mod tests {
         // keep a valid order; small inputs take the comparison-sort branch.
         for count in [0, 1, 5, 1023, 1024, 5000] {
             let mut seed = count as u64 + 1;
-            let mut ranges: Vec<(u64, u64)> = (0..count).map(|_| {
-                let start = lcg(&mut seed) % (1 << 41);
-                let start = if start % 7 == 0 { 4096 } else { start };
-                (start, lcg(&mut seed))
-            }).collect();
+            let mut ranges: Vec<(u64, u64)> = (0..count)
+                .map(|_| {
+                    let start = lcg(&mut seed) % (1 << 41);
+                    let start = if start % 7 == 0 { 4096 } else { start };
+                    (start, lcg(&mut seed))
+                })
+                .collect();
 
             let mut expected = ranges.clone();
             expected.sort_by_key(|(start, _)| *start);
             sort_ranges_by_start(&mut ranges);
 
-            let first_misplaced = ranges.iter().zip(&expected).position(|(got, want)| got.0 != want.0);
+            let first_misplaced =
+                ranges.iter().zip(&expected).position(|(got, want)| got.0 != want.0);
             assert_eq!(first_misplaced, None, "starts out of order for {} ranges", count);
 
             let mut got_sorted = ranges.clone();
             got_sorted.sort();
             expected.sort();
-            assert!(got_sorted == expected, "the sort lost or duplicated a range for {} ranges", count);
+            assert!(
+                got_sorted == expected,
+                "the sort lost or duplicated a range for {} ranges",
+                count
+            );
         }
     }
 
@@ -7823,8 +8598,10 @@ pub(crate) mod tests {
         assert!(tiles(&records, data_len));
 
         // A record that starts one byte late leaves a gap before it and overlaps its successor.
-        let record = records.iter()
-            .position(|(_, offset, length)| *length > 1 && offset + length < data_len as u64).unwrap();
+        let record = records
+            .iter()
+            .position(|(_, offset, length)| *length > 1 && offset + length < data_len as u64)
+            .unwrap();
         let mut shifted = records.clone();
         shifted[record].1 += 1;
         assert!(!tiles(&shifted, data_len), "a record shifted one byte must not tile the body");
@@ -7836,8 +8613,10 @@ pub(crate) mod tests {
 
         // Two records swapping their offsets but keeping their lengths no longer tile the body when
         // the lengths differ, although the lengths still sum to it.
-        let (a, b) = (0..records.len()).flat_map(|a| (a + 1..records.len()).map(move |b| (a, b)))
-            .find(|&(a, b)| records[a].2 != records[b].2).unwrap();
+        let (a, b) = (0..records.len())
+            .flat_map(|a| (a + 1..records.len()).map(move |b| (a, b)))
+            .find(|&(a, b)| records[a].2 != records[b].2)
+            .unwrap();
         let mut swapped = records.clone();
         swapped[a].1 = records[b].1;
         swapped[b].1 = records[a].1;
@@ -7855,7 +8634,8 @@ pub(crate) mod tests {
         let layout_b = [(hash(1), 12u64, 90u64), (hash(2), 102, 60)];
 
         assert_ne!(
-            compute_pack_id(&layout_a), compute_pack_id(&layout_b),
+            compute_pack_id(&layout_a),
+            compute_pack_id(&layout_b),
             "same objects laid out differently must not collide on one pack name"
         );
 
@@ -7863,7 +8643,8 @@ pub(crate) mod tests {
         // still lands on the very same name rather than piling up a duplicate.
         let layout_a_again = [(hash(1), 12u64, 100u64), (hash(2), 112, 50)];
         assert_eq!(
-            compute_pack_id(&layout_a), compute_pack_id(&layout_a_again),
+            compute_pack_id(&layout_a),
+            compute_pack_id(&layout_a_again),
             "an identical repack must be idempotent (same name)"
         );
     }
@@ -7874,7 +8655,9 @@ pub(crate) mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let content = b"read cache content".to_vec();
         let hash = blake3::hash(&content).to_hex().to_string();
@@ -7924,11 +8707,14 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn an_mmapd_pack_does_not_block_its_own_directory_removal() {
-        let temp = std::env::temp_dir().join(format!("forklift-mmap-block-probe-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-mmap-block-probe-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let content = b"mmap block probe content".to_vec();
         let hash = blake3::hash(&content).to_hex().to_string();
@@ -7995,15 +8781,26 @@ pub(crate) mod tests {
         // Low false-positive rate for keys never inserted (~1% by design; allow slack).
         let trials = 5000;
         let positives = (0..trials)
-            .filter(|i| bloom.contains(blake3::hash(format!("out-{i}").as_bytes()).to_hex().as_bytes()))
+            .filter(|i| {
+                bloom.contains(blake3::hash(format!("out-{i}").as_bytes()).to_hex().as_bytes())
+            })
             .count();
-        assert!(positives * 100 < trials * 5, "false-positive rate too high: {}/{}", positives, trials);
+        assert!(
+            positives * 100 < trials * 5,
+            "false-positive rate too high: {}/{}",
+            positives,
+            trials
+        );
     }
 
     /// Store a loose object the way the real store does (zstd, fanned out by hash prefix).
     fn store_loose(hash: &str, content: &[u8]) {
         let compressed = zstd::encode_all(content, 0).unwrap();
-        file_utils::write_object_to_file(&crate::util::taint_utils::DurablePath::loose_object(hash).unwrap(), compressed).unwrap();
+        file_utils::write_object_to_file(
+            &crate::util::taint_utils::DurablePath::loose_object(hash).unwrap(),
+            compressed,
+        )
+        .unwrap();
     }
 
     /// Deterministic, non-trivially-compressible filler bytes (an LCG stream, not real
@@ -8026,7 +8823,9 @@ pub(crate) mod tests {
     /// (which a fixture with more than one delta-eligible pair can't attribute to any one of
     /// them). `false` if the hash is not packed at all.
     fn is_stored_as_delta(hash: &str) -> bool {
-        let Some(hash_bytes) = hash_to_bytes(hash) else { return false; };
+        let Some(hash_bytes) = hash_to_bytes(hash) else {
+            return false;
+        };
         let packs = loaded_packs().unwrap();
         for pack in packs.packs.iter() {
             if let Some((offset, length)) = pack.locate(&hash_bytes).found() {
@@ -8045,32 +8844,40 @@ pub(crate) mod tests {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::blob::Blob;
 
-        let temp = std::env::temp_dir().join(format!("forklift-ingest-test-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-ingest-test-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // Two versions of one file: the second differs by a suffix, so a delta clearly pays.
         let base_object = LooseObjectBuilder::build_blob(&Blob {
             content: b"a line of file content\n".repeat(500),
         });
         let target_object = LooseObjectBuilder::build_blob(&Blob {
-            content: [b"a line of file content\n".repeat(500), b"one more line\n".to_vec()].concat(),
+            content: [b"a line of file content\n".repeat(500), b"one more line\n".to_vec()]
+                .concat(),
         });
 
         let mut ingest = StoreIngest::new().unwrap();
         assert_eq!(ingest.store_with_base(&base_object, None).unwrap(), IngestStored::Full);
 
-        let stored = ingest.store_with_base(&target_object, Some(IngestBase {
-            hash: &base_object.hash,
-            bytes: &base_object.content,
-            depth: 0,
-        })).unwrap();
+        let stored = ingest
+            .store_with_base(
+                &target_object,
+                Some(IngestBase { hash: &base_object.hash, bytes: &base_object.content, depth: 0 }),
+            )
+            .unwrap();
         assert_eq!(stored, IngestStored::Delta { depth: 1 });
 
         // Re-ingesting either version is a no-op (the loose store's exists-check equivalent).
-        assert_eq!(ingest.store_with_base(&base_object, None).unwrap(), IngestStored::AlreadyPresent);
+        assert_eq!(
+            ingest.store_with_base(&base_object, None).unwrap(),
+            IngestStored::AlreadyPresent
+        );
 
         let stats = ingest.finish().unwrap();
         assert_eq!(stats.objects, 2);
@@ -8098,13 +8905,17 @@ pub(crate) mod tests {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::blob::Blob;
 
-        let temp = std::env::temp_dir().join(format!("forklift-ingest-skip-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-ingest-skip-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
-        let mut object = LooseObjectBuilder::build_blob(&Blob { content: b"already here".to_vec() });
+        let mut object =
+            LooseObjectBuilder::build_blob(&Blob { content: b"already here".to_vec() });
         object.store().unwrap();
 
         let mut ingest = StoreIngest::new().unwrap();
@@ -8124,20 +8935,26 @@ pub(crate) mod tests {
     fn store_ingest_finish_dir_sync_failure_taints_the_finalized_pack_files() {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::blob::Blob;
-        use crate::util::taint_utils;
         use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-ingest-taint-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-ingest-taint-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = crate::globals::forklift_root();
 
-        let object = LooseObjectBuilder::build_blob(&Blob { content: b"pack taint content".to_vec() });
+        let object =
+            LooseObjectBuilder::build_blob(&Blob { content: b"pack taint content".to_vec() });
         let mut ingest = StoreIngest::new().unwrap();
         assert_eq!(ingest.store(&object).unwrap(), IngestStored::Full);
 
@@ -8165,17 +8982,22 @@ pub(crate) mod tests {
     #[test]
     #[cfg(unix)]
     fn import_transport_packs_dir_sync_failure_taints_the_published_pack_files() {
-        use crate::util::taint_utils;
         use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-transport-taint-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-transport-taint-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = crate::globals::forklift_root();
 
         // Build one native pack pair in a throwaway staging folder — `import_transport_packs`
@@ -8205,8 +9027,10 @@ pub(crate) mod tests {
         assert!(error.contains("injected directory-sync failure"), "got: {}", error);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(!state.recorded.is_empty(),
-            "a transport-pack install directory-sync failure must record a taint");
+        assert!(
+            !state.recorded.is_empty(),
+            "a transport-pack install directory-sync failure must record a taint"
+        );
         for path in &state.recorded {
             assert!(path.starts_with("objects/pack"), "expected a pack path, got {:?}", path);
         }
@@ -8219,26 +9043,34 @@ pub(crate) mod tests {
     #[test]
     #[cfg(unix)]
     fn a_signature_table_dir_sync_failure_taints_the_written_table() {
-        use crate::util::taint_utils;
         use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-signature-table-taint-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-signature-table-taint-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = crate::globals::forklift_root();
 
         let entries = vec![([7u8; HASH_LEN], vec![1u8, 2, 3])];
         let _guard = SyncDirFaultGuard::failing("pack");
-        let error = publish_signature_tables(&entries, 16).expect_err("a blocked pack folder must fail the table's sync");
+        let error = publish_signature_tables(&entries, 16)
+            .expect_err("a blocked pack folder must fail the table's sync");
         assert!(error.contains("injected directory-sync failure"), "got: {}", error);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
-        let expected = PathBuf::from("objects").join("pack").join(format!("{}.sigs", signature_table::table_id(&entries)));
+        let expected = PathBuf::from("objects")
+            .join("pack")
+            .join(format!("{}.sigs", signature_table::table_id(&entries)));
         assert_eq!(state.recorded.iter().collect::<Vec<_>>(), vec![&expected]);
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -8253,14 +9085,19 @@ pub(crate) mod tests {
     fn a_standing_taint_refuses_a_pack_install_and_a_table_publish_before_their_renames() {
         use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-pack-standing-taint-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-pack-standing-taint-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = crate::globals::forklift_root();
 
         let staging = temp.join("staging");
@@ -8277,18 +9114,31 @@ pub(crate) mod tests {
 
         let taint = forklift.join("taint");
         std::fs::create_dir_all(&taint).unwrap();
-        std::fs::write(taint.join("taint-99999-0"), taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
-        let listing = || std::fs::read_dir(pack_folder()).map(|entries| entries.count()).unwrap_or(0);
+        std::fs::write(
+            taint.join("taint-99999-0"),
+            taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
+        let listing =
+            || std::fs::read_dir(pack_folder()).map(|entries| entries.count()).unwrap_or(0);
 
-        let error = match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| Ok(())) {
-            Err(e) => e,
-            Ok(_) => panic!("a standing taint must refuse the install"),
-        };
+        let error =
+            match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| {
+                Ok(())
+            }) {
+                Err(e) => e,
+                Ok(_) => panic!("a standing taint must refuse the install"),
+            };
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "install: got: {}", error);
-        assert_eq!(listing(), 0, "install: a refused install publishes nothing and leaves no staged file");
+        assert_eq!(
+            listing(),
+            0,
+            "install: a refused install publishes nothing and leaves no staged file"
+        );
 
         let entries = vec![([7u8; HASH_LEN], vec![1u8, 2, 3])];
-        let error = publish_signature_tables(&entries, 16).expect_err("a standing taint must refuse the table");
+        let error = publish_signature_tables(&entries, 16)
+            .expect_err("a standing taint must refuse the table");
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "table: got: {}", error);
         assert_eq!(listing(), 0, "table: a refused publish renames nothing and leaves no temp");
 
@@ -8299,15 +9149,21 @@ pub(crate) mod tests {
         let compressed = zstd::encode_all(&b"blob 1\0x"[..], 0).unwrap();
         let mut writer = PackWriter::new(PackPlace::Store).unwrap();
         writer.append_full([9u8; HASH_LEN], &compressed, None).unwrap();
-        let error = writer.finalize(&[]).err().expect("a standing taint must refuse a run's first pack");
+        let error =
+            writer.finalize(&[]).err().expect("a standing taint must refuse a run's first pack");
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "first pack: got: {}", error);
         assert_eq!(listing(), 0, "first pack: a refused pack renames nothing and leaves no temp");
 
         let mut writer = PackWriter::new(PackPlace::Store).unwrap();
         writer.append_full([9u8; HASH_LEN], &compressed, None).unwrap();
         let earlier = [DurablePath::pack("earlier"), DurablePath::pack_index("earlier")];
-        let finalized = writer.finalize(&earlier).expect("a run's later pack is published under the taint");
-        assert!(finalized.files.iter().all(|path| path.exists()), "later pack: {:?}", finalized.files);
+        let finalized =
+            writer.finalize(&earlier).expect("a run's later pack is published under the taint");
+        assert!(
+            finalized.files.iter().all(|path| path.exists()),
+            "later pack: {:?}",
+            finalized.files
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -8316,7 +9172,8 @@ pub(crate) mod tests {
     // staging pack stays in its own folder and records none.
     #[test]
     fn a_store_pack_lands_at_its_durable_paths_and_a_staging_pack_in_its_own_folder() {
-        let temp = std::env::temp_dir().join(format!("forklift-pack-durable-place-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-pack-durable-place-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         let _scope = StorageRootScope::enter(&temp);
         let elsewhere = temp.join("elsewhere").join(FOLDER_NAME_PACK);
@@ -8328,15 +9185,30 @@ pub(crate) mod tests {
         let mut writer = PackWriter::new(PackPlace::Store).unwrap();
         writer.append_full([9u8; HASH_LEN], &compressed, None).unwrap();
         let finalized = writer.finalize(&[]).unwrap();
-        assert!(finalized.files.iter().all(|path| path.parent() == Some(active.as_path()) && path.exists()),
-            "a store pack is in the active pack folder: {:?}", finalized.files);
-        assert_eq!(finalized.durable.iter().map(|path| path.as_path().to_path_buf()).collect::<Vec<_>>(), finalized.files);
+        assert!(
+            finalized
+                .files
+                .iter()
+                .all(|path| path.parent() == Some(active.as_path()) && path.exists()),
+            "a store pack is in the active pack folder: {:?}",
+            finalized.files
+        );
+        assert_eq!(
+            finalized.durable.iter().map(|path| path.as_path().to_path_buf()).collect::<Vec<_>>(),
+            finalized.files
+        );
 
         let mut writer = PackWriter::new(PackPlace::Staging(elsewhere.clone())).unwrap();
         writer.append_full([9u8; HASH_LEN], &compressed, None).unwrap();
         let finalized = writer.finalize(&[]).unwrap();
-        assert!(finalized.files.iter().all(|path| path.parent() == Some(elsewhere.as_path()) && path.exists()),
-            "a staging pack is in its own folder: {:?}", finalized.files);
+        assert!(
+            finalized
+                .files
+                .iter()
+                .all(|path| path.parent() == Some(elsewhere.as_path()) && path.exists()),
+            "a staging pack is in its own folder: {:?}",
+            finalized.files
+        );
         assert!(finalized.durable.is_empty(), "a staging pack records no durable path");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -8349,17 +9221,27 @@ pub(crate) mod tests {
     // the table temp before its write → that case leaves a `.compact-` file → red.
     #[test]
     fn a_pack_or_table_that_fails_before_publishing_leaves_no_temp() {
-        let temp = std::env::temp_dir().join(format!("forklift-pack-failed-temp-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-pack-failed-temp-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         let _scope = StorageRootScope::enter(&temp);
         let active = temp.join(".forklift").join("objects").join("pack");
         std::fs::create_dir_all(&active).unwrap();
-        let listing = || std::fs::read_dir(&active).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
+        let listing = || {
+            std::fs::read_dir(&active)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>()
+        };
         let compressed = zstd::encode_all(&b"blob 1\0x"[..], 0).unwrap();
 
         let mut writer = PackWriter::new(PackPlace::Store).unwrap();
         writer.append_full([9u8; HASH_LEN], &compressed, None).unwrap();
-        assert_eq!(listing().len(), 1, "dropped writer: the data temp exists while the writer does");
+        assert_eq!(
+            listing().len(),
+            1,
+            "dropped writer: the data temp exists while the writer does"
+        );
         drop(writer);
         assert_eq!(listing(), Vec::<std::ffi::OsString>::new(), "dropped writer: no temp is left");
 
@@ -8369,15 +9251,28 @@ pub(crate) mod tests {
             let _fault = crate::util::file_utils::TempWriteFaultGuard::failing();
             writer.finalize(&[]).err().expect("a failed index write fails the pack")
         };
-        assert!(error.contains("No space left on device (injected)"), "failed index: got {}", error);
-        assert_eq!(listing(), Vec::<std::ffi::OsString>::new(), "failed index: neither temp is left");
+        assert!(
+            error.contains("No space left on device (injected)"),
+            "failed index: got {}",
+            error
+        );
+        assert_eq!(
+            listing(),
+            Vec::<std::ffi::OsString>::new(),
+            "failed index: neither temp is left"
+        );
 
         let entries = vec![([7u8; HASH_LEN], vec![1u8, 2, 3])];
         let error = {
             let _fault = crate::util::file_utils::TempWriteFaultGuard::failing();
-            publish_signature_tables(&entries, 16).expect_err("a failed table write fails the publish")
+            publish_signature_tables(&entries, 16)
+                .expect_err("a failed table write fails the publish")
         };
-        assert!(error.contains("No space left on device (injected)"), "failed table: got {}", error);
+        assert!(
+            error.contains("No space left on device (injected)"),
+            "failed table: got {}",
+            error
+        );
         assert_eq!(listing(), Vec::<std::ffi::OsString>::new(), "failed table: no temp is left");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -8393,24 +9288,58 @@ pub(crate) mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         let hash = "ab".repeat(32);
-        let root = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"forklift-not-utf8-\xff"));
-        let other = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"forklift-not-utf8-\xfe"));
+        let root =
+            std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"forklift-not-utf8-\xff"));
+        let other =
+            std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"forklift-not-utf8-\xfe"));
         let (key, read_key, graph) = {
             let _scope = StorageRootScope::enter(&root);
             let objects = root.join(".forklift").join("objects");
 
             assert_eq!(file_utils::get_path_objects_root(), objects, "the objects root");
-            assert_eq!(file_utils::get_path_graph_root(), root.join(".forklift").join("graph"), "the graph root");
-            assert_eq!(file_utils::get_path_for_object_file(&hash).unwrap(),
-                objects.join("ab").join("ab".repeat(31)), "a loose object's read path");
-            assert_eq!(DurablePath::loose_object(&hash).unwrap().as_path(),
-                file_utils::get_path_for_object_file(&hash).unwrap(), "a loose object is read where it is written");
-            for durable in [DurablePath::pack("p"), DurablePath::pack_index("p"), DurablePath::signature_table("p")] {
-                assert_eq!(durable.as_path().parent(), Some(objects.join("pack").as_path()), "{:?}", durable.as_path());
-                assert_eq!(durable.as_path().parent(), Some(pack_folder().as_path()), "{:?}", durable.as_path());
+            assert_eq!(
+                file_utils::get_path_graph_root(),
+                root.join(".forklift").join("graph"),
+                "the graph root"
+            );
+            assert_eq!(
+                file_utils::get_path_for_object_file(&hash).unwrap(),
+                objects.join("ab").join("ab".repeat(31)),
+                "a loose object's read path"
+            );
+            assert_eq!(
+                DurablePath::loose_object(&hash).unwrap().as_path(),
+                file_utils::get_path_for_object_file(&hash).unwrap(),
+                "a loose object is read where it is written"
+            );
+            for durable in [
+                DurablePath::pack("p"),
+                DurablePath::pack_index("p"),
+                DurablePath::signature_table("p"),
+            ] {
+                assert_eq!(
+                    durable.as_path().parent(),
+                    Some(objects.join("pack").as_path()),
+                    "{:?}",
+                    durable.as_path()
+                );
+                assert_eq!(
+                    durable.as_path().parent(),
+                    Some(pack_folder().as_path()),
+                    "{:?}",
+                    durable.as_path()
+                );
             }
-            assert_eq!(PackPlace::Store.folder(), objects.join("pack"), "a store pack writer's folder");
-            (PackSetLocation::current().key, file_utils::read_cache_key(&hash), file_utils::get_path_graph_root())
+            assert_eq!(
+                PackPlace::Store.folder(),
+                objects.join("pack"),
+                "a store pack writer's folder"
+            );
+            (
+                PackSetLocation::current().key,
+                file_utils::read_cache_key(&hash),
+                file_utils::get_path_graph_root(),
+            )
         };
 
         let _scope = StorageRootScope::enter(&other);
@@ -8425,11 +9354,14 @@ pub(crate) mod tests {
     /// Revert: let `enforce_header_policy` pass a malformed header → the pack is installed.
     #[test]
     fn import_transport_packs_refuses_an_object_whose_header_does_not_peek() {
-        let temp = std::env::temp_dir().join(format!("forklift-transport-malformed-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-transport-malformed-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // A blob whose header carries a padding byte before its null.
         let mut content = crate::util::object_utils::blob_bytes(b"padded header");
@@ -8449,12 +9381,22 @@ pub(crate) mod tests {
         let mut combined = data_bytes;
         combined.extend_from_slice(&index_bytes);
 
-        let error = match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| Ok(())) {
-            Err(error) => error,
-            Ok(_) => panic!("a pack holding a malformed object must be refused"),
-        };
-        assert!(error.contains("not a well-formed object") && error.contains("null byte"), "got: {}", error);
-        assert!(!crate::util::file_utils::does_object_exist(&hash).unwrap(), "the object must not be installed");
+        let error =
+            match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| {
+                Ok(())
+            }) {
+                Err(error) => error,
+                Ok(_) => panic!("a pack holding a malformed object must be refused"),
+            };
+        assert!(
+            error.contains("not a well-formed object") && error.contains("null byte"),
+            "got: {}",
+            error
+        );
+        assert!(
+            !crate::util::file_utils::does_object_exist(&hash).unwrap(),
+            "the object must not be installed"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -8465,13 +9407,15 @@ pub(crate) mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // Three objects with real Blake3 hashes so the fan-out and index keys are valid.
-        let contents: Vec<Vec<u8>> = vec![b"first object".to_vec(), b"second".to_vec(), vec![7u8; 5000]];
-        let hashes: Vec<String> = contents.iter()
-            .map(|c| blake3::hash(c).to_hex().to_string())
-            .collect();
+        let contents: Vec<Vec<u8>> =
+            vec![b"first object".to_vec(), b"second".to_vec(), vec![7u8; 5000]];
+        let hashes: Vec<String> =
+            contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
 
         for (hash, content) in hashes.iter().zip(&contents) {
             store_loose(hash, content);
@@ -8487,7 +9431,10 @@ pub(crate) mod tests {
         // The loose files are gone...
         for hash in &hashes {
             let (folder, file_name) = file_utils::get_path_for_object(hash).unwrap();
-            assert!(!Path::new(&folder).join(&file_name).exists(), "loose object should be removed after packing");
+            assert!(
+                !Path::new(&folder).join(&file_name).exists(),
+                "loose object should be removed after packing"
+            );
         }
 
         // ...but every object still reads back byte-for-byte from the packs.
@@ -8519,7 +9466,9 @@ pub(crate) mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let content = b"a hash spelled two ways".to_vec();
         let hash = blake3::hash(&content).to_hex().to_string();
@@ -8535,7 +9484,10 @@ pub(crate) mod tests {
         let (folder, file_name) = file_utils::get_path_for_object(&hash).unwrap();
         assert!(!Path::new(&folder).join(&file_name).exists(), "the object is now packed only");
         assert!(file_utils::does_object_exist(&hash).unwrap(), "the packed object is present");
-        assert!(!is_in_packs(&upper).unwrap(), "the pack index does not decode an uppercase spelling");
+        assert!(
+            !is_in_packs(&upper).unwrap(),
+            "the pack index does not decode an uppercase spelling"
+        );
         let packed = file_utils::does_object_exist(&upper);
         assert!(packed.is_err(), "packed: an uppercase spelling is refused, got {:?}", packed);
 
@@ -8551,11 +9503,14 @@ pub(crate) mod tests {
     /// without the identity check → a stranger is packed → red on Linux.
     #[test]
     fn compact_packs_a_respelled_loose_object_exactly_where_reads_reach_it() {
-        let temp = std::env::temp_dir().join(format!("forklift-pack-respelled-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-pack-respelled-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let (hash, content) = (0..)
             .map(|i| format!("respelled {}", i).into_bytes())
@@ -8571,7 +9526,12 @@ pub(crate) mod tests {
 
         compact(false, false, false, &Progress::NONE).unwrap();
 
-        assert_eq!(is_in_packs(&hash).unwrap(), folds, "packed exactly where reads reach it (folds: {})", folds);
+        assert_eq!(
+            is_in_packs(&hash).unwrap(),
+            folds,
+            "packed exactly where reads reach it (folds: {})",
+            folds
+        );
         assert_eq!(upper.join(&file_name).exists(), !folds, "the loose entry goes once packed");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -8583,27 +9543,37 @@ pub(crate) mod tests {
         // to. `enumerate_loose_objects` addresses a loose object by its *filename*; this test
         // writes bytes at a good address that decode cleanly but hash to something else
         // entirely (the class `object_utils::verify_object_bytes` exists to catch).
-        let temp = std::env::temp_dir().join(format!("forklift-pack-corrupt-loose-hash-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-pack-corrupt-loose-hash-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // The plaintext must be neither chunk- nor parcel-shaped, or the chunk-skip (unrelated
         // to this fix) would swallow it under a revert of the fix and this test would go falsely
         // green. Self-checking rather than assumed.
         let wrong_plaintext = b"wrong bytes entirely".to_vec();
-        assert!(!is_chunk(&wrong_plaintext) && !is_parcel(&wrong_plaintext),
-            "the corrupt plaintext must not look like a chunk or a parcel, or the chunk-skip masks this test");
+        assert!(
+            !is_chunk(&wrong_plaintext) && !is_parcel(&wrong_plaintext),
+            "the corrupt plaintext must not look like a chunk or a parcel, or the chunk-skip masks this test"
+        );
 
         // `good_hash` is a genuine hash (of content this test never actually stores) -- what
         // matters is only that it is a valid, well-formed loose-object address whose file holds
         // the wrong content.
-        let good_hash = blake3::hash(b"the content this address actually belongs to").to_hex().to_string();
+        let good_hash =
+            blake3::hash(b"the content this address actually belongs to").to_hex().to_string();
         let (folder, file_name) = file_utils::get_path_for_object(&good_hash).unwrap();
         let corrupt_path = Path::new(&folder).join(&file_name);
         let compressed = zstd::encode_all(wrong_plaintext.as_slice(), 0).unwrap();
-        file_utils::write_object_to_file(&crate::util::taint_utils::DurablePath::loose_object(&good_hash).unwrap(), compressed).unwrap();
+        file_utils::write_object_to_file(
+            &crate::util::taint_utils::DurablePath::loose_object(&good_hash).unwrap(),
+            compressed,
+        )
+        .unwrap();
 
         let genuine_content = b"a genuine sibling object".to_vec();
         let genuine_hash = blake3::hash(&genuine_content).to_hex().to_string();
@@ -8611,9 +9581,14 @@ pub(crate) mod tests {
 
         let stats = compact(false, false, false, &Progress::NONE).unwrap();
 
-        assert!(corrupt_path.exists(), "a corrupt loose object must be left in place, never deleted");
-        assert!(!is_in_packs(&good_hash).unwrap(),
-            "corrupt bytes must never enter a pack under an address they do not hash to");
+        assert!(
+            corrupt_path.exists(),
+            "a corrupt loose object must be left in place, never deleted"
+        );
+        assert!(
+            !is_in_packs(&good_hash).unwrap(),
+            "corrupt bytes must never enter a pack under an address they do not hash to"
+        );
         assert_eq!(stats.corrupt_skipped, 1);
 
         // The genuine sibling in the same batch is unaffected.
@@ -8631,11 +9606,14 @@ pub(crate) mod tests {
         // aborted the *entire* compact via `?` -- and auto-maintenance drops that error
         // (`crates/forklift/src/commands/maintenance.rs`), so one bad file silently wedged
         // background housekeeping for the whole store.
-        let temp = std::env::temp_dir().join(format!("forklift-pack-corrupt-loose-decode-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-pack-corrupt-loose-decode-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // A valid 64-hex address (so it is enumerated as a loose object at all) whose file holds
         // bytes that are not a zstd frame in the first place.
@@ -8643,15 +9621,21 @@ pub(crate) mod tests {
         let (folder, file_name) = file_utils::get_path_for_object(&garbage_hash).unwrap();
         let garbage_path = Path::new(&folder).join(&file_name);
         file_utils::write_object_to_file(
-            &crate::util::taint_utils::DurablePath::loose_object(&garbage_hash).unwrap(), b"not a zstd frame at all".to_vec()
-        ).unwrap();
+            &crate::util::taint_utils::DurablePath::loose_object(&garbage_hash).unwrap(),
+            b"not a zstd frame at all".to_vec(),
+        )
+        .unwrap();
 
         let genuine_content = b"a second genuine object".to_vec();
         let genuine_hash = blake3::hash(&genuine_content).to_hex().to_string();
         store_loose(&genuine_hash, &genuine_content);
 
         let result = compact(false, false, false, &Progress::NONE);
-        assert!(result.is_ok(), "one corrupt loose object must not abort the whole compact, got {:?}", result);
+        assert!(
+            result.is_ok(),
+            "one corrupt loose object must not abort the whole compact, got {:?}",
+            result
+        );
         let stats = result.unwrap();
         assert_eq!(stats.corrupt_skipped, 1);
 
@@ -8671,11 +9655,14 @@ pub(crate) mod tests {
         // `OverCeiling` folds back into decoding-and-packing (as it did before this fix) — the
         // giant fully decodes, verifies, gets packed, and its loose file is swept once the pack
         // is durable — every assertion below flips.
-        let temp = std::env::temp_dir().join(format!("forklift-pack-over-ceiling-loose-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-pack-over-ceiling-loose-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let giant = vec![0u8; object_utils::MAX_OBJECT_BYTES + 1];
         let giant_hash = blake3::hash(&giant).to_hex().to_string();
@@ -8687,9 +9674,14 @@ pub(crate) mod tests {
 
         assert_eq!(stats.over_ceiling_skipped, 1);
         assert_eq!(stats.corrupt_skipped, 0, "a grandfathered giant is not corruption");
-        assert!(giant_path.exists(), "an over-ceiling loose object must be left in place, never deleted");
-        assert!(!is_in_packs(&giant_hash).unwrap(),
-            "a bounded decode must never produce the bytes to pack an over-ceiling object");
+        assert!(
+            giant_path.exists(),
+            "an over-ceiling loose object must be left in place, never deleted"
+        );
+        assert!(
+            !is_in_packs(&giant_hash).unwrap(),
+            "a bounded decode must never produce the bytes to pack an over-ceiling object"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -8707,20 +9699,28 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-pack-redelta-abort-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-pack-redelta-abort-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // A minimal *reachable* history -- one blob, its tree, one parentless parcel, `main`'s
         // head pointed at it -- so `compact --all`'s live-set walk (`gc_utils::collect_live_set`)
         // keeps these objects instead of collecting them as garbage.
-        let mut blob = LooseObjectBuilder::build_blob(&Blob { content: b"a small tracked file\n".to_vec() });
+        let mut blob =
+            LooseObjectBuilder::build_blob(&Blob { content: b"a small tracked file\n".to_vec() });
         blob.store().unwrap();
 
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree.add_child(TreeItem::new("file.txt".to_string(), blob.hash.clone(), DirEntryType::Normal));
+        tree.add_child(TreeItem::new(
+            "file.txt".to_string(),
+            blob.hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&tree);
         tree_object.store().unwrap();
 
@@ -8737,7 +9737,8 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Incremental compact: no live-set filtering, packs everything loose. This also runs
         // `compact`'s own commit-graph build (unconditional, every call) over `main`'s new head,
@@ -8748,7 +9749,8 @@ pub(crate) mod tests {
         let stats = compact(false, false, false, &Progress::NONE).unwrap();
         assert_eq!(stats.objects_packed, 3);
 
-        let pack_path = std::fs::read_dir(pack_folder()).unwrap()
+        let pack_path = std::fs::read_dir(pack_folder())
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .find(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
@@ -8759,13 +9761,19 @@ pub(crate) mod tests {
         // record's 1-byte kind tag, i.e. inside its zstd payload, never in the pack header or
         // the index.
         let blob_hash_bytes = hash_to_bytes(&blob.hash).unwrap();
-        let (blob_offset, blob_len) = loaded_packs().unwrap().packs.iter()
+        let (blob_offset, blob_len) = loaded_packs()
+            .unwrap()
+            .packs
+            .iter()
             .find_map(|pack| pack.locate(&blob_hash_bytes).found())
             .expect("the blob must be packed");
 
         let mut data = std::fs::read(&pack_path).unwrap();
         let flip_at = blob_offset as usize + 1;
-        assert!((flip_at as u64) < blob_offset + blob_len, "the flip must land inside the blob's own record");
+        assert!(
+            (flip_at as u64) < blob_offset + blob_len,
+            "the flip must land inside the blob's own record"
+        );
         data[flip_at] ^= 0xFF;
         // Drop the mmap'd pack registry *before* rewriting the pack file: on Windows a file with a
         // user-mapped section open cannot be written (os error 1224) — the same handle constraint
@@ -8777,8 +9785,14 @@ pub(crate) mod tests {
         // `collect_targets`) -- the same path a dropped-base repack already uses -- never
         // `Source::Loose`, so this can never become `CorruptLoose`.
         let result = compact(true, true, true, &Progress::NONE);
-        assert!(result.is_err(), "a corrupt packed record reached via Reconstruct must abort, not skip");
-        assert!(pack_path.exists(), "abort must precede old-pack removal -- the corrupt pack must survive");
+        assert!(
+            result.is_err(),
+            "a corrupt packed record reached via Reconstruct must abort, not skip"
+        );
+        assert!(
+            pack_path.exists(),
+            "abort must precede old-pack removal -- the corrupt pack must survive"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -8848,11 +9862,14 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-fork55-dup-corrupt-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-fork55-dup-corrupt-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         // Minimal reachable history: one blob (the object under test), its tree, one parentless
@@ -8862,7 +9879,8 @@ pub(crate) mod tests {
         // corruption to actually be observed on the final read; see the identical reasoning in
         // `compact_redelta_aborts_on_a_corrupt_packed_record_leaving_the_old_pack_in_place`, just
         // above.
-        let original_content = b"the true original content of X -- only these exact bytes are correct\n".to_vec();
+        let original_content =
+            b"the true original content of X -- only these exact bytes are correct\n".to_vec();
         let mut blob = LooseObjectBuilder::build_blob(&Blob { content: original_content });
         blob.store().unwrap();
         let x_hash = blob.hash.clone();
@@ -8889,7 +9907,8 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // First `compact --all`: X is live (reachable from `main`'s head), so it is packed into a
         // genuine pack -- pack A. No existing packs yet, so nothing here is a `CopyRecord`; this
@@ -8897,12 +9916,15 @@ pub(crate) mod tests {
         // `compact --all` would.
         let first = compact(true, false, true, &Progress::NONE).unwrap();
         assert_eq!(first.objects_packed, 3, "sanity: blob + tree + parcel all packed");
-        assert!(!is_stored_as_delta(&x_hash),
+        assert!(
+            !is_stored_as_delta(&x_hash),
             "sanity: X must land as a full record for this fixture -- a delta would exercise a \
-            different (already-guarded) path, see the doc comment above");
+            different (already-guarded) path, see the doc comment above"
+        );
 
         let folder = pack_folder();
-        let pack_a_data = std::fs::read_dir(&folder).unwrap()
+        let pack_a_data = std::fs::read_dir(&folder)
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .find(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
@@ -8914,8 +9936,10 @@ pub(crate) mod tests {
         // lowercase-hex) stem -- both files copied verbatim, so the duplicate is initially a valid,
         // loadable pack, byte-identical to A.
         let dup_stem = "0000000000000000000000000000000000000000000000000000000000000000-dup";
-        assert!(dup_stem < pack_a_stem.as_str(),
-            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs");
+        assert!(
+            dup_stem < pack_a_stem.as_str(),
+            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs"
+        );
         let dup_data = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_DATA));
         let dup_index = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_INDEX));
         std::fs::copy(&pack_a_data, &dup_data).unwrap();
@@ -8927,7 +9951,10 @@ pub(crate) mod tests {
         // so the duplicate still loads and validates normally.
         let x_hash_bytes = hash_to_bytes(&x_hash).unwrap();
         invalidate_cache();
-        let (x_offset, x_len) = loaded_packs().unwrap().packs.iter()
+        let (x_offset, x_len) = loaded_packs()
+            .unwrap()
+            .packs
+            .iter()
             .find_map(|pack| pack.locate(&x_hash_bytes).found())
             .expect("X must be packed");
         let mut dup_bytes = std::fs::read(&dup_data).unwrap();
@@ -8946,8 +9973,14 @@ pub(crate) mod tests {
         {
             let loaded = loaded_packs().unwrap();
             assert_eq!(loaded.packs.len(), 2, "sanity: both packs must load");
-            assert_eq!(loaded.packs[0].data_path, dup_data, "sanity: the corrupt duplicate must enumerate first");
-            assert!(loaded.quarantined.is_empty(), "sanity: the corrupt duplicate must still load, not quarantine");
+            assert_eq!(
+                loaded.packs[0].data_path, dup_data,
+                "sanity: the corrupt duplicate must enumerate first"
+            );
+            assert!(
+                loaded.quarantined.is_empty(),
+                "sanity: the corrupt duplicate must still load, not quarantine"
+            );
             // `loaded` holds an `Arc<PackSet>` whose `LoadedPack`s mmap both `dup_data` and
             // `pack_a_data`. It must not outlive this block: the second `compact` call below
             // renames over pack A's path and removes the old packs, and on Windows a file with a
@@ -8967,7 +10000,10 @@ pub(crate) mod tests {
         // final read below is: see its own comment.
         let pre_repack = file_utils::retrieve_object_by_hash_uncached(&x_hash)
             .expect("X must still be readable before the repack, with both packs (good and corrupt) present");
-        assert_eq!(pre_repack, expected, "X must read back its original bytes before the repack runs");
+        assert_eq!(
+            pre_repack, expected,
+            "X must read back its original bytes before the repack runs"
+        );
 
         // Second `compact --all`: re-enumerates both packs. X is live and present in both;
         // `collect_targets`'s first-pack-wins dedup takes the corrupt duplicate's record (it
@@ -8975,7 +10011,10 @@ pub(crate) mod tests {
         // this path. Every old pack (the duplicate *and* pack A, the good copy) is deleted once
         // this repack completes.
         let second = compact(true, false, true, &Progress::NONE).unwrap();
-        assert_eq!(second.objects_packed, 3, "sanity: the repack still carries all three live objects forward");
+        assert_eq!(
+            second.objects_packed, 3,
+            "sanity: the repack still carries all three live objects forward"
+        );
 
         // The repack did happen: the duplicate's own (distinctly-named) files are gone, and only
         // one pack file remains. Note this does *not* assert `!pack_a_data.exists()`: the new
@@ -8989,14 +10028,22 @@ pub(crate) mod tests {
         // bytes underneath are now the corrupt copy's). A different fixture shape could easily
         // land the new pack on a fresh name instead -- either way, the good bytes are gone the
         // moment this repack completes.
-        assert!(!dup_data.exists(), "sanity: the duplicate pack's own files must be gone after the repack");
-        let packs_remaining: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap()
+        assert!(
+            !dup_data.exists(),
+            "sanity: the duplicate pack's own files must be gone after the repack"
+        );
+        let packs_remaining: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
             .collect();
-        assert_eq!(packs_remaining.len(), 1,
-            "sanity: the repack must have consolidated down to exactly one pack file, got {:?}", packs_remaining);
+        assert_eq!(
+            packs_remaining.len(),
+            1,
+            "sanity: the repack must have consolidated down to exactly one pack file, got {:?}",
+            packs_remaining
+        );
 
         // The claim under test: X must still read back correctly after the repack consolidated the
         // duplicate and the good pack together. Uncached on purpose -- X's *loose* bytes were read
@@ -9005,7 +10052,10 @@ pub(crate) mod tests {
         // entry instead of actually exercising the post-repack pack read this test is pinning.
         let read_back = file_utils::retrieve_object_by_hash_uncached(&x_hash)
             .expect("X must still be readable after the repack consolidated the duplicate and the good pack together");
-        assert_eq!(read_back, expected, "X must read back its original, correct bytes after the repack");
+        assert_eq!(
+            read_back, expected,
+            "X must read back its original, correct bytes after the repack"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9051,14 +10101,18 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-fork55-loose-dup-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-fork55-loose-dup-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
-        let original_content = b"the true original content of X -- loose-vs-pack duplicate\n".to_vec();
+        let original_content =
+            b"the true original content of X -- loose-vs-pack duplicate\n".to_vec();
         let mut blob = LooseObjectBuilder::build_blob(&Blob { content: original_content });
         blob.store().unwrap();
         let x_hash = blob.hash.clone();
@@ -9084,7 +10138,8 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // First `compact --all`: X is packed good into pack A. No existing packs yet, so nothing
         // here is a `CopyRecord` -- this is a genuine, verified pack.
@@ -9093,7 +10148,10 @@ pub(crate) mod tests {
 
         let (folder, file_name) = file_utils::get_path_for_object(&x_hash).unwrap();
         let corrupt_loose_path = Path::new(&folder).join(&file_name);
-        assert!(!corrupt_loose_path.exists(), "sanity: X's loose file was removed by the first compact");
+        assert!(
+            !corrupt_loose_path.exists(),
+            "sanity: X's loose file was removed by the first compact"
+        );
 
         // Plant a corrupt loose duplicate at X's own address: valid zstd, wrong content -- a
         // hash mismatch, not a decode failure, so this models bitrot rather than an unloadable
@@ -9104,19 +10162,27 @@ pub(crate) mod tests {
         // Second `compact --all`: X is live and present both loose (corrupt) and packed (good,
         // in pack A). Must consolidate to the good copy and delete the corrupt loose duplicate.
         let second = compact(true, false, true, &Progress::NONE).unwrap();
-        assert_eq!(second.objects_packed, 3, "sanity: the repack still carries all three live objects forward");
+        assert_eq!(
+            second.objects_packed, 3,
+            "sanity: the repack still carries all three live objects forward"
+        );
 
-        assert!(!corrupt_loose_path.exists(),
+        assert!(
+            !corrupt_loose_path.exists(),
             "the corrupt loose duplicate must be gone after the repack -- it must have ridden \
             `loose_source` into the durable-before-destructive sweep once the verified copy was \
-            packed");
+            packed"
+        );
 
         // Uncached, per the read-cache polarity rule (§5): a hash proven *servable* must be read
         // uncached, so this exercises the actual post-repack pack read rather than a cache entry
         // some earlier step happened to warm.
         let read_back = file_utils::retrieve_object_by_hash_uncached(&x_hash)
             .expect("X must still be readable after the repack consolidated the loose duplicate and the good pack");
-        assert_eq!(read_back, expected, "X must read back its original, correct bytes after the repack");
+        assert_eq!(
+            read_back, expected,
+            "X must read back its original, correct bytes after the repack"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9166,14 +10232,18 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-fork55-both-corrupt-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-fork55-both-corrupt-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
-        let original_content = b"the true original content of X -- both-corrupt duplicate fixture\n".to_vec();
+        let original_content =
+            b"the true original content of X -- both-corrupt duplicate fixture\n".to_vec();
         let mut blob = LooseObjectBuilder::build_blob(&Blob { content: original_content });
         blob.store().unwrap();
         let x_hash = blob.hash.clone();
@@ -9196,15 +10266,19 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let first = compact(true, false, true, &Progress::NONE).unwrap();
         assert_eq!(first.objects_packed, 3, "sanity: blob + tree + parcel all packed");
-        assert!(!is_stored_as_delta(&x_hash),
-            "sanity: X must land as a full record for this fixture, see T1a's doc comment above");
+        assert!(
+            !is_stored_as_delta(&x_hash),
+            "sanity: X must land as a full record for this fixture, see T1a's doc comment above"
+        );
 
         let folder = pack_folder();
-        let pack_a_data = std::fs::read_dir(&folder).unwrap()
+        let pack_a_data = std::fs::read_dir(&folder)
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .find(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
@@ -9213,8 +10287,10 @@ pub(crate) mod tests {
         let pack_a_index = pack_a_data.with_extension(FILE_EXTENSION_PACK_INDEX);
 
         let dup_stem = "0000000000000000000000000000000000000000000000000000000000000000-dup";
-        assert!(dup_stem < pack_a_stem.as_str(),
-            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs");
+        assert!(
+            dup_stem < pack_a_stem.as_str(),
+            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs"
+        );
         let dup_data = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_DATA));
         let dup_index = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_INDEX));
         std::fs::copy(&pack_a_data, &dup_data).unwrap();
@@ -9222,14 +10298,20 @@ pub(crate) mod tests {
 
         let x_hash_bytes = hash_to_bytes(&x_hash).unwrap();
         invalidate_cache();
-        let (x_offset, x_len) = loaded_packs().unwrap().packs.iter()
+        let (x_offset, x_len) = loaded_packs()
+            .unwrap()
+            .packs
+            .iter()
             .find_map(|pack| pack.locate(&x_hash_bytes).found())
             .expect("X must be packed");
 
         // Corrupt the duplicate at one offset...
         let mut dup_bytes = std::fs::read(&dup_data).unwrap();
         let dup_flip_at = x_offset as usize + 1;
-        assert!((dup_flip_at as u64) < x_offset + x_len, "the flip must land inside X's own record");
+        assert!(
+            (dup_flip_at as u64) < x_offset + x_len,
+            "the flip must land inside X's own record"
+        );
         dup_bytes[dup_flip_at] ^= 0xFF;
         invalidate_cache();
         std::fs::write(&dup_data, &dup_bytes).unwrap();
@@ -9249,30 +10331,47 @@ pub(crate) mod tests {
         {
             let loaded = loaded_packs().unwrap();
             assert_eq!(loaded.packs.len(), 2, "sanity: both packs must load");
-            assert_eq!(loaded.packs[0].data_path, dup_data, "sanity: the corrupt duplicate must enumerate first");
-            assert!(loaded.quarantined.is_empty(), "sanity: both corrupt packs must still load, not quarantine");
+            assert_eq!(
+                loaded.packs[0].data_path, dup_data,
+                "sanity: the corrupt duplicate must enumerate first"
+            );
+            assert!(
+                loaded.quarantined.is_empty(),
+                "sanity: both corrupt packs must still load, not quarantine"
+            );
         }
 
         // The read-cache polarity guard (§5): proving X unservable must go through the *cached*
         // path and prove the cache is cold, or a warm cache left over from setup could rescue the
         // read and silently turn this test into a non-falsifier.
-        assert!(file_utils::retrieve_object_by_hash(&x_hash).is_err(),
+        assert!(
+            file_utils::retrieve_object_by_hash(&x_hash).is_err(),
             "fixture defect: X is still servable (warm read cache or corruption did not take) -- \
-            the compact under test would be rescued, not exercised");
+            the compact under test would be rescued, not exercised"
+        );
 
         let result = compact(true, false, true, &Progress::NONE);
         let error = match result {
             Err(e) => e,
-            Ok(_) => panic!("compact must abort when no copy of a duplicated live hash verifies, got Ok"),
+            Ok(_) => {
+                panic!("compact must abort when no copy of a duplicated live hash verifies, got Ok")
+            }
         };
         assert!(error.contains(&x_hash), "the abort must name the failing hash X, got: {}", error);
-        assert!(error.to_lowercase().contains("heal"),
-            "the abort must point the operator at `forklift heal`, got: {}", error);
+        assert!(
+            error.to_lowercase().contains("heal"),
+            "the abort must point the operator at `forklift heal`, got: {}",
+            error
+        );
 
-        assert!(dup_data.exists() && dup_index.exists(),
-            "abort must precede the destructive sweep -- the duplicate pack must survive");
-        assert!(pack_a_data.exists() && pack_a_index.exists(),
-            "abort must precede the destructive sweep -- pack A must survive");
+        assert!(
+            dup_data.exists() && dup_index.exists(),
+            "abort must precede the destructive sweep -- the duplicate pack must survive"
+        );
+        assert!(
+            pack_a_data.exists() && pack_a_index.exists(),
+            "abort must precede the destructive sweep -- pack A must survive"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9318,14 +10417,18 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-fork55-identical-corrupt-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-fork55-identical-corrupt-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
-        let original_content = b"the true original content of X -- identical-corrupt duplicate fixture\n".to_vec();
+        let original_content =
+            b"the true original content of X -- identical-corrupt duplicate fixture\n".to_vec();
         let mut blob = LooseObjectBuilder::build_blob(&Blob { content: original_content });
         blob.store().unwrap();
         let x_hash = blob.hash.clone();
@@ -9348,15 +10451,19 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let first = compact(true, false, true, &Progress::NONE).unwrap();
         assert_eq!(first.objects_packed, 3, "sanity: blob + tree + parcel all packed");
-        assert!(!is_stored_as_delta(&x_hash),
-            "sanity: X must land as a full record for this fixture, see T1a's doc comment above");
+        assert!(
+            !is_stored_as_delta(&x_hash),
+            "sanity: X must land as a full record for this fixture, see T1a's doc comment above"
+        );
 
         let folder = pack_folder();
-        let pack_a_data = std::fs::read_dir(&folder).unwrap()
+        let pack_a_data = std::fs::read_dir(&folder)
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .find(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
@@ -9366,7 +10473,10 @@ pub(crate) mod tests {
 
         let x_hash_bytes = hash_to_bytes(&x_hash).unwrap();
         invalidate_cache();
-        let (x_offset, x_len) = loaded_packs().unwrap().packs.iter()
+        let (x_offset, x_len) = loaded_packs()
+            .unwrap()
+            .packs
+            .iter()
             .find_map(|pack| pack.locate(&x_hash_bytes).found())
             .expect("X must be packed");
 
@@ -9381,8 +10491,10 @@ pub(crate) mod tests {
         // ...*then* byte-copy the now-corrupted pack, so the duplicate is byte-identical to A's
         // corrupt record, not merely a second independent corruption.
         let dup_stem = "0000000000000000000000000000000000000000000000000000000000000000-dup";
-        assert!(dup_stem < pack_a_stem.as_str(),
-            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs");
+        assert!(
+            dup_stem < pack_a_stem.as_str(),
+            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs"
+        );
         let dup_data = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_DATA));
         let dup_index = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_INDEX));
         std::fs::copy(&pack_a_data, &dup_data).unwrap();
@@ -9392,20 +10504,31 @@ pub(crate) mod tests {
         {
             let loaded = loaded_packs().unwrap();
             assert_eq!(loaded.packs.len(), 2, "sanity: both packs must load");
-            assert_eq!(loaded.packs[0].data_path, dup_data, "sanity: the duplicate must enumerate first");
-            assert!(loaded.quarantined.is_empty(), "sanity: both corrupt packs must still load, not quarantine");
+            assert_eq!(
+                loaded.packs[0].data_path, dup_data,
+                "sanity: the duplicate must enumerate first"
+            );
+            assert!(
+                loaded.quarantined.is_empty(),
+                "sanity: both corrupt packs must still load, not quarantine"
+            );
         }
 
         // The read-cache polarity guard (§5) -- see this test's doc comment above for why it is
         // load-bearing here specifically (silent, not loud, without it).
-        assert!(file_utils::retrieve_object_by_hash(&x_hash).is_err(),
+        assert!(
+            file_utils::retrieve_object_by_hash(&x_hash).is_err(),
             "fixture defect: X is still servable (warm read cache or corruption did not take) -- \
-            the compact under test would be rescued, not exercised");
+            the compact under test would be rescued, not exercised"
+        );
 
         let result = compact(true, false, true, &Progress::NONE);
-        assert!(result.is_ok(),
+        assert!(
+            result.is_ok(),
             "a byte-identical duplicate (even a corrupt one) must keep the verbatim CopyRecord \
-            fast path and never abort the repack, got {:?}", result);
+            fast path and never abort the repack, got {:?}",
+            result
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9427,14 +10550,18 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-fork55-clean-dup-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-fork55-clean-dup-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
-        let original_content = b"the true original content of X -- clean self-duplicate fixture\n".to_vec();
+        let original_content =
+            b"the true original content of X -- clean self-duplicate fixture\n".to_vec();
         let mut blob = LooseObjectBuilder::build_blob(&Blob { content: original_content });
         blob.store().unwrap();
         let x_hash = blob.hash.clone();
@@ -9458,13 +10585,15 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let first = compact(true, false, true, &Progress::NONE).unwrap();
         assert_eq!(first.objects_packed, 3, "sanity: blob + tree + parcel all packed");
 
         let folder = pack_folder();
-        let pack_a_data = std::fs::read_dir(&folder).unwrap()
+        let pack_a_data = std::fs::read_dir(&folder)
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .find(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
@@ -9475,8 +10604,10 @@ pub(crate) mod tests {
         // A clean (uncorrupted) byte-copy under a stem sorting before A's own -- the crash-window
         // self-duplicate shape, without any corruption.
         let dup_stem = "0000000000000000000000000000000000000000000000000000000000000000-dup";
-        assert!(dup_stem < pack_a_stem.as_str(),
-            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs");
+        assert!(
+            dup_stem < pack_a_stem.as_str(),
+            "sanity: the duplicate's stem must sort before pack A's for the load order this test needs"
+        );
         let dup_data = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_DATA));
         let dup_index = folder.join(format!("{}.{}", dup_stem, FILE_EXTENSION_PACK_INDEX));
         std::fs::copy(&pack_a_data, &dup_data).unwrap();
@@ -9486,26 +10617,42 @@ pub(crate) mod tests {
         {
             let loaded = loaded_packs().unwrap();
             assert_eq!(loaded.packs.len(), 2, "sanity: both packs must load");
-            assert_eq!(loaded.packs[0].data_path, dup_data, "sanity: the duplicate must enumerate first");
+            assert_eq!(
+                loaded.packs[0].data_path, dup_data,
+                "sanity: the duplicate must enumerate first"
+            );
         }
 
         let second = compact(true, false, true, &Progress::NONE).unwrap();
-        assert_eq!(second.objects_packed, 3, "sanity: the repack still carries all three live objects forward");
+        assert_eq!(
+            second.objects_packed, 3,
+            "sanity: the repack still carries all three live objects forward"
+        );
 
-        let packs_remaining: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap()
+        let packs_remaining: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
             .collect();
-        assert_eq!(packs_remaining.len(), 1,
-            "the repack must have consolidated down to exactly one pack file, got {:?}", packs_remaining);
-        assert_eq!(packs_remaining[0], pack_a_data,
+        assert_eq!(
+            packs_remaining.len(),
+            1,
+            "the repack must have consolidated down to exactly one pack file, got {:?}",
+            packs_remaining
+        );
+        assert_eq!(
+            packs_remaining[0], pack_a_data,
             "a clean self-duplicate's repack must land on pack A's own original filename \
-            (W5: pack ids are layout-derived, and a byte copy reproduces the layout)");
+            (W5: pack ids are layout-derived, and a byte copy reproduces the layout)"
+        );
 
         let read_back = file_utils::retrieve_object_by_hash_uncached(&x_hash)
             .expect("X must still be readable after the repack consolidated the clean duplicate");
-        assert_eq!(read_back, expected, "X must read back its original, correct bytes after the repack");
+        assert_eq!(
+            read_back, expected,
+            "X must read back its original, correct bytes after the repack"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9536,11 +10683,14 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-fork55-dup-giant-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-fork55-dup-giant-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         let giant = deterministic_fill(object_utils::MAX_OBJECT_BYTES + 1);
@@ -9561,15 +10711,21 @@ pub(crate) mod tests {
         let (folder, file_name) = file_utils::get_path_for_object(&giant_hash_hex).unwrap();
         let giant_loose_path = Path::new(&folder).join(&file_name);
         file_utils::write_object_to_file(
-            &crate::util::taint_utils::DurablePath::loose_object(&giant_hash_hex).unwrap(), b"not the giant at all -- honest bitrot".to_vec()
-        ).unwrap();
+            &crate::util::taint_utils::DurablePath::loose_object(&giant_hash_hex).unwrap(),
+            b"not the giant at all -- honest bitrot".to_vec(),
+        )
+        .unwrap();
 
         // Reachable history: a tree referencing the giant blob's hash, a parentless parcel,
         // `main`'s head -- so `collect_live_set`'s walk marks the giant live (a blob leaf is
         // marked live by hash alone, its bytes never read by that walk -- see
         // `gc_utils::collect_live_set`) instead of collecting it as garbage.
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree.add_child(TreeItem::new("giant.bin".to_string(), giant_hash_hex.clone(), DirEntryType::Normal));
+        tree.add_child(TreeItem::new(
+            "giant.bin".to_string(),
+            giant_hash_hex.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&tree);
         tree_object.store().unwrap();
 
@@ -9586,7 +10742,8 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         invalidate_cache();
         // Sanity: the giant really is duplicated (a live packed copy plus a corrupt loose file at
@@ -9602,18 +10759,27 @@ pub(crate) mod tests {
         let stats = compact(true, false, true, &Progress::NONE).unwrap();
 
         assert_eq!(stats.objects_packed, 3, "sanity: giant + tree + parcel all carried forward");
-        assert_eq!(stats.over_ceiling_skipped, 0,
-            "a duplicated giant must be packed, not skipped the way a sole-copy giant is");
-        assert!(!giant_loose_path.exists(),
-            "the corrupt loose duplicate must be swept once the repack is durable (loose_source)");
+        assert_eq!(
+            stats.over_ceiling_skipped, 0,
+            "a duplicated giant must be packed, not skipped the way a sole-copy giant is"
+        );
+        assert!(
+            !giant_loose_path.exists(),
+            "the corrupt loose duplicate must be swept once the repack is durable (loose_source)"
+        );
 
-        let packs_remaining: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap()
+        let packs_remaining: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
             .collect();
-        assert_eq!(packs_remaining.len(), 1,
-            "the repack must have consolidated down to exactly one pack file, got {:?}", packs_remaining);
+        assert_eq!(
+            packs_remaining.len(),
+            1,
+            "the repack must have consolidated down to exactly one pack file, got {:?}",
+            packs_remaining
+        );
 
         let servable = file_utils::retrieve_object_by_hash_uncached(&giant_hash_hex)
             .expect("the giant must still be servable after the repack packed its duplicated copy");
@@ -9632,17 +10798,22 @@ pub(crate) mod tests {
     #[test]
     #[cfg(unix)]
     fn compact_new_pack_dir_sync_failure_taints_the_new_packs_and_skips_the_destructive_sweep() {
-        use crate::util::taint_utils;
         use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-compact-taint-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-compact-taint-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = crate::globals::forklift_root();
 
         let content = b"compact-taint content".to_vec();
@@ -9664,11 +10835,16 @@ pub(crate) mod tests {
         // sources) must never run when the new pack's own directory entry was not proven durable
         // — a standing taint (or the sync failure that caused it) blocks it exactly like an
         // unsynced pack always has.
-        assert!(loose_path.exists(),
-            "compact must not remove a loose source before its new pack's directory sync succeeds");
+        assert!(
+            loose_path.exists(),
+            "compact must not remove a loose source before its new pack's directory sync succeeds"
+        );
 
         let state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(!state.recorded.is_empty(), "a new-pack directory-sync failure must record a taint");
+        assert!(
+            !state.recorded.is_empty(),
+            "a new-pack directory-sync failure must record a taint"
+        );
         for path in &state.recorded {
             assert!(path.starts_with("objects/pack"), "expected a pack path, got {:?}", path);
         }
@@ -9693,10 +10869,17 @@ pub(crate) mod tests {
 
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint_dir.join("taint-99999-0"),
+            crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
 
         let listing = || {
-            let mut names: Vec<_> = std::fs::read_dir(pack_folder()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            let mut names: Vec<_> = std::fs::read_dir(pack_folder())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
             names.sort();
             names
         };
@@ -9707,12 +10890,18 @@ pub(crate) mod tests {
             Ok(_) => panic!("a standing taint must fail compact's re-check even with a clean sync"),
         };
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
-        assert!(loose_path_b.exists(),
+        assert!(
+            loose_path_b.exists(),
             "compact must not remove a loose source while a taint is standing, even with a \
-            clean directory sync");
+            clean directory sync"
+        );
         // Revert: drop the check before a store pack's renames → the new pack lands (the
         // re-check after the sync still refuses) → red. Revert: keep its temps → red.
-        assert_eq!(listing(), packs_before, "a refused compaction publishes no pack and leaves no temp");
+        assert_eq!(
+            listing(),
+            packs_before,
+            "a refused compaction publishes no pack and leaves no temp"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9723,7 +10912,9 @@ pub(crate) mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // A large high-entropy body (so its *full* zstd blob stays large and a delta genuinely
         // wins), derived deterministically by chaining Blake3 — no rng needed.
@@ -9736,12 +10927,15 @@ pub(crate) mod tests {
 
         // 30 "versions" of one file: the same body plus a small unique tail — exactly the
         // version-to-version redundancy deltas are meant to collapse.
-        let contents: Vec<Vec<u8>> = (0..30).map(|i| {
-            let mut v = body.clone();
-            v.extend_from_slice(format!("\nunique tail for version {i}\n").as_bytes());
-            v
-        }).collect();
-        let hashes: Vec<String> = contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
+        let contents: Vec<Vec<u8>> = (0..30)
+            .map(|i| {
+                let mut v = body.clone();
+                v.extend_from_slice(format!("\nunique tail for version {i}\n").as_bytes());
+                v
+            })
+            .collect();
+        let hashes: Vec<String> =
+            contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
         for (hash, content) in hashes.iter().zip(&contents) {
             store_loose(hash, content);
         }
@@ -9750,7 +10944,11 @@ pub(crate) mod tests {
 
         let stats = compact(false, false, false, &Progress::NONE).unwrap();
         assert_eq!(stats.objects_packed, 30);
-        assert!(stats.deltas > 0, "similar objects should be stored as deltas (got {})", stats.deltas);
+        assert!(
+            stats.deltas > 0,
+            "similar objects should be stored as deltas (got {})",
+            stats.deltas
+        );
 
         // Every version reconstructs byte-for-byte from the packs — through its delta chain,
         // whose base is fetched recursively from the store.
@@ -9760,8 +10958,12 @@ pub(crate) mod tests {
 
         // And the deltas actually shrank the store far below storing every version in full
         // (a body of high-entropy bytes barely compresses on its own, so this is all delta).
-        assert!(stats.bytes_packed < full_size / 3,
-            "deltas should shrink the store: packed {} vs full {}", stats.bytes_packed, full_size);
+        assert!(
+            stats.bytes_packed < full_size / 3,
+            "deltas should shrink the store: packed {} vs full {}",
+            stats.bytes_packed,
+            full_size
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9771,7 +10973,8 @@ pub(crate) mod tests {
         // Versions 1 and 2 had no fanout table; a later version may have anything. Neither may be
         // read as version 3, and neither may be silently ignored: the load names the version it
         // found, so the operator knows the warehouse needs re-creating rather than repair.
-        let temp = std::env::temp_dir().join(format!("forklift-pack-old-version-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-pack-old-version-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -9806,9 +11009,15 @@ pub(crate) mod tests {
             index.extend_from_slice(&length.to_le_bytes());
             std::fs::write(&index_path, &index).unwrap();
 
-            let error = load_pack_pair(&data_path, &index_path).err().expect("another index version must be refused");
-            assert!(error.contains(&format!("format version {}", version)) && error.contains("reads only version 3"),
-                "the refusal must name the version found: {}", error);
+            let error = load_pack_pair(&data_path, &index_path)
+                .err()
+                .expect("another index version must be refused");
+            assert!(
+                error.contains(&format!("format version {}", version))
+                    && error.contains("reads only version 3"),
+                "the refusal must name the version found: {}",
+                error
+            );
         }
 
         // A version-3 index over a data file of another version is refused by the data's version.
@@ -9816,7 +11025,9 @@ pub(crate) mod tests {
         let mut old_data = data.clone();
         old_data[8..12].copy_from_slice(&2u32.to_le_bytes());
         std::fs::write(&data_path, &old_data).unwrap();
-        let error = load_pack_pair(&data_path, &index_path).err().expect("another data version must be refused");
+        let error = load_pack_pair(&data_path, &index_path)
+            .err()
+            .expect("another data version must be refused");
         assert!(error.contains("Pack data") && error.contains("format version 2"), "{}", error);
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -9828,12 +11039,15 @@ pub(crate) mod tests {
         // *cleanly* but to bytes that are not the object its index is addressed by (a damaged
         // record, or a delta rebuilt against the wrong base). Without the read-side hash check
         // this returns wrong bytes silently; with it, the read must error.
-        let temp = std::env::temp_dir().join(format!("forklift-pack-corrupt-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-pack-corrupt-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         let pack_folder = temp.join(".forklift/objects/pack");
         std::fs::create_dir_all(&pack_folder).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // Address the record by hash(A), but store a valid zstd blob of a *different* content B.
         let content_a = vec![1u8; 4000];
@@ -9863,8 +11077,13 @@ pub(crate) mod tests {
         assert!(is_in_packs(&hash_a).unwrap(), "the record is indexed under hash A");
         let result = retrieve_from_packs(&hash_a).unwrap();
         match &result {
-            PackRetrieval::Failed(e, _) => assert!(e.contains("corrupt"), "the error should name the corruption: {}", e),
-            other => panic!("a record decompressing to the wrong bytes must fail the read, got {:?}", other),
+            PackRetrieval::Failed(e, _) => {
+                assert!(e.contains("corrupt"), "the error should name the corruption: {}", e)
+            }
+            other => panic!(
+                "a record decompressing to the wrong bytes must fail the read, got {:?}",
+                other
+            ),
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -9901,13 +11120,21 @@ pub(crate) mod tests {
         data.extend_from_slice(&PACK_FORMAT_VERSION.to_le_bytes());
         let mut index_records = Vec::new();
         for (hash, record) in records {
-            index_records.push((hash_to_bytes(hash).unwrap(), data.len() as u64, record.len() as u64));
+            index_records.push((
+                hash_to_bytes(hash).unwrap(),
+                data.len() as u64,
+                record.len() as u64,
+            ));
             data.extend_from_slice(record);
         }
         index_records.sort_by(|a, b| a.0.cmp(&b.0));
         std::fs::create_dir_all(pack_folder).unwrap();
         std::fs::write(pack_folder.join(format!("{}.pack", stem)), &data).unwrap();
-        std::fs::write(pack_folder.join(format!("{}.idx", stem)), build_index_bytes(&index_records)).unwrap();
+        std::fs::write(
+            pack_folder.join(format!("{}.idx", stem)),
+            build_index_bytes(&index_records),
+        )
+        .unwrap();
         invalidate_cache();
     }
 
@@ -9936,11 +11163,15 @@ pub(crate) mod tests {
         let temp = fresh_root("delta-chain-verify-once");
         let _scope = StorageRootScope::enter(&temp);
         let [(c, c_hash), (b, b_hash), (t, t_hash)] = chain_contents("verify-once");
-        write_raw_pack(&temp.join(".forklift/objects/pack"), "chain", &[
-            (&c_hash, full_record(&c)),
-            (&b_hash, delta_record(&c_hash, &c, &b)),
-            (&t_hash, delta_record(&b_hash, &b, &t)),
-        ]);
+        write_raw_pack(
+            &temp.join(".forklift/objects/pack"),
+            "chain",
+            &[
+                (&c_hash, full_record(&c)),
+                (&b_hash, delta_record(&c_hash, &c, &b)),
+                (&t_hash, delta_record(&b_hash, &b, &t)),
+            ],
+        );
 
         let before = verify_calls();
         assert_eq!(file_utils::retrieve_object_by_hash(&t_hash).unwrap(), t);
@@ -9949,7 +11180,11 @@ pub(crate) mod tests {
         let before = verify_calls();
         assert_eq!(file_utils::retrieve_object_by_hash(&b_hash).unwrap(), b);
         assert_eq!(file_utils::retrieve_object_by_hash(&b_hash).unwrap(), b);
-        assert_eq!(verify_calls() - before, 1, "a base read directly hashes once, then serves from the cache");
+        assert_eq!(
+            verify_calls() - before,
+            1,
+            "a base read directly hashes once, then serves from the cache"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -9975,32 +11210,53 @@ pub(crate) mod tests {
         let temp = fresh_root("delta-chain-depth-limit");
         let links = MAX_RECONSTRUCT_DEPTH as usize + 1;
         let contents: Vec<Vec<u8>> = (0..=links)
-            .map(|i| [b"depth limit chain".as_slice(), &deterministic_fill(64), format!("{}", i).as_bytes()].concat())
+            .map(|i| {
+                [
+                    b"depth limit chain".as_slice(),
+                    &deterministic_fill(64),
+                    format!("{}", i).as_bytes(),
+                ]
+                .concat()
+            })
             .collect();
-        let hashes: Vec<String> = contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
+        let hashes: Vec<String> =
+            contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
         let records: Vec<(&str, Vec<u8>)> = (0..=links)
-            .map(|i| (hashes[i].as_str(), match i {
-                0 => full_record(&contents[0]),
-                _ => delta_record(&hashes[i - 1], &contents[i - 1], &contents[i]),
-            }))
+            .map(|i| {
+                (
+                    hashes[i].as_str(),
+                    match i {
+                        0 => full_record(&contents[0]),
+                        _ => delta_record(&hashes[i - 1], &contents[i - 1], &contents[i]),
+                    },
+                )
+            })
             .collect();
         write_raw_pack(&temp.join(".forklift/objects/pack"), "deep", &records);
 
         let root = temp.clone();
-        let (at_limit, past_limit) = crate::util::fanout_utils::run_on_worker_stack("depth-limit-probe", move || {
-            let _scope = StorageRootScope::enter(&root);
-            let top = 0u8;
-            let past_limit = beneath_used_stack(&top as *const u8 as usize, 4 * 1024 * 1024,
-                                                &|| file_utils::retrieve_object_by_hash(&hashes[links]));
-            let at_limit = beneath_used_stack(&top as *const u8 as usize, 4 * 1024 * 1024,
-                                              &|| file_utils::retrieve_object_by_hash(&hashes[links - 1]));
-            (at_limit, past_limit)
-        });
+        let (at_limit, past_limit) =
+            crate::util::fanout_utils::run_on_worker_stack("depth-limit-probe", move || {
+                let _scope = StorageRootScope::enter(&root);
+                let top = 0u8;
+                let past_limit =
+                    beneath_used_stack(&top as *const u8 as usize, 4 * 1024 * 1024, &|| {
+                        file_utils::retrieve_object_by_hash(&hashes[links])
+                    });
+                let at_limit =
+                    beneath_used_stack(&top as *const u8 as usize, 4 * 1024 * 1024, &|| {
+                        file_utils::retrieve_object_by_hash(&hashes[links - 1])
+                    });
+                (at_limit, past_limit)
+            });
 
         let error = past_limit.expect_err("a cold read of a chain past the depth limit must fail");
         assert!(error.contains("depth limit"), "the failure must name the depth limit: {}", error);
-        assert_eq!(at_limit.as_deref(), Ok(contents[links - 1].as_slice()),
-                   "a chain exactly at the depth limit must read back");
+        assert_eq!(
+            at_limit.as_deref(),
+            Ok(contents[links - 1].as_slice()),
+            "a chain exactly at the depth limit must read back"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -10011,7 +11267,9 @@ pub(crate) mod tests {
     fn beneath_used_stack<R>(top: usize, bytes: usize, f: &dyn Fn() -> R) -> R {
         let frame = std::hint::black_box([0u8; 1024]);
         let here = std::hint::black_box(&frame as *const _ as usize);
-        if here.abs_diff(top) >= bytes { return f(); }
+        if here.abs_diff(top) >= bytes {
+            return f();
+        }
         let result = beneath_used_stack(top, bytes, f);
         std::hint::black_box(&frame);
         result
@@ -10029,15 +11287,22 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&temp);
         let [(c, c_hash), (b, b_hash), (t, t_hash)] = chain_contents("corrupt-base");
         let wrong_b = [b.as_slice(), b"not what b holds"].concat();
-        write_raw_pack(&temp.join(".forklift/objects/pack"), "chain", &[
-            (&c_hash, full_record(&c)),
-            (&b_hash, delta_record(&c_hash, &c, &wrong_b)),
-            (&t_hash, delta_record(&b_hash, &b, &t)),
-        ]);
+        write_raw_pack(
+            &temp.join(".forklift/objects/pack"),
+            "chain",
+            &[
+                (&c_hash, full_record(&c)),
+                (&b_hash, delta_record(&c_hash, &c, &wrong_b)),
+                (&t_hash, delta_record(&b_hash, &b, &t)),
+            ],
+        );
 
         let error = file_utils::retrieve_object_by_hash(&t_hash).unwrap_err();
-        assert!(error.contains(&format!("Object {} is corrupt", b_hash)),
-            "the error must name the corrupt base, got: {}", error);
+        assert!(
+            error.contains(&format!("Object {} is corrupt", b_hash)),
+            "the error must name the corrupt base, got: {}",
+            error
+        );
         let error = file_utils::retrieve_object_by_hash(&b_hash).unwrap_err();
         assert!(error.contains(&format!("Object {} is corrupt", b_hash)), "got: {}", error);
 
@@ -10057,11 +11322,15 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&temp);
         let [(c, c_hash), (b, b_hash), (t, t_hash)] = chain_contents("unverified-base");
         let wrong_b = [b.as_slice(), b"not what b holds"].concat();
-        write_raw_pack(&temp.join(".forklift/objects/pack"), "chain", &[
-            (&c_hash, full_record(&c)),
-            (&b_hash, delta_record(&c_hash, &c, &wrong_b)),
-            (&t_hash, delta_record(&b_hash, &wrong_b, &t)),
-        ]);
+        write_raw_pack(
+            &temp.join(".forklift/objects/pack"),
+            "chain",
+            &[
+                (&c_hash, full_record(&c)),
+                (&b_hash, delta_record(&c_hash, &c, &wrong_b)),
+                (&t_hash, delta_record(&b_hash, &wrong_b, &t)),
+            ],
+        );
 
         assert_eq!(file_utils::retrieve_object_by_hash(&t_hash).unwrap(), t);
         let error = file_utils::retrieve_object_by_hash(&b_hash).unwrap_err();
@@ -10082,12 +11351,20 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&temp);
 
         let versions: Vec<Vec<u8>> = (0..10)
-            .map(|i| [deterministic_fill(4000).as_slice(), format!("\nversion {}\n", i).as_bytes()].concat())
+            .map(|i| {
+                [deterministic_fill(4000).as_slice(), format!("\nversion {}\n", i).as_bytes()]
+                    .concat()
+            })
             .collect();
-        let hashes: Vec<String> = versions.iter().map(|v| blake3::hash(v).to_hex().to_string()).collect();
-        let mut records = vec![(hashes[0].as_str(), full_record(b"the root's record holds other bytes"))];
+        let hashes: Vec<String> =
+            versions.iter().map(|v| blake3::hash(v).to_hex().to_string()).collect();
+        let mut records =
+            vec![(hashes[0].as_str(), full_record(b"the root's record holds other bytes"))];
         for i in 1..versions.len() {
-            records.push((hashes[i].as_str(), delta_record(&hashes[i - 1], &versions[i - 1], &versions[i])));
+            records.push((
+                hashes[i].as_str(),
+                delta_record(&hashes[i - 1], &versions[i - 1], &versions[i]),
+            ));
         }
         write_raw_pack(&temp.join(".forklift/objects/pack"), "chain", &records);
 
@@ -10122,23 +11399,41 @@ pub(crate) mod tests {
         let temp = fresh_root("delta-copy-reread-base");
         let _scope = StorageRootScope::enter(&temp);
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let body = deterministic_fill(6000);
-        let base = LooseObjectBuilder::build_blob(&Blob { content: [body.as_slice(), b"\nv1\n"].concat() });
-        let target = LooseObjectBuilder::build_blob(&Blob { content: [body.as_slice(), b"\nv1\nv2\n"].concat() });
+        let base = LooseObjectBuilder::build_blob(&Blob {
+            content: [body.as_slice(), b"\nv1\n"].concat(),
+        });
+        let target = LooseObjectBuilder::build_blob(&Blob {
+            content: [body.as_slice(), b"\nv1\nv2\n"].concat(),
+        });
         let wrong_base = [base.content.as_slice(), b"not what the base holds"].concat();
 
         let pack_folder = temp.join(".forklift/objects/pack");
-        write_raw_pack(&pack_folder, "a-crafted", &[
-            (&base.hash, full_record(&wrong_base)),
-            (&target.hash, delta_record(&base.hash, &wrong_base, &target.content)),
-        ]);
+        write_raw_pack(
+            &pack_folder,
+            "a-crafted",
+            &[
+                (&base.hash, full_record(&wrong_base)),
+                (&target.hash, delta_record(&base.hash, &wrong_base, &target.content)),
+            ],
+        );
         write_raw_pack(&pack_folder, "z-good-base", &[(&base.hash, full_record(&base.content))]);
 
         let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree.add_child(TreeItem::new("base.txt".to_string(), base.hash.clone(), DirEntryType::Normal));
-        tree.add_child(TreeItem::new("target.txt".to_string(), target.hash.clone(), DirEntryType::Normal));
+        tree.add_child(TreeItem::new(
+            "base.txt".to_string(),
+            base.hash.clone(),
+            DirEntryType::Normal,
+        ));
+        tree.add_child(TreeItem::new(
+            "target.txt".to_string(),
+            target.hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&tree);
         tree_object.store().unwrap();
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
@@ -10153,21 +11448,36 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
-        assert!(matches!(retrieve_from_packs(&target.hash).unwrap(), PackRetrieval::Verified(_)),
-            "the fixture's target must read before the repack");
+        assert!(
+            matches!(retrieve_from_packs(&target.hash).unwrap(), PackRetrieval::Verified(_)),
+            "the fixture's target must read before the repack"
+        );
 
         match compact(true, false, true, &Progress::NONE) {
             Ok(_) => {
                 invalidate_cache();
-                assert!(matches!(retrieve_from_packs(&target.hash).unwrap(), PackRetrieval::Verified(_)),
-                    "a repack that succeeds must leave the target readable");
+                assert!(
+                    matches!(
+                        retrieve_from_packs(&target.hash).unwrap(),
+                        PackRetrieval::Verified(_)
+                    ),
+                    "a repack that succeeds must leave the target readable"
+                );
             }
             Err(error) => {
-                assert!(error.contains(&target.hash), "the failed repack must name the target: {}", error);
-                assert!(pack_folder.join("a-crafted.pack").exists() && pack_folder.join("z-good-base.pack").exists(),
-                    "a failed repack must leave the old packs in place");
+                assert!(
+                    error.contains(&target.hash),
+                    "the failed repack must name the target: {}",
+                    error
+                );
+                assert!(
+                    pack_folder.join("a-crafted.pack").exists()
+                        && pack_folder.join("z-good-base.pack").exists(),
+                    "a failed repack must leave the old packs in place"
+                );
             }
         }
 
@@ -10205,7 +11515,9 @@ pub(crate) mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
 
         let content = b"a genuinely good copy of X, sitting in the second, sorted-later pack";
@@ -10215,7 +11527,9 @@ pub(crate) mod tests {
         // unresolvable.
         let never_stored_base = "9".repeat(64);
         let mut broken_builder = TransportPackBuilder::new(&folder).unwrap();
-        broken_builder.append_delta(&hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
+        broken_builder
+            .append_delta(&hash, &never_stored_base, 10, b"not a real delta payload")
+            .unwrap();
         let broken_artifacts = broken_builder.finish().unwrap();
         rename_pack_stem(&broken_artifacts, &folder, "0000-broken-first");
 
@@ -10242,27 +11556,35 @@ pub(crate) mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
 
         let hash = "c".repeat(64);
 
         let never_stored_base_1 = "d".repeat(64);
         let mut first_builder = TransportPackBuilder::new(&folder).unwrap();
-        first_builder.append_delta(&hash, &never_stored_base_1, 10, b"not a real delta payload").unwrap();
+        first_builder
+            .append_delta(&hash, &never_stored_base_1, 10, b"not a real delta payload")
+            .unwrap();
         let first_artifacts = first_builder.finish().unwrap();
         rename_pack_stem(&first_artifacts, &folder, "0000-broken-first");
 
         let never_stored_base_2 = "e".repeat(64);
         let mut second_builder = TransportPackBuilder::new(&folder).unwrap();
-        second_builder.append_delta(&hash, &never_stored_base_2, 10, b"also not a real delta payload").unwrap();
+        second_builder
+            .append_delta(&hash, &never_stored_base_2, 10, b"also not a real delta payload")
+            .unwrap();
         let second_artifacts = second_builder.finish().unwrap();
         rename_pack_stem(&second_artifacts, &folder, "zzzz-broken-second");
 
         invalidate_cache();
 
-        assert!(matches!(retrieve_from_packs(&hash).unwrap(), PackRetrieval::Failed(..)),
-            "every locating pack failed to resolve — the outcome must be Failed");
+        assert!(
+            matches!(retrieve_from_packs(&hash).unwrap(), PackRetrieval::Failed(..)),
+            "every locating pack failed to resolve — the outcome must be Failed"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -10276,12 +11598,15 @@ pub(crate) mod tests {
         // that shape (unlike a transport-imported one, checked hash-by-hash on the way in), so a
         // disk-corrupted or hand-crafted index can still produce this. `read_record_header` must
         // reject it cleanly rather than panic indexing past the record's declared length.
-        let temp = std::env::temp_dir().join(format!("forklift-pack-short-delta-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-pack-short-delta-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         let pack_folder = temp.join(".forklift/objects/pack");
         std::fs::create_dir_all(&pack_folder).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // Data: header, then one RECORD_DELTA record with only 2 bytes after the
         // kind byte — nowhere near the 32-byte base hash the kind promises, let alone a VLQ
@@ -10303,11 +11628,17 @@ pub(crate) mod tests {
         std::fs::write(&data_path, &data).unwrap();
         std::fs::write(&index_path, &index).unwrap();
 
-        let pack = load_pack_pair(&data_path, &index_path).expect("index-level validation must accept this pack");
-        pack.validate_full().expect("the record tiles the data file, so full validation must accept it");
+        let pack = load_pack_pair(&data_path, &index_path)
+            .expect("index-level validation must accept this pack");
+        pack.validate_full()
+            .expect("the record tiles the data file, so full validation must accept it");
 
         let result = read_record_header(&pack, offset, length);
-        assert!(result.is_err(), "a delta record too short for a base hash must be rejected, got {:?}", result);
+        assert!(
+            result.is_err(),
+            "a delta record too short for a base hash must be rejected, got {:?}",
+            result
+        );
         let message = result.unwrap_err();
         assert!(message.contains("truncated"), "the error should name the truncation: {}", message);
 
@@ -10330,12 +11661,13 @@ pub(crate) mod tests {
         let pack_folder = temp.join(".forklift/objects/pack");
         std::fs::create_dir_all(&pack_folder).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         const CHAIN_LEN: usize = 60;
-        let hashes: Vec<[u8; HASH_LEN]> = (0..CHAIN_LEN)
-            .map(|i| *blake3::hash(&(i as u64).to_le_bytes()).as_bytes())
-            .collect();
+        let hashes: Vec<[u8; HASH_LEN]> =
+            (0..CHAIN_LEN).map(|i| *blake3::hash(&(i as u64).to_le_bytes()).as_bytes()).collect();
 
         // `read_record_header` never touches a record's payload bytes (only the kind byte and,
         // for a delta, the base hash and the VLQ length right after it), so placeholder bytes
@@ -10369,19 +11701,26 @@ pub(crate) mod tests {
         std::fs::write(&data_path, &data).unwrap();
         std::fs::write(&index_path, &index).unwrap();
 
-        let pack = load_pack_pair(&data_path, &index_path).expect("a well-formed hand-built pack must load");
+        let pack = load_pack_pair(&data_path, &index_path)
+            .expect("a well-formed hand-built pack must load");
         let packs = vec![pack];
 
         let mut known = HashMap::new();
         let tip_depth = true_depth(hashes[CHAIN_LEN - 1], &mut known, &packs)
             .expect("a well-formed chain must resolve");
-        assert_eq!(tip_depth, (CHAIN_LEN - 1) as u32, "the tip's depth must equal its distance from the full base");
+        assert_eq!(
+            tip_depth,
+            (CHAIN_LEN - 1) as u32,
+            "the tip's depth must equal its distance from the full base"
+        );
 
         // Every hop was memoized along the way at its *own* correct depth, not just the tip's.
         for (i, hash) in hashes.iter().enumerate() {
             assert_eq!(
-                *known.get(hash).unwrap(), i as u32,
-                "hop {} must be memoized at its own true depth, not the tip's", i
+                *known.get(hash).unwrap(),
+                i as u32,
+                "hop {} must be memoized at its own true depth, not the tip's",
+                i
             );
         }
 
@@ -10400,11 +11739,14 @@ pub(crate) mod tests {
         // A long-running process (a live server) whose cached pack registry predates an
         // *external* compact would miss an object that compact moved into a new pack and whose
         // loose source it swept — both the cached packs and the loose fallback come up empty.
-        let temp = std::env::temp_dir().join(format!("forklift-reload-miss-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-reload-miss-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let content = b"an object another process packs out from under us".to_vec();
         let hash = blake3::hash(&content).to_hex().to_string();
@@ -10415,12 +11757,15 @@ pub(crate) mod tests {
 
         // Simulate the stale peer: poison this process's registry back to "no packs" even though
         // the pack is on disk and the loose file is gone. A naive read now misses on both paths.
-        registry().lock().expect("registry lock")
+        registry()
+            .lock()
+            .expect("registry lock")
             .insert(file_utils::get_path_objects_root(), Arc::new(PackSet::empty()));
 
         // The read must reload the registry on the miss and still return the object.
         assert_eq!(
-            file_utils::retrieve_object_by_hash(&hash).unwrap(), content,
+            file_utils::retrieve_object_by_hash(&hash).unwrap(),
+            content,
             "a read must reload the pack registry and find an externally-packed object",
         );
 
@@ -10431,19 +11776,28 @@ pub(crate) mod tests {
     fn compact_refuses_to_run_while_the_shared_store_lock_is_held() {
         // compact serializes on the shared store lock, so a second compaction (another bay or
         // process) cannot race its deletions.
-        let temp = std::env::temp_dir().join(format!("forklift-compact-lock-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-compact-lock-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let content = b"content to compact".to_vec();
         store_loose(&blake3::hash(&content).to_hex().to_string(), &content);
 
         let held = lock_utils::StoreLock::acquire().expect("hold the store lock");
-        assert!(compact(false, false, false, &Progress::NONE).is_err(), "compact must refuse while the shared store lock is held");
+        assert!(
+            compact(false, false, false, &Progress::NONE).is_err(),
+            "compact must refuse while the shared store lock is held"
+        );
         drop(held);
-        assert!(compact(false, false, false, &Progress::NONE).is_ok(), "compact runs once the store lock is free");
+        assert!(
+            compact(false, false, false, &Progress::NONE).is_ok(),
+            "compact runs once the store lock is free"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -10462,11 +11816,14 @@ pub(crate) mod tests {
         // merely superseded in the index. No pallet/parcel scaffolding is reachable here (no
         // pallet refs exist), so every packed object is legitimately unreachable garbage and a
         // repack must drop it all — exercising the exact "mmap it, then delete it" sequence.
-        let temp = std::env::temp_dir().join(format!("forklift-repack-removes-old-packs-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-repack-removes-old-packs-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         // Two separate incremental packs, so the repack has more than one old pack to supersede.
@@ -10478,12 +11835,17 @@ pub(crate) mod tests {
         store_loose(&blake3::hash(&content_b).to_hex().to_string(), &content_b);
         compact(false, false, false, &Progress::NONE).unwrap();
 
-        let pack_paths_before: Vec<PathBuf> = std::fs::read_dir(pack_folder()).unwrap()
+        let pack_paths_before: Vec<PathBuf> = std::fs::read_dir(pack_folder())
+            .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_PACK_DATA))
             .collect();
-        assert_eq!(pack_paths_before.len(), 2, "two incremental packs should exist before the repack");
+        assert_eq!(
+            pack_paths_before.len(),
+            2,
+            "two incremental packs should exist before the repack"
+        );
 
         // No pallet refs exist in this bare store, so the live set is empty: a repack must drop
         // every packed object as garbage and remove both old packs entirely.
@@ -10491,11 +11853,17 @@ pub(crate) mod tests {
         assert_eq!(stats.objects_packed, 0, "nothing is reachable, so nothing should be repacked");
 
         for old_pack in &pack_paths_before {
-            assert!(!old_pack.exists(),
-                "old pack \"{}\" must be physically removed once superseded", old_pack.to_string_lossy());
+            assert!(
+                !old_pack.exists(),
+                "old pack \"{}\" must be physically removed once superseded",
+                old_pack.to_string_lossy()
+            );
             let old_index = old_pack.with_extension(FILE_EXTENSION_PACK_INDEX);
-            assert!(!old_index.exists(),
-                "old index \"{}\" must be physically removed once superseded", old_index.to_string_lossy());
+            assert!(
+                !old_index.exists(),
+                "old index \"{}\" must be physically removed once superseded",
+                old_index.to_string_lossy()
+            );
         }
 
         // And the content is genuinely gone — not just re-pointed at.
@@ -10521,21 +11889,28 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-pack-corrupt-base-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-pack-corrupt-base-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // v1: "file.txt" holds content A, in a parentless root parcel.
-        let mut blob_v1 = LooseObjectBuilder::build_blob(
-            &Blob { content: b"version one content of file.txt".to_vec() }
-        );
+        let mut blob_v1 = LooseObjectBuilder::build_blob(&Blob {
+            content: b"version one content of file.txt".to_vec(),
+        });
         blob_v1.store().unwrap();
         let blob_v1_hash = blob_v1.hash.clone();
 
         let mut tree_v1 = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree_v1.add_child(TreeItem::new("file.txt".to_string(), blob_v1_hash.clone(), DirEntryType::Normal));
+        tree_v1.add_child(TreeItem::new(
+            "file.txt".to_string(),
+            blob_v1_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_v1_obj = LooseObjectBuilder::build_tree(&tree_v1);
         tree_v1_obj.store().unwrap();
 
@@ -10548,15 +11923,19 @@ pub(crate) mod tests {
         parcel_v1_obj.store().unwrap();
 
         // v2: "file.txt" holds content B, parented on v1 — its blob's path base is v1's blob.
-        let mut blob_v2 = LooseObjectBuilder::build_blob(
-            &Blob { content: b"version two content of file.txt, now different".to_vec() }
-        );
+        let mut blob_v2 = LooseObjectBuilder::build_blob(&Blob {
+            content: b"version two content of file.txt, now different".to_vec(),
+        });
         blob_v2.store().unwrap();
         let blob_v2_hash = blob_v2.hash.clone();
         let blob_v2_content = blob_v2.content.clone();
 
         let mut tree_v2 = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree_v2.add_child(TreeItem::new("file.txt".to_string(), blob_v2_hash.clone(), DirEntryType::Normal));
+        tree_v2.add_child(TreeItem::new(
+            "file.txt".to_string(),
+            blob_v2_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_v2_obj = LooseObjectBuilder::build_tree(&tree_v2);
         tree_v2_obj.store().unwrap();
 
@@ -10573,21 +11952,33 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_v2_obj.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Corrupt v1's blob loose file in place: a well-formed zstd frame (so it decodes) whose
         // plaintext hashes to a different address (so it fails `verify_object_bytes`) — the
         // hash-mismatch flavor of `PrepSlot::CorruptLoose`, not the decode-failure one.
-        let wrong_bytes = zstd::encode_all(b"not the bytes that belong at this address".as_slice(), 0).unwrap();
-        file_utils::write_object_to_file(&crate::util::taint_utils::DurablePath::loose_object(&blob_v1_hash).unwrap(), wrong_bytes).unwrap();
+        let wrong_bytes =
+            zstd::encode_all(b"not the bytes that belong at this address".as_slice(), 0).unwrap();
+        file_utils::write_object_to_file(
+            &crate::util::taint_utils::DurablePath::loose_object(&blob_v1_hash).unwrap(),
+            wrong_bytes,
+        )
+        .unwrap();
 
         let stats = compact(false, false, false, &Progress::NONE).unwrap();
 
         // v1's blob is corrupt and is skipped, not packed — same invariant clause (a)/(b) pin,
         // just reached as someone else's delta base this time.
-        assert_eq!(stats.corrupt_skipped, 1, "the corrupt path-base blob must be skipped, not abort the run");
+        assert_eq!(
+            stats.corrupt_skipped, 1,
+            "the corrupt path-base blob must be skipped, not abort the run"
+        );
         let (folder, file_name) = file_utils::get_path_for_object(&blob_v1_hash).unwrap();
-        assert!(Path::new(&folder).join(&file_name).exists(), "the corrupt base must be left in place");
+        assert!(
+            Path::new(&folder).join(&file_name).exists(),
+            "the corrupt base must be left in place"
+        );
         assert!(!is_in_packs(&blob_v1_hash).unwrap());
 
         // v2 still packs — full, since its path base could not be read verified — and reads
@@ -10624,11 +12015,14 @@ pub(crate) mod tests {
         use crate::model::parcel::Parcel;
         use crate::model::tree_item::TreeItem;
 
-        let temp = std::env::temp_dir().join(format!("forklift-pack-over-ceiling-base-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-pack-over-ceiling-base-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // v1: "file.txt" holds a MAX_OBJECT_BYTES + 1 grandfathered giant, planted directly the
         // way a pre-ceiling bundle import would have left it (the ordinary write path refuses to
@@ -10638,7 +12032,11 @@ pub(crate) mod tests {
         store_loose(&giant_hash, &giant_content);
 
         let mut tree_v1 = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree_v1.add_child(TreeItem::new("file.txt".to_string(), giant_hash.clone(), DirEntryType::Normal));
+        tree_v1.add_child(TreeItem::new(
+            "file.txt".to_string(),
+            giant_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_v1_obj = LooseObjectBuilder::build_tree(&tree_v1);
         tree_v1_obj.store().unwrap();
 
@@ -10667,7 +12065,11 @@ pub(crate) mod tests {
         let blob_v2_content = blob_v2.content.clone();
 
         let mut tree_v2 = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        tree_v2.add_child(TreeItem::new("file.txt".to_string(), blob_v2_hash.clone(), DirEntryType::Normal));
+        tree_v2.add_child(TreeItem::new(
+            "file.txt".to_string(),
+            blob_v2_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_v2_obj = LooseObjectBuilder::build_tree(&tree_v2);
         tree_v2_obj.store().unwrap();
 
@@ -10684,16 +12086,23 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_v2_obj.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let stats = compact(false, false, false, &Progress::NONE).unwrap();
 
         // The giant is skipped, not corrupt, and left loose exactly as INV-5 already pins in
         // isolation.
         assert_eq!(stats.over_ceiling_skipped, 1);
-        assert_eq!(stats.corrupt_skipped, 0, "a grandfathered giant used as someone else's base is still not corruption");
+        assert_eq!(
+            stats.corrupt_skipped, 0,
+            "a grandfathered giant used as someone else's base is still not corruption"
+        );
         let (folder, file_name) = file_utils::get_path_for_object(&giant_hash).unwrap();
-        assert!(Path::new(&folder).join(&file_name).exists(), "the over-ceiling base must be left in place");
+        assert!(
+            Path::new(&folder).join(&file_name).exists(),
+            "the over-ceiling base must be left in place"
+        );
         assert!(!is_in_packs(&giant_hash).unwrap());
 
         // v2 specifically (not merely "some object in this run") won its path delta against the
@@ -10702,8 +12111,10 @@ pub(crate) mod tests {
         // harmless, unrelated pair), so a whole-run delta count can't tell which pair actually
         // produced it.
         assert!(is_in_packs(&blob_v2_hash).unwrap());
-        assert!(is_stored_as_delta(&blob_v2_hash),
-            "v2 must be packed as a delta against the loose giant base, not full");
+        assert!(
+            is_stored_as_delta(&blob_v2_hash),
+            "v2 must be packed as a delta against the loose giant base, not full"
+        );
 
         // And it reconstructs byte-exact: the delta-base fetch really did resolve the loose,
         // over-ceiling base through the unbounded read path, rather than failing or aborting.
@@ -10728,11 +12139,14 @@ pub(crate) mod tests {
     fn an_orphaned_pack_index_no_longer_fails_the_registry_load() {
         use crate::util::file_utils::StoreReadOutcome;
 
-        let temp = std::env::temp_dir().join(format!("forklift-orphan-load-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-orphan-load-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
 
         let x_content = b"pack A's object, unrelated to B's orphan".to_vec();
@@ -10752,14 +12166,21 @@ pub(crate) mod tests {
         // X (an entirely unrelated pack) must still read, despite B's orphan.
         match crate::util::file_utils::read_object_classified(&x_hash).unwrap() {
             StoreReadOutcome::Verified(bytes) => assert_eq!(bytes, x_content),
-            StoreReadOutcome::Unverifiable(e, _) => panic!("expected X Verified, got Unverifiable: {}", e),
+            StoreReadOutcome::Unverifiable(e, _) => {
+                panic!("expected X Verified, got Unverifiable: {}", e)
+            }
             StoreReadOutcome::Absent => panic!("expected X Verified, got Absent"),
         }
 
         // The uncached load itself is `Ok`, with B quarantined and A loaded normally.
-        let loaded = load_packs_from_disk(&folder, IndexCheck::Lazy).expect("an orphaned pair must not fail the whole load");
+        let loaded = load_packs_from_disk(&folder, IndexCheck::Lazy)
+            .expect("an orphaned pair must not fail the whole load");
         assert_eq!(loaded.packs.len(), 1, "only A's pair loaded cleanly");
-        assert_eq!(loaded.quarantined.len(), 1, "B's orphaned index must be quarantined, not dropped");
+        assert_eq!(
+            loaded.quarantined.len(),
+            1,
+            "B's orphaned index must be quarantined, not dropped"
+        );
         assert!(loaded.unenumerable.is_empty(), "B's index parses fine; it is not unenumerable");
 
         // `store` (the read-only census) must not be wedged either.
@@ -10772,7 +12193,8 @@ pub(crate) mod tests {
     /// where records and buckets sit.
     fn index_on_disk(index_path: &Path) -> CheckedIndex<Vec<u8>> {
         let bytes = std::fs::read(index_path).unwrap();
-        let layout = index_format::Layout::parse(&bytes, index_path).expect("the test index must parse");
+        let layout =
+            index_format::Layout::parse(&bytes, index_path).expect("the test index must parse");
         CheckedIndex::new(bytes, layout, None)
     }
 
@@ -10780,7 +12202,11 @@ pub(crate) mod tests {
     /// bucket's crc and nothing else: the header and fanout table still parse.
     fn corrupt_record_of(index_path: &Path, hash: &[u8; HASH_LEN]) {
         let index = index_on_disk(index_path);
-        let position = index.all_records().unwrap().iter().position(|record| record.hash == hash.as_slice())
+        let position = index
+            .all_records()
+            .unwrap()
+            .iter()
+            .position(|record| record.hash == hash.as_slice())
             .expect("the hash to corrupt must be in the index");
         let at = index.record_byte_position(position) + HASH_LEN;
         let mut bytes = std::fs::read(index_path).unwrap();
@@ -10790,11 +12216,15 @@ pub(crate) mod tests {
 
     /// Contents for `count` distinct objects, with their raw and hex hashes.
     fn numbered_objects(tag: &str, count: usize) -> Vec<(Vec<u8>, [u8; HASH_LEN], String)> {
-        (0..count).map(|i| {
-            let content = crate::util::object_utils::blob_bytes(format!("{} object {}", tag, i).as_bytes());
-            let hash = *blake3::hash(&content).as_bytes();
-            (content, hash, sign_utils::to_hex(&hash))
-        }).collect()
+        (0..count)
+            .map(|i| {
+                let content = crate::util::object_utils::blob_bytes(
+                    format!("{} object {}", tag, i).as_bytes(),
+                );
+                let hash = *blake3::hash(&content).as_bytes();
+                (content, hash, sign_utils::to_hex(&hash))
+            })
+            .collect()
     }
 
     /// The variant of a read outcome, for a failure message (the outcome carries object bytes).
@@ -10808,10 +12238,20 @@ pub(crate) mod tests {
     }
 
     /// Content whose hash falls in `bucket` of `index`.
-    fn content_in_bucket(index: &CheckedIndex<Vec<u8>>, bucket: usize, tag: &str) -> (Vec<u8>, String) {
-        (0..).map(|i| crate::util::object_utils::blob_bytes(format!("{} candidate {}", tag, i).as_bytes()))
+    fn content_in_bucket(
+        index: &CheckedIndex<Vec<u8>>,
+        bucket: usize,
+        tag: &str,
+    ) -> (Vec<u8>, String) {
+        (0..)
+            .map(|i| {
+                crate::util::object_utils::blob_bytes(format!("{} candidate {}", tag, i).as_bytes())
+            })
             .find(|content| index.bucket_of_hash(blake3::hash(content).as_bytes()) == bucket)
-            .map(|content| { let hash = blake3::hash(&content).to_hex().to_string(); (content, hash) })
+            .map(|content| {
+                let hash = blake3::hash(&content).to_hex().to_string();
+                (content, hash)
+            })
             .unwrap()
     }
 
@@ -10829,14 +12269,18 @@ pub(crate) mod tests {
     /// count `CorruptBucket` as present → `is_in_packs` reports the corrupted hash (red), and the
     /// store would skip writing it.
     #[test]
-    fn a_corrupt_index_bucket_makes_only_its_prefix_unverifiable_and_a_new_store_there_reads_back() {
+    fn a_corrupt_index_bucket_makes_only_its_prefix_unverifiable_and_a_new_store_there_reads_back()
+    {
         use crate::util::file_utils::StoreReadOutcome;
 
-        let temp = std::env::temp_dir().join(format!("forklift-corrupt-bucket-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-corrupt-bucket-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
 
         // 200 objects: eight buckets of about 25 records each.
@@ -10853,9 +12297,14 @@ pub(crate) mod tests {
         let index = index_on_disk(&index_path);
         let (bad_content, bad_hash, bad_hex) = objects[0].clone();
         let bad_bucket = index.bucket_of_hash(&bad_hash);
-        let neighbour = objects.iter().skip(1).find(|(_, hash, _)| index.bucket_of_hash(hash) == bad_bucket)
+        let neighbour = objects
+            .iter()
+            .skip(1)
+            .find(|(_, hash, _)| index.bucket_of_hash(hash) == bad_bucket)
             .expect("the fixture must put a second object in the corrupted bucket");
-        let elsewhere = objects.iter().find(|(_, hash, _)| index.bucket_of_hash(hash) != bad_bucket)
+        let elsewhere = objects
+            .iter()
+            .find(|(_, hash, _)| index.bucket_of_hash(hash) != bad_bucket)
             .expect("the fixture must put an object outside the corrupted bucket");
 
         corrupt_record_of(&index_path, &bad_hash);
@@ -10864,33 +12313,51 @@ pub(crate) mod tests {
         for hex in [&bad_hex, &neighbour.2] {
             match file_utils::read_object_classified(hex).unwrap() {
                 StoreReadOutcome::Unverifiable(message, _) => assert!(
-                    message.contains(&index_name) && message.contains(&format!("bucket {}", bad_bucket)),
-                    "the message must name the index and the bucket: {}", message
+                    message.contains(&index_name)
+                        && message.contains(&format!("bucket {}", bad_bucket)),
+                    "the message must name the index and the bucket: {}",
+                    message
                 ),
-                StoreReadOutcome::Verified(_) => panic!("a hash in a corrupt bucket must not read Verified"),
-                StoreReadOutcome::Absent => panic!("a hash in a corrupt bucket must not read Absent"),
+                StoreReadOutcome::Verified(_) => {
+                    panic!("a hash in a corrupt bucket must not read Verified")
+                }
+                StoreReadOutcome::Absent => {
+                    panic!("a hash in a corrupt bucket must not read Absent")
+                }
             }
-            assert!(!is_in_packs(hex).unwrap(), "a hash in a corrupt bucket must not be reported present");
+            assert!(
+                !is_in_packs(hex).unwrap(),
+                "a hash in a corrupt bucket must not be reported present"
+            );
         }
 
         match file_utils::read_object_classified(&elsewhere.2).unwrap() {
             StoreReadOutcome::Verified(bytes) => assert_eq!(bytes, elsewhere.0),
-            other => panic!("a hash outside the corrupt bucket must read Verified, got {}", outcome_name(&other)),
+            other => panic!(
+                "a hash outside the corrupt bucket must read Verified, got {}",
+                outcome_name(&other)
+            ),
         }
 
-        let error = find_hashes_with_prefix(&bad_hex[..8]).expect_err("a corrupt bucket's prefix cannot be listed");
+        let error = find_hashes_with_prefix(&bad_hex[..8])
+            .expect_err("a corrupt bucket's prefix cannot be listed");
         assert!(error.contains(&format!("bucket {}", bad_bucket)), "{}", error);
         assert!(find_hashes_with_prefix(&elsewhere.2[..8]).unwrap().contains(&elsewhere.2));
 
         // Store the corrupted object again, and one the pack never held, into the bad prefix.
         let (new_content, new_hex) = content_in_bucket(&index, bad_bucket, "never packed");
-        assert!(object_utils::store_object_bytes(&bad_hex, &bad_content).unwrap(),
-            "a hash only a corrupt bucket names is not present, so storing it must write it");
+        assert!(
+            object_utils::store_object_bytes(&bad_hex, &bad_content).unwrap(),
+            "a hash only a corrupt bucket names is not present, so storing it must write it"
+        );
         assert!(object_utils::store_object_bytes(&new_hex, &new_content).unwrap());
         for (hex, content) in [(&bad_hex, &bad_content), (&new_hex, &new_content)] {
             match file_utils::read_object_classified(hex).unwrap() {
                 StoreReadOutcome::Verified(bytes) => assert_eq!(&bytes, content),
-                other => panic!("an object stored into a corrupt bucket's prefix must read back Verified, got {}", outcome_name(&other)),
+                other => panic!(
+                    "an object stored into a corrupt bucket's prefix must read back Verified, got {}",
+                    outcome_name(&other)
+                ),
             }
         }
 
@@ -10908,11 +12375,14 @@ pub(crate) mod tests {
     fn a_quarantined_index_with_a_corrupt_bucket_cannot_rule_out_any_hash_in_it() {
         use crate::util::file_utils::StoreReadOutcome;
 
-        let temp = std::env::temp_dir().join(format!("forklift-quarantine-bucket-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-quarantine-bucket-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
 
         let objects = numbered_objects("quarantine", 200);
@@ -10926,7 +12396,8 @@ pub(crate) mod tests {
 
         let index = index_on_disk(&index_path);
         let bad_bucket = index.bucket_of_hash(&objects[0].1);
-        let sound = objects.iter().find(|(_, hash, _)| index.bucket_of_hash(hash) != bad_bucket).unwrap();
+        let sound =
+            objects.iter().find(|(_, hash, _)| index.bucket_of_hash(hash) != bad_bucket).unwrap();
         let sound_bucket = index.bucket_of_hash(&sound.1);
         corrupt_record_of(&index_path, &objects[0].1);
         invalidate_cache();
@@ -10935,11 +12406,22 @@ pub(crate) mod tests {
         let (_, unknown_in_sound) = content_in_bucket(&index, sound_bucket, "unknown sound");
 
         for hex in [&objects[0].2, &unknown_in_bad, &sound.2] {
-            assert!(matches!(file_utils::read_object_classified(hex).unwrap(), StoreReadOutcome::Unverifiable(..)),
-                "{} must read Unverifiable: the quarantined index names it or cannot rule it out", hex);
+            assert!(
+                matches!(
+                    file_utils::read_object_classified(hex).unwrap(),
+                    StoreReadOutcome::Unverifiable(..)
+                ),
+                "{} must read Unverifiable: the quarantined index names it or cannot rule it out",
+                hex
+            );
         }
-        assert!(matches!(file_utils::read_object_classified(&unknown_in_sound).unwrap(), StoreReadOutcome::Absent),
-            "a never-stored hash in a sound bucket must still read Absent");
+        assert!(
+            matches!(
+                file_utils::read_object_classified(&unknown_in_sound).unwrap(),
+                StoreReadOutcome::Absent
+            ),
+            "a never-stored hash in a sound bucket must still read Absent"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -10956,38 +12438,56 @@ pub(crate) mod tests {
     fn a_pack_index_of_another_version_fails_reads_by_name_instead_of_reading_absent() {
         use crate::util::file_utils::StoreReadOutcome;
 
-        let temp = std::env::temp_dir().join(format!("forklift-foreign-version-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-foreign-version-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
         std::fs::create_dir_all(&folder).unwrap();
 
         let mut old_index = PACK_INDEX_MAGIC.to_vec();
         old_index.extend_from_slice(&2u32.to_le_bytes());
         old_index.extend_from_slice(&0u32.to_le_bytes());
-        std::fs::write(folder.join(format!("{}.{}", "ab".repeat(32), FILE_EXTENSION_PACK_INDEX)), &old_index).unwrap();
+        std::fs::write(
+            folder.join(format!("{}.{}", "ab".repeat(32), FILE_EXTENSION_PACK_INDEX)),
+            &old_index,
+        )
+        .unwrap();
         invalidate_cache();
 
         let never_stored = blake3::hash(b"held only by the old pack, perhaps").to_hex().to_string();
         match file_utils::read_object_classified(&never_stored).unwrap() {
             StoreReadOutcome::Unverifiable(message, _) => assert!(
-                message.contains("format version 2, but this build reads only version 3"), "{}", message
+                message.contains("format version 2, but this build reads only version 3"),
+                "{}",
+                message
             ),
-            other => panic!("a read an old-version index might answer must fail by name, got {}", outcome_name(&other)),
+            other => panic!(
+                "a read an old-version index might answer must fail by name, got {}",
+                outcome_name(&other)
+            ),
         }
         assert!(!is_in_packs(&never_stored).unwrap());
 
-        let (content, hex) = (b"stored loose".to_vec(), blake3::hash(b"stored loose").to_hex().to_string());
+        let (content, hex) =
+            (b"stored loose".to_vec(), blake3::hash(b"stored loose").to_hex().to_string());
         store_loose(&hex, &content);
         match file_utils::read_object_classified(&hex).unwrap() {
             StoreReadOutcome::Verified(bytes) => assert_eq!(bytes, content),
-            other => panic!("a readable copy must still read Verified, got {}", outcome_name(&other)),
+            other => {
+                panic!("a readable copy must still read Verified, got {}", outcome_name(&other))
+            }
         }
 
         let census = store_status().unwrap();
-        assert!(census.unenumerable_indexes.is_empty(), "an old-version index is not reported as a stray file to move aside");
+        assert!(
+            census.unenumerable_indexes.is_empty(),
+            "an old-version index is not reported as a stray file to move aside"
+        );
         // A version field too large for any build to have written is rot, not another build.
         let mut rotted = old_index.clone();
         rotted[8..12].copy_from_slice(&0x0100_0003u32.to_le_bytes());
@@ -11007,7 +12507,11 @@ pub(crate) mod tests {
             assert!(refused.is_some_and(|error| error.contains("is corrupt")), "version {version}");
         }
         assert_eq!(census.foreign_version_indexes.len(), 1);
-        assert!(census.foreign_version_indexes[0].error.contains("format version 2"), "{}", census.foreign_version_indexes[0].error);
+        assert!(
+            census.foreign_version_indexes[0].error.contains("format version 2"),
+            "{}",
+            census.foreign_version_indexes[0].error
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -11042,33 +12546,59 @@ pub(crate) mod tests {
 
         let index = index_on_disk(&corrupt_pair.index_path);
         let bad_bucket = index.bucket_of_hash(&objects[1][0].1);
-        let survivor = objects[1].iter().find(|(_, hash, _)| index.bucket_of_hash(hash) != bad_bucket).unwrap();
+        let survivor = objects[1]
+            .iter()
+            .find(|(_, hash, _)| index.bucket_of_hash(hash) != bad_bucket)
+            .unwrap();
         corrupt_record_of(&corrupt_pair.index_path, &objects[1][0].1);
         invalidate_cache();
 
         // The census tells the damaged pack apart: neither quarantined nor counted.
         let census = store_status().unwrap();
         assert_eq!(census.damaged_packs.len(), 1, "the corrupt pack must be listed as damaged");
-        assert!(census.damaged_packs[0].error.contains(&format!("bucket {}", bad_bucket)), "{}", census.damaged_packs[0].error);
-        assert!(census.quarantined_packs.is_empty(), "a damaged pack's data file loads, so it is not quarantined");
+        assert!(
+            census.damaged_packs[0].error.contains(&format!("bucket {}", bad_bucket)),
+            "{}",
+            census.damaged_packs[0].error
+        );
+        assert!(
+            census.quarantined_packs.is_empty(),
+            "a damaged pack's data file loads, so it is not quarantined"
+        );
         assert_eq!(census.packs.len(), 1, "only the sound pack is counted");
 
         let stats = compact(true, false, false, &Progress::NONE).unwrap();
 
         let (loose_folder, loose_name) = file_utils::get_path_for_object(&objects[1][0].2).unwrap();
-        assert!(!Path::new(&loose_folder).join(&loose_name).exists(), "a run without salvage must write no salvaged copy");
+        assert!(
+            !Path::new(&loose_folder).join(&loose_name).exists(),
+            "a run without salvage must write no salvaged copy"
+        );
         assert_eq!(stats.damaged_packs_skipped.len(), 1, "{:?}", stats.damaged_packs_skipped);
         let index_name = corrupt_pair.index_path.file_name().unwrap().to_str().unwrap();
-        assert!(stats.damaged_packs_skipped[0].contains(index_name), "{:?}", stats.damaged_packs_skipped);
-        assert!(stats.damaged_packs_dropped.is_empty() && stats.damaged_packs_kept.is_empty(), "{:?}", stats);
-        assert!(corrupt_pair.index_path.exists() && corrupt_pair.data_path.exists(),
-            "a damaged pack must not be deleted without salvage");
+        assert!(
+            stats.damaged_packs_skipped[0].contains(index_name),
+            "{:?}",
+            stats.damaged_packs_skipped
+        );
+        assert!(
+            stats.damaged_packs_dropped.is_empty() && stats.damaged_packs_kept.is_empty(),
+            "{:?}",
+            stats
+        );
+        assert!(
+            corrupt_pair.index_path.exists() && corrupt_pair.data_path.exists(),
+            "a damaged pack must not be deleted without salvage"
+        );
         // Nothing is reachable in this fixture, so the sound pack is dropped as garbage — the
         // repack ran for it as usual.
         assert!(!sound_pair.index_path.exists(), "the sound pack must be repacked as usual");
         match file_utils::read_object_classified(&survivor.2).unwrap() {
             StoreReadOutcome::Verified(bytes) => assert_eq!(bytes, survivor.0),
-            other => panic!("an object in a sound bucket of the kept pack must stay readable, got {}", outcome_name(&other)),
+            other => panic!(
+                "an object in a sound bucket of the kept pack must stay readable, got {}",
+                outcome_name(&other)
+            ),
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -11079,7 +12609,9 @@ pub(crate) mod tests {
         let temp = fresh_root(name);
         let scope = StorageRootScope::enter(&temp);
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         (temp, scope)
     }
 
@@ -11089,15 +12621,23 @@ pub(crate) mod tests {
         use crate::model::blob::Blob;
 
         let blob = LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() });
-        assert_eq!(object_utils::hash_object_bytes(&blob.content), blob.hash, "a built object is named by its bytes");
+        assert_eq!(
+            object_utils::hash_object_bytes(&blob.content),
+            blob.hash,
+            "a built object is named by its bytes"
+        );
         blob
     }
 
     /// A blob built for a salvage fixture, `prefix` followed by a counter, whose hash satisfies
     /// `wanted` for the bucket it falls in, in the index the writer produces for `count` records.
-    fn salvage_blob_where(prefix: &[u8], count: usize, wanted: impl Fn(usize) -> bool)
-        -> crate::model::object::loose_object::LooseObject {
-        (0..).map(|i| salvage_blob(&[prefix, format!("\nvariant {}\n", i).as_bytes()].concat()))
+    fn salvage_blob_where(
+        prefix: &[u8],
+        count: usize,
+        wanted: impl Fn(usize) -> bool,
+    ) -> crate::model::object::loose_object::LooseObject {
+        (0..)
+            .map(|i| salvage_blob(&[prefix, format!("\nvariant {}\n", i).as_bytes()].concat()))
             .find(|blob| wanted(salvage_bucket(count, &blob.hash)))
             .unwrap()
     }
@@ -11108,8 +12648,9 @@ pub(crate) mod tests {
     }
 
     /// A root tree built for a salvage fixture but not stored, naming each `(name, hash, kind)`.
-    fn salvage_tree(entries: &[(&str, &str, crate::enums::dir_entry_type::DirEntryType)])
-        -> crate::model::object::loose_object::LooseObject {
+    fn salvage_tree(
+        entries: &[(&str, &str, crate::enums::dir_entry_type::DirEntryType)],
+    ) -> crate::model::object::loose_object::LooseObject {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::enums::dir_entry_type::DirEntryType;
         use crate::model::tree_item::TreeItem;
@@ -11135,14 +12676,20 @@ pub(crate) mod tests {
         };
         let mut parcel_object = LooseObjectBuilder::build_parcel(&parcel);
         parcel_object.store().unwrap();
-        pallet_utils::tests::update_pallet_head_unverified("main", pallet_utils::get_pallet_head("main").unwrap().as_deref(), &parcel_object.hash, &pallet_utils::RefPreconditions::NONE)
-            .unwrap();
+        pallet_utils::tests::update_pallet_head_unverified(
+            "main",
+            pallet_utils::get_pallet_head("main").unwrap().as_deref(),
+            &parcel_object.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
     }
 
     /// Write the raw pack `<stem>` holding `records` in the given order (see [`write_raw_pack`]).
     /// Returns its index path and each record's offset in its data file.
     fn write_salvage_pack(stem: &str, records: &[(String, Vec<u8>)]) -> (PathBuf, Vec<usize>) {
-        let borrowed: Vec<(&str, Vec<u8>)> = records.iter().map(|(hash, record)| (hash.as_str(), record.clone())).collect();
+        let borrowed: Vec<(&str, Vec<u8>)> =
+            records.iter().map(|(hash, record)| (hash.as_str(), record.clone())).collect();
         write_raw_pack(&pack_folder(), stem, &borrowed);
 
         let mut offsets = Vec::new();
@@ -11157,7 +12704,10 @@ pub(crate) mod tests {
     /// The full records of `count` numbered objects that nothing names, to spread a pack over
     /// several index buckets.
     fn salvage_fillers(tag: &str, count: usize) -> Vec<(String, Vec<u8>)> {
-        numbered_objects(tag, count).into_iter().map(|(content, _, hex)| (hex, full_record(&content))).collect()
+        numbered_objects(tag, count)
+            .into_iter()
+            .map(|(content, _, hex)| (hex, full_record(&content)))
+            .collect()
     }
 
     /// Destroy the record at `offset` of pack `<stem>`'s data file: its kind byte becomes one no
@@ -11165,7 +12715,11 @@ pub(crate) mod tests {
     fn destroy_salvage_record(stem: &str, offset: usize) {
         let path = pack_folder().join(format!("{}.{}", stem, FILE_EXTENSION_PACK_DATA));
         let mut data = std::fs::read(&path).unwrap();
-        assert!(data[offset] == RECORD_FULL || data[offset] == RECORD_DELTA, "offset {} must start a record", offset);
+        assert!(
+            data[offset] == RECORD_FULL || data[offset] == RECORD_DELTA,
+            "offset {} must start a record",
+            offset
+        );
         data[offset] = 0xEE;
         std::fs::write(&path, data).unwrap();
         invalidate_cache();
@@ -11204,18 +12758,29 @@ pub(crate) mod tests {
         let (temp, _scope) = salvage_root("salvage-recovers");
         let blob = salvage_blob(b"salvage recovers this file\n");
         let tree = salvage_tree(&[("file.txt", &blob.hash, DirEntryType::Normal)]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (blob.hash.clone(), full_record(&blob.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (blob.hash.clone(), full_record(&blob.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         corrupt_salvage_bucket(&index, &blob.hash);
         commit_salvage_tree(&tree.hash);
-        assert!(salvage_read(&blob.hash).starts_with("Unverifiable"), "{}", salvage_read(&blob.hash));
+        assert!(
+            salvage_read(&blob.hash).starts_with("Unverifiable"),
+            "{}",
+            salvage_read(&blob.hash)
+        );
 
         let stats = salvage_compact().unwrap();
 
         assert_eq!(stats.damaged_packs_dropped.len(), 1, "{:?}", stats);
-        assert!(stats.damaged_packs_dropped[0].contains("a-crafted.idx"), "{:?}", stats.damaged_packs_dropped);
+        assert!(
+            stats.damaged_packs_dropped[0].contains("a-crafted.idx"),
+            "{:?}",
+            stats.damaged_packs_dropped
+        );
         assert!(stats.damaged_packs_kept.is_empty(), "{:?}", stats.damaged_packs_kept);
         assert!(!index.exists(), "a completely recovered damaged pack must be deleted");
         for hash in [&blob.hash, &tree.hash] {
@@ -11238,10 +12803,13 @@ pub(crate) mod tests {
         let (temp, _scope) = salvage_root("salvage-gate");
         let blob = salvage_blob(b"only the damaged pack held this file\n");
         let tree = salvage_tree(&[("file.txt", &blob.hash, DirEntryType::Normal)]);
-        let (index, offsets) = write_salvage_pack("a-crafted", &[
-            (tree.hash.clone(), full_record(&tree.content)),
-            (blob.hash.clone(), full_record(&blob.content)),
-        ]);
+        let (index, offsets) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (tree.hash.clone(), full_record(&tree.content)),
+                (blob.hash.clone(), full_record(&blob.content)),
+            ],
+        );
         destroy_salvage_record("a-crafted", offsets[1]);
         corrupt_salvage_bucket(&index, &tree.hash);
         commit_salvage_tree(&tree.hash);
@@ -11251,9 +12819,17 @@ pub(crate) mod tests {
         assert!(stats.damaged_packs_dropped.is_empty(), "{:?}", stats.damaged_packs_dropped);
         assert_eq!(stats.damaged_packs_kept.len(), 1, "{:?}", stats);
         assert_eq!(stats.damaged_packs_kept[0].unaccounted, vec![blob.hash.clone()]);
-        assert!(stats.damaged_packs_kept[0].index_path.contains("a-crafted.idx"), "{:?}", stats.damaged_packs_kept);
+        assert!(
+            stats.damaged_packs_kept[0].index_path.contains("a-crafted.idx"),
+            "{:?}",
+            stats.damaged_packs_kept
+        );
         assert!(index.exists(), "the damaged pack holds the only copy and must be kept");
-        assert!(salvage_read(&blob.hash).starts_with("Unverifiable"), "{}", salvage_read(&blob.hash));
+        assert!(
+            salvage_read(&blob.hash).starts_with("Unverifiable"),
+            "{}",
+            salvage_read(&blob.hash)
+        );
         assert_eq!(salvage_read(&tree.hash), "Verified", "the tree was salvaged");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -11274,12 +12850,15 @@ pub(crate) mod tests {
             ("c.txt", &c.hash, DirEntryType::Normal),
             ("t.txt", &t.hash, DirEntryType::Normal),
         ]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (t.hash.clone(), delta_record(&b.hash, &b.content, &t.content)),
-            (b.hash.clone(), delta_record(&c.hash, &c.content, &b.content)),
-            (c.hash.clone(), full_record(&c.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (t.hash.clone(), delta_record(&b.hash, &b.content, &t.content)),
+                (b.hash.clone(), delta_record(&c.hash, &c.content, &b.content)),
+                (c.hash.clone(), full_record(&c.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         corrupt_salvage_bucket(&index, &t.hash);
         commit_salvage_tree(&tree.hash);
 
@@ -11304,19 +12883,31 @@ pub(crate) mod tests {
         use crate::enums::dir_entry_type::DirEntryType;
 
         let (temp, _scope) = salvage_root("salvage-cross-pack");
-        let [_, b, t] = chain_contents("salvage cross pack").map(|(content, _)| salvage_blob(&content));
-        let tree = salvage_tree(&[("b.txt", &b.hash, DirEntryType::Normal), ("t.txt", &t.hash, DirEntryType::Normal)]);
-        let (dependent, _) = write_salvage_pack("a-dependent", &[
-            (t.hash.clone(), delta_record(&b.hash, &b.content, &t.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
+        let [_, b, t] =
+            chain_contents("salvage cross pack").map(|(content, _)| salvage_blob(&content));
+        let tree = salvage_tree(&[
+            ("b.txt", &b.hash, DirEntryType::Normal),
+            ("t.txt", &t.hash, DirEntryType::Normal),
         ]);
+        let (dependent, _) = write_salvage_pack(
+            "a-dependent",
+            &[
+                (t.hash.clone(), delta_record(&b.hash, &b.content, &t.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         let (base, _) = write_salvage_pack("b-base", &[(b.hash.clone(), full_record(&b.content))]);
         corrupt_salvage_bucket(&dependent, &t.hash);
         corrupt_salvage_bucket(&base, &b.hash);
         commit_salvage_tree(&tree.hash);
 
-        let order: Vec<PathBuf> = loaded_packs().unwrap().packs.iter().map(|pack| pack.index_path()).collect();
-        assert_eq!(order, vec![dependent.clone(), base.clone()], "the dependent pack must be salvaged first");
+        let order: Vec<PathBuf> =
+            loaded_packs().unwrap().packs.iter().map(|pack| pack.index_path()).collect();
+        assert_eq!(
+            order,
+            vec![dependent.clone(), base.clone()],
+            "the dependent pack must be salvaged first"
+        );
 
         let stats = salvage_compact().unwrap();
 
@@ -11340,7 +12931,9 @@ pub(crate) mod tests {
 
         let (temp, _scope) = salvage_root("salvage-sound-delta");
         let count = 203;
-        let base = salvage_blob(&[b"salvage sound delta base\n".as_slice(), &deterministic_fill(4000)].concat());
+        let base = salvage_blob(
+            &[b"salvage sound delta base\n".as_slice(), &deterministic_fill(4000)].concat(),
+        );
         let base_bucket = salvage_bucket(count, &base.hash);
         let delta = salvage_blob_where(&base.content[8..], count, |bucket| bucket != base_bucket);
         let tree = salvage_tree(&[("delta.txt", &delta.hash, DirEntryType::Normal)]);
@@ -11372,17 +12965,24 @@ pub(crate) mod tests {
         let (temp, _scope) = salvage_root("salvage-tile");
         let blob = salvage_blob(b"a tile-only damaged pack serves this file\n");
         let tree = salvage_tree(&[("file.txt", &blob.hash, DirEntryType::Normal)]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (blob.hash.clone(), full_record(&blob.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (blob.hash.clone(), full_record(&blob.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         let data_path = index.with_extension(FILE_EXTENSION_PACK_DATA);
         let mut data = std::fs::read(&data_path).unwrap();
         data.extend_from_slice(b"\xEEtrailing junk");
         std::fs::write(&data_path, data).unwrap();
         invalidate_cache();
         commit_salvage_tree(&tree.hash);
-        assert_eq!(store_status().unwrap().damaged_packs.len(), 1, "the pack must fail full validation");
+        assert_eq!(
+            store_status().unwrap().damaged_packs.len(),
+            1,
+            "the pack must fail full validation"
+        );
 
         let stats = salvage_compact().unwrap();
 
@@ -11412,10 +13012,13 @@ pub(crate) mod tests {
             ("file.txt", &blob.hash, DirEntryType::Normal),
             ("sparse.txt", &never_fetched.hash, DirEntryType::Normal),
         ]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (blob.hash.clone(), full_record(&blob.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (blob.hash.clone(), full_record(&blob.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         corrupt_salvage_bucket(&index, &blob.hash);
         commit_salvage_tree(&tree.hash);
 
@@ -11444,11 +13047,14 @@ pub(crate) mod tests {
             ("file.txt", &blob.hash, DirEntryType::Normal),
             ("claimed.txt", &claimed.hash, DirEntryType::Normal),
         ]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (blob.hash.clone(), full_record(&blob.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-            (claimed.hash.clone(), full_record(&blob.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (blob.hash.clone(), full_record(&blob.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+                (claimed.hash.clone(), full_record(&blob.content)),
+            ],
+        );
         corrupt_salvage_bucket(&index, &blob.hash);
         commit_salvage_tree(&tree.hash);
 
@@ -11479,10 +13085,13 @@ pub(crate) mod tests {
             ("file.txt", &blob.hash, DirEntryType::Normal),
             ("narrowed", &absent.hash, DirEntryType::Tree),
         ]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (blob.hash.clone(), full_record(&blob.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (blob.hash.clone(), full_record(&blob.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         corrupt_salvage_bucket(&index, &blob.hash);
         commit_salvage_tree(&tree.hash);
 
@@ -11511,10 +13120,13 @@ pub(crate) mod tests {
         damaged_entry[HASH_LEN - 1] ^= 0x01;
         let damaged_entry = sign_utils::to_hex(&damaged_entry);
         let tree = salvage_tree(&[("giant.bin", &giant_hash, DirEntryType::Normal)]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (damaged_entry.clone(), full_record(&giant)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (damaged_entry.clone(), full_record(&giant)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         corrupt_salvage_bucket(&index, &damaged_entry);
         commit_salvage_tree(&tree.hash);
 
@@ -11523,7 +13135,11 @@ pub(crate) mod tests {
         assert!(stats.damaged_packs_dropped.is_empty(), "{:?}", stats.damaged_packs_dropped);
         assert_eq!(stats.damaged_packs_kept.len(), 1, "{:?}", stats);
         assert_eq!(stats.damaged_packs_kept[0].unaccounted, vec![giant_hash.clone()]);
-        assert!(salvage_read(&giant_hash).starts_with("Unverifiable"), "{}", salvage_read(&giant_hash));
+        assert!(
+            salvage_read(&giant_hash).starts_with("Unverifiable"),
+            "{}",
+            salvage_read(&giant_hash)
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -11532,8 +13148,11 @@ pub(crate) mod tests {
     /// record is destroyed and whose bucket is corrupted), then `delta` against it in another
     /// bucket. Every record in the pack is written after the fillers, so the walk resumes at the
     /// delta past the destroyed base. Returns the index path.
-    fn write_probe_pack(stem: &str, base: &crate::model::object::loose_object::LooseObject,
-        delta: &crate::model::object::loose_object::LooseObject) -> PathBuf {
+    fn write_probe_pack(
+        stem: &str,
+        base: &crate::model::object::loose_object::LooseObject,
+        delta: &crate::model::object::loose_object::LooseObject,
+    ) -> PathBuf {
         let mut records = salvage_fillers(stem, 200);
         records.push((base.hash.clone(), full_record(&base.content)));
         records.push((delta.hash.clone(), delta_record(&base.hash, &base.content, &delta.content)));
@@ -11545,7 +13164,12 @@ pub(crate) mod tests {
 
     /// A base and a delta for [`write_probe_pack`], the delta in a different bucket of its
     /// 202-record index.
-    fn probe_pair(tag: &str) -> (crate::model::object::loose_object::LooseObject, crate::model::object::loose_object::LooseObject) {
+    fn probe_pair(
+        tag: &str,
+    ) -> (
+        crate::model::object::loose_object::LooseObject,
+        crate::model::object::loose_object::LooseObject,
+    ) {
         let base = salvage_blob(&[tag.as_bytes(), &deterministic_fill(4000)].concat());
         let base_bucket = salvage_bucket(202, &base.hash);
         let delta = salvage_blob_where(&base.content[8..], 202, |bucket| bucket != base_bucket);
@@ -11623,8 +13247,13 @@ pub(crate) mod tests {
         tree.store().unwrap();
         commit_salvage_tree(&tree.hash);
 
-        let order: Vec<PathBuf> = loaded_packs().unwrap().packs.iter().map(|pack| pack.index_path()).collect();
-        assert_eq!(order, vec![healthy.clone(), damaged.clone()], "the healthy pack must be collected first");
+        let order: Vec<PathBuf> =
+            loaded_packs().unwrap().packs.iter().map(|pack| pack.index_path()).collect();
+        assert_eq!(
+            order,
+            vec![healthy.clone(), damaged.clone()],
+            "the healthy pack must be collected first"
+        );
 
         let stats = salvage_compact().unwrap();
         assert_eq!(stats.damaged_packs_kept.len(), 1, "{:?}", stats);
@@ -11648,21 +13277,35 @@ pub(crate) mod tests {
 
         let (temp, _scope) = salvage_root("salvage-healthy-dependent");
         let count = 201;
-        let base = salvage_blob(&[b"salvage healthy dependent base\n".as_slice(), &deterministic_fill(4000)].concat());
+        let base = salvage_blob(
+            &[b"salvage healthy dependent base\n".as_slice(), &deterministic_fill(4000)].concat(),
+        );
         let base_bucket = salvage_bucket(count, &base.hash);
-        let dependent = salvage_blob(&[base.content.as_slice(), b"\nthe dependent adds a line\n"].concat());
+        let dependent =
+            salvage_blob(&[base.content.as_slice(), b"\nthe dependent adds a line\n"].concat());
         let dependent_bucket = salvage_bucket(count, &dependent.hash);
         let mut records = salvage_fillers("salvage healthy dependent", 200);
         // The corrupt bucket holds neither the base nor the dependent, so the base fails only its
         // probe and the dependent is not named.
-        let corrupted = records.iter()
-            .find(|(hash, _)| ![base_bucket, dependent_bucket].contains(&salvage_bucket(count, hash)))
-            .unwrap().0.clone();
+        let corrupted = records
+            .iter()
+            .find(|(hash, _)| {
+                ![base_bucket, dependent_bucket].contains(&salvage_bucket(count, hash))
+            })
+            .unwrap()
+            .0
+            .clone();
         records.push((base.hash.clone(), full_record(&base.content)));
         let (damaged, offsets) = write_salvage_pack("a-damaged", &records);
         destroy_salvage_record("a-damaged", offsets[200]);
         corrupt_salvage_bucket(&damaged, &corrupted);
-        write_salvage_pack("b-healthy", &[(dependent.hash.clone(), delta_record(&base.hash, &base.content, &dependent.content))]);
+        write_salvage_pack(
+            "b-healthy",
+            &[(
+                dependent.hash.clone(),
+                delta_record(&base.hash, &base.content, &dependent.content),
+            )],
+        );
         let mut tree = salvage_tree(&[
             ("base.txt", &base.hash, DirEntryType::Normal),
             ("dependent.txt", &dependent.hash, DirEntryType::Normal),
@@ -11691,10 +13334,13 @@ pub(crate) mod tests {
         let (temp, _scope) = salvage_root("salvage-corrupt-loose");
         let blob = salvage_blob(b"a file with a corrupt loose copy\n");
         let tree = salvage_tree(&[("file.txt", &blob.hash, DirEntryType::Normal)]);
-        let (index, _) = write_salvage_pack("a-crafted", &[
-            (blob.hash.clone(), full_record(&blob.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, _) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (blob.hash.clone(), full_record(&blob.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         corrupt_salvage_bucket(&index, &blob.hash);
         store_loose(&blob.hash, b"not the blob's bytes");
         commit_salvage_tree(&tree.hash);
@@ -11720,10 +13366,13 @@ pub(crate) mod tests {
         let (temp, _scope) = salvage_root("salvage-refusal");
         let blob = salvage_blob(b"a file beside a destroyed tree\n");
         let tree = salvage_tree(&[("file.txt", &blob.hash, DirEntryType::Normal)]);
-        let (index, offsets) = write_salvage_pack("a-crafted", &[
-            (blob.hash.clone(), full_record(&blob.content)),
-            (tree.hash.clone(), full_record(&tree.content)),
-        ]);
+        let (index, offsets) = write_salvage_pack(
+            "a-crafted",
+            &[
+                (blob.hash.clone(), full_record(&blob.content)),
+                (tree.hash.clone(), full_record(&tree.content)),
+            ],
+        );
         destroy_salvage_record("a-crafted", offsets[1]);
         corrupt_salvage_bucket(&index, &blob.hash);
         commit_salvage_tree(&tree.hash);
@@ -11733,7 +13382,10 @@ pub(crate) mod tests {
         assert!(error.contains("could not completely salvage"), "{}", error);
         assert!(error.contains("Nothing was deleted"), "{}", error);
         assert!(error.contains("a-crafted.idx"), "{}", error);
-        assert!(index.exists() && index.with_extension(FILE_EXTENSION_PACK_DATA).exists(), "nothing may be deleted");
+        assert!(
+            index.exists() && index.with_extension(FILE_EXTENSION_PACK_DATA).exists(),
+            "nothing may be deleted"
+        );
         assert!(is_loose(&blob.hash), "the salvaged copy must stay on disk");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -11757,7 +13409,9 @@ pub(crate) mod tests {
         corrupt_salvage_bucket(&damaged, &corrupted);
 
         let blob = salvage_blob(b"a file beside an unparseable index\n");
-        let absent = salvage_blob_where(b"an absent subtree's stand-in", 200, |bucket| bucket != corrupt_bucket);
+        let absent = salvage_blob_where(b"an absent subtree's stand-in", 200, |bucket| {
+            bucket != corrupt_bucket
+        });
         let mut tree = salvage_tree(&[
             ("file.txt", &blob.hash, DirEntryType::Normal),
             ("narrowed", &absent.hash, DirEntryType::Tree),
@@ -11794,10 +13448,13 @@ pub(crate) mod tests {
         let blob = salvage_blob(b"a file named by both trees\n");
         let base = salvage_tree(&[("file.txt", &blob.hash, DirEntryType::Normal)]);
         let base_bucket = salvage_bucket(202, &base.hash);
-        let tree = (0..).map(|i| salvage_tree(&[
-                ("file.txt", &blob.hash, DirEntryType::Normal),
-                (&format!("copy-{}.txt", i), &blob.hash, DirEntryType::Normal),
-            ]))
+        let tree = (0..)
+            .map(|i| {
+                salvage_tree(&[
+                    ("file.txt", &blob.hash, DirEntryType::Normal),
+                    (&format!("copy-{}.txt", i), &blob.hash, DirEntryType::Normal),
+                ])
+            })
             .find(|tree| salvage_bucket(202, &tree.hash) != base_bucket)
             .unwrap();
         let index = write_probe_pack("a-damaged", &base, &tree);
@@ -11823,15 +13480,25 @@ pub(crate) mod tests {
         use crate::enums::dir_entry_type::DirEntryType;
 
         let (temp, _scope) = salvage_root("salvage-packing");
-        let [_, base, dependent] = chain_contents("salvage packing").map(|(content, _)| salvage_blob(&content));
+        let [_, base, dependent] =
+            chain_contents("salvage packing").map(|(content, _)| salvage_blob(&content));
         let salvaged = salvage_blob(b"a record salvage recovers\n");
-        let (damaged, offsets) = write_salvage_pack("a-damaged", &[
-            (salvaged.hash.clone(), full_record(&salvaged.content)),
-            (base.hash.clone(), full_record(&base.content)),
-        ]);
+        let (damaged, offsets) = write_salvage_pack(
+            "a-damaged",
+            &[
+                (salvaged.hash.clone(), full_record(&salvaged.content)),
+                (base.hash.clone(), full_record(&base.content)),
+            ],
+        );
         destroy_salvage_record("a-damaged", offsets[1]);
         corrupt_salvage_bucket(&damaged, &base.hash);
-        write_salvage_pack("b-healthy", &[(dependent.hash.clone(), delta_record(&base.hash, &base.content, &dependent.content))]);
+        write_salvage_pack(
+            "b-healthy",
+            &[(
+                dependent.hash.clone(),
+                delta_record(&base.hash, &base.content, &dependent.content),
+            )],
+        );
         let mut tree = salvage_tree(&[("dependent.txt", &dependent.hash, DirEntryType::Normal)]);
         tree.store().unwrap();
         commit_salvage_tree(&tree.hash);
@@ -11867,11 +13534,14 @@ pub(crate) mod tests {
     fn a_hash_named_only_by_a_quarantined_index_is_unverifiable_and_names_the_index() {
         use crate::util::file_utils::StoreReadOutcome;
 
-        let temp = std::env::temp_dir().join(format!("forklift-quarantine-read-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-quarantine-read-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
 
         let y_content = b"named only by a quarantined index".to_vec();
@@ -11886,19 +13556,25 @@ pub(crate) mod tests {
         match crate::util::file_utils::read_object_classified(&y_hash).unwrap() {
             StoreReadOutcome::Unverifiable(message, _) => assert!(
                 message.contains(&index_name),
-                "expected the Unverifiable message to name \"{}\", got: {}", index_name, message
+                "expected the Unverifiable message to name \"{}\", got: {}",
+                index_name,
+                message
             ),
-            StoreReadOutcome::Verified(_) => panic!("a quarantine-named hash must never classify Verified"),
-            StoreReadOutcome::Absent => panic!(
-                "a quarantine-named hash must classify Unverifiable, not Absent (I2)"
-            ),
+            StoreReadOutcome::Verified(_) => {
+                panic!("a quarantine-named hash must never classify Verified")
+            }
+            StoreReadOutcome::Absent => {
+                panic!("a quarantine-named hash must classify Unverifiable, not Absent (I2)")
+            }
         }
 
         let error = file_utils::retrieve_object_by_hash_uncached(&y_hash)
             .expect_err("a quarantine-named hash must not read successfully");
         assert!(
             error.contains(&index_name),
-            "expected the ordinary read's error to name \"{}\", got: {}", index_name, error
+            "expected the ordinary read's error to name \"{}\", got: {}",
+            index_name,
+            error
         );
 
         // Negative membership: a hash the quarantined index does NOT
@@ -11909,9 +13585,12 @@ pub(crate) mod tests {
             StoreReadOutcome::Absent => {}
             StoreReadOutcome::Unverifiable(message, _) => panic!(
                 "a hash the quarantined index does not name must classify Absent, not \
-                Unverifiable (QuarantinedPack::contains over-matched): {}", message
+                Unverifiable (QuarantinedPack::contains over-matched): {}",
+                message
             ),
-            StoreReadOutcome::Verified(_) => panic!("a never-stored hash must never classify Verified"),
+            StoreReadOutcome::Verified(_) => {
+                panic!("a never-stored hash must never classify Verified")
+            }
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -11932,11 +13611,14 @@ pub(crate) mod tests {
     fn an_unenumerable_index_is_inert() {
         use crate::util::file_utils::StoreReadOutcome;
 
-        let temp = std::env::temp_dir().join(format!("forklift-unenumerable-inert-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-unenumerable-inert-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let folder = pack_folder();
 
         let x_content = b"pack A's object, unrelated to B's corrupt index".to_vec();
@@ -11960,7 +13642,9 @@ pub(crate) mod tests {
         // A sibling pack keeps serving.
         match crate::util::file_utils::read_object_classified(&x_hash).unwrap() {
             StoreReadOutcome::Verified(bytes) => assert_eq!(bytes, x_content),
-            StoreReadOutcome::Unverifiable(e, _) => panic!("expected X Verified, got Unverifiable: {}", e),
+            StoreReadOutcome::Unverifiable(e, _) => {
+                panic!("expected X Verified, got Unverifiable: {}", e)
+            }
             StoreReadOutcome::Absent => panic!("expected X Verified, got Absent"),
         }
 
@@ -11969,25 +13653,41 @@ pub(crate) mod tests {
         let never_stored = "e".repeat(64);
         match crate::util::file_utils::read_object_classified(&never_stored).unwrap() {
             StoreReadOutcome::Absent => {}
-            StoreReadOutcome::Verified(_) => panic!("a never-stored hash must never classify Verified"),
+            StoreReadOutcome::Verified(_) => {
+                panic!("a never-stored hash must never classify Verified")
+            }
             StoreReadOutcome::Unverifiable(e, _) => panic!(
-                "a never-stored hash must classify Absent, not Unverifiable (an unenumerable index must not poison it): {}", e
+                "a never-stored hash must classify Absent, not Unverifiable (an unenumerable index must not poison it): {}",
+                e
             ),
         }
 
         // The uncached load places B in `unenumerable`, not `quarantined`, and A still loads.
-        let loaded = load_packs_from_disk(&folder, IndexCheck::Lazy).expect("an unparseable index must not fail the whole load");
+        let loaded = load_packs_from_disk(&folder, IndexCheck::Lazy)
+            .expect("an unparseable index must not fail the whole load");
         assert_eq!(loaded.packs.len(), 1, "only A's pair loaded cleanly");
-        assert!(loaded.quarantined.is_empty(), "B's index does not parse; it cannot be quarantined");
-        assert_eq!(loaded.unenumerable.len(), 1, "B's unparseable index must be recorded as unenumerable");
+        assert!(
+            loaded.quarantined.is_empty(),
+            "B's index does not parse; it cannot be quarantined"
+        );
+        assert_eq!(
+            loaded.unenumerable.len(),
+            1,
+            "B's unparseable index must be recorded as unenumerable"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
 
     /// The pack set this process has cached for the active warehouse (panics if none is cached).
     fn cached_pack_set() -> Arc<PackSet> {
-        Arc::clone(registry().lock().expect("registry lock").get(&file_utils::get_path_objects_root())
-            .expect("a pack set is cached for this warehouse"))
+        Arc::clone(
+            registry()
+                .lock()
+                .expect("registry lock")
+                .get(&file_utils::get_path_objects_root())
+                .expect("a pack set is cached for this warehouse"),
+        )
     }
 
     /// Set a file's mtime. Through a write handle: Windows needs one to set file times.
@@ -12029,11 +13729,17 @@ pub(crate) mod tests {
         let hash = blake3::hash(&content).to_hex().to_string();
         let prefix = &hash[..12];
 
-        assert!(find_hashes_with_prefix(prefix).unwrap().is_empty(), "sanity: nothing matches yet, and the set is cached");
+        assert!(
+            find_hashes_with_prefix(prefix).unwrap().is_empty(),
+            "sanity: nothing matches yet, and the set is cached"
+        );
         publish_external_pack(&content);
 
-        assert_eq!(find_hashes_with_prefix(prefix).unwrap(), vec![hash.clone()],
-            "a pack published after caching must be seen by prefix resolution");
+        assert_eq!(
+            find_hashes_with_prefix(prefix).unwrap(),
+            vec![hash.clone()],
+            "a pack published after caching must be seen by prefix resolution"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12058,17 +13764,31 @@ pub(crate) mod tests {
         let hash = blake3::hash(&content).to_hex().to_string();
 
         assert!(!is_in_packs(&hash).unwrap(), "sanity: absent, and the set is cached");
-        let stamped = cached_pack_set().stamp.times.lock().unwrap().modified
+        let stamped = cached_pack_set()
+            .stamp
+            .times
+            .lock()
+            .unwrap()
+            .modified
             .expect("the pack folder existed when the set was stamped")
             .expect("this platform reports directory mtimes");
-        assert!(cached_pack_set().stamp.times.lock().unwrap().is_racy(), "sanity: a just-taken stamp is racy");
+        assert!(
+            cached_pack_set().stamp.times.lock().unwrap().is_racy(),
+            "sanity: a just-taken stamp is racy"
+        );
 
         publish_external_pack(&content);
         std::fs::File::open(pack_folder()).unwrap().set_modified(stamped).unwrap();
-        assert_eq!(std::fs::metadata(pack_folder()).unwrap().modified().unwrap(), stamped,
-            "sanity: the folder's mtime is back at the stamped value");
+        assert_eq!(
+            std::fs::metadata(pack_folder()).unwrap().modified().unwrap(),
+            stamped,
+            "sanity: the folder's mtime is back at the stamped value"
+        );
 
-        assert!(is_in_packs(&hash).unwrap(), "the name compare must catch a publish the mtime hides");
+        assert!(
+            is_in_packs(&hash).unwrap(),
+            "the name compare must catch a publish the mtime hides"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12083,15 +13803,17 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pack_whose_data_could_not_be_opened_is_retried_once_it_opens() {
-        use std::os::unix::fs::PermissionsExt;
         use crate::util::file_utils::StoreReadOutcome;
+        use std::os::unix::fs::PermissionsExt;
 
         let temp = fresh_root("open-failure-retry");
         let _scope = StorageRootScope::enter(&temp);
 
-        let (hash, artifact) = publish_external_pack(b"a pack whose data file is briefly unreadable");
+        let (hash, artifact) =
+            publish_external_pack(b"a pack whose data file is briefly unreadable");
         let readable = std::fs::metadata(&artifact.data_path).unwrap().permissions();
-        std::fs::set_permissions(&artifact.data_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&artifact.data_path, std::fs::Permissions::from_mode(0o000))
+            .unwrap();
         if std::fs::File::open(&artifact.data_path).is_ok() {
             // Running as root: permissions cannot make the open fail, so there is nothing to test.
             std::fs::set_permissions(&artifact.data_path, readable).unwrap();
@@ -12103,14 +13825,19 @@ pub(crate) mod tests {
         match file_utils::read_object_classified(&hash).unwrap() {
             StoreReadOutcome::Unverifiable(..) => {}
             StoreReadOutcome::Verified(_) => panic!("an unopenable pack must not read Verified"),
-            StoreReadOutcome::Absent => panic!("a quarantine-named hash must read Unverifiable, not Absent"),
+            StoreReadOutcome::Absent => {
+                panic!("a quarantine-named hash must read Unverifiable, not Absent")
+            }
         }
         let cached = cached_pack_set();
         assert_eq!(cached.quarantined.len(), 1, "sanity: the pair is quarantined");
         assert_eq!(cached.quarantined[0].failure, FailureKind::Open, "sanity: as an open failure");
 
         std::fs::set_permissions(&artifact.data_path, readable).unwrap();
-        assert!(is_in_packs(&hash).unwrap(), "once the data file opens, the next miss must find the object");
+        assert!(
+            is_in_packs(&hash).unwrap(),
+            "once the data file opens, the next miss must find the object"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12130,17 +13857,26 @@ pub(crate) mod tests {
         let index = &artifact.index_path;
         let stamp = PairStamp { settles_at: None, ..pair_stamp(index) };
         let now = Instant::now();
-        let aged = now.checked_sub(IO_FAILURE_RETRY_INTERVAL + Duration::from_secs(1))
+        let aged = now
+            .checked_sub(IO_FAILURE_RETRY_INTERVAL + Duration::from_secs(1))
             .expect("the monotonic clock is past the retry interval");
 
-        assert!(!broken_pair_changed(index, &stamp, FailureKind::Io, now, index),
-            "an I/O failure just attempted must not be retried yet");
-        assert!(broken_pair_changed(index, &stamp, FailureKind::Io, aged, index),
-            "an I/O failure attempted longer ago than the interval must be retried");
-        assert!(!broken_pair_changed(index, &stamp, FailureKind::Fixed, aged, index),
-            "a fixed failure on unchanged files is never retried");
-        assert!(broken_pair_changed(index, &stamp, FailureKind::Open, now, index),
-            "an open failure is retried as soon as its probe opens");
+        assert!(
+            !broken_pair_changed(index, &stamp, FailureKind::Io, now, index),
+            "an I/O failure just attempted must not be retried yet"
+        );
+        assert!(
+            broken_pair_changed(index, &stamp, FailureKind::Io, aged, index),
+            "an I/O failure attempted longer ago than the interval must be retried"
+        );
+        assert!(
+            !broken_pair_changed(index, &stamp, FailureKind::Fixed, aged, index),
+            "a fixed failure on unchanged files is never retried"
+        );
+        assert!(
+            broken_pair_changed(index, &stamp, FailureKind::Open, now, index),
+            "an open failure is retried as soon as its probe opens"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12160,7 +13896,8 @@ pub(crate) mod tests {
         let temp = fresh_root("repaired-in-place");
         let _scope = StorageRootScope::enter(&temp);
 
-        let (y_hash, artifact) = publish_external_pack(b"named by an index that is corrupt, then repaired");
+        let (y_hash, artifact) =
+            publish_external_pack(b"named by an index that is corrupt, then repaired");
         crate::util::file_utils::remove_file(&artifact.data_path).unwrap();
         let good_index = std::fs::read(&artifact.index_path).unwrap();
         let mut corrupt = good_index.clone();
@@ -12168,8 +13905,13 @@ pub(crate) mod tests {
         std::fs::write(&artifact.index_path, &corrupt).unwrap();
 
         invalidate_cache();
-        assert!(matches!(file_utils::read_object_classified(&y_hash).unwrap(), StoreReadOutcome::Absent),
-            "sanity: an unenumerable index is inert, so Y reads Absent");
+        assert!(
+            matches!(
+                file_utils::read_object_classified(&y_hash).unwrap(),
+                StoreReadOutcome::Absent
+            ),
+            "sanity: an unenumerable index is inert, so Y reads Absent"
+        );
         assert_eq!(cached_pack_set().unenumerable.len(), 1, "sanity: B is unenumerable");
 
         // Rewrite in place, and move the mtime past the stamp explicitly, so the change is
@@ -12181,8 +13923,12 @@ pub(crate) mod tests {
 
         match file_utils::read_object_classified(&y_hash).unwrap() {
             StoreReadOutcome::Unverifiable(..) => {}
-            StoreReadOutcome::Absent => panic!("a repaired index naming Y must turn its read Unverifiable, not leave it Absent"),
-            StoreReadOutcome::Verified(_) => panic!("Y's data is missing; it must not read Verified"),
+            StoreReadOutcome::Absent => panic!(
+                "a repaired index naming Y must turn its read Unverifiable, not leave it Absent"
+            ),
+            StoreReadOutcome::Verified(_) => {
+                panic!("Y's data is missing; it must not read Verified")
+            }
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12215,7 +13961,10 @@ pub(crate) mod tests {
         for _ in 0..3 {
             assert!(!is_in_packs(&never_stored).unwrap());
         }
-        assert!(Arc::ptr_eq(&first, &cached_pack_set()), "an unchanged orphan must not reload the set on a miss");
+        assert!(
+            Arc::ptr_eq(&first, &cached_pack_set()),
+            "an unchanged orphan must not reload the set on a miss"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12236,12 +13985,24 @@ pub(crate) mod tests {
         let content = b"content packed beside a live server".to_vec();
         store_loose(&blake3::hash(&content).to_hex().to_string(), &content);
 
-        let served = lock_utils::ServeLock::acquire().expect("hold the serve lock, as a live server does");
-        let error = compact(true, false, true, &Progress::NONE).expect_err("a repack must refuse while the root is served");
-        assert!(crate::error::frames_code(&error, crate::error::RefusalCode::ServeLocked), "the refusal should say the root is served: {}", error);
-        assert!(compact(false, false, false, &Progress::NONE).is_ok(), "incremental compaction runs beside a server");
+        let served =
+            lock_utils::ServeLock::acquire().expect("hold the serve lock, as a live server does");
+        let error = compact(true, false, true, &Progress::NONE)
+            .expect_err("a repack must refuse while the root is served");
+        assert!(
+            crate::error::frames_code(&error, crate::error::RefusalCode::ServeLocked),
+            "the refusal should say the root is served: {}",
+            error
+        );
+        assert!(
+            compact(false, false, false, &Progress::NONE).is_ok(),
+            "incremental compaction runs beside a server"
+        );
         drop(served);
-        assert!(compact(true, false, true, &Progress::NONE).is_ok(), "a repack runs once the root is no longer served");
+        assert!(
+            compact(true, false, true, &Progress::NONE).is_ok(),
+            "a repack runs once the root is no longer served"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12267,16 +14028,32 @@ pub(crate) mod tests {
         compact(false, false, false, &Progress::NONE).unwrap();
         assert!(is_in_packs(&hash).unwrap(), "sanity: the object is packed before the repack");
 
-        let writer = lock_utils::StoreAccessLock::shared(|| panic!("nothing holds the store exclusively"))
-            .expect("hold the store shared, as a writer in another bay does");
-        let error = compact(true, false, true, &Progress::NONE).expect_err("a repack must refuse beside a writer");
-        assert!(error.contains("using the object store"), "the refusal should say the store is in use: {}", error);
-        assert!(is_in_packs(&hash).unwrap(), "the refused repack must leave the unreachable object packed");
-        assert!(compact(false, false, false, &Progress::NONE).is_ok(), "incremental compaction runs beside a writer");
+        let writer =
+            lock_utils::StoreAccessLock::shared(|| panic!("nothing holds the store exclusively"))
+                .expect("hold the store shared, as a writer in another bay does");
+        let error = compact(true, false, true, &Progress::NONE)
+            .expect_err("a repack must refuse beside a writer");
+        assert!(
+            error.contains("using the object store"),
+            "the refusal should say the store is in use: {}",
+            error
+        );
+        assert!(
+            is_in_packs(&hash).unwrap(),
+            "the refused repack must leave the unreachable object packed"
+        );
+        assert!(
+            compact(false, false, false, &Progress::NONE).is_ok(),
+            "incremental compaction runs beside a writer"
+        );
         drop(writer);
 
-        compact(true, false, true, &Progress::NONE).expect("a repack runs once no writer holds the store");
-        assert!(!is_in_packs(&hash).unwrap(), "with no writer, the repack drops the unreachable object");
+        compact(true, false, true, &Progress::NONE)
+            .expect("a repack runs once no writer holds the store");
+        assert!(
+            !is_in_packs(&hash).unwrap(),
+            "with no writer, the repack drops the unreachable object"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12301,11 +14078,16 @@ pub(crate) mod tests {
             .expect("hold the store exclusively, as a scope prune in another bay does");
         let error = compact(false, false, false, &Progress::NONE)
             .expect_err("incremental compaction must refuse beside a deleter");
-        assert!(error.contains("maintenance"), "the refusal should name the maintenance: {}", error);
+        assert!(
+            error.contains("maintenance"),
+            "the refusal should name the maintenance: {}",
+            error
+        );
         assert!(!is_in_packs(&hash).unwrap(), "the refused compaction must leave the object loose");
         drop(deleter);
 
-        compact(false, false, false, &Progress::NONE).expect("incremental compaction runs once the deleter is done");
+        compact(false, false, false, &Progress::NONE)
+            .expect("incremental compaction runs once the deleter is done");
         assert!(is_in_packs(&hash).unwrap(), "with no deleter, the object is packed");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12320,13 +14102,14 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unenumerable_pair_is_retried_when_its_index_opens_though_its_data_does_not() {
-        use std::os::unix::fs::PermissionsExt;
         use crate::util::file_utils::StoreReadOutcome;
+        use std::os::unix::fs::PermissionsExt;
 
         let temp = fresh_root("open-probe-index");
         let _scope = StorageRootScope::enter(&temp);
 
-        let (y_hash, artifact) = publish_external_pack(b"named by an index that briefly cannot be opened");
+        let (y_hash, artifact) =
+            publish_external_pack(b"named by an index that briefly cannot be opened");
         let readable = std::fs::metadata(&artifact.index_path).unwrap().permissions();
         let locked = std::fs::Permissions::from_mode(0o000);
         std::fs::set_permissions(&artifact.index_path, locked.clone()).unwrap();
@@ -12340,8 +14123,13 @@ pub(crate) mod tests {
         }
 
         invalidate_cache();
-        assert!(matches!(file_utils::read_object_classified(&y_hash).unwrap(), StoreReadOutcome::Absent),
-            "sanity: an unenumerable index is inert, so Y reads Absent");
+        assert!(
+            matches!(
+                file_utils::read_object_classified(&y_hash).unwrap(),
+                StoreReadOutcome::Absent
+            ),
+            "sanity: an unenumerable index is inert, so Y reads Absent"
+        );
         let cached = cached_pack_set();
         assert_eq!(cached.unenumerable.len(), 1, "sanity: the pair is unenumerable");
         assert_eq!(cached.unenumerable[0].failure, FailureKind::Open, "sanity: as an open failure");
@@ -12351,8 +14139,12 @@ pub(crate) mod tests {
         std::fs::set_permissions(&artifact.data_path, readable).unwrap();
         match outcome {
             StoreReadOutcome::Unverifiable(..) => {}
-            StoreReadOutcome::Absent => panic!("once the index opens, Y is quarantine-named and must read Unverifiable, not Absent"),
-            StoreReadOutcome::Verified(_) => panic!("Y's data cannot be opened; it must not read Verified"),
+            StoreReadOutcome::Absent => panic!(
+                "once the index opens, Y is quarantine-named and must read Unverifiable, not Absent"
+            ),
+            StoreReadOutcome::Verified(_) => {
+                panic!("Y's data cannot be opened; it must not read Verified")
+            }
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12369,23 +14161,34 @@ pub(crate) mod tests {
         let temp = fresh_root("pair-stamp-settles");
         let _scope = StorageRootScope::enter(&temp);
 
-        let (_, artifact) = publish_external_pack(b"a pair whose stamp may sit inside an mtime tick");
+        let (_, artifact) =
+            publish_external_pack(b"a pair whose stamp may sit inside an mtime tick");
         let index = &artifact.index_path;
-        assert!(pair_stamp(index).settles_at.is_some(), "sanity: a file written just now stamps unsettled");
+        assert!(
+            pair_stamp(index).settles_at.is_some(),
+            "sanity: a file written just now stamps unsettled"
+        );
 
         let past = SystemTime::now() - Duration::from_secs(60);
         for path in [index, &artifact.data_path] {
             set_mtime(path, past);
         }
         let settled = pair_stamp(index);
-        assert!(settled.settles_at.is_none(), "sanity: files last modified a minute ago stamp settled");
+        assert!(
+            settled.settles_at.is_none(),
+            "sanity: files last modified a minute ago stamp settled"
+        );
 
         let unsettled = PairStamp { settles_at: Some(past + MTIME_GRANULARITY), ..settled.clone() };
         let now = Instant::now();
-        assert!(broken_pair_changed(index, &unsettled, FailureKind::Fixed, now, index),
-            "a stamp whose tick has passed must be re-checked once");
-        assert!(!broken_pair_changed(index, &settled, FailureKind::Fixed, now, index),
-            "a settled stamp on unchanged files is trusted");
+        assert!(
+            broken_pair_changed(index, &unsettled, FailureKind::Fixed, now, index),
+            "a stamp whose tick has passed must be re-checked once"
+        );
+        assert!(
+            !broken_pair_changed(index, &settled, FailureKind::Fixed, now, index),
+            "a settled stamp on unchanged files is trusted"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12405,7 +14208,8 @@ pub(crate) mod tests {
 
     /// A parcel hash (no object behind it) that starts with `prefix`, distinct per `n`.
     fn fake_parcel(prefix: &str, n: usize) -> String {
-        let hash = blake3::hash(format!("fake parcel {} {}", prefix, n).as_bytes()).to_hex().to_string();
+        let hash =
+            blake3::hash(format!("fake parcel {} {}", prefix, n).as_bytes()).to_hex().to_string();
         format!("{}{}", prefix, &hash[prefix.len()..])
     }
 
@@ -12415,13 +14219,18 @@ pub(crate) mod tests {
     }
 
     fn loose_sidecars() -> Vec<String> {
-        list_signature_sidecars(Path::new(&file_utils::get_path_objects_root())).unwrap()
-            .into_iter().map(|(hash, _)| hash).collect()
+        list_signature_sidecars(Path::new(&file_utils::get_path_objects_root()))
+            .unwrap()
+            .into_iter()
+            .map(|(hash, _)| hash)
+            .collect()
     }
 
     /// The signature tables in the pack folder: each one's path and entry count, by name.
     fn signature_tables() -> Vec<(PathBuf, usize)> {
-        open_signature_tables(&pack_folder()).unwrap().into_iter()
+        open_signature_tables(&pack_folder())
+            .unwrap()
+            .into_iter()
             .map(|file| {
                 let count = file.table.as_ref().map(|table| table.count()).unwrap();
                 (file.path, count)
@@ -12433,7 +14242,9 @@ pub(crate) mod tests {
     fn enter_signature_root(name: &str) -> (PathBuf, StorageRootScope) {
         let temp = fresh_root(name);
         let scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         std::fs::create_dir_all(pack_folder()).unwrap();
         (temp, scope)
     }
@@ -12450,7 +14261,8 @@ pub(crate) mod tests {
     fn an_incremental_compact_tables_every_sidecar_and_each_reads_back_identical() {
         let (temp, _scope) = enter_signature_root("sig-sweep");
 
-        let signed: Vec<(String, Vec<u8>)> = (0..7).map(|n| (fake_parcel("", n), fake_signature(n as u8))).collect();
+        let signed: Vec<(String, Vec<u8>)> =
+            (0..7).map(|n| (fake_parcel("", n), fake_signature(n as u8))).collect();
         for (hash, bytes) in &signed {
             sign_utils::store_raw_parcel_signature(hash, bytes).unwrap();
         }
@@ -12461,7 +14273,12 @@ pub(crate) mod tests {
         assert!(loose_sidecars().is_empty(), "no sidecar may stay loose");
         assert_eq!(signature_tables().len(), 1);
         for (hash, bytes) in &signed {
-            assert_eq!(sign_utils::load_raw_parcel_signature(hash).unwrap().as_ref(), Some(bytes), "{}", hash);
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(hash).unwrap().as_ref(),
+                Some(bytes),
+                "{}",
+                hash
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12484,22 +14301,38 @@ pub(crate) mod tests {
             let hash = fake_parcel("", 1);
             let bytes = fake_signature(1);
             sign_utils::store_raw_parcel_signature(&hash, &bytes).unwrap();
-            assert_eq!(sign_utils::load_raw_parcel_signature(&hash).unwrap().as_ref(), Some(&bytes),
-                "sanity: the sidecar reads, and the pack set is cached");
-            let stamped = cached_pack_set().stamp.times.lock().unwrap().modified
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(&hash).unwrap().as_ref(),
+                Some(&bytes),
+                "sanity: the sidecar reads, and the pack set is cached"
+            );
+            let stamped = cached_pack_set()
+                .stamp
+                .times
+                .lock()
+                .unwrap()
+                .modified
                 .expect("the pack folder existed when the set was stamped")
                 .expect("this platform reports directory mtimes");
 
             let entries = vec![(hash_to_bytes(&hash).unwrap(), bytes.clone())];
-            let name = format!("{}.{}", signature_table::table_id(&entries), FILE_EXTENSION_SIGNATURE_TABLE);
+            let name = format!(
+                "{}.{}",
+                signature_table::table_id(&entries),
+                FILE_EXTENSION_SIGNATURE_TABLE
+            );
             std::fs::write(pack_folder().join(name), signature_table::build(&entries)).unwrap();
             crate::util::file_utils::remove_file(sidecar_path(&hash)).unwrap();
 
             let folder_mtime = if racy { stamped } else { stamped + Duration::from_secs(5) };
             std::fs::File::open(pack_folder()).unwrap().set_modified(folder_mtime).unwrap();
 
-            assert_eq!(sign_utils::load_raw_parcel_signature(&hash).unwrap().as_ref(), Some(&bytes),
-                "racy {}: a table published after caching must be found", racy);
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(&hash).unwrap().as_ref(),
+                Some(&bytes),
+                "racy {}: a table published after caching must be found",
+                racy
+            );
 
             crate::util::file_utils::remove_dir_all(&temp).ok();
         }
@@ -12518,11 +14351,19 @@ pub(crate) mod tests {
 
         let hash = fake_parcel("", 1);
         let bytes = fake_signature(1);
-        assert_eq!(tabled_signature(&hash, false).unwrap(), TabledSignature::Missing,
-            "sanity: no table yet, and the empty pack set is cached");
+        assert_eq!(
+            tabled_signature(&hash, false).unwrap(),
+            TabledSignature::Missing,
+            "sanity: no table yet, and the empty pack set is cached"
+        );
 
-        let table_path = |entries: &[([u8; HASH_LEN], Vec<u8>)]| pack_folder()
-            .join(format!("{}.{}", signature_table::table_id(entries), FILE_EXTENSION_SIGNATURE_TABLE));
+        let table_path = |entries: &[([u8; HASH_LEN], Vec<u8>)]| {
+            pack_folder().join(format!(
+                "{}.{}",
+                signature_table::table_id(entries),
+                FILE_EXTENSION_SIGNATURE_TABLE
+            ))
+        };
         let input = vec![(hash_to_bytes(&hash).unwrap(), bytes.clone())];
         let input_path = table_path(&input);
         std::fs::write(&input_path, signature_table::build(&input)).unwrap();
@@ -12545,7 +14386,11 @@ pub(crate) mod tests {
 
         let read = sign_utils::load_raw_parcel_signature(&hash);
         assert!(ran.get(), "the compaction ran between the reload's listing and its opens");
-        assert_eq!(read, Ok(Some(bytes)), "a healthy parcel's signature must be served from the merged table");
+        assert_eq!(
+            read,
+            Ok(Some(bytes)),
+            "a healthy parcel's signature must be served from the merged table"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12581,16 +14426,23 @@ pub(crate) mod tests {
     #[test]
     fn a_pack_file_deleted_between_a_reloads_listing_and_its_open_is_not_read_as_damage() {
         #[derive(Debug, Clone, Copy)]
-        enum Gone { Index, Data }
+        enum Gone {
+            Index,
+            Data,
+        }
 
         for gone in [Gone::Index, Gone::Data] {
             let temp = fresh_root(&format!("pack-listing-race-{:?}", gone));
             let _scope = StorageRootScope::enter(&temp);
             std::fs::create_dir_all(pack_folder()).unwrap();
 
-            let content = b"an object whose pack is replaced while a reload lists the folder".to_vec();
+            let content =
+                b"an object whose pack is replaced while a reload lists the folder".to_vec();
             let hash = blake3::hash(&content).to_hex().to_string();
-            assert!(!is_in_packs(&hash).unwrap(), "sanity: no pack yet, and the empty pack set is cached");
+            assert!(
+                !is_in_packs(&hash).unwrap(),
+                "sanity: no pack yet, and the empty pack set is cached"
+            );
 
             let (_, artifact) = publish_external_pack(&content);
 
@@ -12599,23 +14451,41 @@ pub(crate) mod tests {
             let (step_hash, step_content) = (hash.clone(), content.clone());
             let (index, data) = (artifact.index_path.clone(), artifact.data_path.clone());
             let _step = between_next_listing_and_opens(move || {
-                let filler = b"another object, so the replacement pack has a name of its own".to_vec();
+                let filler =
+                    b"another object, so the replacement pack has a name of its own".to_vec();
                 let mut builder = TransportPackBuilder::new(&pack_folder()).unwrap();
                 builder.append_full(&step_hash, step_content.as_slice()).unwrap();
-                builder.append_full(&blake3::hash(&filler).to_hex().to_string(), filler.as_slice()).unwrap();
+                builder
+                    .append_full(&blake3::hash(&filler).to_hex().to_string(), filler.as_slice())
+                    .unwrap();
                 builder.finish().unwrap();
-                let removed = match gone { Gone::Index => &index, Gone::Data => &data };
+                let removed = match gone {
+                    Gone::Index => &index,
+                    Gone::Data => &data,
+                };
                 crate::util::file_utils::remove_file(removed).unwrap();
                 replaced.set(true);
             });
 
             let present = crate::util::file_utils::does_object_exist(&hash);
-            assert!(ran.get(), "{:?}: the replacement ran between the reload's listing and its opens", gone);
-            assert_eq!(present, Ok(true), "{:?}: the object the replacement holds must read present", gone);
+            assert!(
+                ran.get(),
+                "{:?}: the replacement ran between the reload's listing and its opens",
+                gone
+            );
+            assert_eq!(
+                present,
+                Ok(true),
+                "{:?}: the object the replacement holds must read present",
+                gone
+            );
 
             if let Gone::Data = gone {
-                assert_eq!(cached_pack_set().quarantined.len(), 1,
-                    "a lone index the second listing saw stays a damaged pair");
+                assert_eq!(
+                    cached_pack_set().quarantined.len(),
+                    1,
+                    "a lone index the second listing saw stays a damaged pair"
+                );
             }
 
             drop(_step);
@@ -12635,18 +14505,29 @@ pub(crate) mod tests {
         for n in 0..7 {
             batch.add(fake_parcel("", n), fake_signature(n as u8)).unwrap();
         }
-        assert_eq!(signature_tables().len(), 2, "each full table is published as it fills, before the finish");
-        assert_eq!(sign_utils::load_raw_parcel_signature(&fake_parcel("", 6)).unwrap(), None,
-            "the remainder waits for the finish");
+        assert_eq!(
+            signature_tables().len(),
+            2,
+            "each full table is published as it fills, before the finish"
+        );
+        assert_eq!(
+            sign_utils::load_raw_parcel_signature(&fake_parcel("", 6)).unwrap(),
+            None,
+            "the remainder waits for the finish"
+        );
         let counts = batch.finish().unwrap();
 
         assert_eq!(counts, sign_utils::StoredSignatures { stored: 7, skipped: 0 });
-        let mut sizes: Vec<usize> = signature_tables().into_iter().map(|(_, count)| count).collect();
+        let mut sizes: Vec<usize> =
+            signature_tables().into_iter().map(|(_, count)| count).collect();
         sizes.sort();
         assert_eq!(sizes, vec![1, 3, 3], "a table at each bound, then the rest");
         assert!(loose_sidecars().is_empty(), "ingress writes no sidecar");
         for n in 0..7 {
-            assert_eq!(sign_utils::load_raw_parcel_signature(&fake_parcel("", n)).unwrap(), Some(fake_signature(n as u8)));
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(&fake_parcel("", n)).unwrap(),
+                Some(fake_signature(n as u8))
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12666,18 +14547,26 @@ pub(crate) mod tests {
         let mut batch = sign_utils::SignatureBatch::new(sign_utils::OnConflict::Refuse);
         batch.add(tabled.clone(), fake_signature(2)).unwrap();
         batch.add(loose.clone(), fake_signature(1)).unwrap();
-        assert_eq!(batch.finish().unwrap(), sign_utils::StoredSignatures { stored: 1, skipped: 1 },
-            "the signature the parcel already carries is skipped");
+        assert_eq!(
+            batch.finish().unwrap(),
+            sign_utils::StoredSignatures { stored: 1, skipped: 1 },
+            "the signature the parcel already carries is skipped"
+        );
         assert_eq!(signature_tables().len(), 1, "sanity: one parcel tabled");
 
         for (conflicting, layer) in [(&loose, "loose"), (&tabled, "tabled")] {
             let mut batch = sign_utils::SignatureBatch::new(sign_utils::OnConflict::Refuse);
             batch.add(fresh.clone(), fake_signature(3)).unwrap();
             batch.add(conflicting.clone(), fake_signature(9)).unwrap();
-            let refused = batch.finish().expect_err(&format!("a {} conflict refuses the batch", layer));
+            let refused =
+                batch.finish().expect_err(&format!("a {} conflict refuses the batch", layer));
             assert!(refused.contains("signatures are immutable"), "{}", refused);
-            assert_eq!(sign_utils::load_raw_parcel_signature(&fresh).unwrap(), None,
-                "{}: nothing of a refused batch is stored", layer);
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(&fresh).unwrap(),
+                None,
+                "{}: nothing of a refused batch is stored",
+                layer
+            );
             assert_eq!(signature_tables().len(), 1, "{}: no table is written", layer);
         }
         assert_eq!(loose_sidecars(), vec![loose.clone()], "the batch wrote no sidecar");
@@ -12699,9 +14588,11 @@ pub(crate) mod tests {
         compact_signatures(signature_table::MAX_TABLE_ENTRIES);
         assert!(!sidecar_path(&hash).exists(), "sanity: the signature is tabled");
 
-        let refused = sign_utils::store_raw_parcel_signature(&hash, &fake_signature(2)).unwrap_err();
+        let refused =
+            sign_utils::store_raw_parcel_signature(&hash, &fake_signature(2)).unwrap_err();
         assert!(refused.contains("signatures are immutable"), "{}", refused);
-        let signer = sign_utils::ParcelSignature { key_id: "test-key".to_string(), signature: vec![3; 64] };
+        let signer =
+            sign_utils::ParcelSignature { key_id: "test-key".to_string(), signature: vec![3; 64] };
         let refused = sign_utils::store_parcel_signature(&hash, &signer).unwrap_err();
         assert!(refused.contains("signatures are immutable"), "{}", refused);
 
@@ -12735,12 +14626,26 @@ pub(crate) mod tests {
 
         assert_eq!(stats.signature_conflicts.len(), 1, "{:?}", stats.signature_conflicts);
         assert_eq!(stats.signature_conflicts[0].parcel, tabled);
-        assert!(stats.signature_conflicts[0].reason.contains("differs"), "{:?}", stats.signature_conflicts);
-        assert_eq!(loose_sidecars(), vec![tabled.clone()], "only the conflicting sidecar stays loose");
-        assert_eq!(sign_utils::load_raw_parcel_signature(&tabled).unwrap(), Some(fake_signature(1)),
-            "the tabled signature stands");
+        assert!(
+            stats.signature_conflicts[0].reason.contains("differs"),
+            "{:?}",
+            stats.signature_conflicts
+        );
+        assert_eq!(
+            loose_sidecars(),
+            vec![tabled.clone()],
+            "only the conflicting sidecar stays loose"
+        );
+        assert_eq!(
+            sign_utils::load_raw_parcel_signature(&tabled).unwrap(),
+            Some(fake_signature(1)),
+            "the tabled signature stands"
+        );
         for (n, hash) in others.iter().enumerate() {
-            assert_eq!(sign_utils::load_raw_parcel_signature(hash).unwrap(), Some(fake_signature(n as u8 + 2)));
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(hash).unwrap(),
+                Some(fake_signature(n as u8 + 2))
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12782,16 +14687,31 @@ pub(crate) mod tests {
 
             let error = sign_utils::load_raw_parcel_signature(&hash)
                 .expect_err(&format!("{}: a corrupt table must not read as unsigned", what));
-            assert!(error.contains(&name) && error.contains("Move it out of the pack folder"), "{}: {}", what, error);
+            assert!(
+                error.contains(&name) && error.contains("Move it out of the pack folder"),
+                "{}: {}",
+                what,
+                error
+            );
 
-            let refused = compact_bounded(true, false, false, &Progress::NONE, signature_table::MAX_TABLE_ENTRIES)
-                .expect_err(&format!("{}: a Repack must refuse", what));
+            let refused = compact_bounded(
+                true,
+                false,
+                false,
+                &Progress::NONE,
+                signature_table::MAX_TABLE_ENTRIES,
+            )
+            .expect_err(&format!("{}: a Repack must refuse", what));
             assert!(refused.contains(&name), "{}: {}", what, refused);
 
             let aside = temp.join(&name);
             file_utils::rename(&table, &aside).unwrap();
-            assert_eq!(sign_utils::load_raw_parcel_signature(&hash).unwrap(), None,
-                "{}: moved aside, its parcels read as unsigned", what);
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(&hash).unwrap(),
+                None,
+                "{}: moved aside, its parcels read as unsigned",
+                what
+            );
 
             crate::util::file_utils::remove_dir_all(&temp).ok();
         }
@@ -12840,13 +14760,15 @@ pub(crate) mod tests {
     fn tables_split_at_the_bound_and_an_unchanged_rewrite_keeps_its_table() {
         let (temp, _scope) = enter_signature_root("sig-bound");
 
-        let signed: Vec<(String, Vec<u8>)> = (0..7).map(|n| (fake_parcel("", n), fake_signature(n as u8))).collect();
+        let signed: Vec<(String, Vec<u8>)> =
+            (0..7).map(|n| (fake_parcel("", n), fake_signature(n as u8))).collect();
         for (hash, bytes) in &signed {
             sign_utils::store_raw_parcel_signature(hash, bytes).unwrap();
         }
         compact_signatures(3);
 
-        let mut counts: Vec<usize> = signature_tables().into_iter().map(|(_, count)| count).collect();
+        let mut counts: Vec<usize> =
+            signature_tables().into_iter().map(|(_, count)| count).collect();
         counts.sort();
         assert_eq!(counts, vec![1, 3, 3]);
         let before: Vec<PathBuf> = signature_tables().into_iter().map(|(path, _)| path).collect();
@@ -12857,14 +14779,28 @@ pub(crate) mod tests {
         }
         let stats = compact_signatures(3);
 
-        assert_eq!((stats.signatures_moved, stats.signature_leftovers_removed), (0, 7),
-            "every sidecar is a leftover copy of a tabled signature");
-        assert_eq!(stats.signature_tables_written, 0, "a table whose name already stands is never rewritten");
+        assert_eq!(
+            (stats.signatures_moved, stats.signature_leftovers_removed),
+            (0, 7),
+            "every sidecar is a leftover copy of a tabled signature"
+        );
+        assert_eq!(
+            stats.signature_tables_written, 0,
+            "a table whose name already stands is never rewritten"
+        );
         assert!(loose_sidecars().is_empty());
-        assert_eq!(signature_tables().into_iter().map(|(path, _)| path).collect::<Vec<_>>(), before,
-            "an unchanged rewrite must leave the tables in place");
+        assert_eq!(
+            signature_tables().into_iter().map(|(path, _)| path).collect::<Vec<_>>(),
+            before,
+            "an unchanged rewrite must leave the tables in place"
+        );
         for (hash, bytes) in &signed {
-            assert_eq!(sign_utils::load_raw_parcel_signature(hash).unwrap().as_ref(), Some(bytes), "{}", hash);
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(hash).unwrap().as_ref(),
+                Some(bytes),
+                "{}",
+                hash
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12878,16 +14814,27 @@ pub(crate) mod tests {
     #[test]
     fn full_signature_tables_never_trigger_maintenance() {
         let (temp, _scope) = enter_signature_root("sig-full-trigger");
-        crate::util::config_utils::set_value(crate::util::config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES, "1", crate::enums::config_scope::ConfigScope::Warehouse).unwrap();
+        crate::util::config_utils::set_value(
+            crate::util::config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES,
+            "1",
+            crate::enums::config_scope::ConfigScope::Warehouse,
+        )
+        .unwrap();
 
         for n in 0..6 {
-            sign_utils::store_raw_parcel_signature(&fake_parcel("", n), &fake_signature(n as u8)).unwrap();
+            sign_utils::store_raw_parcel_signature(&fake_parcel("", n), &fake_signature(n as u8))
+                .unwrap();
         }
         compact_signatures(3);
-        assert_eq!(signature_tables().into_iter().map(|(_, count)| count).collect::<Vec<_>>(), vec![3, 3]);
+        assert_eq!(
+            signature_tables().into_iter().map(|(_, count)| count).collect::<Vec<_>>(),
+            vec![3, 3]
+        );
 
-        assert!(matches!(auto_compaction_action_bounded(3).unwrap(), AutoCompaction::None),
-            "full tables must not trigger maintenance");
+        assert!(
+            matches!(auto_compaction_action_bounded(3).unwrap(), AutoCompaction::None),
+            "full tables must not trigger maintenance"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12900,15 +14847,34 @@ pub(crate) mod tests {
     #[test]
     fn sidecars_alone_make_an_incremental_compaction_due() {
         let (temp, _scope) = enter_signature_root("sig-only-trigger");
-        crate::util::config_utils::set_value(crate::util::config_utils::KEY_MAINTENANCE_LOOSE, "1", crate::enums::config_scope::ConfigScope::Warehouse).unwrap();
+        crate::util::config_utils::set_value(
+            crate::util::config_utils::KEY_MAINTENANCE_LOOSE,
+            "1",
+            crate::enums::config_scope::ConfigScope::Warehouse,
+        )
+        .unwrap();
 
-        assert!(matches!(auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(), AutoCompaction::None),
-            "sanity: an empty store is not due");
+        assert!(
+            matches!(
+                auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(),
+                AutoCompaction::None
+            ),
+            "sanity: an empty store is not due"
+        );
         for n in 0..2 {
-            sign_utils::store_raw_parcel_signature(&fake_parcel(AUTO_SAMPLE_FOLDER, n), &fake_signature(n as u8)).unwrap();
+            sign_utils::store_raw_parcel_signature(
+                &fake_parcel(AUTO_SAMPLE_FOLDER, n),
+                &fake_signature(n as u8),
+            )
+            .unwrap();
         }
-        assert!(matches!(auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(), AutoCompaction::Incremental),
-            "pending sidecars alone must make a compaction due");
+        assert!(
+            matches!(
+                auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(),
+                AutoCompaction::Incremental
+            ),
+            "pending sidecars alone must make a compaction due"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12921,14 +14887,24 @@ pub(crate) mod tests {
     #[test]
     fn one_partial_table_never_triggers_maintenance() {
         let (temp, _scope) = enter_signature_root("sig-one-partial");
-        crate::util::config_utils::set_value(crate::util::config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES, "0", crate::enums::config_scope::ConfigScope::Warehouse).unwrap();
+        crate::util::config_utils::set_value(
+            crate::util::config_utils::KEY_MAINTENANCE_SIGNATURE_TABLES,
+            "0",
+            crate::enums::config_scope::ConfigScope::Warehouse,
+        )
+        .unwrap();
 
         sign_utils::store_raw_parcel_signature(&fake_parcel("", 0), &fake_signature(0)).unwrap();
         compact_signatures(signature_table::MAX_TABLE_ENTRIES);
         assert_eq!(signature_tables().len(), 1, "sanity: one partial table");
 
-        assert!(matches!(auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(), AutoCompaction::None),
-            "one partial table must not trigger maintenance");
+        assert!(
+            matches!(
+                auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(),
+                AutoCompaction::None
+            ),
+            "one partial table must not trigger maintenance"
+        );
         assert!(!store_status().unwrap().incremental_due, "nor may the census report it due");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -12943,27 +14919,51 @@ pub(crate) mod tests {
     #[test]
     fn a_conflicting_sidecar_never_keeps_maintenance_due() {
         let (temp, _scope) = enter_signature_root("sig-conflict-trigger");
-        crate::util::config_utils::set_value(crate::util::config_utils::KEY_MAINTENANCE_LOOSE, "1", crate::enums::config_scope::ConfigScope::Warehouse).unwrap();
+        crate::util::config_utils::set_value(
+            crate::util::config_utils::KEY_MAINTENANCE_LOOSE,
+            "1",
+            crate::enums::config_scope::ConfigScope::Warehouse,
+        )
+        .unwrap();
 
         let conflicting = fake_parcel(AUTO_SAMPLE_FOLDER, 0);
         sign_utils::store_raw_parcel_signature(&conflicting, &fake_signature(1)).unwrap();
         compact_signatures(signature_table::MAX_TABLE_ENTRIES);
         std::fs::write(sidecar_path(&conflicting), fake_signature(2)).unwrap();
 
-        assert!(matches!(auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(), AutoCompaction::None),
-            "a conflicting sidecar alone must not trigger maintenance");
+        assert!(
+            matches!(
+                auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(),
+                AutoCompaction::None
+            ),
+            "a conflicting sidecar alone must not trigger maintenance"
+        );
 
         for n in 1..4 {
-            sign_utils::store_raw_parcel_signature(&fake_parcel(AUTO_SAMPLE_FOLDER, n), &fake_signature(n as u8 + 2)).unwrap();
+            sign_utils::store_raw_parcel_signature(
+                &fake_parcel(AUTO_SAMPLE_FOLDER, n),
+                &fake_signature(n as u8 + 2),
+            )
+            .unwrap();
         }
-        assert!(matches!(auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(), AutoCompaction::Incremental),
-            "sanity: pending sidecars past the threshold trigger maintenance");
+        assert!(
+            matches!(
+                auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(),
+                AutoCompaction::Incremental
+            ),
+            "sanity: pending sidecars past the threshold trigger maintenance"
+        );
 
         let stats = compact_signatures(signature_table::MAX_TABLE_ENTRIES);
         assert_eq!(stats.signatures_moved, 3);
         assert_eq!(loose_sidecars(), vec![conflicting.clone()]);
-        assert!(matches!(auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(), AutoCompaction::None),
-            "after the sweep, the conflict alone must not keep maintenance due");
+        assert!(
+            matches!(
+                auto_compaction_action_bounded(signature_table::MAX_TABLE_ENTRIES).unwrap(),
+                AutoCompaction::None
+            ),
+            "after the sweep, the conflict alone must not keep maintenance due"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -12982,7 +14982,11 @@ pub(crate) mod tests {
 
         let mut live_blob = salvage_blob(b"live content");
         live_blob.store().unwrap();
-        let mut live_tree = salvage_tree(&[("live.txt", &live_blob.hash, crate::enums::dir_entry_type::DirEntryType::Normal)]);
+        let mut live_tree = salvage_tree(&[(
+            "live.txt",
+            &live_blob.hash,
+            crate::enums::dir_entry_type::DirEntryType::Normal,
+        )]);
         live_tree.store().unwrap();
         commit_salvage_tree(&live_tree.hash);
         let live = pallet_utils::get_pallet_head("main").unwrap().unwrap();
@@ -13014,12 +15018,24 @@ pub(crate) mod tests {
 
         let stats = compact(true, false, false, &Progress::NONE).unwrap();
 
-        assert_eq!(stats.damaged_packs_skipped.len(), 1, "sanity: the damaged pack is skipped, not salvaged");
+        assert_eq!(
+            stats.damaged_packs_skipped.len(),
+            1,
+            "sanity: the damaged pack is skipped, not salvaged"
+        );
         assert_eq!(stats.signatures_dropped, 1, "{:?}", stats);
-        assert_eq!(sign_utils::load_raw_parcel_signature(&dropped).unwrap(), None, "the dropped parcel's signature goes with it");
+        assert_eq!(
+            sign_utils::load_raw_parcel_signature(&dropped).unwrap(),
+            None,
+            "the dropped parcel's signature goes with it"
+        );
         for (hash, seed) in [(&live, 1u8), (&loose, 3), (&damaged, 4)] {
-            assert_eq!(sign_utils::load_raw_parcel_signature(hash).unwrap(), Some(fake_signature(seed)),
-                "a present parcel keeps its signature: {}", hash);
+            assert_eq!(
+                sign_utils::load_raw_parcel_signature(hash).unwrap(),
+                Some(fake_signature(seed)),
+                "a present parcel keeps its signature: {}",
+                hash
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -13040,7 +15056,10 @@ pub(crate) mod tests {
         batch.add(signed.clone(), b"not a signature".to_vec()).unwrap();
         batch.add(fresh.clone(), fake_signature(2)).unwrap();
         assert_eq!(batch.finish().unwrap(), sign_utils::StoredSignatures { stored: 1, skipped: 1 });
-        assert_eq!(sign_utils::load_raw_parcel_signature(&signed).unwrap(), Some(fake_signature(1)));
+        assert_eq!(
+            sign_utils::load_raw_parcel_signature(&signed).unwrap(),
+            Some(fake_signature(1))
+        );
 
         let mut batch = sign_utils::SignatureBatch::new(sign_utils::OnConflict::Skip);
         batch.add(fake_parcel("", 2), b"not a signature".to_vec()).unwrap();
@@ -13073,7 +15092,9 @@ pub(crate) mod tests {
         let mut expected = Vec::new();
         expected.extend(packed.iter().map(|(_, hash, _)| (*hash, Presence::Packed)));
         expected.extend(loose.iter().map(|(_, hash, _)| (*hash, Presence::Loose)));
-        expected.extend((0..40).map(|n| (hash_to_bytes(&fake_parcel("", n)).unwrap(), Presence::Absent)));
+        expected.extend(
+            (0..40).map(|n| (hash_to_bytes(&fake_parcel("", n)).unwrap(), Presence::Absent)),
+        );
         let hashes: Vec<[u8; HASH_LEN]> = expected.iter().map(|(hash, _)| *hash).collect();
         let expected: HashMap<[u8; HASH_LEN], Presence> = expected.into_iter().collect();
 
@@ -13095,7 +15116,11 @@ pub(crate) mod tests {
 
         let mut blob = salvage_blob(b"live and signed");
         blob.store().unwrap();
-        let mut tree = salvage_tree(&[("live.txt", &blob.hash, crate::enums::dir_entry_type::DirEntryType::Normal)]);
+        let mut tree = salvage_tree(&[(
+            "live.txt",
+            &blob.hash,
+            crate::enums::dir_entry_type::DirEntryType::Normal,
+        )]);
         tree.store().unwrap();
         commit_salvage_tree(&tree.hash);
         let live = pallet_utils::get_pallet_head("main").unwrap().unwrap();
@@ -13107,8 +15132,11 @@ pub(crate) mod tests {
         let stats = compact(true, false, false, &Progress::NONE).unwrap();
 
         assert_eq!(stats.signatures_dropped, 0);
-        assert_eq!(signature_tables().into_iter().map(|(path, _)| path).collect::<Vec<_>>(), before,
-            "a Repack that drops nothing must leave the table in place");
+        assert_eq!(
+            signature_tables().into_iter().map(|(path, _)| path).collect::<Vec<_>>(),
+            before,
+            "a Repack that drops nothing must leave the table in place"
+        );
         assert_eq!(sign_utils::load_raw_parcel_signature(&live).unwrap(), Some(fake_signature(1)));
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -13118,12 +15146,19 @@ pub(crate) mod tests {
 
     /// A transport pack laid out by hand, so a test can spell a record or the index differently
     /// from the builder. `bits` overrides the index's fanout width.
-    fn hand_laid_pack(records: &[(&str, Vec<u8>)], bits: Option<u32>) -> (Vec<u8>, Vec<(u64, u64)>) {
+    fn hand_laid_pack(
+        records: &[(&str, Vec<u8>)],
+        bits: Option<u32>,
+    ) -> (Vec<u8>, Vec<(u64, u64)>) {
         let mut data = PACK_DATA_MAGIC.to_vec();
         data.extend_from_slice(&PACK_FORMAT_VERSION.to_le_bytes());
         let mut index_records = Vec::new();
         for (hash, record) in records {
-            index_records.push((hash_to_bytes(hash).unwrap(), data.len() as u64, record.len() as u64));
+            index_records.push((
+                hash_to_bytes(hash).unwrap(),
+                data.len() as u64,
+                record.len() as u64,
+            ));
             data.extend_from_slice(record);
         }
         index_records.sort();
@@ -13138,7 +15173,11 @@ pub(crate) mod tests {
 
     /// Import a hand-laid pack into a fresh warehouse: the verdict, and how many pack data and index
     /// files the import left published.
-    fn import_hand_laid(name: &str, records: &[(&str, Vec<u8>)], bits: Option<u32>) -> (Result<usize, String>, usize) {
+    fn import_hand_laid(
+        name: &str,
+        records: &[(&str, Vec<u8>)],
+        bits: Option<u32>,
+    ) -> (Result<usize, String>, usize) {
         let (bytes, sections) = hand_laid_pack(records, bits);
         let (result, published, _) = import_raw_sections(name, bytes, &sections);
         (result, published)
@@ -13146,26 +15185,48 @@ pub(crate) mod tests {
 
     /// Import `bytes` as `sections` into a fresh warehouse: the verdict, how many pack data and
     /// index files the import left published, and the packed hashes the store then holds.
-    fn import_raw_sections(name: &str, bytes: Vec<u8>, sections: &[(u64, u64)]) -> (Result<usize, String>, usize, Vec<String>) {
-        let temp = std::env::temp_dir().join(format!("forklift-hand-laid-{}-{}", name, std::process::id()));
+    fn import_raw_sections(
+        name: &str,
+        bytes: Vec<u8>,
+        sections: &[(u64, u64)],
+    ) -> (Result<usize, String>, usize, Vec<String>) {
+        let temp = std::env::temp_dir().join(format!(
+            "forklift-hand-laid-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let input_len = bytes.len();
         let (result, peak) = crate::util::peak_alloc::measure(|| {
-            import_transport_packs(&mut std::io::Cursor::new(&bytes[..]), sections, |_, _| Ok(())).map(|(stats, ())| stats.stored_objects)
+            import_transport_packs(&mut std::io::Cursor::new(&bytes[..]), sections, |_, _| Ok(()))
+                .map(|(stats, ())| stats.stored_objects)
         });
         // Measured at about 132 KiB on these inputs: a section is decoded as it is read, never sized
         // from a length or count it declares. zstd's own allocations are C-side and not counted;
         // its window is bounded by the decoders' window limit, tested on its own.
-        crate::util::peak_alloc::assert_within("import_transport_packs", name, input_len, peak, 16, 512 * 1024);
+        crate::util::peak_alloc::assert_within(
+            "import_transport_packs",
+            name,
+            input_len,
+            peak,
+            16,
+            512 * 1024,
+        );
         let published = std::fs::read_dir(temp.join(".forklift").join("objects").join("pack"))
-            .map(|entries| entries.flatten().filter(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                !name.starts_with('.') && name != FILE_NAME_DENSIFY_MARKER
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        !name.starts_with('.') && name != FILE_NAME_DENSIFY_MARKER
+                    })
+                    .count()
             })
-            .count())
             .unwrap_or(0);
         let mut held = find_hashes_with_prefix("").unwrap_or_default();
         held.sort();
@@ -13195,7 +15256,9 @@ pub(crate) mod tests {
     }
 
     fn full_fixture() -> FullFixture {
-        let content = crate::util::object_utils::blob_bytes(b"one record, one spelling; one record, one spelling");
+        let content = crate::util::object_utils::blob_bytes(
+            b"one record, one spelling; one record, one spelling",
+        );
         let hash = blake3::hash(&content).to_hex().to_string();
         let frame = zstd::encode_all(&content[..], 3).unwrap();
         FullFixture { hash, content, frame }
@@ -13211,22 +15274,49 @@ pub(crate) mod tests {
     #[test]
     fn a_full_record_is_its_object_in_exactly_one_zstd_frame() {
         let fixture = full_fixture();
-        let plain = import_hand_laid("full-plain", &[(&fixture.hash, framed_full_record(&fixture.frame, b""))], None);
+        let plain = import_hand_laid(
+            "full-plain",
+            &[(&fixture.hash, framed_full_record(&fixture.frame, b""))],
+            None,
+        );
         assert_eq!(plain, (Ok(1), 2), "the writer's spelling imports and publishes data and index");
 
         let refusal = "is not exactly one zstd frame";
-        for (name, tail) in [("skippable", skippable_frame()), ("garbage", b"\x01\x02".to_vec()), ("zero", vec![0])] {
-            assert_refused_unpublished(import_hand_laid(name, &[(&fixture.hash, framed_full_record(&fixture.frame, &tail))], None), refusal);
+        for (name, tail) in
+            [("skippable", skippable_frame()), ("garbage", b"\x01\x02".to_vec()), ("zero", vec![0])]
+        {
+            assert_refused_unpublished(
+                import_hand_laid(
+                    name,
+                    &[(&fixture.hash, framed_full_record(&fixture.frame, &tail))],
+                    None,
+                ),
+                refusal,
+            );
         }
 
         let (first, second) = fixture.content.split_at(10);
         let mut two_frames = zstd::encode_all(first, 3).unwrap();
         two_frames.extend(zstd::encode_all(second, 3).unwrap());
-        assert_refused_unpublished(import_hand_laid("two-frames", &[(&fixture.hash, framed_full_record(&two_frames, b""))], None), refusal);
+        assert_refused_unpublished(
+            import_hand_laid(
+                "two-frames",
+                &[(&fixture.hash, framed_full_record(&two_frames, b""))],
+                None,
+            ),
+            refusal,
+        );
 
         let mut led_by_skippable = skippable_frame();
         led_by_skippable.extend(&fixture.frame);
-        assert_refused_unpublished(import_hand_laid("led", &[(&fixture.hash, framed_full_record(&led_by_skippable, b""))], None), refusal);
+        assert_refused_unpublished(
+            import_hand_laid(
+                "led",
+                &[(&fixture.hash, framed_full_record(&led_by_skippable, b""))],
+                None,
+            ),
+            refusal,
+        );
     }
 
     #[test]
@@ -13247,11 +15337,21 @@ pub(crate) mod tests {
             record.extend(tail);
             record
         };
-        let pack = |tail: &[u8]| vec![(base_hash.as_str(), base_record.clone()), (target_hash.as_str(), delta_record(tail))];
+        let pack = |tail: &[u8]| {
+            vec![
+                (base_hash.as_str(), base_record.clone()),
+                (target_hash.as_str(), delta_record(tail)),
+            ]
+        };
 
         assert_eq!(import_hand_laid("delta-plain", &pack(b""), None), (Ok(2), 2));
-        for (name, tail) in [("delta-skippable", skippable_frame()), ("delta-garbage", b"\x01\x02".to_vec())] {
-            assert_refused_unpublished(import_hand_laid(name, &pack(&tail), None), "is not exactly one zstd frame");
+        for (name, tail) in
+            [("delta-skippable", skippable_frame()), ("delta-garbage", b"\x01\x02".to_vec())]
+        {
+            assert_refused_unpublished(
+                import_hand_laid(name, &pack(&tail), None),
+                "is not exactly one zstd frame",
+            );
         }
     }
 
@@ -13262,7 +15362,10 @@ pub(crate) mod tests {
         let writer = index_format::fanout_bits_for(1);
         assert_eq!(import_hand_laid("fanout-writer", &records, Some(writer)), (Ok(1), 2));
         for bits in [0, 1, 3].into_iter().filter(|bits| *bits != writer) {
-            assert_refused_unpublished(import_hand_laid(&format!("fanout-{}", bits), &records, Some(bits)), "fanout width its writer would not pick");
+            assert_refused_unpublished(
+                import_hand_laid(&format!("fanout-{}", bits), &records, Some(bits)),
+                "fanout width its writer would not pick",
+            );
         }
     }
 
@@ -13272,14 +15375,15 @@ pub(crate) mod tests {
     /// mutated apart, with the section lengths declared to match or left as they were.
     #[test]
     fn a_mutated_transport_pack_imports_its_objects_exactly_or_nothing() {
-        use crate::util::fuzz_bytes::{mutate, Rng};
+        use crate::util::fuzz_bytes::{Rng, mutate};
 
         let base = crate::util::object_utils::blob_bytes(&b"base text for the delta ".repeat(40));
         let mut target_raw = b"base text for the delta ".repeat(40);
         target_raw.extend(b"plus a tail");
         let target = crate::util::object_utils::blob_bytes(&target_raw);
         let other = crate::util::object_utils::blob_bytes(b"an unrelated third object");
-        let [base_hash, target_hash, other_hash] = [&base, &target, &other].map(|object| blake3::hash(object).to_hex().to_string());
+        let [base_hash, target_hash, other_hash] =
+            [&base, &target, &other].map(|object| blake3::hash(object).to_hex().to_string());
         let mut delta_record = vec![RECORD_DELTA];
         delta_record.extend(hash_to_bytes(&base_hash).unwrap());
         delta_record.extend(crate::util::byte_utils::number_to_vlq_bytes(target.len() as u64));
@@ -13287,15 +15391,23 @@ pub(crate) mod tests {
         let records = [
             (base_hash.as_str(), framed_full_record(&zstd::encode_all(&base[..], 3).unwrap(), b"")),
             (target_hash.as_str(), delta_record),
-            (other_hash.as_str(), framed_full_record(&zstd::encode_all(&other[..], 3).unwrap(), b"")),
+            (
+                other_hash.as_str(),
+                framed_full_record(&zstd::encode_all(&other[..], 3).unwrap(), b""),
+            ),
         ];
         let (bytes, sections) = hand_laid_pack(&records, None);
         let data_len = sections[0].0 as usize;
         let mut expected = vec![base_hash.clone(), target_hash.clone(), other_hash.clone()];
         expected.sort();
 
-        let (reference, published, held) = import_raw_sections("fuzz-reference", bytes.clone(), &sections);
-        assert_eq!((reference, published, &held), (Ok(3), 2, &expected), "the unmutated pack imports");
+        let (reference, published, held) =
+            import_raw_sections("fuzz-reference", bytes.clone(), &sections);
+        assert_eq!(
+            (reference, published, &held),
+            (Ok(3), 2, &expected),
+            "the unmutated pack imports"
+        );
 
         let mut rng = Rng::new(0xF04C_0423);
         let mut accepted = 0;
@@ -13305,22 +15417,39 @@ pub(crate) mod tests {
             match rng.below(3) {
                 0 => mutate(&mut data, &mut rng),
                 1 => mutate(&mut index, &mut rng),
-                _ => { mutate(&mut data, &mut rng); mutate(&mut index, &mut rng); }
+                _ => {
+                    mutate(&mut data, &mut rng);
+                    mutate(&mut index, &mut rng);
+                }
             }
-            let declared = if rng.below(4) == 0 { sections.clone() } else { vec![(data.len() as u64, index.len() as u64)] };
+            let declared = if rng.below(4) == 0 {
+                sections.clone()
+            } else {
+                vec![(data.len() as u64, index.len() as u64)]
+            };
             let mut mutated = data;
             mutated.extend(index);
 
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 import_raw_sections(&format!("fuzz-{}", case), mutated.clone(), &declared)
             }));
-            let (result, published, held) = outcome.unwrap_or_else(|_| panic!("case {} panicked", case));
+            let (result, published, held) =
+                outcome.unwrap_or_else(|_| panic!("case {} panicked", case));
             match result {
                 Ok(_) => {
                     accepted += 1;
-                    assert_eq!(held, expected, "case {}: an accepted pack imports exactly its objects", case);
+                    assert_eq!(
+                        held, expected,
+                        "case {}: an accepted pack imports exactly its objects",
+                        case
+                    );
                 }
-                Err(_) => assert_eq!((published, held.len()), (0, 0), "case {}: a refused pack publishes nothing", case),
+                Err(_) => assert_eq!(
+                    (published, held.len()),
+                    (0, 0),
+                    "case {}: a refused pack publishes nothing",
+                    case
+                ),
             }
         }
         // Most mutations must be refused; one accepted in every case would mean the check is blind.
@@ -13335,14 +15464,19 @@ pub(crate) mod tests {
         data.extend_from_slice(&PACK_FORMAT_VERSION.to_le_bytes());
         let mut index_records = Vec::new();
         for (hash, record) in records {
-            index_records.push((hash_to_bytes(hash).unwrap(), data.len() as u64, record.len() as u64));
+            index_records.push((
+                hash_to_bytes(hash).unwrap(),
+                data.len() as u64,
+                record.len() as u64,
+            ));
             data.extend_from_slice(record);
         }
         index_records.sort_by_key(|record| record.0);
         let stem = compute_pack_id(&index_records);
         let folder = pack_folder();
         std::fs::create_dir_all(&folder).unwrap();
-        let (data_path, index_path) = (folder.join(format!("{}.pack", stem)), folder.join(format!("{}.idx", stem)));
+        let (data_path, index_path) =
+            (folder.join(format!("{}.pack", stem)), folder.join(format!("{}.idx", stem)));
         std::fs::write(&data_path, &data).unwrap();
         std::fs::write(&index_path, build_index_bytes(&index_records)).unwrap();
         invalidate_cache();
@@ -13378,21 +15512,32 @@ pub(crate) mod tests {
 
         let header = packed_header(&base_hash).expect("a full record's header");
         assert_eq!(header.len(), object_utils::MAX_HEADER_BYTES);
-        assert_eq!(object_utils::peek_object_type(&header).unwrap(), crate::enums::object_type::ObjectType::Blob);
+        assert_eq!(
+            object_utils::peek_object_type(&header).unwrap(),
+            crate::enums::object_type::ObjectType::Blob
+        );
         assert_eq!(packed_header(&target_hash), None);
-        assert_eq!(file_utils::object_type_of(&target_hash).unwrap(), Some(crate::enums::object_type::ObjectType::Blob));
+        assert_eq!(
+            file_utils::object_type_of(&target_hash).unwrap(),
+            Some(crate::enums::object_type::ObjectType::Blob)
+        );
     }
 
     /// The refusal code an ordinary uncached read of `hash` fails with, if it is framed.
     fn read_code(hash: &str) -> (Option<String>, String) {
-        let error = file_utils::retrieve_object_by_hash_uncached(hash).expect_err("the read must fail");
+        let error =
+            file_utils::retrieve_object_by_hash_uncached(hash).expect_err("the read must fail");
         (crate::error::deframe(&error).map(|(code, _, _)| code.to_string()), error)
     }
 
     /// Every file in the pack folder whose name starts with `prefix`.
     fn set_aside_copies(prefix: &str) -> Vec<PathBuf> {
-        std::fs::read_dir(pack_folder()).unwrap().flatten().map(|entry| entry.path())
-            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(prefix)).collect()
+        std::fs::read_dir(pack_folder())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(prefix))
+            .collect()
     }
 
     /// A read heal can act on refuses `object_unreadable` naming `forklift heal`: a hash a
@@ -13409,7 +15554,11 @@ pub(crate) mod tests {
         invalidate_cache();
         let (code, error) = read_code(&q_hash);
         assert_eq!(code.as_deref(), Some("object_unreadable"), "{}", error);
-        assert!(crate::error::deframe(&error).is_some_and(|(_, _, step)| step == "forklift heal"), "{}", error);
+        assert!(
+            crate::error::deframe(&error).is_some_and(|(_, _, step)| step == "forklift heal"),
+            "{}",
+            error
+        );
 
         let (bucketed, b_hash) = blob449("in a corrupt bucket");
         let (_, index) = write_named_pack(&[(b_hash.clone(), full_record(&bucketed))]);
@@ -13423,7 +15572,11 @@ pub(crate) mod tests {
         let never = "7".repeat(64);
         let (code, error) = read_code(&never);
         assert_eq!(code.as_deref(), Some("object_unreadable"), "{}", error);
-        assert!(!error.contains("cannot use"), "nothing unindexed is named while the folder holds none: {}", error);
+        assert!(
+            !error.contains("cannot use"),
+            "nothing unindexed is named while the folder holds none: {}",
+            error
+        );
 
         let (unparsed, u_hash) = blob449("behind an unparseable index");
         let (_, index) = write_named_pack(&[(u_hash.clone(), full_record(&unparsed))]);
@@ -13436,8 +15589,13 @@ pub(crate) mod tests {
         assert_eq!(code.as_deref(), Some("object_unreadable"), "{}", error);
         let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(error.contains(&name(&index)) && error.contains(&name(&orphan)), "{}", error);
-        assert!(matches!(file_utils::read_object_classified(&u_hash).unwrap(), file_utils::StoreReadOutcome::Absent),
-            "the verdict stays Absent (I4)");
+        assert!(
+            matches!(
+                file_utils::read_object_classified(&u_hash).unwrap(),
+                file_utils::StoreReadOutcome::Absent
+            ),
+            "the verdict stays Absent (I4)"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13461,15 +15619,30 @@ pub(crate) mod tests {
         file_utils::remove_file(&orphan_index).unwrap();
         invalidate_cache();
         let error = file_utils::retrieve_named_object_by_hash(&o_hash).expect_err("unindexed");
-        assert_eq!(crate::error::deframe(&error).map(|(code, _, _)| code), Some("object_unreadable"), "{}", error);
+        assert_eq!(
+            crate::error::deframe(&error).map(|(code, _, _)| code),
+            Some("object_unreadable"),
+            "{}",
+            error
+        );
         crate::util::file_utils::remove_dir_all(pack_folder()).unwrap();
         invalidate_cache();
 
-        let record = temp.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("redactions-applied");
-        std::fs::write(&record, crate::util::record_utils::with_digest(b"/forklift-redactions-applied 99\n".to_vec())).unwrap();
+        let record =
+            temp.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("redactions-applied");
+        std::fs::write(
+            &record,
+            crate::util::record_utils::with_digest(b"/forklift-redactions-applied 99\n".to_vec()),
+        )
+        .unwrap();
         invalidate_cache();
         let error = file_utils::retrieve_named_object_by_hash(&never).expect_err("undecided");
-        assert_eq!(crate::error::deframe(&error).map(|(code, _, _)| code), Some("object_unreadable"), "{}", error);
+        assert_eq!(
+            crate::error::deframe(&error).map(|(code, _, _)| code),
+            Some("object_unreadable"),
+            "{}",
+            error
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13525,11 +15698,15 @@ pub(crate) mod tests {
         assert_eq!(file_utils::retrieve_object_by_hash_uncached(&p_hash).unwrap(), packed);
 
         let corrupt = crate::util::recovery_utils::corrupt_loose_objects().unwrap().corrupt;
-        assert_eq!(corrupt.keys().collect::<Vec<_>>(), {
-            let mut expected = vec![&garbled, &other];
-            expected.sort();
-            expected
-        }, "a loose file a verified pack copy stands in for is not corrupt");
+        assert_eq!(
+            corrupt.keys().collect::<Vec<_>>(),
+            {
+                let mut expected = vec![&garbled, &other];
+                expected.sort();
+                expected
+            },
+            "a loose file a verified pack copy stands in for is not corrupt"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13545,8 +15722,10 @@ pub(crate) mod tests {
 
         let (_, garbled) = blob449("a packed record that does not decompress");
         let (_, other) = blob449("a packed record holding other bytes");
-        let (base, base_hash) = blob449("a delta base whose record is damaged, padded to be a fit base");
-        let (target, delta) = blob449("a delta target over a damaged base, padded to be a fit target");
+        let (base, base_hash) =
+            blob449("a delta base whose record is damaged, padded to be a fit base");
+        let (target, delta) =
+            blob449("a delta target over a damaged base, padded to be a fit target");
         let (sound, sound_hash) = blob449("a sound record beside them");
         let garbage = garbled_full_record();
         write_named_pack(&[
@@ -13566,7 +15745,8 @@ pub(crate) mod tests {
         }
         assert_eq!(file_utils::retrieve_object_by_hash_uncached(&sound_hash).unwrap(), sound);
 
-        let mut listed: Vec<String> = undecodable_records().unwrap().into_iter().map(|record| record.hash).collect();
+        let mut listed: Vec<String> =
+            undecodable_records().unwrap().into_iter().map(|record| record.hash).collect();
         listed.sort();
         let mut expected = vec![garbled, other, base_hash, delta];
         expected.sort();
@@ -13574,20 +15754,32 @@ pub(crate) mod tests {
         let reloads = FORCED_RELOADS.with(|reloads| reloads.get());
         let scan = crate::util::recovery_utils::corrupt_packed_objects().unwrap();
         assert_eq!(scan.corrupt.into_keys().collect::<Vec<_>>(), expected);
-        assert_eq!(FORCED_RELOADS.with(|reloads| reloads.get()), reloads, "judging the records reloads no registry");
+        assert_eq!(
+            FORCED_RELOADS.with(|reloads| reloads.get()),
+            reloads,
+            "judging the records reloads no registry"
+        );
 
         // A pack published behind a warm registry, as a repair earlier in the run leaves one, is
         // scanned too.
         let (_, late) = blob449("a damaged record published after the registry was cached");
         let (data, index) = write_named_pack(&[(late.clone(), garbled_full_record())]);
-        let (data_bytes, index_bytes) = (std::fs::read(&data).unwrap(), std::fs::read(&index).unwrap());
+        let (data_bytes, index_bytes) =
+            (std::fs::read(&data).unwrap(), std::fs::read(&index).unwrap());
         file_utils::remove_file(&data).unwrap();
         file_utils::remove_file(&index).unwrap();
         invalidate_cache();
-        assert_eq!(file_utils::retrieve_object_by_hash_uncached(&sound_hash).unwrap(), sound, "the registry is cached");
+        assert_eq!(
+            file_utils::retrieve_object_by_hash_uncached(&sound_hash).unwrap(),
+            sound,
+            "the registry is cached"
+        );
         std::fs::write(&data, data_bytes).unwrap();
         std::fs::write(&index, index_bytes).unwrap();
-        assert!(undecodable_records().unwrap().iter().any(|record| record.hash == late), "the late pack is scanned");
+        assert!(
+            undecodable_records().unwrap().iter().any(|record| record.hash == late),
+            "the late pack is scanned"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13600,24 +15792,38 @@ pub(crate) mod tests {
     fn a_delta_is_damaged_only_by_a_base_refused_as_unreadable() {
         let (temp, _scope) = salvage_root("fork495-delta-bases");
 
-        let (absent_base, absent_hash) = blob449("a delta base never stored, padded to be a fit base");
-        let (over_absent, over_absent_hash) = blob449("a delta over an absent base, padded to be a fit target");
-        write_named_pack(&[(over_absent_hash.clone(), delta_record(&absent_hash, &absent_base, &over_absent))]);
+        let (absent_base, absent_hash) =
+            blob449("a delta base never stored, padded to be a fit base");
+        let (over_absent, over_absent_hash) =
+            blob449("a delta over an absent base, padded to be a fit target");
+        write_named_pack(&[(
+            over_absent_hash.clone(),
+            delta_record(&absent_hash, &absent_base, &over_absent),
+        )]);
         let (code, error) = read_code(&over_absent_hash);
         assert_eq!(code.as_deref(), Some("object_unreadable"), "{}", error);
         let (_, message, _) = crate::error::deframe(&error).unwrap();
-        assert!(message.contains(over_absent_hash.as_str()) && message.contains(absent_hash.as_str()), "{}", message);
+        assert!(
+            message.contains(over_absent_hash.as_str()) && message.contains(absent_hash.as_str()),
+            "{}",
+            message
+        );
         let scan = crate::util::recovery_utils::corrupt_packed_objects().unwrap();
         assert_eq!(scan.corrupt.keys().collect::<Vec<_>>(), vec![&over_absent_hash], "{:?}", scan);
 
         // An index of another version might hold either base: neither delta is judged.
-        let (foreign_base, foreign_hash) = blob449("a delta base behind a foreign index, padded to be a fit base");
-        let (over_foreign, over_foreign_hash) = blob449("a delta over a foreign base, padded to be a fit target");
+        let (foreign_base, foreign_hash) =
+            blob449("a delta base behind a foreign index, padded to be a fit base");
+        let (over_foreign, over_foreign_hash) =
+            blob449("a delta over a foreign base, padded to be a fit target");
         let (_, index) = write_named_pack(&[(foreign_hash.clone(), full_record(&foreign_base))]);
         let mut bytes = std::fs::read(&index).unwrap();
         bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
         std::fs::write(&index, bytes).unwrap();
-        write_named_pack(&[(over_foreign_hash.clone(), delta_record(&foreign_hash, &foreign_base, &over_foreign))]);
+        write_named_pack(&[(
+            over_foreign_hash.clone(),
+            delta_record(&foreign_hash, &foreign_base, &over_foreign),
+        )]);
         // A damaged copy beside it does not outrank the one that may still rebuild.
         write_named_pack(&[(over_foreign_hash.clone(), garbled_full_record())]);
         file_utils::forget_cached_objects();
@@ -13639,8 +15845,10 @@ pub(crate) mod tests {
     fn a_delta_over_a_base_an_unindexed_pack_may_hold_is_not_damaged() {
         let (temp, _scope) = salvage_root("fork495-unindexed-base");
 
-        let (base, base_hash) = blob449("a delta base only an unindexed pack holds, padded to be a fit base");
-        let (target, target_hash) = blob449("a delta over an unindexed base, padded to be a fit target");
+        let (base, base_hash) =
+            blob449("a delta base only an unindexed pack holds, padded to be a fit base");
+        let (target, target_hash) =
+            blob449("a delta over an unindexed base, padded to be a fit target");
         let (_, index) = write_named_pack(&[(base_hash.clone(), full_record(&base))]);
         file_utils::remove_file(&index).unwrap();
         write_named_pack(&[(target_hash.clone(), delta_record(&base_hash, &base, &target))]);
@@ -13651,7 +15859,12 @@ pub(crate) mod tests {
         assert!(error.contains("pack file this read cannot use"), "{}", error);
         let scan = crate::util::recovery_utils::corrupt_packed_objects().unwrap();
         assert!(scan.corrupt.is_empty(), "{:?}", scan);
-        assert_eq!(scan.unchecked.iter().map(|(hash, _)| hash).collect::<Vec<_>>(), vec![&target_hash], "{:?}", scan);
+        assert_eq!(
+            scan.unchecked.iter().map(|(hash, _)| hash).collect::<Vec<_>>(),
+            vec![&target_hash],
+            "{:?}",
+            scan
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13665,9 +15878,14 @@ pub(crate) mod tests {
 
         // Enough records for two buckets, so the delta's own lookup misses the corrupt one.
         const COUNT: usize = 41;
-        let (base, base_hash) = blob449("a delta base in a corrupt bucket, padded to be a fit base");
+        let (base, base_hash) =
+            blob449("a delta base in a corrupt bucket, padded to be a fit base");
         let base_bucket = salvage_bucket(COUNT, &base_hash);
-        let target_object = salvage_blob_where(b"a delta over a bucketed base, padded to be a fit target", COUNT, |bucket| bucket != base_bucket);
+        let target_object = salvage_blob_where(
+            b"a delta over a bucketed base, padded to be a fit target",
+            COUNT,
+            |bucket| bucket != base_bucket,
+        );
         let (target, delta) = (target_object.content.clone(), target_object.hash.clone());
         let mut records = vec![(base_hash.clone(), full_record(&base))];
         records.extend((1..COUNT).map(|i| {
@@ -13676,17 +15894,30 @@ pub(crate) mod tests {
         }));
         let (_, index) = write_named_pack(&records);
         corrupt_salvage_bucket(&index, &base_hash);
-        assert_eq!(salvage_read(&delta), "Absent", "the delta's own bucket in the damaged pack is sound");
+        assert_eq!(
+            salvage_read(&delta),
+            "Absent",
+            "the delta's own bucket in the damaged pack is sound"
+        );
         write_named_pack(&[(delta.clone(), delta_record(&base_hash, &base, &target))]);
 
         let (code, error) = read_code(&delta);
         assert_eq!(code.as_deref(), Some("object_unreadable"), "{}", error);
         let (_, message, step) = crate::error::deframe(&error).unwrap();
-        assert!(message.contains(delta.as_str()) && message.contains(base_hash.as_str()), "{}", message);
+        assert!(
+            message.contains(delta.as_str()) && message.contains(base_hash.as_str()),
+            "{}",
+            message
+        );
         assert_eq!(step, "forklift heal");
         let scan = crate::util::recovery_utils::corrupt_packed_objects().unwrap();
         assert!(scan.corrupt.is_empty(), "{:?}", scan);
-        assert_eq!(scan.unchecked.iter().map(|(hash, _)| hash).collect::<Vec<_>>(), vec![&delta], "{:?}", scan);
+        assert_eq!(
+            scan.unchecked.iter().map(|(hash, _)| hash).collect::<Vec<_>>(),
+            vec![&delta],
+            "{:?}",
+            scan
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13703,13 +15934,21 @@ pub(crate) mod tests {
         let temp = fresh_root("fork634-read-back");
 
         for (failing, lands, standing) in [
-            (PackFile::Data, false, false), (PackFile::Data, false, true),
-            (PackFile::Data, true, false), (PackFile::Data, true, true),
-            (PackFile::Index, false, false), (PackFile::Index, false, true),
-            (PackFile::Index, true, false), (PackFile::Index, true, true),
+            (PackFile::Data, false, false),
+            (PackFile::Data, false, true),
+            (PackFile::Data, true, false),
+            (PackFile::Data, true, true),
+            (PackFile::Index, false, false),
+            (PackFile::Index, false, true),
+            (PackFile::Index, true, false),
+            (PackFile::Index, true, true),
         ] {
-            let row = format!("{:?} rename {} over {} finals", failing,
-                if lands { "lands, then errs" } else { "fails" }, if standing { "standing" } else { "absent" });
+            let row = format!(
+                "{:?} rename {} over {} finals",
+                failing,
+                if lands { "lands, then errs" } else { "fails" },
+                if standing { "standing" } else { "absent" }
+            );
             let folder = temp.join(format!("{:?}-{}-{}", failing, lands, standing));
             std::fs::create_dir_all(&folder).unwrap();
             let (data_temp, data_final) = (folder.join("d.tmp"), folder.join("p.pack"));
@@ -13733,23 +15972,39 @@ pub(crate) mod tests {
                 }
                 Err(std::io::Error::other("injected rename failure"))
             };
-            let result = publish_pack_pair(&data_temp, &data_final, &index_temp, &index_final, scripted);
+            let result =
+                publish_pack_pair(&data_temp, &data_final, &index_temp, &index_final, scripted);
 
             let read = |path: &Path| std::fs::read(path).ok();
             let old_or_absent = |old: &[u8]| standing.then(|| old.to_vec());
             match (failing, lands) {
                 (_, true) => {
-                    assert!(result.is_ok(), "{}: a landed rename completes the publish: {:?}", row, result);
+                    assert!(
+                        result.is_ok(),
+                        "{}: a landed rename completes the publish: {:?}",
+                        row,
+                        result
+                    );
                     assert_eq!(read(&data_final).as_deref(), Some(&b"new data"[..]), "{}", row);
                     assert_eq!(read(&index_final).as_deref(), Some(&b"new index"[..]), "{}", row);
                 }
                 (PackFile::Data, false) => {
-                    assert_eq!(result.as_ref().map_err(|(file, _)| *file), Err(PackFile::Data), "{}", row);
+                    assert_eq!(
+                        result.as_ref().map_err(|(file, _)| *file),
+                        Err(PackFile::Data),
+                        "{}",
+                        row
+                    );
                     assert_eq!(read(&data_final), old_or_absent(b"old data"), "{}", row);
                     assert_eq!(read(&index_final), old_or_absent(b"old index"), "{}", row);
                 }
                 (PackFile::Index, false) => {
-                    assert_eq!(result.as_ref().map_err(|(file, _)| *file), Err(PackFile::Index), "{}", row);
+                    assert_eq!(
+                        result.as_ref().map_err(|(file, _)| *file),
+                        Err(PackFile::Index),
+                        "{}",
+                        row
+                    );
                     assert_eq!(read(&data_final).as_deref(), Some(&b"new data"[..]), "{}", row);
                     assert_eq!(read(&index_final), old_or_absent(b"old index"), "{}", row);
                 }
@@ -13777,23 +16032,36 @@ pub(crate) mod tests {
         let mut records = writer.records.clone();
         records.sort_by_key(|record| record.0);
         let pack_id = compute_pack_id(&records);
-        let (data_final, index_final) = (DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id));
-        let (data_final, index_final) = (data_final.as_path().to_path_buf(), index_final.as_path().to_path_buf());
+        let (data_final, index_final) =
+            (DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id));
+        let (data_final, index_final) =
+            (data_final.as_path().to_path_buf(), index_final.as_path().to_path_buf());
         std::fs::create_dir_all(index_final.join("keep")).unwrap();
 
-        let error = writer.finalize(&[]).err().expect("an index rename onto a directory fails the pack");
+        let error =
+            writer.finalize(&[]).err().expect("an index rename onto a directory fails the pack");
         assert!(error.contains("Error while finalizing pack index"), "got: {}", error);
-        assert!(data_final.is_file(), "the published data file is still standing: {}", data_final.display());
-        let temps: Vec<_> = std::fs::read_dir(pack_folder()).unwrap()
+        assert!(
+            data_final.is_file(),
+            "the published data file is still standing: {}",
+            data_final.display()
+        );
+        let temps: Vec<_> = std::fs::read_dir(pack_folder())
+            .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(".compact-")).collect();
+            .filter(|name| name.starts_with(".compact-"))
+            .collect();
         assert!(temps.is_empty(), "no temp is left: {:?}", temps);
 
         file_utils::remove_dir_all(&index_final).unwrap();
         invalidate_cache();
         assert_ne!(salvage_read(&hash), "Verified", "an index-less data file serves no read");
         compact(false, false, false, &Progress::NONE).unwrap();
-        assert!(index_final.is_file(), "compaction gave the data file its index: {}", index_final.display());
+        assert!(
+            index_final.is_file(),
+            "compaction gave the data file its index: {}",
+            index_final.display()
+        );
         assert_eq!(salvage_read(&hash), "Verified");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -13821,16 +16089,25 @@ pub(crate) mod tests {
         let mut combined = data_bytes;
         combined.extend_from_slice(&index_bytes);
 
-        let (data_final, index_final) = (DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id));
-        let (data_final, index_final) = (data_final.as_path().to_path_buf(), index_final.as_path().to_path_buf());
+        let (data_final, index_final) =
+            (DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id));
+        let (data_final, index_final) =
+            (data_final.as_path().to_path_buf(), index_final.as_path().to_path_buf());
         std::fs::create_dir_all(index_final.join("keep")).unwrap();
 
-        let error = match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| Ok(())) {
-            Err(error) => error,
-            Ok(_) => panic!("an index rename onto a directory must fail the install"),
-        };
+        let error =
+            match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| {
+                Ok(())
+            }) {
+                Err(error) => error,
+                Ok(_) => panic!("an index rename onto a directory must fail the install"),
+            };
         assert!(error.contains("Error while publishing bundle pack index"), "got: {}", error);
-        assert!(data_final.is_file(), "the data rename landed and is kept: {}", data_final.display());
+        assert!(
+            data_final.is_file(),
+            "the data rename landed and is kept: {}",
+            data_final.display()
+        );
         assert!(index_final.join("keep").is_dir(), "what stood at the index's name is not removed");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -13856,20 +16133,44 @@ pub(crate) mod tests {
 
             match caller {
                 "the shared step" => assert_eq!(
-                    place_index_if_absent(&folder, &DurablePath::pack_index(&stem), &derived, file_utils::rename_no_replace),
-                    Ok(IndexPlacement::AlreadyPresent), "{}", caller),
+                    place_index_if_absent(
+                        &folder,
+                        &DurablePath::pack_index(&stem),
+                        &derived,
+                        file_utils::rename_no_replace
+                    ),
+                    Ok(IndexPlacement::AlreadyPresent),
+                    "{}",
+                    caller
+                ),
                 "heal's rebuild" => {
-                    let candidate = RebuildCandidate { data_path: data_path.clone(), index_less: true };
-                    let error = rebuild_index(&folder, &candidate).err().expect("an index that appeared is not replaced");
+                    let candidate =
+                        RebuildCandidate { data_path: data_path.clone(), index_less: true };
+                    let error = rebuild_index(&folder, &candidate)
+                        .err()
+                        .expect("an index that appeared is not replaced");
                     assert!(error.contains("appeared"), "{}: got {}", caller, error);
                 }
                 _ => assert_eq!(adopt_index_less_pack(&folder, &data_path), Ok(()), "{}", caller),
             }
-            assert_eq!(std::fs::read(&index_path).unwrap(), placed, "{}: the placed index is kept", caller);
-            let names: Vec<String> = std::fs::read_dir(&folder).unwrap()
+            assert_eq!(
+                std::fs::read(&index_path).unwrap(),
+                placed,
+                "{}: the placed index is kept",
+                caller
+            );
+            let names: Vec<String> = std::fs::read_dir(&folder)
+                .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with(&stem) || name.starts_with(".compact-")).collect();
-            assert_eq!(names.len(), 2, "{}: nothing set aside and no temp left: {:?}", caller, names);
+                .filter(|name| name.starts_with(&stem) || name.starts_with(".compact-"))
+                .collect();
+            assert_eq!(
+                names.len(),
+                2,
+                "{}: nothing set aside and no temp left: {:?}",
+                caller,
+                names
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -13890,7 +16191,10 @@ pub(crate) mod tests {
         compact(false, false, false, &Progress::NONE).expect("adoption never fails the compaction");
 
         assert_eq!(std::fs::read(&data_path).unwrap(), garbage, "the data file is left as found");
-        assert!(!data_path.with_extension(FILE_EXTENSION_PACK_INDEX).exists(), "no index is given to it");
+        assert!(
+            !data_path.with_extension(FILE_EXTENSION_PACK_INDEX).exists(),
+            "no index is given to it"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13916,18 +16220,33 @@ pub(crate) mod tests {
                 }
                 Err(std::io::Error::other("injected rename failure"))
             };
-            let result = place_index_if_absent(&folder, &DurablePath::pack_index(&stem), &derived, scripted);
+            let result =
+                place_index_if_absent(&folder, &DurablePath::pack_index(&stem), &derived, scripted);
 
             if lands {
-                assert_eq!(result, Ok(IndexPlacement::Placed), "a rename that landed has placed the index");
-                assert_eq!(std::fs::read(&index_path).unwrap(), derived, "the placed index is the derived one");
+                assert_eq!(
+                    result,
+                    Ok(IndexPlacement::Placed),
+                    "a rename that landed has placed the index"
+                );
+                assert_eq!(
+                    std::fs::read(&index_path).unwrap(),
+                    derived,
+                    "the placed index is the derived one"
+                );
             } else {
-                assert!(result.as_ref().is_err_and(|e| e.contains("injected rename failure")), "got: {:?}", result);
+                assert!(
+                    result.as_ref().is_err_and(|e| e.contains("injected rename failure")),
+                    "got: {:?}",
+                    result
+                );
                 assert!(!index_path.exists(), "a rename that did not land places nothing");
             }
-            let temps: Vec<String> = std::fs::read_dir(&folder).unwrap()
+            let temps: Vec<String> = std::fs::read_dir(&folder)
+                .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with(".compact-")).collect();
+                .filter(|name| name.starts_with(".compact-"))
+                .collect();
             assert!(temps.is_empty(), "lands {}: no temp is left: {:?}", lands, temps);
         }
 
@@ -13946,7 +16265,9 @@ pub(crate) mod tests {
         use crate::util::file_utils::SyncDirFaultGuard;
         use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
         for row in ["finalize", "bundle"] {
@@ -13956,7 +16277,13 @@ pub(crate) mod tests {
             let (bytes, hash) = blob449(&format!("fork634 landed data via {}", row));
 
             let mut writer = PackWriter::new(PackPlace::Store).unwrap();
-            writer.append_full(hash_to_bytes(&hash).unwrap(), &zstd::encode_all(&bytes[..], 0).unwrap(), None).unwrap();
+            writer
+                .append_full(
+                    hash_to_bytes(&hash).unwrap(),
+                    &zstd::encode_all(&bytes[..], 0).unwrap(),
+                    None,
+                )
+                .unwrap();
             let mut records = writer.records.clone();
             records.sort_by_key(|record| record.0);
             let pack_id = compute_pack_id(&records);
@@ -13973,7 +16300,11 @@ pub(crate) mod tests {
                 let mut builder = TransportPackBuilder::new(&staging).unwrap();
                 builder.append_full(&hash, &bytes).unwrap();
                 let artifacts = builder.finish().unwrap();
-                assert_eq!(artifacts[0].data_path.file_stem().unwrap().to_string_lossy(), pack_id, "one layout, one id");
+                assert_eq!(
+                    artifacts[0].data_path.file_stem().unwrap().to_string_lossy(),
+                    pack_id,
+                    "one layout, one id"
+                );
                 let data_bytes = std::fs::read(&artifacts[0].data_path).unwrap();
                 let index_bytes = std::fs::read(&artifacts[0].index_path).unwrap();
                 let sections = vec![(data_bytes.len() as u64, index_bytes.len() as u64)];
@@ -13982,16 +16313,32 @@ pub(crate) mod tests {
 
                 std::fs::create_dir_all(index_final.join("keep")).unwrap();
                 let _guard = SyncDirFaultGuard::failing_exactly(&pack_folder());
-                match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| Ok(())) {
+                match import_transport_packs(
+                    &mut std::io::Cursor::new(combined),
+                    &sections,
+                    |_, _| Ok(()),
+                ) {
                     Err(error) => error,
                     Ok(_) => panic!("an index rename onto a directory must fail the install"),
                 }
             };
 
-            assert!(error.contains("pack index") && error.contains("injected directory-sync failure"), "{}: got {}", row, error);
+            assert!(
+                error.contains("pack index") && error.contains("injected directory-sync failure"),
+                "{}: got {}",
+                row,
+                error
+            );
             let state = taint_utils::read_taints(&forklift).unwrap();
-            let data = PathBuf::from("objects").join("pack").join(format!("{}.{}", pack_id, FILE_EXTENSION_PACK_DATA));
-            assert_eq!(state.recorded.iter().collect::<Vec<_>>(), vec![&data], "{}: the landed data file is recorded", row);
+            let data = PathBuf::from("objects")
+                .join("pack")
+                .join(format!("{}.{}", pack_id, FILE_EXTENSION_PACK_DATA));
+            assert_eq!(
+                state.recorded.iter().collect::<Vec<_>>(),
+                vec![&data],
+                "{}: the landed data file is recorded",
+                row
+            );
 
             crate::util::file_utils::remove_dir_all(&temp).ok();
         }
@@ -14003,11 +16350,14 @@ pub(crate) mod tests {
     /// after the placement → the adoption succeeds and nothing is recorded → red.
     #[test]
     #[cfg(unix)]
-    fn an_adoption_is_refused_by_a_standing_taint_and_taints_its_index_when_the_folder_sync_fails() {
+    fn an_adoption_is_refused_by_a_standing_taint_and_taints_its_index_when_the_folder_sync_fails()
+    {
         use crate::util::file_utils::SyncDirFaultGuard;
         use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
 
         for row in ["standing-taint", "failed-sync"] {
@@ -14020,18 +16370,35 @@ pub(crate) mod tests {
             if row == "standing-taint" {
                 let taint = forklift.join("taint");
                 std::fs::create_dir_all(&taint).unwrap();
-                std::fs::write(taint.join("taint-99999-0"), taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
-                let error = adopt_index_less_pack(&pack_folder(), &data_path).expect_err("a standing taint refuses an adoption");
+                std::fs::write(
+                    taint.join("taint-99999-0"),
+                    taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+                )
+                .unwrap();
+                let error = adopt_index_less_pack(&pack_folder(), &data_path)
+                    .expect_err("a standing taint refuses an adoption");
                 assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "{}: got {}", row, error);
                 assert!(!index_path.exists(), "{}: nothing is placed", row);
             } else {
                 let _guard = SyncDirFaultGuard::failing_exactly(&pack_folder());
-                let error = adopt_index_less_pack(&pack_folder(), &data_path).expect_err("a failed folder sync fails the adoption");
-                assert!(error.contains("injected directory-sync failure"), "{}: got {}", row, error);
+                let error = adopt_index_less_pack(&pack_folder(), &data_path)
+                    .expect_err("a failed folder sync fails the adoption");
+                assert!(
+                    error.contains("injected directory-sync failure"),
+                    "{}: got {}",
+                    row,
+                    error
+                );
                 assert!(index_path.is_file(), "{}: the index is placed", row);
-                let index = PathBuf::from("objects").join("pack").join(index_path.file_name().unwrap());
+                let index =
+                    PathBuf::from("objects").join("pack").join(index_path.file_name().unwrap());
                 let state = taint_utils::read_taints(&forklift).unwrap();
-                assert_eq!(state.recorded.iter().collect::<Vec<_>>(), vec![&index], "{}: the index is recorded", row);
+                assert_eq!(
+                    state.recorded.iter().collect::<Vec<_>>(),
+                    vec![&index],
+                    "{}: the index is recorded",
+                    row
+                );
             }
 
             crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -14045,10 +16412,14 @@ pub(crate) mod tests {
     fn the_rebuild_restores_a_deleted_an_unparseable_and_a_damaged_index() {
         let (temp, _scope) = salvage_root("fork449-rebuild");
 
-        let objects: Vec<(Vec<u8>, String)> = ["deleted", "unparseable", "damaged"].iter()
-            .map(|tag| blob449(&format!("rebuild {}", tag))).collect();
-        let indexes: Vec<PathBuf> = objects.iter()
-            .map(|(bytes, hash)| write_named_pack(&[(hash.clone(), full_record(bytes))]).1).collect();
+        let objects: Vec<(Vec<u8>, String)> = ["deleted", "unparseable", "damaged"]
+            .iter()
+            .map(|tag| blob449(&format!("rebuild {}", tag)))
+            .collect();
+        let indexes: Vec<PathBuf> = objects
+            .iter()
+            .map(|(bytes, hash)| write_named_pack(&[(hash.clone(), full_record(bytes))]).1)
+            .collect();
         file_utils::remove_file(&indexes[0]).unwrap();
         std::fs::write(&indexes[1], b"garbage").unwrap();
         corrupt_salvage_bucket(&indexes[2], &objects[2].1);
@@ -14074,7 +16445,10 @@ pub(crate) mod tests {
         for (_, hash) in &objects {
             assert_eq!(salvage_read(hash), "Verified", "{}", hash);
         }
-        assert!(rebuild_pack_indexes().unwrap().rebuilt.is_empty(), "a second run has nothing to do");
+        assert!(
+            rebuild_pack_indexes().unwrap().rebuilt.is_empty(),
+            "a second run has nothing to do"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -14086,22 +16460,27 @@ pub(crate) mod tests {
     fn a_delta_whose_base_is_in_another_rebuilt_pack_rebuilds_in_a_later_round() {
         let (temp, _scope) = salvage_root("fork449-rounds");
 
-        let (base, base_hash) = blob449(&format!("a base long enough to delta against {}", "x".repeat(400)));
-        let (target, target_hash) = blob449(&format!("a base long enough to delta against {} and more", "x".repeat(400)));
-        let (base_index, delta_index) = (0..).find_map(|i| {
-            let (filler, filler_hash) = blob449(&format!("filler {}", i));
-            let (base_data, base_index) = write_named_pack(&[(base_hash.clone(), full_record(&base))]);
-            let (delta_data, delta_index) = write_named_pack(&[
-                (target_hash.clone(), delta_record(&base_hash, &base, &target)),
-                (filler_hash, full_record(&filler)),
-            ]);
-            if delta_data < base_data {
-                return Some((base_index, delta_index));
-            }
-            file_utils::remove_file(&delta_data).unwrap();
-            file_utils::remove_file(&delta_index).unwrap();
-            None
-        }).unwrap();
+        let (base, base_hash) =
+            blob449(&format!("a base long enough to delta against {}", "x".repeat(400)));
+        let (target, target_hash) =
+            blob449(&format!("a base long enough to delta against {} and more", "x".repeat(400)));
+        let (base_index, delta_index) = (0..)
+            .find_map(|i| {
+                let (filler, filler_hash) = blob449(&format!("filler {}", i));
+                let (base_data, base_index) =
+                    write_named_pack(&[(base_hash.clone(), full_record(&base))]);
+                let (delta_data, delta_index) = write_named_pack(&[
+                    (target_hash.clone(), delta_record(&base_hash, &base, &target)),
+                    (filler_hash, full_record(&filler)),
+                ]);
+                if delta_data < base_data {
+                    return Some((base_index, delta_index));
+                }
+                file_utils::remove_file(&delta_data).unwrap();
+                file_utils::remove_file(&delta_index).unwrap();
+                None
+            })
+            .unwrap();
         file_utils::remove_file(&base_index).unwrap();
         file_utils::remove_file(&delta_index).unwrap();
         invalidate_cache();
@@ -14138,9 +16517,23 @@ pub(crate) mod tests {
         let report = rebuild_pack_indexes().unwrap();
 
         assert!(report.rebuilt.is_empty(), "{:?}", report);
-        let reason = |path: &Path| report.failed.iter().find(|(failed, _)| failed == path).map(|(_, reason)| reason.clone());
-        assert!(reason(&renamed).is_some_and(|reason| reason.contains("re-derive its name")), "{:?}", report);
-        assert!(reason(&gapped).is_some_and(|reason| reason.contains("do not parse end to end")), "{:?}", report);
+        let reason = |path: &Path| {
+            report
+                .failed
+                .iter()
+                .find(|(failed, _)| failed == path)
+                .map(|(_, reason)| reason.clone())
+        };
+        assert!(
+            reason(&renamed).is_some_and(|reason| reason.contains("re-derive its name")),
+            "{:?}",
+            report
+        );
+        assert!(
+            reason(&gapped).is_some_and(|reason| reason.contains("do not parse end to end")),
+            "{:?}",
+            report
+        );
         assert!(!renamed.with_extension("idx").exists());
         assert!(set_aside_copies(&format!("{}.idx", "a".repeat(64))).is_empty());
 
@@ -14168,7 +16561,12 @@ pub(crate) mod tests {
         // Heal prints the reason as a note: readable text with its way out, never a frame.
         let skipped = report.skipped.as_deref().unwrap();
         assert!(!skipped.contains('\u{1f}'), "{:?}", skipped);
-        assert!(skipped.contains("is maintaining the object store") && skipped.contains("run the command again"), "{:?}", skipped);
+        assert!(
+            skipped.contains("is maintaining the object store")
+                && skipped.contains("run the command again"),
+            "{:?}",
+            skipped
+        );
         assert!(!index.exists());
 
         // A pack folder that cannot be listed while the lock is held (as a compaction rewriting it
@@ -14195,7 +16593,11 @@ pub(crate) mod tests {
         let _ = file_utils::remove_file(&sidecar);
         std::fs::create_dir(&sidecar).unwrap();
         match rebuild_pack_indexes() {
-            Err(error) => assert!(error.contains(&*sidecar.to_string_lossy()), "the error names the lock file: {}", error),
+            Err(error) => assert!(
+                error.contains(&*sidecar.to_string_lossy()),
+                "the error names the lock file: {}",
+                error
+            ),
             Ok(report) => panic!("an unopenable store lock is a failure, not a skip: {:?}", report),
         }
         assert!(!index.exists());
@@ -14218,21 +16620,28 @@ pub(crate) mod tests {
     #[test]
     #[cfg(unix)]
     fn a_rebuilt_index_whose_folder_sync_fails_is_recorded_and_not_rebuilt_again() {
-        use crate::util::taint_utils;
         use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
         let (temp, _scope) = salvage_root("fork626-rebuild-unsynced");
 
-        let mut packs: Vec<(PathBuf, PathBuf, String)> = ["first", "second"].iter().map(|tag| {
-            let (bytes, hash) = blob449(&format!("rebuilt over a failed sync, {}", tag));
-            let (data, index) = write_named_pack(&[(hash.clone(), full_record(&bytes))]);
-            file_utils::remove_file(&index).unwrap();
-            (data, index, hash)
-        }).collect();
+        let mut packs: Vec<(PathBuf, PathBuf, String)> = ["first", "second"]
+            .iter()
+            .map(|tag| {
+                let (bytes, hash) = blob449(&format!("rebuilt over a failed sync, {}", tag));
+                let (data, index) = write_named_pack(&[(hash.clone(), full_record(&bytes))]);
+                file_utils::remove_file(&index).unwrap();
+                (data, index, hash)
+            })
+            .collect();
         packs.sort();
-        let [(_, unsynced_index, unsynced_hash), (_, synced_index, _)] = &packs[..] else { unreachable!() };
+        let [(_, unsynced_index, unsynced_hash), (_, synced_index, _)] = &packs[..] else {
+            unreachable!()
+        };
         invalidate_cache();
 
         let report = {
@@ -14240,7 +16649,12 @@ pub(crate) mod tests {
             rebuild_pack_indexes().unwrap()
         };
 
-        assert_eq!(report.rebuilt, vec![(unsynced_index.clone(), None), (synced_index.clone(), None)], "{:?}", report);
+        assert_eq!(
+            report.rebuilt,
+            vec![(unsynced_index.clone(), None), (synced_index.clone(), None)],
+            "{:?}",
+            report
+        );
         assert!(report.failed.is_empty(), "{:?}", report);
         assert_eq!(report.unsynced.len(), 1, "{:?}", report);
         let (unsynced, error) = &report.unsynced[0];
@@ -14251,7 +16665,11 @@ pub(crate) mod tests {
         let state = taint_utils::read_taints(&crate::globals::forklift_root()).unwrap();
         let expected = PathBuf::from("objects").join("pack").join(index_name);
         assert_eq!(state.recorded.iter().collect::<Vec<_>>(), vec![&expected]);
-        assert_eq!(set_aside_copies(index_name), vec![unsynced_index.clone()], "the unsynced index stays, not set aside");
+        assert_eq!(
+            set_aside_copies(index_name),
+            vec![unsynced_index.clone()],
+            "the unsynced index stays, not set aside"
+        );
         assert_eq!(salvage_read(unsynced_hash), "Verified");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
@@ -14264,10 +16682,12 @@ pub(crate) mod tests {
     #[test]
     #[cfg(unix)]
     fn a_rebuilt_index_whose_sync_and_taint_record_both_fail_says_nothing_records_it() {
-        use crate::util::taint_utils;
         use crate::util::file_utils::{SyncDirFaultGuard, TaintRecordFaultGuard};
+        use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::activate();
         let (temp, _scope) = salvage_root("fork626-rebuild-unrecorded");
 
@@ -14286,7 +16706,12 @@ pub(crate) mod tests {
         assert_eq!(report.unsynced.len(), 1, "{:?}", report);
         let (unsynced, error) = &report.unsynced[0];
         assert_eq!(unsynced, &index);
-        assert!(error.contains("injected directory-sync failure") && file_utils::is_taint_unrecorded(error), "{}", error);
+        assert!(
+            error.contains("injected directory-sync failure")
+                && file_utils::is_taint_unrecorded(error),
+            "{}",
+            error
+        );
         assert_eq!(salvage_read(&hash), "Verified");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();

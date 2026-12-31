@@ -15,15 +15,15 @@
 //! leaves the role, like every office privilege, as the remote enforces it. Without an office
 //! there are no roles, so an unsigned tag is checked for none.
 
-use std::collections::BTreeMap;
-use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
+use crate::util::cell_value::Table;
 use crate::util::meta_tree::{
-    MetaCheckError, broken,
-    self, CellChange, CellEnvelope, CellRead, KeepSide, MetaKind, MetaWriter, PalletRules, ParcelChange,
+    self, CellChange, CellEnvelope, CellRead, KeepSide, MetaCheckError, MetaKind, MetaWriter,
+    PalletRules, ParcelChange, broken,
 };
 use crate::util::office_utils::{self, OfficeState, Role};
 use crate::util::{file_utils, merge_utils, object_utils};
+use std::collections::BTreeMap;
 
 /// The name of the tags meta pallet. Lives in the meta namespace, so it is reached as
 /// `@tags` and reserves no user pallet name (DESIGN.html §3.3).
@@ -101,7 +101,9 @@ pub fn validate_tag_name(name: &str) -> Result<(), String> {
     if name.len() > MAX_TAG_NAME_BYTES {
         return Err(format!(
             "The tag name \"{}…\" is {} bytes long; a tag name may be at most {} bytes.",
-            name.chars().take(32).collect::<String>(), name.len(), MAX_TAG_NAME_BYTES
+            name.chars().take(32).collect::<String>(),
+            name.len(),
+            MAX_TAG_NAME_BYTES
         ));
     }
 
@@ -111,7 +113,8 @@ pub fn validate_tag_name(name: &str) -> Result<(), String> {
 /// Whether `tag`, recorded unsigned by `operator`, fits in one metadata entry
 /// ([`meta_tree::MAX_CELL_BYTES`]).
 pub fn unsigned_tag_fits(tag: &Tag, operator: &Operator) -> bool {
-    meta_tree::encode_cell(&MetaWriter::Unsigned.stamp(operator), TAG_SCHEMA, &tag_value(tag)).is_ok()
+    meta_tree::encode_cell(&MetaWriter::Unsigned.stamp(operator), TAG_SCHEMA, &tag_value(tag))
+        .is_ok()
 }
 
 /// A `tags.tag 1` value table.
@@ -161,24 +164,31 @@ impl PalletRules for TagsRules {
             validate_tag_name(&cell.path).map_err(broken)?;
 
             if cell.before.is_some() {
-                return Err(broken(format!("the tag {} already exists, and a tag is never changed or removed", cell.path)));
+                return Err(broken(format!(
+                    "the tag {} already exists, and a tag is never changed or removed",
+                    cell.path
+                )));
             }
 
             let Some(after) = &cell.after else { continue };
 
             if let Some((office, operator)) = change.role_check() {
-                let is_admin = office.find_user(operator)
-                    .is_some_and(|user| matches!(user.role, Role::Admin));
+                let is_admin =
+                    office.find_user(operator).is_some_and(|user| matches!(user.role, Role::Admin));
 
                 if !is_admin {
-                    return Err(broken(format!("the tag {} is signed by {}, who is not an admin", cell.path, operator)));
+                    return Err(broken(format!(
+                        "the tag {} is signed by {}, who is not an admin",
+                        cell.path, operator
+                    )));
                 }
             }
 
             let envelope = meta_tree::read_checked_cell(after)?;
 
             if envelope.schema == TAG_SCHEMA {
-                parse_value(&cell.path, &envelope.value).map_err(|why| broken(format!("the tag {} {}", cell.path, why)))?;
+                parse_value(&cell.path, &envelope.value)
+                    .map_err(|why| broken(format!("the tag {} {}", cell.path, why)))?;
             }
         }
 
@@ -202,9 +212,7 @@ impl PalletRules for TagsRules {
 /// Create a tag, as one cell on the local `@tags` head stamped by `writer`. The caller holds
 /// the warehouse lock; the content check refuses a signer who is not an admin, and a name that
 /// already exists.
-pub fn record_tag(tag: &Tag,
-                  writer: &MetaWriter,
-                  actor: &Operator) -> Result<String, String> {
+pub fn record_tag(tag: &Tag, writer: &MetaWriter, actor: &Operator) -> Result<String, String> {
     let description = format!("tag {} {}", tag.name, tag.subject);
 
     record_tags(std::slice::from_ref(tag), writer, actor, &description)?
@@ -219,10 +227,12 @@ pub fn record_tag(tag: &Tag,
 /// * `Ok(Some(hash))` - The new `@tags` head.
 /// * `Ok(None)`       - Every tag already stood exactly as given, so nothing was stacked.
 /// * `Err(String)`    - If a tag is refused, or the head or the trust state moved meanwhile.
-pub fn record_tags(tags: &[Tag],
-                   writer: &MetaWriter,
-                   actor: &Operator,
-                   description: &str) -> Result<Option<String>, String> {
+pub fn record_tags(
+    tags: &[Tag],
+    writer: &MetaWriter,
+    actor: &Operator,
+    description: &str,
+) -> Result<Option<String>, String> {
     let stamp = writer.stamp(actor);
     let mut edits = Vec::with_capacity(tags.len());
 
@@ -271,8 +281,10 @@ fn attribute(state: meta_tree::MetaState, office: &OfficeState) -> TagsRead {
             CellRead::Readable(envelope) => parse_value(&name, &envelope.value)
                 .map(|tag| (tag, envelope.stamp))
                 .map_err(|why| format!("the value {}", why)),
-            CellRead::Unknown { schema, .. } =>
-                Err(format!("written with the schema \"{}\", which this forklift does not know", schema)),
+            CellRead::Unknown { schema, .. } => Err(format!(
+                "written with the schema \"{}\", which this forklift does not know",
+                schema
+            )),
             CellRead::Malformed(why) => Err(why),
         };
 
@@ -322,8 +334,10 @@ pub fn published_tags(changes: &[CellChange]) -> Result<Vec<PublishedTag>, Strin
         let tag = match meta_tree::read_cell_blob(after, &TagsRules)? {
             CellRead::Readable(envelope) => parse_value(&change.path, &envelope.value)
                 .map_err(|why| format!("the value {}", why)),
-            CellRead::Unknown { schema, .. } =>
-                Err(format!("written with the schema \"{}\", which this forklift does not know", schema)),
+            CellRead::Unknown { schema, .. } => Err(format!(
+                "written with the schema \"{}\", which this forklift does not know",
+                schema
+            )),
             CellRead::Malformed(why) => Err(why),
         };
         let tag = tag.map_err(|why| format!(
@@ -342,7 +356,10 @@ pub fn published_tags(changes: &[CellChange]) -> Result<Vec<PublishedTag>, Strin
 /// would publish ([`published_tags`]). None when the remote's head is not held here, or is held
 /// but not in the local head's history: that lift is a divergence, which the lift itself refuses
 /// (naming "lower") before anything is published.
-pub fn published_by_lift(local_head: &str, remote_head: Option<&str>) -> Result<Vec<PublishedTag>, String> {
+pub fn published_by_lift(
+    local_head: &str,
+    remote_head: Option<&str>,
+) -> Result<Vec<PublishedTag>, String> {
     let before = match remote_head {
         Some(remote) if !file_utils::does_object_exist(remote)? => return Ok(Vec::new()),
         Some(remote) if !merge_utils::is_ancestor(remote, local_head)? => return Ok(Vec::new()),
@@ -356,13 +373,15 @@ pub fn published_by_lift(local_head: &str, remote_head: Option<&str>) -> Result<
 
 /// The fact of held tags, for a caller to add its way out to.
 pub fn describe_held(held: &[PublishedTag]) -> String {
-    let tags: Vec<String> = held.iter()
+    let tags: Vec<String> = held
+        .iter()
         .map(|tag| format!("{} on {}", tag.name, tag.subject.chars().take(12).collect::<String>()))
         .collect();
 
     format!(
         "@{} was not lifted: it adds a tag whose parcel the remote is not known to hold ({})",
-        TAGS_PALLET_NAME, tags.join("; ")
+        TAGS_PALLET_NAME,
+        tags.join("; ")
     )
 }
 
@@ -382,10 +401,18 @@ pub fn drop_what(held: &[PublishedTag]) -> &'static str {
 /// "The tag(s) with" the one command that drops every held tag and repeats the run's resolutions
 /// `keep` ([`meta_tree::drop_keeps`]): keeping the remote's side of each path takes a replay
 /// without them. One command, since a replay that drops only some is still held by the rest.
-pub fn drop_held(held: &[PublishedTag], keep: &BTreeMap<String, KeepSide>) -> Result<String, String> {
+pub fn drop_held(
+    held: &[PublishedTag],
+    keep: &BTreeMap<String, KeepSide>,
+) -> Result<String, String> {
     let keeps = meta_tree::drop_keeps(TAGS_PALLET_NAME, &TagsRules, keep, &drop_paths(held)?);
 
-    Ok(format!("{} with \"forklift lower {} --confirm\"{}", drop_what(held), keeps.args(), keeps.note(&[])))
+    Ok(format!(
+        "{} with \"forklift lower {} --confirm\"{}",
+        drop_what(held),
+        keeps.args(),
+        keeps.note(&[])
+    ))
 }
 
 #[cfg(test)]
@@ -393,7 +420,12 @@ mod tests {
     use super::*;
 
     fn tag() -> Tag {
-        Tag { name: "v1.0".to_string(), subject: "a".repeat(64), message: "first".to_string(), tagged_at: 7 }
+        Tag {
+            name: "v1.0".to_string(),
+            subject: "a".repeat(64),
+            message: "first".to_string(),
+            tagged_at: 7,
+        }
     }
 
     #[test]
@@ -418,21 +450,33 @@ mod tests {
 
     #[test]
     fn a_published_tag_this_build_cannot_read_is_refused() {
-        let root = std::env::temp_dir().join(format!("forklift-tag-utils-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-tag-utils-test-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let mut blob = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
-            &crate::model::blob::Blob { content: b"not an envelope".to_vec() }
+            &crate::model::blob::Blob { content: b"not an envelope".to_vec() },
         );
         blob.store().unwrap();
-        let change = CellChange { path: "v9".to_string(), before: None, after: Some(blob.hash.clone()) };
+        let change =
+            CellChange { path: "v9".to_string(), before: None, after: Some(blob.hash.clone()) };
 
         let why = published_tags(&[change]).unwrap_err();
-        assert!(why.starts_with("@tags was not lifted: the tag \"v9\" cannot be read ("), "{}", why);
-        assert!(why.ends_with("), so whether the remote holds its parcel cannot be told"), "{}", why);
+        assert!(
+            why.starts_with("@tags was not lifted: the tag \"v9\" cannot be read ("),
+            "{}",
+            why
+        );
+        assert!(
+            why.ends_with("), so whether the remote holds its parcel cannot be told"),
+            "{}",
+            why
+        );
 
         drop(scope);
         let _ = file_utils::remove_dir_all(&root);

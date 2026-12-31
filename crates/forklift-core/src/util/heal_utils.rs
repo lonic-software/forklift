@@ -98,13 +98,15 @@
 //! they were not), this is what makes the heal's success meaningful regardless of whether the
 //! original write path's own pre-rename fsync actually reached the drive.
 
+use crate::error::{CoreError, RefusalCode};
+use crate::globals::{FOLDER_NAME_BAYS_ROOT, FOLDER_NAME_INVENTORY_ROOT, forklift_root};
+use crate::util::lock_utils::RefLock;
+use crate::util::{
+    config_utils, fanout_utils, file_utils, object_utils, office_utils, pallet_utils, taint_utils,
+};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use crate::error::{CoreError, RefusalCode};
-use crate::globals::{forklift_root, FOLDER_NAME_BAYS_ROOT, FOLDER_NAME_INVENTORY_ROOT};
-use crate::util::lock_utils::RefLock;
-use crate::util::{config_utils, fanout_utils, file_utils, object_utils, office_utils, pallet_utils, taint_utils};
 
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
@@ -189,7 +191,10 @@ pub(crate) fn restage_object(root: &Path, relative_path: &Path) -> Result<Restag
     // A recorded path is acted on only when every component is a plain name: a root, a `.` or a
     // `..` would let `root.join` reach a file outside the warehouse, and a torn record's lines are
     // checked by no digest. Such a path is read as unreadable, so every caller keeps it.
-    if !relative_path.components().all(|component| matches!(component, std::path::Component::Normal(_))) {
+    if !relative_path
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
         return Ok(RestageOutcome::Unreadable(format!(
             "\"{}\" is not a path under the storage root, so it was not read",
             relative_path.to_string_lossy()
@@ -207,7 +212,8 @@ pub(crate) fn restage_object(root: &Path, relative_path: &Path) -> Result<Restag
     // A ref's (or the trust anchor's) read and rewrite below must not straddle another writer's
     // compare-and-set, or the rewrite would resurrect the value that write replaced: hold the
     // shared ref lock across both.
-    let _ref_lock = if is_ref_lock_guarded(relative_path) { Some(RefLock::acquire_in(root)?) } else { None };
+    let _ref_lock =
+        if is_ref_lock_guarded(relative_path) { Some(RefLock::acquire_in(root)?) } else { None };
 
     let bytes = match std::fs::read(&final_path) {
         Ok(bytes) => bytes,
@@ -231,20 +237,29 @@ pub(crate) fn restage_object(root: &Path, relative_path: &Path) -> Result<Restag
             // `Vanished`, unchanged.
             return match loose_object_hash(relative_path) {
                 Some(hash) => match file_utils::read_object_classified(&hash) {
-                    Ok(file_utils::StoreReadOutcome::Verified(_)) => Ok(RestageOutcome::RecoveredPacked),
+                    Ok(file_utils::StoreReadOutcome::Verified(_)) => {
+                        Ok(RestageOutcome::RecoveredPacked)
+                    }
                     Ok(file_utils::StoreReadOutcome::Absent)
-                    | Ok(file_utils::StoreReadOutcome::Unverifiable(..)) => Ok(RestageOutcome::Vanished),
+                    | Ok(file_utils::StoreReadOutcome::Unverifiable(..)) => {
+                        Ok(RestageOutcome::Vanished)
+                    }
                     Err(e) => Ok(RestageOutcome::Unreadable(format!(
                         "Error while checking whether \"{}\" survives in a pack: {}",
-                        final_path.to_string_lossy(), e
+                        final_path.to_string_lossy(),
+                        e
                     ))),
                 },
                 None => Ok(RestageOutcome::Vanished),
             };
         }
-        Err(e) => return Ok(RestageOutcome::Unreadable(format!(
-            "Error while reading \"{}\" back to restage it: {}", final_path.to_string_lossy(), e
-        ))),
+        Err(e) => {
+            return Ok(RestageOutcome::Unreadable(format!(
+                "Error while reading \"{}\" back to restage it: {}",
+                final_path.to_string_lossy(),
+                e
+            )));
+        }
     };
 
     if let Some(expected_hash) = loose_object_hash(relative_path) {
@@ -271,7 +286,9 @@ pub(crate) fn restage_object(root: &Path, relative_path: &Path) -> Result<Restag
 /// exist or cannot be judged: the read that follows reports that level.
 fn link_under_root(root: &Path, relative_path: &Path) -> Option<String> {
     let names: Vec<&std::ffi::OsStr> = relative_path.iter().collect();
-    let shown = |count: usize| names[..count].iter().map(|name| name.to_string_lossy()).collect::<Vec<_>>().join("/");
+    let shown = |count: usize| {
+        names[..count].iter().map(|name| name.to_string_lossy()).collect::<Vec<_>>().join("/")
+    };
     let mut level = root.to_path_buf();
 
     for (index, name) in names.iter().enumerate() {
@@ -286,10 +303,12 @@ fn link_under_root(root: &Path, relative_path: &Path) -> Option<String> {
             match std::fs::metadata(&level) {
                 Ok(target) if target.is_dir() => continue,
                 Ok(_) => {}
-                Err(_) => return Some(format!(
-                    "\"{link}\" is a link whose target is out of reach, so \"{recorded}\" was not read. Make its \
+                Err(_) => {
+                    return Some(format!(
+                        "\"{link}\" is a link whose target is out of reach, so \"{recorded}\" was not read. Make its \
                      target available, then run \"forklift heal\" again"
-                )),
+                    ));
+                }
             }
         }
 
@@ -317,7 +336,9 @@ fn may_be_relocated(names: &[&std::ffi::OsStr], index: usize) -> bool {
 /// ref (anything under `pallets/` or `meta/`), a ref's copy (under `pallets-copy/` or
 /// `meta-copy/`), the trust anchor or its copy.
 fn is_ref_lock_guarded(relative_path: &Path) -> bool {
-    if relative_path == Path::new(office_utils::FILE_NAME_TRUST) || relative_path == Path::new(office_utils::FILE_NAME_TRUST_COPY) {
+    if relative_path == Path::new(office_utils::FILE_NAME_TRUST)
+        || relative_path == Path::new(office_utils::FILE_NAME_TRUST_COPY)
+    {
         return true;
     }
 
@@ -357,18 +378,30 @@ fn rewrite_dentry(final_path: &Path, content: &[u8]) -> Result<(), String> {
 /// primitive [`rewrite_dentry`] builds its fresh temp file from. No cleanup on failure; the caller
 /// owns removing a partial temp (see [`rewrite_dentry`]).
 fn write_and_sync_temp(temp_path: &Path, content: &[u8]) -> Result<(), String> {
-    let mut file = std::fs::File::create(temp_path).map_err(|e| format!(
-        "Error while creating a restage temp file \"{}\": {}", temp_path.to_string_lossy(), e
-    ))?;
+    let mut file = std::fs::File::create(temp_path).map_err(|e| {
+        format!(
+            "Error while creating a restage temp file \"{}\": {}",
+            temp_path.to_string_lossy(),
+            e
+        )
+    })?;
 
-    file.write_all(content).map_err(|e| format!(
-        "Error while writing a restage temp file \"{}\": {}", temp_path.to_string_lossy(), e
-    ))?;
+    file.write_all(content).map_err(|e| {
+        format!(
+            "Error while writing a restage temp file \"{}\": {}",
+            temp_path.to_string_lossy(),
+            e
+        )
+    })?;
 
     if file_utils::fsync_enabled() {
-        file.sync_all().map_err(|e| format!(
-            "Error while syncing a restage temp file \"{}\": {}", temp_path.to_string_lossy(), e
-        ))?;
+        file.sync_all().map_err(|e| {
+            format!(
+                "Error while syncing a restage temp file \"{}\": {}",
+                temp_path.to_string_lossy(),
+                e
+            )
+        })?;
     }
 
     Ok(())
@@ -450,10 +483,8 @@ pub fn heal_if_tainted() -> Result<(), CoreError> {
     // restaging the content-addressed subset here and leaving the rest for `forklift heal` to
     // finish — one predicate, checked once, not a per-path branch threaded through the restage
     // loop below.
-    let non_content_addressed: BTreeSet<PathBuf> = state.recorded.iter()
-        .filter(|path| !is_content_addressed(path))
-        .cloned()
-        .collect();
+    let non_content_addressed: BTreeSet<PathBuf> =
+        state.recorded.iter().filter(|path| !is_content_addressed(path)).cloned().collect();
     if !non_content_addressed.is_empty() {
         return Err(escalation_refusal(&root, &non_content_addressed));
     }
@@ -462,11 +493,16 @@ pub fn heal_if_tainted() -> Result<(), CoreError> {
 
     if !attempt.all_clean() {
         return Err(unhealable_refusal(
-            &root, &attempt.vanished, &attempt.unreadable, &attempt.hash_mismatch, &attempt.restage_failed,
+            &root,
+            &attempt.vanished,
+            &attempt.unreadable,
+            &attempt.hash_mismatch,
+            &attempt.restage_failed,
         ));
     }
 
-    finish_clean_heal(&root, &attempt.restaged, &state.files).map_err(|e| sync_failure_refusal(&root, &e))
+    finish_clean_heal(&root, &attempt.restaged, &state.files)
+        .map_err(|e| sync_failure_refusal(&root, &e))
 }
 
 /// Whether a taint's recorded final path is content-addressed — a loose object [`restage_object`]
@@ -536,8 +572,10 @@ impl RestageAttempt {
     /// already a clean outcome by construction (see [`RestageOutcome::RecoveredPacked`]), not a
     /// fourth failure category to gate on.
     pub(crate) fn all_clean(&self) -> bool {
-        self.vanished.is_empty() && self.unreadable.is_empty()
-            && self.hash_mismatch.is_empty() && self.restage_failed.is_empty()
+        self.vanished.is_empty()
+            && self.unreadable.is_empty()
+            && self.hash_mismatch.is_empty()
+            && self.restage_failed.is_empty()
     }
 }
 
@@ -563,7 +601,10 @@ pub(crate) fn attempt_restage_all(root: &Path, recorded: &BTreeSet<PathBuf>) -> 
 /// shape `fanout_utils` documents itself as being for (and `crate::model::task::TaskExecutor`, built
 /// for tree recursion, is not). Every other caller keeps using the serial form — this is an
 /// addition, not a replacement.
-pub(crate) fn attempt_restage_all_parallel(root: &Path, recorded: &BTreeSet<PathBuf>) -> RestageAttempt {
+pub(crate) fn attempt_restage_all_parallel(
+    root: &Path,
+    recorded: &BTreeSet<PathBuf>,
+) -> RestageAttempt {
     let paths: Vec<PathBuf> = recorded.iter().cloned().collect();
     let outcomes = fanout_utils::fanout_map(&paths, |relative| restage_object(root, relative));
 
@@ -578,14 +619,30 @@ pub(crate) fn attempt_restage_all_parallel(root: &Path, recorded: &BTreeSet<Path
 /// The one categorization [`attempt_restage_all`] and [`attempt_restage_all_parallel`] both build
 /// their [`RestageAttempt`] from, so the serial and parallel forms can never drift on what a given
 /// [`RestageOutcome`] means.
-fn categorize_restage_outcome(attempt: &mut RestageAttempt, relative: PathBuf, outcome: Result<RestageOutcome, String>) {
+fn categorize_restage_outcome(
+    attempt: &mut RestageAttempt,
+    relative: PathBuf,
+    outcome: Result<RestageOutcome, String>,
+) {
     match outcome {
-        Ok(RestageOutcome::Restaged) => { attempt.restaged.insert(relative); }
-        Ok(RestageOutcome::RecoveredPacked) => { attempt.recovered_packed.insert(relative); }
-        Ok(RestageOutcome::Vanished) => { attempt.vanished.insert(relative); }
-        Ok(RestageOutcome::Unreadable(e)) => { attempt.unreadable.push((relative, e)); }
-        Ok(RestageOutcome::HashMismatch) => { attempt.hash_mismatch.insert(relative); }
-        Err(e) => { attempt.restage_failed.push((relative, e)); }
+        Ok(RestageOutcome::Restaged) => {
+            attempt.restaged.insert(relative);
+        }
+        Ok(RestageOutcome::RecoveredPacked) => {
+            attempt.recovered_packed.insert(relative);
+        }
+        Ok(RestageOutcome::Vanished) => {
+            attempt.vanished.insert(relative);
+        }
+        Ok(RestageOutcome::Unreadable(e)) => {
+            attempt.unreadable.push((relative, e));
+        }
+        Ok(RestageOutcome::HashMismatch) => {
+            attempt.hash_mismatch.insert(relative);
+        }
+        Err(e) => {
+            attempt.restage_failed.push((relative, e));
+        }
     }
 }
 
@@ -616,7 +673,8 @@ pub(crate) fn finish_clean_heal(
     restaged: &BTreeSet<PathBuf>,
     taint_files: &[PathBuf],
 ) -> Result<(), String> {
-    let parents: BTreeSet<PathBuf> = restaged.iter()
+    let parents: BTreeSet<PathBuf> = restaged
+        .iter()
         .filter_map(|relative| root.join(relative).parent().map(Path::to_path_buf))
         .collect();
 
@@ -683,9 +741,15 @@ fn flush_device_caches(parents: &BTreeSet<PathBuf>) -> Result<(), String> {
     let mut seen_devices: std::collections::HashSet<u64> = std::collections::HashSet::new();
 
     for parent in parents {
-        let parent_dev = std::fs::metadata(parent).map_err(|e| format!(
-            "Error while checking the device of \"{}\": {}", parent.to_string_lossy(), e
-        ))?.dev();
+        let parent_dev = std::fs::metadata(parent)
+            .map_err(|e| {
+                format!(
+                    "Error while checking the device of \"{}\": {}",
+                    parent.to_string_lossy(),
+                    e
+                )
+            })?
+            .dev();
 
         if seen_devices.insert(parent_dev) {
             flush_via_anchor(parent)?;
@@ -718,12 +782,21 @@ fn flush_via_anchor(parent: &Path) -> Result<(), String> {
     static ANCHOR_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let id = ANCHOR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-    let anchor = anchor_parent_dir(parent)
-        .join(format!(".forklift-heal-anchor-{}-{}", std::process::id(), id));
+    let anchor = anchor_parent_dir(parent).join(format!(
+        ".forklift-heal-anchor-{}-{}",
+        std::process::id(),
+        id
+    ));
 
-    let result = std::fs::write(&anchor, []).map_err(|e| format!(
-        "Error while creating a cross-volume flush anchor near \"{}\": {}", parent.to_string_lossy(), e
-    )).and_then(|()| file_utils::macos_flush_device_cache(&anchor));
+    let result = std::fs::write(&anchor, [])
+        .map_err(|e| {
+            format!(
+                "Error while creating a cross-volume flush anchor near \"{}\": {}",
+                parent.to_string_lossy(),
+                e
+            )
+        })
+        .and_then(|()| file_utils::macos_flush_device_cache(&anchor));
 
     let _ = file_utils::remove_file(&anchor);
     result
@@ -762,7 +835,8 @@ fn torn_refusal(root: &Path) -> CoreError {
             "{} under \"{}\": its record is itself incomplete (a crash interrupted the write \
             that would have named every affected path), so the full scope of what needs \
             restaging is unknown and cannot be healed automatically.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy()
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy()
         ),
         DURABILITY_TAINT_NEXT_STEP,
     )
@@ -778,7 +852,9 @@ fn escalation_refusal(root: &Path, non_content_addressed: &BTreeSet<PathBuf>) ->
             "{} under \"{}\": {} recorded path(s) cannot be hash-verified before a lock-free \
             rewrite, so entry-heal cannot restage them safely — a concurrent lock-holding writer \
             could legitimately be deleting or replacing the same path: {}.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), non_content_addressed.len(),
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            non_content_addressed.len(),
             format_paths(non_content_addressed.iter())
         ),
         DURABILITY_TAINT_NEXT_STEP,
@@ -791,7 +867,9 @@ fn read_failure_refusal(root: &Path, error: &str) -> CoreError {
         format!(
             "{} under \"{}\", but its record could not be read ({}); treating this warehouse as \
             unhealed rather than risk trusting unproven state.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), error
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            error
         ),
         DURABILITY_TAINT_NEXT_STEP,
     )
@@ -803,7 +881,9 @@ fn sync_failure_refusal(root: &Path, error: &str) -> CoreError {
         format!(
             "{} under \"{}\": every recorded path restaged cleanly, but making that durable \
             failed ({}).",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), error
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            error
         ),
         DURABILITY_TAINT_NEXT_STEP,
     )
@@ -824,7 +904,10 @@ fn unhealable_refusal(
         parts.push(format!("unreadable: {}", format_path_errors(unreadable)));
     }
     if !hash_mismatch.is_empty() {
-        parts.push(format!("corrupt (content does not match its own hash): {}", format_paths(hash_mismatch.iter())));
+        parts.push(format!(
+            "corrupt (content does not match its own hash): {}",
+            format_paths(hash_mismatch.iter())
+        ));
     }
     if !restage_failed.is_empty() {
         parts.push(format!("could not be restaged: {}", format_path_errors(restage_failed)));
@@ -834,7 +917,8 @@ fn unhealable_refusal(
         RefusalCode::DurabilityTaint,
         format!(
             "{} under \"{}\": {} could not be healed automatically ({}).",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(),
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
             vanished.len() + unreadable.len() + hash_mismatch.len() + restage_failed.len(),
             parts.join("; ")
         ),
@@ -847,7 +931,8 @@ fn format_paths<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> String {
 }
 
 fn format_path_errors(entries: &[(PathBuf, String)]) -> String {
-    entries.iter()
+    entries
+        .iter()
         .map(|(p, e)| format!("\"{}\" ({})", p.to_string_lossy(), e))
         .collect::<Vec<_>>()
         .join(", ")
@@ -868,7 +953,11 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-heal-utils-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-heal-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -879,7 +968,8 @@ mod tests {
     fn plant_taint(forklift_root: &Path, paths: &[&str]) {
         let taint_dir = forklift_root.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), taint_utils::taint_file_bytes(paths)).unwrap();
+        std::fs::write(taint_dir.join("taint-99999-0"), taint_utils::taint_file_bytes(paths))
+            .unwrap();
     }
 
     fn write_loose_object(forklift_root: &Path, content: &[u8]) -> (String, PathBuf) {
@@ -899,7 +989,12 @@ mod tests {
                 assert_eq!(*code, RefusalCode::DurabilityTaint, "wrong code, message: {}", message);
                 assert_eq!(next_step.as_str(), DURABILITY_TAINT_NEXT_STEP);
                 for &needle in contains {
-                    assert!(message.contains(needle), "expected {:?} in message: {}", needle, message);
+                    assert!(
+                        message.contains(needle),
+                        "expected {:?} in message: {}",
+                        needle,
+                        message
+                    );
                 }
             }
             other => panic!("expected a DurabilityTaint refusal, got {:?}", other),
@@ -913,7 +1008,10 @@ mod tests {
     fn a_meta_refs_copy_is_restaged_under_the_ref_lock() {
         assert!(is_ref_lock_guarded(Path::new("meta-copy/tags")));
         assert!(is_ref_lock_guarded(Path::new("meta/tags")));
-        assert!(is_ref_lock_guarded(Path::new("pallets-copy/team/main")), "a user ref's copy is restaged under the ref lock");
+        assert!(
+            is_ref_lock_guarded(Path::new("pallets-copy/team/main")),
+            "a user ref's copy is restaged under the ref lock"
+        );
         assert!(!is_ref_lock_guarded(Path::new("objects/ab/cdef")));
     }
 
@@ -966,7 +1064,10 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        for (name, recorded) in [("non-object-escalates", "objects/pack/fake.pack"), ("fan-out-like-ref-escalates", "pallets/fe/add")] {
+        for (name, recorded) in [
+            ("non-object-escalates", "objects/pack/fake.pack"),
+            ("fan-out-like-ref-escalates", "pallets/fe/add"),
+        ] {
             let root = scratch(name);
             let _scope = StorageRootScope::enter(&root);
             let forklift = forklift_root();
@@ -982,22 +1083,33 @@ mod tests {
 
             let error = heal_if_tainted()
                 .expect_err("a non-content-addressed recorded path must never auto-heal lock-free");
-            assert_durability_taint(&error, &["cannot be hash-verified before a lock-free rewrite", recorded]);
+            assert_durability_taint(
+                &error,
+                &["cannot be hash-verified before a lock-free rewrite", recorded],
+            );
 
             #[cfg(unix)]
             {
                 let inode_after = std::fs::metadata(&file).unwrap().ino();
-                assert_eq!(inode_before, inode_after,
-                    "{}: the dentry must never be rewritten lock-free for a non-content-addressed path", recorded);
+                assert_eq!(
+                    inode_before, inode_after,
+                    "{}: the dentry must never be rewritten lock-free for a non-content-addressed path",
+                    recorded
+                );
             }
 
             assert_eq!(
-                std::fs::read(&file).unwrap(), b"not an object, just bytes to restage",
-                "{}: the bytes must be untouched — escalation never attempts a rewrite", recorded
+                std::fs::read(&file).unwrap(),
+                b"not an object, just bytes to restage",
+                "{}: the bytes must be untouched — escalation never attempts a rewrite",
+                recorded
             );
 
-            assert!(!taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
-                "{}: the taint must survive — escalation never clears it", recorded);
+            assert!(
+                !taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "{}: the taint must survive — escalation never clears it",
+                recorded
+            );
         }
     }
 
@@ -1029,13 +1141,20 @@ mod tests {
         let dir_syncs_before = file_utils::dir_sync_count();
         let attempt = attempt_restage_all(&forklift, &recorded);
 
-        assert!(attempt.all_clean(), "a present, readable, non-content-addressed path restages cleanly");
+        assert!(
+            attempt.all_clean(),
+            "a present, readable, non-content-addressed path restages cleanly"
+        );
         assert!(attempt.restaged.contains(Path::new("objects/pack/fake.pack")));
 
-        sync_restaged_parents(&attempt.restaged.iter()
-            .filter_map(|relative| forklift.join(relative).parent().map(Path::to_path_buf))
-            .collect()
-        ).expect("syncing the restaged parent must succeed");
+        sync_restaged_parents(
+            &attempt
+                .restaged
+                .iter()
+                .filter_map(|relative| forklift.join(relative).parent().map(Path::to_path_buf))
+                .collect(),
+        )
+        .expect("syncing the restaged parent must succeed");
 
         // `sync_dir` is a documented no-op on non-Unix (`file_utils::sync_dir`), so the fault-
         // recording rig behind `dir_sync_count` never records there — the directory-sync
@@ -1043,16 +1162,21 @@ mod tests {
         // reason `inode_before` above is: `MetadataExt::ino` does not exist on non-Unix targets.
         #[cfg(unix)]
         {
-            assert!(file_utils::dir_sync_count() > dir_syncs_before,
-                "the restage's parent-directory sync must actually run");
+            assert!(
+                file_utils::dir_sync_count() > dir_syncs_before,
+                "the restage's parent-directory sync must actually run"
+            );
 
             let inode_after = std::fs::metadata(&pack_file).unwrap().ino();
-            assert_ne!(inode_before, inode_after,
-                "mutation check: the dentry must actually be rewritten, not just fsynced");
+            assert_ne!(
+                inode_before, inode_after,
+                "mutation check: the dentry must actually be rewritten, not just fsynced"
+            );
         }
 
         assert_eq!(
-            std::fs::read(&pack_file).unwrap(), b"not a real pack, just bytes to restage",
+            std::fs::read(&pack_file).unwrap(),
+            b"not a real pack, just bytes to restage",
             "the bytes themselves must be restaged verbatim"
         );
     }
@@ -1099,7 +1223,8 @@ mod tests {
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
         // No digest line: torn by construction (see `taint_utils`'s own format tests).
-        std::fs::write(taint_dir.join("taint-1-0"), b"/forklift-taint 2\nobjects/ab/cdef\n").unwrap();
+        std::fs::write(taint_dir.join("taint-1-0"), b"/forklift-taint 2\nobjects/ab/cdef\n")
+            .unwrap();
 
         let error = heal_if_tainted().unwrap_err();
         assert_durability_taint(&error, &["record is itself incomplete"]);
@@ -1124,8 +1249,10 @@ mod tests {
         let error = heal_if_tainted().unwrap_err();
         assert_durability_taint(&error, &["vanished", "objects/ab/cdef"]);
 
-        assert!(!taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
-            "the taint must survive an unhealable verdict");
+        assert!(
+            !taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "the taint must survive an unhealable verdict"
+        );
     }
 
     #[cfg(unix)]
@@ -1247,10 +1374,16 @@ mod tests {
         assert!(forklift.join(&relative).exists(), "sanity: the path reaches the outside file");
         let outcome = restage_object(&forklift, &relative).unwrap();
 
-        assert!(matches!(outcome, RestageOutcome::Unreadable(ref why) if why.contains("is not a path under the storage root")),
-            "an escaping path must be refused: {outcome:?}");
+        assert!(
+            matches!(outcome, RestageOutcome::Unreadable(ref why) if why.contains("is not a path under the storage root")),
+            "an escaping path must be refused: {outcome:?}"
+        );
         #[cfg(unix)]
-        assert_eq!(std::fs::metadata(&outside).unwrap().ino(), before, "the outside file must not be rewritten");
+        assert_eq!(
+            std::fs::metadata(&outside).unwrap().ino(),
+            before,
+            "the outside file must not be rewritten"
+        );
     }
 
     /// A link among a recorded path's names is never followed: a linked parent folder and a linked
@@ -1281,26 +1414,40 @@ mod tests {
 
         let restage = |relative: &str| restage_object(&forklift, Path::new(relative)).unwrap();
         let refused = |relative: &str, link: &str| {
-            let expected = format!("\"{link}\" is a link, which is never followed under the storage root, so \
-                \"{relative}\" was not read");
+            let expected = format!(
+                "\"{link}\" is a link, which is never followed under the storage root, so \
+                \"{relative}\" was not read"
+            );
             assert_eq!(restage(relative), RestageOutcome::Unreadable(expected), "{relative}");
         };
 
         // A linked parent folder.
         std::fs::create_dir_all(forklift.join("bays")).unwrap();
         file_utils::link_for_test(&outside, &forklift.join("bays").join("x"), true);
-        assert!(forklift.join("bays").join("x").join("position").is_file(), "sanity: the path reaches the outside file");
+        assert!(
+            forklift.join("bays").join("x").join("position").is_file(),
+            "sanity: the path reaches the outside file"
+        );
         refused("bays/x/position", "bays/x");
 
         // A linked final name.
         std::fs::create_dir_all(forklift.join("pallets")).unwrap();
         file_utils::link_for_test(&outside_file, &forklift.join("pallets").join("main"), false);
         refused("pallets/main", "pallets/main");
-        assert!(std::fs::symlink_metadata(forklift.join("pallets").join("main")).unwrap().file_type().is_symlink(),
-            "the link itself must not be replaced");
+        assert!(
+            std::fs::symlink_metadata(forklift.join("pallets").join("main"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link itself must not be replaced"
+        );
 
         #[cfg(unix)]
-        assert_eq!(std::fs::metadata(&outside_file).unwrap().ino(), before, "the outside file must not be rewritten");
+        assert_eq!(
+            std::fs::metadata(&outside_file).unwrap().ino(),
+            before,
+            "the outside file must not be rewritten"
+        );
         assert_eq!(std::fs::read(&outside_file).unwrap(), b"not the warehouse's");
 
         // A folder a user may move behind a link is restaged through, at every place one lives.
@@ -1323,7 +1470,11 @@ mod tests {
             let relative = format!("{folder}/{below}");
             assert_eq!(restage(&relative), RestageOutcome::Restaged, "{relative}");
             #[cfg(unix)]
-            assert_ne!(std::fs::metadata(&file).unwrap().ino(), file_before, "{relative} is rewritten");
+            assert_ne!(
+                std::fs::metadata(&file).unwrap().ino(),
+                file_before,
+                "{relative} is rewritten"
+            );
             assert_eq!(std::fs::read(&file).unwrap(), b"kept bytes", "{relative} keeps its bytes");
 
             // The relocated folder itself is never read through.
@@ -1344,10 +1495,18 @@ mod tests {
 
         // Only those folders' own places are exempt.
         std::fs::create_dir_all(forklift.join("objects")).unwrap();
-        file_utils::link_for_test(&root.join("moved-inventory"), &forklift.join("objects").join("inventory"), true);
+        file_utils::link_for_test(
+            &root.join("moved-inventory"),
+            &forklift.join("objects").join("inventory"),
+            true,
+        );
         refused("objects/inventory/x/data", "objects/inventory");
         std::fs::create_dir_all(forklift.join("bays").join("c")).unwrap();
-        file_utils::link_for_test(&root.join("dotfiles"), &forklift.join("bays").join("c").join("config"), true);
+        file_utils::link_for_test(
+            &root.join("dotfiles"),
+            &forklift.join("bays").join("c").join("config"),
+            true,
+        );
         refused("bays/c/config/fetch-scope", "bays/c/config");
     }
 
@@ -1393,7 +1552,9 @@ mod tests {
         // Repack while nothing is tainted yet (`compact` itself is gated on a clean existence
         // check, so it must run *before* the taint below is planted): deletes the loose copy,
         // lands the object in a pack instead.
-        let stats = pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE).expect("compact must succeed");
+        let stats =
+            pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE)
+                .expect("compact must succeed");
         assert_eq!(stats.objects_packed, 1, "sanity: exactly the one object got packed");
         assert!(!forklift.join(&relative).exists(), "sanity: the loose copy is gone after compact");
         assert!(pack_utils::is_in_packs(&hash).unwrap(), "sanity: the object now lives in a pack");
@@ -1404,10 +1565,13 @@ mod tests {
         let relative_str = relative.to_string_lossy().into_owned();
         plant_taint(&forklift, &[relative_str.as_str()]);
 
-        heal_if_tainted().expect("a vanished loose path recovered by a pack must clear, not refuse");
+        heal_if_tainted()
+            .expect("a vanished loose path recovered by a pack must clear, not refuse");
 
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
-            "the taint must be fully cleared");
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "the taint must be fully cleared"
+        );
         assert!(taint_utils::gate_check(&forklift).is_ok());
     }
 
@@ -1431,22 +1595,28 @@ mod tests {
         let (hash, relative) = write_loose_object(&forklift, content);
 
         // Same ordering constraint as the entry-heal test above: repack before the taint exists.
-        pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE).expect("compact must succeed");
+        pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE)
+            .expect("compact must succeed");
         assert!(pack_utils::is_in_packs(&hash).unwrap(), "sanity: the object now lives in a pack");
 
         let relative_str = relative.to_string_lossy().into_owned();
         plant_taint(&forklift, &[relative_str.as_str()]);
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let outcome = runtime.block_on(recovery_utils::run(None))
+        let outcome = runtime
+            .block_on(recovery_utils::run(None))
             .expect("the heal verb must also clear a pack-recovered path, not refuse it");
         assert!(outcome.was_tainted);
-        assert!(outcome.resolved.iter().any(|entry| entry == &relative_str),
+        assert!(
+            outcome.resolved.iter().any(|entry| entry == &relative_str),
             "the pack-recovered path must be reported resolved, never silently dropped: {:?}",
-            outcome.resolved);
+            outcome.resolved
+        );
 
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
-            "the taint must be fully cleared");
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "the taint must be fully cleared"
+        );
     }
 
     /// (DESIGN.html §3.1.1 — the classifying-read core, the most dangerous of the three recheck
@@ -1470,7 +1640,8 @@ mod tests {
     /// `file_utils::raw_object_present` → this test goes red again (the taint incorrectly clears,
     /// `heal_if_tainted()` returns `Ok`).
     #[test]
-    fn a_vanished_loose_path_whose_only_pack_record_cannot_reconstruct_never_clears_via_entry_heal() {
+    fn a_vanished_loose_path_whose_only_pack_record_cannot_reconstruct_never_clears_via_entry_heal()
+    {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::enums::dir_entry_type::DirEntryType;
         use crate::model::parcel::Parcel;
@@ -1483,7 +1654,9 @@ mod tests {
 
         let root = scratch("196-vanished-unreconstructable-entry-heal");
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let h_hash = "c".repeat(64);
@@ -1504,11 +1677,20 @@ mod tests {
         builder.append_delta(&h_hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
         builder.finish().unwrap();
         assert!(pack_utils::is_in_packs(&h_hash).unwrap(), "sanity: H is a pack membership hit");
-        assert!(matches!(pack_utils::retrieve_from_packs(&h_hash).unwrap(), pack_utils::PackRetrieval::Failed(..)),
-            "sanity: H's record cannot actually be reconstructed");
+        assert!(
+            matches!(
+                pack_utils::retrieve_from_packs(&h_hash).unwrap(),
+                pack_utils::PackRetrieval::Failed(..)
+            ),
+            "sanity: H's record cannot actually be reconstructed"
+        );
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root_tree.add_child(TreeItem::new("h.txt".to_string(), h_hash.clone(), DirEntryType::Normal));
+        root_tree.add_child(TreeItem::new(
+            "h.txt".to_string(),
+            h_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
 
@@ -1525,7 +1707,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let relative_str = h_relative.to_string_lossy().into_owned();
         plant_taint(&forklift, &[relative_str.as_str()]);
@@ -1535,8 +1718,10 @@ mod tests {
         );
         assert_durability_taint(&error, &[relative_str.as_str()]);
 
-        assert!(!taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
-            "the taint must survive — H was never actually recovered");
+        assert!(
+            !taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "the taint must survive — H was never actually recovered"
+        );
     }
 
     #[test]
@@ -1558,7 +1743,8 @@ mod tests {
         let _scope = StorageRootScope::enter(&root);
         let forklift = forklift_root();
 
-        let outcome = restage_object(&forklift, Path::new("objects/pack/does-not-exist.pack")).unwrap();
+        let outcome =
+            restage_object(&forklift, Path::new("objects/pack/does-not-exist.pack")).unwrap();
         assert_eq!(outcome, RestageOutcome::Vanished);
     }
 
@@ -1577,19 +1763,24 @@ mod tests {
         let _scope = StorageRootScope::enter(&root);
         let forklift = forklift_root();
 
-        let (_hash, good_relative) = write_loose_object(&forklift, b"a genuine loose object, parallel-restaged");
+        let (_hash, good_relative) =
+            write_loose_object(&forklift, b"a genuine loose object, parallel-restaged");
 
         let mismatch_hash = "3".repeat(64);
-        let mismatched_bytes = zstd::encode_all(b"wrong content for this hash".as_slice(), 0).unwrap();
+        let mismatched_bytes =
+            zstd::encode_all(b"wrong content for this hash".as_slice(), 0).unwrap();
         let (folder, file_name) = file_utils::get_path_for_object(&mismatch_hash).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(PathBuf::from(&folder).join(&file_name), &mismatched_bytes).unwrap();
-        let mismatch_relative = PathBuf::from("objects").join(&mismatch_hash[0..2]).join(&mismatch_hash[2..]);
+        let mismatch_relative =
+            PathBuf::from("objects").join(&mismatch_hash[0..2]).join(&mismatch_hash[2..]);
 
         let vanished_relative = PathBuf::from("objects/ab/deadbeef00");
 
-        let recorded: BTreeSet<PathBuf> = [good_relative.clone(), mismatch_relative.clone(), vanished_relative.clone()]
-            .into_iter().collect();
+        let recorded: BTreeSet<PathBuf> =
+            [good_relative.clone(), mismatch_relative.clone(), vanished_relative.clone()]
+                .into_iter()
+                .collect();
 
         let serial = attempt_restage_all(&forklift, &recorded);
         let parallel = attempt_restage_all_parallel(&forklift, &recorded);
@@ -1636,11 +1827,15 @@ mod tests {
         let forklift = forklift_root();
 
         std::fs::create_dir_all(forklift.join("pallets")).unwrap();
-        std::fs::write(forklift.join("pallets").join("main"), format!("{}\n", "a".repeat(64))).unwrap();
+        std::fs::write(forklift.join("pallets").join("main"), format!("{}\n", "a".repeat(64)))
+            .unwrap();
         std::fs::write(forklift.join(office_utils::FILE_NAME_TRUST), "genesis = \"0\"\n").unwrap();
-        std::fs::write(forklift.join(office_utils::FILE_NAME_TRUST_COPY), "genesis = \"0\"\n").unwrap();
+        std::fs::write(forklift.join(office_utils::FILE_NAME_TRUST_COPY), "genesis = \"0\"\n")
+            .unwrap();
 
-        for path in ["pallets/main", office_utils::FILE_NAME_TRUST, office_utils::FILE_NAME_TRUST_COPY] {
+        for path in
+            ["pallets/main", office_utils::FILE_NAME_TRUST, office_utils::FILE_NAME_TRUST_COPY]
+        {
             let held = crate::util::lock_utils::RefLock::acquire().unwrap();
             let (done_tx, done_rx) = std::sync::mpsc::channel();
 
@@ -1654,8 +1849,11 @@ mod tests {
             };
 
             // A bounded wait can only err toward passing.
-            assert!(done_rx.recv_timeout(std::time::Duration::from_millis(500)).is_err(),
-                "restaging {} must wait while another holder has the ref lock", path);
+            assert!(
+                done_rx.recv_timeout(std::time::Duration::from_millis(500)).is_err(),
+                "restaging {} must wait while another holder has the ref lock",
+                path
+            );
 
             drop(held);
             assert_eq!(restager.join().unwrap().unwrap(), RestageOutcome::Restaged, "{}", path);
@@ -1717,11 +1915,15 @@ mod tests {
         finish_clean_heal(&forklift, &BTreeSet::new(), &snapshot.files)
             .expect("finish_clean_heal must succeed: the durable file work has nothing to fail on");
 
-        assert!(taint_utils::gate_check(&forklift).is_err(),
-            "T2's taint file is still standing on disk, so the gate must still be standing too");
+        assert!(
+            taint_utils::gate_check(&forklift).is_err(),
+            "T2's taint file is still standing on disk, so the gate must still be standing too"
+        );
         let state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(state.recorded.contains(&PathBuf::from("objects/22/eeff0011")),
-            "T2 must survive finish_clean_heal's snapshot-scoped removal completely untouched");
+        assert!(
+            state.recorded.contains(&PathBuf::from("objects/22/eeff0011")),
+            "T2 must survive finish_clean_heal's snapshot-scoped removal completely untouched"
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1754,13 +1956,17 @@ mod tests {
         for entry in std::fs::read_dir(&taint_dir).unwrap() {
             file_utils::remove_file(entry.unwrap().path()).unwrap();
         }
-        assert!(std::fs::read_dir(&taint_dir).unwrap().next().is_none(), "sanity: no taint file remains");
+        assert!(
+            std::fs::read_dir(&taint_dir).unwrap().next().is_none(),
+            "sanity: no taint file remains"
+        );
 
         let parent = forklift.join(&relative).parent().unwrap().to_path_buf();
         let parents: BTreeSet<PathBuf> = [parent].into_iter().collect();
 
-        sync_restaged_parents(&parents)
-            .expect("the post-restage flush must succeed even with no taint file left to flush through");
+        sync_restaged_parents(&parents).expect(
+            "the post-restage flush must succeed even with no taint file left to flush through",
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -1776,10 +1982,15 @@ mod tests {
         let shard_dir = Path::new("/warehouse/.forklift/objects/ab");
         let anchor_dir = anchor_parent_dir(shard_dir);
 
-        assert_eq!(anchor_dir, Path::new("/warehouse/.forklift/objects"),
-            "the anchor must land in the objects/ root, one level up from the shard dir");
-        assert_ne!(anchor_dir, shard_dir,
-            "the anchor must never be placed inside the shard dir gc's sweep walks");
+        assert_eq!(
+            anchor_dir,
+            Path::new("/warehouse/.forklift/objects"),
+            "the anchor must land in the objects/ root, one level up from the shard dir"
+        );
+        assert_ne!(
+            anchor_dir, shard_dir,
+            "the anchor must never be placed inside the shard dir gc's sweep walks"
+        );
 
         // Same check for the other real caller shape: the `objects/pack/` directory.
         let pack_dir = Path::new("/warehouse/.forklift/objects/pack");
@@ -1810,13 +2021,17 @@ mod tests {
         heal_if_tainted().expect("a verified loose object must heal");
 
         let shard_dir = forklift.join(&relative).parent().unwrap().to_path_buf();
-        let entries: Vec<String> = std::fs::read_dir(&shard_dir).unwrap()
+        let entries: Vec<String> = std::fs::read_dir(&shard_dir)
+            .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
 
         for name in &entries {
-            assert!(!name.starts_with(".forklift-heal-anchor-"),
-                "a heal anchor must never be left behind in the object shard dir: {:?}", entries);
+            assert!(
+                !name.starts_with(".forklift-heal-anchor-"),
+                "a heal anchor must never be left behind in the object shard dir: {:?}",
+                entries
+            );
         }
     }
 }

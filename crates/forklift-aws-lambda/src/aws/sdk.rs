@@ -39,7 +39,9 @@ pub(crate) fn http_status<E>(err: &SdkError<E, HttpResponse>) -> Option<u16> {
 /// the moment anything is actually read. `GetObject` is the operation used wherever this store
 /// must read bytes (`get`, `get_signature`, the staged-object read inside
 /// `verify_and_promote`), so this check is what makes a bucket misconfiguration surface there.
-pub(crate) fn is_no_such_key(err: &SdkError<aws_sdk_s3::operation::get_object::GetObjectError, HttpResponse>) -> bool {
+pub(crate) fn is_no_such_key(
+    err: &SdkError<aws_sdk_s3::operation::get_object::GetObjectError, HttpResponse>,
+) -> bool {
     http_status(err) == Some(404) && err.code() == Some("NoSuchKey")
 }
 

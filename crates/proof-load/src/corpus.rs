@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::oracle::{entry_digest, Tree};
+use crate::oracle::{Tree, entry_digest};
 
 /// splitmix64 (Steele, Lea and Flood, 2014), the whole of the harness's randomness.
 #[derive(Clone, Debug)]
@@ -175,7 +175,10 @@ pub fn expected(snapshot: &Snapshot, modes: &Modes) -> Tree {
 /// [`expected`] where modes are `observed` or not: where they are not, as on Windows or for an
 /// unjudged corpus, no file reads executable, so none is expected to.
 pub fn expected_when(snapshot: &Snapshot, modes: &Modes, observed: bool) -> Tree {
-    snapshot.iter().map(|(path, bytes)| (path.clone(), expected_entry_when(path, bytes, modes, observed))).collect()
+    snapshot
+        .iter()
+        .map(|(path, bytes)| (path.clone(), expected_entry_when(path, bytes, modes, observed)))
+        .collect()
 }
 
 /// The entry digest `path` holding `bytes` is expected to read back with under `modes`: the one
@@ -193,18 +196,24 @@ fn expected_entry_when(path: &str, bytes: &[u8], modes: &Modes, observed: bool) 
 /// change at least one file two ways. A record after the first always modifies a file the one
 /// before holds, and a modification rewrites the whole file, first line included.
 pub fn variant(snapshot: &Snapshot) -> Snapshot {
-    snapshot.iter().map(|(path, bytes)| {
-        let mut bytes = bytes.clone();
-        if path.ends_with(".bin") {
-            if let Some(last) = bytes.last_mut() {
-                *last = !*last;
+    snapshot
+        .iter()
+        .map(|(path, bytes)| {
+            let mut bytes = bytes.clone();
+            if path.ends_with(".bin") {
+                if let Some(last) = bytes.last_mut() {
+                    *last = !*last;
+                }
+            } else {
+                let rest = bytes
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(Vec::new(), |end| bytes[end + 1..].to_vec());
+                bytes = b"proof-load variant\n".iter().copied().chain(rest).collect();
             }
-        } else {
-            let rest = bytes.iter().position(|byte| *byte == b'\n').map_or(Vec::new(), |end| bytes[end + 1..].to_vec());
-            bytes = b"proof-load variant\n".iter().copied().chain(rest).collect();
-        }
-        (path.clone(), bytes)
-    }).collect()
+            (path.clone(), bytes)
+        })
+        .collect()
 }
 
 /// The one file a rooted corpus keeps outside its scope, the same in every record, so a sparse
@@ -216,13 +225,22 @@ pub const OUTSIDE: &str = "outside-scope.txt";
 /// of the plain corpus, so a scenario with a scope records this one instead: each record changes
 /// the scope, and something outside it stays.
 pub fn rooted(corpus: &Corpus, scope: &str) -> Corpus {
-    let records = corpus.records.iter().map(|snapshot| {
-        let mut rooted: Snapshot = snapshot.iter().map(|(path, bytes)| (format!("{}/{}", scope, path), bytes.clone())).collect();
-        rooted.insert(OUTSIDE.to_string(), format!("outside {}\n", scope).into_bytes());
-        rooted
-    }).collect();
+    let records = corpus
+        .records
+        .iter()
+        .map(|snapshot| {
+            let mut rooted: Snapshot = snapshot
+                .iter()
+                .map(|(path, bytes)| (format!("{}/{}", scope, path), bytes.clone()))
+                .collect();
+            rooted.insert(OUTSIDE.to_string(), format!("outside {}\n", scope).into_bytes());
+            rooted
+        })
+        .collect();
     let modes = match &corpus.modes {
-        Modes::Judged(executable) => Modes::Judged(executable.iter().map(|path| format!("{}/{}", scope, path)).collect()),
+        Modes::Judged(executable) => {
+            Modes::Judged(executable.iter().map(|path| format!("{}/{}", scope, path)).collect())
+        }
         Modes::Unjudged => Modes::Unjudged,
     };
     Corpus { records, modes, ..corpus.clone() }
@@ -231,7 +249,11 @@ pub fn rooted(corpus: &Corpus, scope: &str) -> Corpus {
 /// The part of `snapshot` under `scope`: what a bay scoped to it holds.
 pub fn within(snapshot: &Snapshot, scope: &str) -> Snapshot {
     let prefix = format!("{}/", scope);
-    snapshot.iter().filter(|(path, _)| path.starts_with(&prefix)).map(|(path, bytes)| (path.clone(), bytes.clone())).collect()
+    snapshot
+        .iter()
+        .filter(|(path, _)| path.starts_with(&prefix))
+        .map(|(path, bytes)| (path.clone(), bytes.clone()))
+        .collect()
 }
 
 /// Makes the working files under `root` match `snapshot`: writes every file it holds, and removes
@@ -242,10 +264,16 @@ pub fn within(snapshot: &Snapshot, scope: &str) -> Snapshot {
 /// (`on_folding_volume`) refusing modes at all ([`crate::volume::refuses_modes`], vfat), which
 /// keeps what it reads, since nothing written there can hold a bit. Unjudged modes are never
 /// touched.
-pub fn write(snapshot: &Snapshot, modes: &Modes, root: &Path, on_folding_volume: bool) -> std::io::Result<()> {
+pub fn write(
+    snapshot: &Snapshot,
+    modes: &Modes,
+    root: &Path,
+    on_folding_volume: bool,
+) -> std::io::Result<()> {
     for (path, _) in crate::oracle::read_tree(root)? {
         if !snapshot.contains_key(&path) {
-            #[allow(clippy::disallowed_methods)] // a scratch work tree the harness wrote; no retry is wanted
+            #[allow(clippy::disallowed_methods)]
+            // a scratch work tree the harness wrote; no retry is wanted
             std::fs::remove_file(root.join(&path))?;
         }
     }
@@ -276,7 +304,9 @@ fn set_executable(file: &Path, executable: bool, refusal_tolerated: bool) -> std
         // Execute wherever read is allowed, as `chmod +x` under a usual umask; or execute nowhere.
         let mode = if executable { mode | 0o100 | ((mode & 0o044) >> 2) } else { mode & !0o111 };
         match std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)) {
-            Err(error) if !(refusal_tolerated && crate::volume::refuses_modes(&error)) => return Err(error),
+            Err(error) if !(refusal_tolerated && crate::volume::refuses_modes(&error)) => {
+                return Err(error);
+            }
             _ => {}
         }
     }
@@ -315,7 +345,10 @@ mod tests {
             }
             for snapshot in &corpus.records {
                 assert!(!snapshot.is_empty() && snapshot.values().all(|bytes| !bytes.is_empty()));
-                assert!(snapshot.keys().all(|path| !path.starts_with('.')), "no generated path enters a tool's state folder");
+                assert!(
+                    snapshot.keys().all(|path| !path.starts_with('.')),
+                    "no generated path enters a tool's state folder"
+                );
             }
         }
     }
@@ -326,17 +359,31 @@ mod tests {
     /// Revert: skip the removal pass → a file the record deleted survives in the tree.
     #[test]
     fn a_written_record_reads_back_as_its_expected_tree() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-corpus-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-corpus-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(root.join(".forklift")).unwrap();
         std::fs::write(root.join(".forklift/state"), b"tool state").unwrap();
 
-        let corpus = (0..).map(|seed| generate(seed, Shape { records: 4, initial_files: 5, max_bytes: 64 }))
-            .find(|corpus| corpus.records.windows(2).any(|pair| pair[0].keys().any(|path| !pair[1].contains_key(path))))
+        let corpus = (0..)
+            .map(|seed| generate(seed, Shape { records: 4, initial_files: 5, max_bytes: 64 }))
+            .find(|corpus| {
+                corpus
+                    .records
+                    .windows(2)
+                    .any(|pair| pair[0].keys().any(|path| !pair[1].contains_key(path)))
+            })
             .unwrap();
         for snapshot in &corpus.records {
             write(snapshot, &Modes::default(), &root, false).unwrap();
-            assert_eq!(crate::oracle::read_tree(&root).unwrap(), expected(snapshot, &Modes::default()));
+            assert_eq!(
+                crate::oracle::read_tree(&root).unwrap(),
+                expected(snapshot, &Modes::default())
+            );
         }
         assert_eq!(std::fs::read(root.join(".forklift/state")).unwrap(), b"tool state");
     }
@@ -351,16 +398,30 @@ mod tests {
     #[test]
     fn a_written_path_reads_executable_exactly_where_marked() {
         use std::os::unix::fs::PermissionsExt;
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-corpus-modes-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-corpus-modes-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(&root).unwrap();
-        let mode = |path: &str| std::fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777;
-        let snapshot: Snapshot = [("run.sh", "#!/bin/sh\n"), ("kept.sh", "kept\n"), ("stray", "stray\n"), ("plain.txt", "plain\n")]
-            .into_iter().map(|(path, bytes)| (path.to_string(), bytes.as_bytes().to_vec())).collect();
+        let mode =
+            |path: &str| std::fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777;
+        let snapshot: Snapshot = [
+            ("run.sh", "#!/bin/sh\n"),
+            ("kept.sh", "kept\n"),
+            ("stray", "stray\n"),
+            ("plain.txt", "plain\n"),
+        ]
+        .into_iter()
+        .map(|(path, bytes)| (path.to_string(), bytes.as_bytes().to_vec()))
+        .collect();
         let modes = Modes::Judged(["run.sh".to_string(), "kept.sh".to_string()].into());
         for (path, preset) in [("kept.sh", 0o700), ("stray", 0o755)] {
             std::fs::write(root.join(path), b"old").unwrap();
-            std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(preset)).unwrap();
+            std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(preset))
+                .unwrap();
         }
         write(&snapshot, &modes, &root, false).unwrap();
         assert_eq!(mode("run.sh") & 0o100, 0o100);
@@ -373,15 +434,27 @@ mod tests {
             assert_eq!(read[path], expected[path], "{}", path);
         }
         assert_ne!(expected_when(&snapshot, &modes, true), expected_when(&snapshot, &modes, false));
-        assert_eq!(expected_when(&snapshot, &modes, false), expected_when(&snapshot, &Modes::default(), true), "unobserved, no mark counts");
-        assert_eq!(super::expected(&snapshot, &Modes::Unjudged), expected_when(&snapshot, &Modes::default(), true), "unjudged, nothing executable");
+        assert_eq!(
+            expected_when(&snapshot, &modes, false),
+            expected_when(&snapshot, &Modes::default(), true),
+            "unobserved, no mark counts"
+        );
+        assert_eq!(
+            super::expected(&snapshot, &Modes::Unjudged),
+            expected_when(&snapshot, &Modes::default(), true),
+            "unjudged, nothing executable"
+        );
 
         // Unjudged modes are never touched: the stray bit stays, and the tree read without modes
         // matches.
-        std::fs::set_permissions(root.join("stray"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(root.join("stray"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
         write(&snapshot, &Modes::Unjudged, &root, false).unwrap();
         assert_eq!(mode("stray"), 0o755, "unjudged: no change of mode");
-        assert_eq!(crate::oracle::read_tree_when(&root, false).unwrap(), super::expected(&snapshot, &Modes::Unjudged));
+        assert_eq!(
+            crate::oracle::read_tree_when(&root, false).unwrap(),
+            super::expected(&snapshot, &Modes::Unjudged)
+        );
     }
 
     /// A refused change of mode fails the write off a folding volume, and is tolerated on one: an
@@ -393,18 +466,36 @@ mod tests {
     #[test]
     fn a_refused_change_of_mode_fails_off_a_folding_volume() {
         use std::os::unix::fs::PermissionsExt;
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-corpus-refused-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-corpus-refused-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("stray");
         std::fs::write(&file, b"stray\n").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let flags = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(&file).status().unwrap().success());
+        let flags = |flag: &str| {
+            assert!(
+                std::process::Command::new("chflags")
+                    .arg(flag)
+                    .arg(&file)
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
         flags("uchg");
         let off = set_executable(&file, false, false);
         let on = set_executable(&file, false, true);
         flags("nouchg");
-        assert_eq!(off.unwrap_err().raw_os_error(), Some(1), "EPERM fails the write off a folding volume");
+        assert_eq!(
+            off.unwrap_err().raw_os_error(),
+            Some(1),
+            "EPERM fails the write off a folding volume"
+        );
         assert!(on.is_ok(), "and is tolerated on one");
     }
 
@@ -415,7 +506,9 @@ mod tests {
     #[test]
     fn a_variant_changes_every_file_and_keeps_its_paths() {
         for seed in 0..2000 {
-            for snapshot in &generate(seed, Shape { records: 3, initial_files: 4, max_bytes: 16 }).records {
+            for snapshot in
+                &generate(seed, Shape { records: 3, initial_files: 4, max_bytes: 16 }).records
+            {
                 let varied = variant(snapshot);
                 assert_eq!(varied.keys().collect::<Vec<_>>(), snapshot.keys().collect::<Vec<_>>());
                 for (path, bytes) in snapshot {
@@ -441,10 +534,19 @@ mod tests {
             }
             for snapshot in &rooted.records {
                 let scoped = within(snapshot, "src");
-                assert_eq!(scoped.len() + 1, snapshot.len(), "seed {}: only {} lies outside", seed, OUTSIDE);
+                assert_eq!(
+                    scoped.len() + 1,
+                    snapshot.len(),
+                    "seed {}: only {} lies outside",
+                    seed,
+                    OUTSIDE
+                );
                 assert!(snapshot.contains_key(OUTSIDE) && !scoped.contains_key(OUTSIDE));
             }
         }
-        assert!(within(&rooted(&generate(1, Shape::SMALL), "src").records[0], "sr").is_empty(), "a scope is a folder, not a prefix");
+        assert!(
+            within(&rooted(&generate(1, Shape::SMALL), "src").records[0], "sr").is_empty(),
+            "a scope is a folder, not a prefix"
+        );
     }
 }

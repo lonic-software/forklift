@@ -26,7 +26,11 @@ impl Drop for Area {
 
 impl Area {
     fn new(name: &str) -> Area {
-        let base = std::env::temp_dir().join(format!("forklift-position-heal-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-position-heal-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("home")).unwrap();
         let base = std::fs::canonicalize(&base).unwrap();
@@ -41,7 +45,8 @@ impl Area {
 
     fn command(&self, dir: &Path, args: &[&str]) -> std::process::Command {
         let mut command = forklift_command();
-        command.args(args)
+        command
+            .args(args)
             .current_dir(dir)
             .env("FORKLIFT_GLOBAL_CONFIG", self.home.join("global-config.toml"))
             .env("FORKLIFT_KEYS_DIR", self.home.join("keys"));
@@ -54,7 +59,14 @@ impl Area {
 
     fn run_ok(&self, dir: &Path, args: &[&str]) -> Output {
         let output = self.run(dir, args);
-        assert!(output.status.success(), "{:?} in {:?} failed: {}{}", args, dir, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} in {:?} failed: {}{}",
+            args,
+            dir,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     }
 
@@ -92,8 +104,9 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn parsed(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|e| panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr)))
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr))
+    })
 }
 
 /// The folder holding the position of the working tree at `dir`: its own `.forklift` for the
@@ -106,13 +119,21 @@ fn state_dir(root: &Path, bay: Option<&str>) -> PathBuf {
 }
 
 fn head(root: &Path, pallet: &str) -> String {
-    std::fs::read_to_string(root.join(".forklift").join("pallets").join(pallet)).unwrap().trim_end().to_string()
+    std::fs::read_to_string(root.join(".forklift").join("pallets").join(pallet))
+        .unwrap()
+        .trim_end()
+        .to_string()
 }
 
 /// The `--json` refusal of `output`, asserting it is `bay_position_damaged` with exit 64.
 fn position_damaged(output: &Output) -> serde_json::Value {
-    assert_eq!(output.status.code(), Some(BAY_POSITION_DAMAGED_EXIT), "expected bay_position_damaged: {}{}",
-        text(&output.stdout), text(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(BAY_POSITION_DAMAGED_EXIT),
+        "expected bay_position_damaged: {}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
     let value = parsed(output);
     assert_eq!(value["error"]["code"], "bay_position_damaged", "{}", value);
     value
@@ -156,7 +177,12 @@ fn heals_from_the_copy(area: &Area, root: &Path, dir: &Path, bay: Option<&str>, 
 
     let data = parsed(&area.run_ok(dir, &["--json", "heal"]))["data"].clone();
     assert_eq!(data["position_rebuilt"]["from"], "copy", "{:?}: {}", kind, data);
-    assert_eq!(std::fs::read(&position).unwrap(), before, "{:?}: the position must be the one it held", kind);
+    assert_eq!(
+        std::fs::read(&position).unwrap(),
+        before,
+        "{:?}: the position must be the one it held",
+        kind
+    );
 
     area.run_ok(dir, &["load", "."]);
     area.run_ok(dir, &["stack", "-m", "three"]);
@@ -197,19 +223,27 @@ fn without_a_copy_or_a_marker_heal_refuses_and_position_puts_the_bay_on_a_head()
     let refused = position_damaged(&area.run(&root, &["--json", "heal"]));
     assert_eq!(refused["error"]["next_step"], "forklift heal --position <pallet>", "{}", refused);
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("\"feature\"") && message.contains("\"main\""), "the pallets are listed: {}", message);
+    assert!(
+        message.contains("\"feature\"") && message.contains("\"main\""),
+        "the pallets are listed: {}",
+        message
+    );
     assert!(!dir.join("position").exists(), "a refused heal writes nothing");
 
     let unknown = area.run(&root, &["--json", "heal", "--position", "nope"]);
     assert!(!unknown.status.success(), "a pallet that does not exist is refused");
     assert!(!dir.join("position").exists(), "a refused heal writes nothing");
 
-    let data = parsed(&area.run_ok(&root, &["--json", "heal", "--position", "main"]))["data"].clone();
+    let data =
+        parsed(&area.run_ok(&root, &["--json", "heal", "--position", "main"]))["data"].clone();
     assert_eq!(data["position_rebuilt"]["from"], "chosen", "{}", data);
     assert_eq!(data["position_rebuilt"]["pallet"], "main", "{}", data);
     assert_eq!(data["position_rebuilt"]["base"], head(&root, "main"), "{}", data);
-    assert_eq!(std::fs::read(dir.join("position")).unwrap(), std::fs::read(dir.join("position-copy")).unwrap(),
-        "the chosen position is written with its copy");
+    assert_eq!(
+        std::fs::read(dir.join("position")).unwrap(),
+        std::fs::read(dir.join("position-copy")).unwrap(),
+        "the chosen position is written with its copy"
+    );
 
     area.stack(&root, "c.txt", "three");
 }
@@ -224,7 +258,11 @@ fn position_is_refused_over_a_position_that_reads() {
 
     let refused = area.run(&root, &["--json", "heal", "--position", "main"]);
     assert!(!refused.status.success(), "{}", text(&refused.stdout));
-    assert!(parsed(&refused)["error"]["message"].as_str().unwrap().contains("forklift shift"), "{}", text(&refused.stdout));
+    assert!(
+        parsed(&refused)["error"]["message"].as_str().unwrap().contains("forklift shift"),
+        "{}",
+        text(&refused.stdout)
+    );
     assert_eq!(std::fs::read(&position).unwrap(), before);
 }
 
@@ -240,18 +278,41 @@ fn heal_rewrites_a_copy_that_does_not_match_the_position() {
         let dir = state_dir(&root, name);
         let position = std::fs::read(dir.join("position")).unwrap();
 
-        for stale in [None, Some(forklift_core::util::record_utils::to_bytes("position", 2, ["main", &head(&root, "main")]))] {
+        for stale in [
+            None,
+            Some(forklift_core::util::record_utils::to_bytes(
+                "position",
+                2,
+                ["main", &head(&root, "main")],
+            )),
+        ] {
             match &stale {
-                None => forklift_core::util::file_utils::remove_file(dir.join("position-copy")).unwrap(),
+                None => {
+                    forklift_core::util::file_utils::remove_file(dir.join("position-copy")).unwrap()
+                }
                 Some(bytes) => {
-                    assert_ne!(bytes, &position, "{:?}: the stale copy must hold another position", name);
+                    assert_ne!(
+                        bytes, &position,
+                        "{:?}: the stale copy must hold another position",
+                        name
+                    );
                     std::fs::write(dir.join("position-copy"), bytes).unwrap()
                 }
             }
 
             let data = parsed(&area.run_ok(tree, &["--json", "heal"]))["data"].clone();
-            assert!(data.get("position_rebuilt").is_none(), "the position itself is not rebuilt: {}", data);
-            assert_eq!(std::fs::read(dir.join("position-copy")).unwrap(), position, "{:?} {:?}", name, stale.is_some());
+            assert!(
+                data.get("position_rebuilt").is_none(),
+                "the position itself is not rebuilt: {}",
+                data
+            );
+            assert_eq!(
+                std::fs::read(dir.join("position-copy")).unwrap(),
+                position,
+                "{:?} {:?}",
+                name,
+                stale.is_some()
+            );
         }
     }
 }
@@ -263,17 +324,30 @@ fn a_position_a_newer_version_wrote_is_never_written_over() {
     let area = Area::new("newer");
     let root = area.warehouse();
     let position = state_dir(&root, None).join("position");
-    let newer = forklift_core::util::record_utils::to_bytes("position", 99, ["feature", &head(&root, "feature")]);
+    let newer = forklift_core::util::record_utils::to_bytes(
+        "position",
+        99,
+        ["feature", &head(&root, "feature")],
+    );
     std::fs::write(&position, &newer).unwrap();
 
     let refused = area.run(&root, &["--json", "stack", "-m", "x"]);
     assert!(!refused.status.success());
-    assert_ne!(parsed(&refused)["error"]["code"], "bay_position_damaged", "{}", text(&refused.stdout));
+    assert_ne!(
+        parsed(&refused)["error"]["code"],
+        "bay_position_damaged",
+        "{}",
+        text(&refused.stdout)
+    );
 
     let data = parsed(&area.run_ok(&root, &["--json", "heal"]))["data"].clone();
     assert!(data.get("position_rebuilt").is_none(), "{}", data);
     assert!(!area.run(&root, &["heal", "--position", "main"]).status.success());
-    assert_eq!(std::fs::read(&position).unwrap(), newer, "a newer build's position is left as it was");
+    assert_eq!(
+        std::fs::read(&position).unwrap(),
+        newer,
+        "a newer build's position is left as it was"
+    );
 }
 
 // Revert: read_position_in passing "forklift heal" as the next step → the listing in the main
@@ -289,7 +363,11 @@ fn another_bays_damaged_position_is_refused_without_naming_a_heal_here() {
     assert!(!listed.status.success(), "{}", text(&listed.stdout));
     let value = position_damaged(&listed);
     assert!(value["error"]["message"].as_str().unwrap().contains("Bay \"b1\""), "{}", value);
-    assert!(value["error"].get("next_step").is_none(), "a heal here does not reach the bay: {}", value);
+    assert!(
+        value["error"].get("next_step").is_none(),
+        "a heal here does not reach the bay: {}",
+        value
+    );
 }
 
 // An operation stopped after its marker is written and before its position write leaves a marker
@@ -317,7 +395,8 @@ fn rebuilt_from_a_standing_operation(stale_copy: bool) {
         let root = area.warehouse();
         let dir = state_dir(&root, None);
 
-        let stopped = area.command(&root, &["shift", "main"])
+        let stopped = area
+            .command(&root, &["shift", "main"])
             .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
             .output()
             .unwrap();
@@ -332,7 +411,11 @@ fn rebuilt_from_a_standing_operation(stale_copy: bool) {
         let _ = forklift_core::util::file_utils::remove_file(dir.join("position-copy"));
         if stale_copy {
             // On "main", but at feature's head: neither the shift's source nor its target.
-            let stale = forklift_core::util::record_utils::to_bytes("position", 2, ["main", &head(&root, "feature")]);
+            let stale = forklift_core::util::record_utils::to_bytes(
+                "position",
+                2,
+                ["main", &head(&root, "feature")],
+            );
             std::fs::write(dir.join("position-copy"), stale).unwrap();
         }
 
@@ -372,7 +455,11 @@ fn a_copy_a_newer_version_wrote_is_never_written_over() {
     let area = Area::new("newer-copy");
     let root = area.warehouse();
     let dir = state_dir(&root, None);
-    let newer = forklift_core::util::record_utils::to_bytes("position", 99, ["feature", &head(&root, "feature")]);
+    let newer = forklift_core::util::record_utils::to_bytes(
+        "position",
+        99,
+        ["feature", &head(&root, "feature")],
+    );
     std::fs::write(dir.join("position-copy"), &newer).unwrap();
     damage(&dir.join("position"), Damage::Truncate);
 
@@ -389,7 +476,11 @@ fn a_newer_copy_beside_a_position_that_reads_is_kept() {
     let area = Area::new("newer-copy-kept");
     let root = area.warehouse();
     let dir = state_dir(&root, None);
-    let newer = forklift_core::util::record_utils::to_bytes("position", 99, ["feature", &head(&root, "feature")]);
+    let newer = forklift_core::util::record_utils::to_bytes(
+        "position",
+        99,
+        ["feature", &head(&root, "feature")],
+    );
     std::fs::write(dir.join("position-copy"), &newer).unwrap();
 
     area.run_ok(&root, &["heal"]);
@@ -409,7 +500,15 @@ fn a_copy_that_cannot_be_read_does_not_stop_heal() {
 
     let data = parsed(&area.run_ok(&root, &["--json", "heal"]))["data"].clone();
     assert!(data.get("position_rebuilt").is_none(), "{}", data);
-    assert!(data["notes"].as_array().unwrap().iter().any(|note| note.as_str().unwrap().contains("copy")), "{}", data);
+    assert!(
+        data["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("copy")),
+        "{}",
+        data
+    );
 }
 
 // A copy that is there but cannot be read may be sound: nothing is written over it.
@@ -433,7 +532,13 @@ fn a_lost_position_beside_a_copy_that_cannot_be_read_changes_nothing() {
     for args in [&["--json", "heal"][..], &["--json", "heal", "--position", "main"][..]] {
         let refused = area.run(&root, args);
         assert!(!refused.status.success(), "{:?}: {}", args, text(&refused.stdout));
-        assert_ne!(parsed(&refused)["error"]["code"], "bay_position_damaged", "{:?}: {}", args, text(&refused.stdout));
+        assert_ne!(
+            parsed(&refused)["error"]["code"],
+            "bay_position_damaged",
+            "{:?}: {}",
+            args,
+            text(&refused.stdout)
+        );
         assert!(!dir.join("position").exists(), "{:?}: nothing was written", args);
     }
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -484,7 +589,11 @@ fn position_on_a_pallet_whose_ref_is_damaged_names_ref() {
     assert!(!refused.status.success(), "{}", text(&refused.stdout));
     let error = parsed(&refused)["error"].clone();
     assert_eq!(error["code"], "ref_damaged", "{}", error);
-    assert_eq!(error["next_step"], "forklift heal --position feature --ref feature=<parcel>", "{}", error);
+    assert_eq!(
+        error["next_step"], "forklift heal --position feature --ref feature=<parcel>",
+        "{}",
+        error
+    );
 }
 
 // Only an absent position is one never made.

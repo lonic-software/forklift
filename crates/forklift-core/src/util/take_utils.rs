@@ -27,20 +27,24 @@
 //! ([`BoundaryGap`]); the take fetches that boundary under the warehouse fetch scope, as a lower
 //! fetches a pallet, and judges again. A gap that persists refuses.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
 use crate::error::{CoreError, RefusalCode};
 use crate::globals;
 use crate::util::audit_utils::{self, BoundaryGap, VerifiedOffice};
 use crate::util::lock_utils::RefLock;
-use crate::util::{file_utils, merge_utils, meta_tree, object_utils, office_utils, record_utils, trust_utils};
 use crate::util::office_utils::{OfficeState, TrustAnchor};
-use crate::util::pallet_utils::{self, AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions};
+use crate::util::pallet_utils::{
+    self, AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions,
+};
 use crate::util::progress_utils::Progress;
 use crate::util::remote_utils::{self, RemoteClient};
 use crate::util::scope_utils::PathScope;
 use crate::util::taint_utils::DurablePath;
+use crate::util::{
+    file_utils, merge_utils, meta_tree, object_utils, office_utils, record_utils, trust_utils,
+};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 /// What a take is verified against.
 pub enum TakeTrust {
@@ -109,11 +113,17 @@ pub fn installed(first_contact: &TakeTrust) -> Result<RefPreconditions, String> 
     };
 
     match TakeTrust::local()? {
-        TakeTrust::Held { anchor: held, office } if held == *anchor
-            && office.preconditions().office == OfficePrecondition::At(Some(office_head.clone())) => Ok(office.preconditions()),
+        TakeTrust::Held { anchor: held, office }
+            if held == *anchor
+                && office.preconditions().office
+                    == OfficePrecondition::At(Some(office_head.clone())) =>
+        {
+            Ok(office.preconditions())
+        }
         _ => Err(
             "The trust anchor or office of this warehouse changed while the remote's history was \
-            verified against them, so nothing was taken. Run the command again.".to_string()
+            verified against them, so nothing was taken. Run the command again."
+                .to_string(),
         ),
     }
 }
@@ -150,15 +160,19 @@ pub enum FetchAt<'a> {
 ///                            lands only while the anchor and office it was judged against stand.
 /// * `Err(String)`          - A `history_unverified` refusal naming the parcel and why, or a
 ///                            failure reading what the verdict needs.
-pub async fn verify_take(client: Option<&RemoteClient>,
-                         trust: &TakeTrust,
-                         head: &str,
-                         pallet: &str,
-                         at: FetchAt<'_>) -> Result<RefPreconditions, String> {
+pub async fn verify_take(
+    client: Option<&RemoteClient>,
+    trust: &TakeTrust,
+    head: &str,
+    pallet: &str,
+    at: FetchAt<'_>,
+) -> Result<RefPreconditions, String> {
     let (anchor, office_head, office_state) = match trust {
         TakeTrust::Untrusted => return Ok(trust.preconditions()),
         TakeTrust::Held { anchor, office } => (anchor, office.head(), &office.state),
-        TakeTrust::FirstContact { anchor, office_head, office_state } => (anchor, Some(office_head.as_str()), office_state),
+        TakeTrust::FirstContact { anchor, office_head, office_state } => {
+            (anchor, Some(office_head.as_str()), office_state)
+        }
     };
 
     // A held take is incremental: every local user-pallet head the anchor vouches for was signed
@@ -178,11 +192,22 @@ pub async fn verify_take(client: Option<&RemoteClient>,
             // makes one vouching for its history is a warehouse that holds it. Not past a gap, where
             // the history may be vouched for after all.
             let unanchored = match (trust, client) {
-                (TakeTrust::Held { .. }, Some(client)) if !gap && client.serves_no_anchor() => Some(client.url()),
+                (TakeTrust::Held { .. }, Some(client)) if !gap && client.serves_no_anchor() => {
+                    Some(client.url())
+                }
                 _ => None,
             };
 
-            Err(history_unverified(pallet, head, trust, client.is_some(), &why, fetch_error.as_deref(), unanchored).into())
+            Err(history_unverified(
+                pallet,
+                head,
+                trust,
+                client.is_some(),
+                &why,
+                fetch_error.as_deref(),
+                unanchored,
+            )
+            .into())
         }
     }
 }
@@ -194,11 +219,7 @@ enum Judgement {
 
     /// It does not: why, and — when the refusal is a boundary the remote was asked for — why
     /// fetching it failed; `gap` when the verdict stopped at a boundary this store lacks.
-    Refused {
-        why: String,
-        fetch_error: Option<String>,
-        gap: bool,
-    },
+    Refused { why: String, fetch_error: Option<String>, gap: bool },
 }
 
 /// Heads that verified in this process, keyed by the warehouse, the anchor, the office head and
@@ -214,18 +235,24 @@ static VOUCHED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 /// * `Ok(Judgement)` - The verdict.
 /// * `Err(String)`   - The walk could not read what it needed: no verdict was reached.
 #[allow(clippy::too_many_arguments)]
-async fn judge(client: Option<&RemoteClient>,
-               anchor: &TrustAnchor,
-               office_head: Option<&str>,
-               office_state: &OfficeState,
-               known: &[&str],
-               head: &str,
-               pallet: &str,
-               at: FetchAt<'_>) -> Result<Judgement, String> {
-    let key = office_head.map(|office_head| format!("{}\u{1}{}", audit_utils::office_chain_key(anchor, office_head), head));
+async fn judge(
+    client: Option<&RemoteClient>,
+    anchor: &TrustAnchor,
+    office_head: Option<&str>,
+    office_state: &OfficeState,
+    known: &[&str],
+    head: &str,
+    pallet: &str,
+    at: FetchAt<'_>,
+) -> Result<Judgement, String> {
+    let key = office_head.map(|office_head| {
+        format!("{}\u{1}{}", audit_utils::office_chain_key(anchor, office_head), head)
+    });
     let vouched = VOUCHED.get_or_init(|| Mutex::new(HashSet::new()));
 
-    if key.as_ref().is_some_and(|key| vouched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(key)) {
+    if key.as_ref().is_some_and(|key| {
+        vouched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(key)
+    }) {
         return Ok(Judgement::Vouched);
     }
 
@@ -246,7 +273,9 @@ async fn judge(client: Option<&RemoteClient>,
         };
 
         let refetch = match (&refusal.gap, client) {
-            (Some(gap), Some(client)) if fetched.insert(BoundaryGapKind::of(gap)) => Some((gap, client)),
+            (Some(gap), Some(client)) if fetched.insert(BoundaryGapKind::of(gap)) => {
+                Some((gap, client))
+            }
             _ => None,
         };
 
@@ -258,17 +287,24 @@ async fn judge(client: Option<&RemoteClient>,
                 None => None,
             };
 
-            return Ok(Judgement::Refused { why: refusal.message, fetch_error, gap: refusal.gap.is_some() });
+            return Ok(Judgement::Refused {
+                why: refusal.message,
+                fetch_error,
+                gap: refusal.gap.is_some(),
+            });
         };
 
         let mut heads: Vec<String> = match gap {
             BoundaryGap::Trust { .. } => anchor.boundary.clone(),
-            BoundaryGap::Distrust { key_id, .. } => office_state.find_key(key_id)
+            BoundaryGap::Distrust { key_id, .. } => office_state
+                .find_key(key_id)
                 .map(|key| key.distrust_boundary.clone())
                 .unwrap_or_default(),
         };
         heads.push(match gap {
-            BoundaryGap::Trust { missing } | BoundaryGap::Distrust { missing, .. } => missing.clone(),
+            BoundaryGap::Trust { missing } | BoundaryGap::Distrust { missing, .. } => {
+                missing.clone()
+            }
         });
 
         // Each head on its own: the remote may no longer hold one, and that one failing must not
@@ -276,12 +312,32 @@ async fn judge(client: Option<&RemoteClient>,
         // verdict says so.
         for boundary_head in &heads {
             let result = match at {
-                FetchAt::Warehouse => remote_utils::fetch_history_scoped(client, boundary_head, pallet, &Progress::NONE).await,
-                FetchAt::Scope(scope) => remote_utils::fetch_history_at(client, boundary_head, pallet, scope, &Progress::NONE).await,
+                FetchAt::Warehouse => {
+                    remote_utils::fetch_history_scoped(
+                        client,
+                        boundary_head,
+                        pallet,
+                        &Progress::NONE,
+                    )
+                    .await
+                }
+                FetchAt::Scope(scope) => {
+                    remote_utils::fetch_history_at(
+                        client,
+                        boundary_head,
+                        pallet,
+                        scope,
+                        &Progress::NONE,
+                    )
+                    .await
+                }
             };
 
             if let Err(error) = result {
-                fetch_error.get_or_insert(format!("Fetching boundary parcel {} from the remote failed: {}", boundary_head, error));
+                fetch_error.get_or_insert(format!(
+                    "Fetching boundary parcel {} from the remote failed: {}",
+                    boundary_head, error
+                ));
             }
         }
     }
@@ -364,11 +420,13 @@ fn vouched_local_heads(anchor: &TrustAnchor) -> Result<Vec<String>, String> {
 /// # Returns
 /// * `Ok(LocalJudgement)` - Every head judged, and the pallets the anchor does not vouch for.
 /// * `Err(String)`        - The record could not be read or written.
-pub async fn record_unvouched_heads(client: &RemoteClient,
-                                    anchor: &TrustAnchor,
-                                    office_head: &str,
-                                    office_state: &OfficeState,
-                                    verified: &[&str]) -> Result<LocalJudgement, String> {
+pub async fn record_unvouched_heads(
+    client: &RemoteClient,
+    anchor: &TrustAnchor,
+    office_head: &str,
+    office_state: &OfficeState,
+    verified: &[&str],
+) -> Result<LocalJudgement, String> {
     let mut known: Vec<String> = verified.iter().map(|head| head.to_string()).collect();
     let mut judgement = LocalJudgement { judged: Vec::new(), unvouched: Vec::new() };
     let mut unvouched = Vec::new();
@@ -378,7 +436,18 @@ pub async fn record_unvouched_heads(client: &RemoteClient,
 
         // A head whose history cannot be read is not one the anchor was seen to vouch for: left
         // out of later known sets like a refused one, rather than keeping the anchor out.
-        match judge(Some(client), anchor, Some(office_head), office_state, &bound, &head, &pallet, FetchAt::Warehouse).await {
+        match judge(
+            Some(client),
+            anchor,
+            Some(office_head),
+            office_state,
+            &bound,
+            &head,
+            &pallet,
+            FetchAt::Warehouse,
+        )
+        .await
+        {
             Ok(Judgement::Vouched) => known.push(head.clone()),
             Ok(Judgement::Refused { .. }) | Err(_) => {
                 unvouched.push(head.clone());
@@ -413,39 +482,63 @@ pub async fn record_unvouched_heads(client: &RemoteClient,
 /// * `Ok(LocalJudgement)` - Every head judged, and the meta pallets (as `@name`) the anchor does
 ///                          not vouch for.
 /// * `Err(String)`        - The record could not be read or written.
-pub async fn record_unvouched_meta_heads(client: &RemoteClient,
-                                         anchor: &TrustAnchor,
-                                         office_state: &OfficeState) -> Result<LocalJudgement, String> {
+pub async fn record_unvouched_meta_heads(
+    client: &RemoteClient,
+    anchor: &TrustAnchor,
+    office_state: &OfficeState,
+) -> Result<LocalJudgement, String> {
     let mut judgement = LocalJudgement { judged: Vec::new(), unvouched: Vec::new() };
     let mut unvouched = Vec::new();
     let mut fetched = false;
     let mut has_gap: Option<bool> = None;
 
     // Every meta ref on disk, as the install's precondition lists them.
-    for name in pallet_utils::list_meta_pallets()?.iter().filter(|name| *name != office_utils::OFFICE_PALLET_NAME) {
+    for name in pallet_utils::list_meta_pallets()?
+        .iter()
+        .filter(|name| *name != office_utils::OFFICE_PALLET_NAME)
+    {
         let Some(head) = pallet_utils::get_meta_pallet_head(name)? else { continue };
 
         // Audit: the parcels are history this warehouse already holds, judged for their standing
         // under the new anchor, not admitted as new writes. A pallet with no rules has no content
         // check to judge it by.
-        let refused = || meta_tree::meta_rules(name).is_some_and(|rules| meta_tree::verify_meta_content(
-            name, rules, Some(office_state), &anchor.boundary, meta_tree::Admission::Audit, None, &head
-        ).is_err());
+        let refused = || {
+            meta_tree::meta_rules(name).is_some_and(|rules| {
+                meta_tree::verify_meta_content(
+                    name,
+                    rules,
+                    Some(office_state),
+                    &anchor.boundary,
+                    meta_tree::Admission::Audit,
+                    None,
+                    &head,
+                )
+                .is_err()
+            })
+        };
 
         // Only when the boundary has a gap, since a refusal past a complete boundary is final;
         // once for every pallet, and each head on its own: one the remote cannot serve stays
         // missing, and the verdict past it stays a refusal. A boundary that cannot be read is
         // not refetched either: the head stays unvouched, as a refused one does.
         let mut refused_now = refused();
-        let gapped = refused_now && !fetched && *has_gap.get_or_insert_with(|| {
-            audit_utils::collect_reachable_present_noting_gaps(&anchor.boundary)
-                .map(|(_, gaps)| !gaps.is_empty())
-                .unwrap_or(false)
-        });
+        let gapped = refused_now
+            && !fetched
+            && *has_gap.get_or_insert_with(|| {
+                audit_utils::collect_reachable_present_noting_gaps(&anchor.boundary)
+                    .map(|(_, gaps)| !gaps.is_empty())
+                    .unwrap_or(false)
+            });
         if gapped {
             fetched = true;
             for boundary_head in &anchor.boundary {
-                let _ = remote_utils::fetch_history_scoped(client, boundary_head, &format!("{}{}", pallet_utils::META_QUALIFIER, name), &Progress::NONE).await;
+                let _ = remote_utils::fetch_history_scoped(
+                    client,
+                    boundary_head,
+                    &format!("{}{}", pallet_utils::META_QUALIFIER, name),
+                    &Progress::NONE,
+                )
+                .await;
             }
             refused_now = refused();
         }
@@ -518,12 +611,15 @@ fn read_unvouched_entries() -> Result<Vec<(String, String)>, String> {
         .map_err(|e| format!("The file \"{}\" {}", path.to_string_lossy(), e.describe()))?
         .into_iter()
         .map(|line| match line.split_once(' ') {
-            Some((genesis, head)) if object_utils::is_object_hash(genesis) && object_utils::is_object_hash(head) => {
+            Some((genesis, head))
+                if object_utils::is_object_hash(genesis) && object_utils::is_object_hash(head) =>
+            {
                 Ok((genesis.to_string(), head.to_string()))
             }
             _ => Err(format!(
                 "The file \"{}\" holds an entry that is not a genesis and a parcel hash: \"{}\".",
-                path.to_string_lossy(), line.escape_debug()
+                path.to_string_lossy(),
+                line.escape_debug()
             )),
         })
         .collect()
@@ -532,12 +628,16 @@ fn read_unvouched_entries() -> Result<Vec<(String, String)>, String> {
 fn write_unvouched_entries(_lock: &RefLock, entries: &[(String, String)]) -> Result<(), String> {
     let lines = entries.iter().map(|(genesis, head)| format!("{} {}", genesis, head));
 
-    file_utils::write_file_atomically(&DurablePath::unvouched_heads(), &record_utils::to_bytes(UNVOUCHED_RECORD, UNVOUCHED_VERSION, lines))
+    file_utils::write_file_atomically(
+        &DurablePath::unvouched_heads(),
+        &record_utils::to_bytes(UNVOUCHED_RECORD, UNVOUCHED_VERSION, lines),
+    )
 }
 
 /// The heads recorded as not vouched for by the anchor of `genesis`.
 fn read_unvouched(genesis: &str) -> Result<Vec<String>, String> {
-    Ok(read_unvouched_entries()?.into_iter()
+    Ok(read_unvouched_entries()?
+        .into_iter()
         .filter(|(recorded, _)| recorded == genesis)
         .map(|(_, head)| head)
         .collect())
@@ -545,13 +645,15 @@ fn read_unvouched(genesis: &str) -> Result<Vec<String>, String> {
 
 /// The refusal of a take whose history did not verify. `unanchored` is the remote's URL where the
 /// history came from a remote serving no trust anchor and was judged against the one held here.
-fn history_unverified(pallet: &str,
-                      head: &str,
-                      trust: &TakeTrust,
-                      served: bool,
-                      why: &str,
-                      fetch_error: Option<&str>,
-                      unanchored: Option<&str>) -> CoreError {
+fn history_unverified(
+    pallet: &str,
+    head: &str,
+    trust: &TakeTrust,
+    served: bool,
+    why: &str,
+    fetch_error: Option<&str>,
+    unanchored: Option<&str>,
+) -> CoreError {
     let against = match trust {
         TakeTrust::FirstContact { .. } => "the trust anchor the remote serves",
         _ => "the trust anchor this warehouse holds",

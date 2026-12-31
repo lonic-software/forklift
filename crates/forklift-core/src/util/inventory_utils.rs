@@ -1,26 +1,32 @@
+use crate::builder::inventory::InventoryBuilder;
+use crate::enums::dir_entry_type::DirEntryType;
+use crate::enums::inventory_item_state::InventoryItemState;
+use crate::model::inventory::{Inventory, InventoryItem, UNPROVEN_MTIME};
+use crate::model::object::loose_object::LooseObject;
+use crate::model::task::TaskExecutor;
+use crate::model::task::inventory_builder::inventory_builder_context::InventoryBuilderContext;
+use crate::model::task::inventory_builder::inventory_builder_task::InventoryBuilderTask;
+use crate::parser;
+use crate::traits::task_context::TaskContext;
+use crate::util::object_utils::IngestMode;
+use crate::util::path_utils::WarehousePath;
+use crate::util::scope_utils::{PathScope, ScopeClass};
+use crate::util::{
+    alias_utils, chunk_utils, fanout_utils, file_utils, load_guard_utils, object_utils,
+    office_utils, path_utils, record_utils, redaction_utils, tree_utils, unavailable,
+    warehouse_utils,
+};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
-use crate::builder::inventory::InventoryBuilder;
-use crate::enums::inventory_item_state::InventoryItemState;
-use crate::enums::dir_entry_type::DirEntryType;
-use crate::model::inventory::{Inventory, InventoryItem, UNPROVEN_MTIME};
-use crate::model::object::loose_object::LooseObject;
-use crate::model::task::inventory_builder::inventory_builder_context::InventoryBuilderContext;
-use crate::model::task::inventory_builder::inventory_builder_task::InventoryBuilderTask;
-use crate::model::task::TaskExecutor;
-use crate::parser;
-use crate::traits::task_context::TaskContext;
-use crate::util::{alias_utils, chunk_utils, fanout_utils, file_utils, load_guard_utils, object_utils, office_utils, path_utils, record_utils, redaction_utils, tree_utils, unavailable, warehouse_utils};
-use crate::util::object_utils::IngestMode;
-use crate::util::path_utils::WarehousePath;
-use crate::util::scope_utils::{PathScope, ScopeClass};
 
 mod shard_write;
 
-use shard_write::{publish_shards, write_shard_mutation, ShardPublish};
-pub use shard_write::{cleanup_after_stack_with, remove_inventories_under, replace_all_inventories};
+use shard_write::{ShardPublish, publish_shards, write_shard_mutation};
+pub use shard_write::{
+    cleanup_after_stack_with, remove_inventories_under, replace_all_inventories,
+};
 
 /// The metadata entry used for the warehouse root (its key is the empty string,
 /// which would be confusing as a line in the metadata file).
@@ -100,7 +106,9 @@ fn inventory_content_matches(a: &Inventory, b: &Inventory) -> bool {
     a.get_items_count() == b.get_items_count()
         && a.get_items().all(|(name, item)| {
             b.get_item_by_name(name).is_some_and(|other| {
-                other.hash == item.hash && other.item_type == item.item_type && other.state == item.state
+                other.hash == item.hash
+                    && other.item_type == item.item_type
+                    && other.state == item.state
             })
         })
 }
@@ -124,22 +132,31 @@ fn inventory_content_matches(a: &Inventory, b: &Inventory) -> bool {
 /// # Returns
 /// * `Ok(())`      - If the operation was successful.
 /// * `Err(String)` - If there was an error.
-pub async fn add_changes_to_inventory(path: &WarehousePath, check: &mut alias_utils::AliasCheck<'_>) -> Result<(), String> {
+pub async fn add_changes_to_inventory(
+    path: &WarehousePath,
+    check: &mut alias_utils::AliasCheck<'_>,
+) -> Result<(), String> {
     // The walk skips the metadata folder by its exact name, but a named path is loaded whatever
     // the rules say, so refuse it here. Every spelling some file system opens as a metadata
     // folder (`.Forklift`, `.forklift.`, `FORKLI~1`) is refused, in any component, and so is a
     // name this volume resolves to one.
     match office_utils::metadata_folder_component(path.as_key())? {
-        Some((0, component)) => return Err(format!(
-            "Refusing to load \"{}\": {:?} is, on this or some other file system, the warehouse's \
+        Some((0, component)) => {
+            return Err(format!(
+                "Refusing to load \"{}\": {:?} is, on this or some other file system, the warehouse's \
             metadata folder, and it is never tracked.",
-            path.as_key(), component
-        )),
-        Some((_, component)) => return Err(format!(
-            "Refusing to load \"{}\": {:?} is, on this or some other file system, a warehouse's \
+                path.as_key(),
+                component
+            ));
+        }
+        Some((_, component)) => {
+            return Err(format!(
+                "Refusing to load \"{}\": {:?} is, on this or some other file system, a warehouse's \
             metadata folder, and checking it out would plant another working tree inside this one.",
-            path.as_key(), component
-        )),
+                path.as_key(),
+                component
+            ));
+        }
         None => {}
     }
 
@@ -168,7 +185,8 @@ pub async fn add_changes_to_inventory(path: &WarehousePath, check: &mut alias_ut
                 return Err(format!(
                     "Refusing to load \"{}\": the folder \"{}\" holds a \".forklift\", so it is the \
                     root of another working tree, and its content is that working tree's to load.",
-                    path.as_key(), key
+                    path.as_key(),
+                    key
                 ));
             }
         }
@@ -204,7 +222,11 @@ pub async fn add_changes_to_inventory(path: &WarehousePath, check: &mut alias_ut
 /// entry with something the inventory holds live, the pair's own remedy (loading the listed path
 /// alone would leave the pair), otherwise loading the listed path. A path that opens nothing is
 /// left to the load's own error. `opened` is what `check` resolved `key` to.
-fn refuse_unlisted_spelling(key: &str, opened: Option<String>, check: &mut alias_utils::AliasCheck) -> Result<(), String> {
+fn refuse_unlisted_spelling(
+    key: &str,
+    opened: Option<String>,
+    check: &mut alias_utils::AliasCheck,
+) -> Result<(), String> {
     let Some(listed) = opened else {
         return Ok(());
     };
@@ -219,7 +241,10 @@ fn refuse_unlisted_spelling(key: &str, opened: Option<String>, check: &mut alias
         Some((prefix, node)) => format!(
             "The inventory still holds \"{}\", which this file system opens as \"{}\" too, so loading \
             \"{}\" alone would leave two entries for one file. {}",
-            node, prefix, listed, check.remedy(&prefix, &node, &nodes)?.instructions()
+            node,
+            prefix,
+            listed,
+            check.remedy(&prefix, &node, &nodes)?.instructions()
         ),
         None => alias_utils::Remedy::Load(listed.clone()).instructions(),
     };
@@ -237,12 +262,21 @@ fn live_file_paths() -> Result<BTreeSet<String>, String> {
     for key in registered_keys()? {
         let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key(&key)?;
         let Some(bytes) = bytes else { continue };
-        let inventory = parser::inventory::inventory_parser::parse_inventory(&bytes)
-            .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e))?;
+        let inventory =
+            parser::inventory::inventory_parser::parse_inventory(&bytes).map_err(|e| {
+                format!("Error while parsing the inventory of folder \"{}\": {}", key, e)
+            })?;
 
-        paths.extend(inventory.get_items()
-            .filter(|(_, item)| item.state != InventoryItemState::Deleted)
-            .map(|(name, _)| if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }));
+        paths.extend(
+            inventory
+                .get_items()
+                .filter(|(_, item)| item.state != InventoryItemState::Deleted)
+                .map(
+                    |(name, _)| {
+                        if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
+                    },
+                ),
+        );
     }
 
     Ok(paths)
@@ -269,7 +303,9 @@ pub fn stage_removal(path: &WarehousePath) -> Result<(), String> {
     match tracked_kind(&ledger, path)? {
         TrackedKind::Directory => stage_removal_for_directory(&mut ledger, path),
         TrackedKind::File => stage_removal_for_file(&mut ledger, path),
-        TrackedKind::UntrackedDirectory => Err(format!("No inventory found for folder \"{}\".", path.as_key())),
+        TrackedKind::UntrackedDirectory => {
+            Err(format!("No inventory found for folder \"{}\".", path.as_key()))
+        }
     }
 }
 
@@ -305,8 +341,21 @@ pub fn tracked_kind(ledger: &ShardLedger, path: &WarehousePath) -> Result<Tracke
         Ok(metadata) => metadata.is_dir(),
         // A file where a component of the path should be: nothing is at the path itself, and
         // whatever writes it refuses on the file.
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => false,
-        Err(e) => return Err(format!("Error while getting metadata for path \"{}\": {}", path.as_key(), e)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            false
+        }
+        Err(e) => {
+            return Err(format!(
+                "Error while getting metadata for path \"{}\": {}",
+                path.as_key(),
+                e
+            ));
+        }
     };
 
     let (parent, file_name) = path.split_parent()?;
@@ -359,7 +408,8 @@ fn unreadable_inventory_error(folder: &str, error: &str, windows: bool) -> Strin
         \"forklift unload {}\"{} resets it, and every folder below it, to the pallet head, unstaging \
         everything staged there. Then load the folder again, naming any file an ignore rule covers \
         that you had loaded by name.",
-        folder, error.trim_end_matches('.'),
+        folder,
+        error.trim_end_matches('.'),
         remedy.as_deref().unwrap_or("-- <folder>"),
         if remedy.is_some() { "" } else { ", with that path quoted for your shell," }
     )
@@ -410,14 +460,17 @@ pub fn tracked_nested_working_tree_error(key: &str) -> String {
 /// * `Err(String)`     - If the entry's type could not be read, or the entry is a tracked
 ///                       directory that has become another working tree's root while some file
 ///                       below it is still tracked (see [`tracked_nested_working_tree_error`]).
-pub fn rule_verdict(rules: &file_utils::IgnoreRules,
-                    parent: &file_utils::RuleContext,
-                    shard: Option<&Inventory>,
-                    entry: &std::fs::DirEntry,
-                    name: &str,
-                    key: &str,
-                    registered: &BTreeSet<String>) -> Result<RuleVerdict, String> {
-    let is_directory = entry.file_type()
+pub fn rule_verdict(
+    rules: &file_utils::IgnoreRules,
+    parent: &file_utils::RuleContext,
+    shard: Option<&Inventory>,
+    entry: &std::fs::DirEntry,
+    name: &str,
+    key: &str,
+    registered: &BTreeSet<String>,
+) -> Result<RuleVerdict, String> {
+    let is_directory = entry
+        .file_type()
         .map(|file_type| file_type.is_dir())
         .map_err(|e| format!("Error while getting the type of \"{}\": {}", key, e))?;
 
@@ -454,13 +507,16 @@ fn subtree_has_live_entry(key: &str, registered: &BTreeSet<String>) -> Result<bo
     let prefix = format!("{}/", key);
 
     // `sub-x` sorts between `sub` and `sub/`, so the descendants are a range of their own.
-    let below = registered.range(prefix.clone()..).take_while(|tracked| tracked.starts_with(&prefix));
+    let below =
+        registered.range(prefix.clone()..).take_while(|tracked| tracked.starts_with(&prefix));
 
     for tracked in std::iter::once(key).chain(below.map(String::as_str)) {
         let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key(tracked)?;
         let Some(bytes) = bytes else { continue };
-        let inventory = parser::inventory::inventory_parser::parse_inventory(&bytes)
-            .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", tracked, e))?;
+        let inventory =
+            parser::inventory::inventory_parser::parse_inventory(&bytes).map_err(|e| {
+                format!("Error while parsing the inventory of folder \"{}\": {}", tracked, e)
+            })?;
 
         if inventory.get_items().any(|(_, item)| item.state != InventoryItemState::Deleted) {
             return Ok(true);
@@ -586,7 +642,9 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
     let mut blob_batch_published = true;
 
     if let Err(e) = context.blob_batch.finish() {
-        if result.is_ok() { result = Err(Some(e)); }
+        if result.is_ok() {
+            result = Err(Some(e));
+        }
         blob_batch_published = false;
     }
 
@@ -619,7 +677,10 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
         for dirty_key in dirty_paths.iter() {
             let bytes_opt = match file_utils::retrieve_inventory_or_none_by_key(dirty_key) {
                 Ok((_, bytes_opt)) => bytes_opt,
-                Err(e) => { result = Err(Some(e)); break; }
+                Err(e) => {
+                    result = Err(Some(e));
+                    break;
+                }
             };
 
             let Some(bytes) = bytes_opt else {
@@ -633,11 +694,16 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
             };
 
             let inventory_result = parser::inventory::inventory_parser::parse_inventory(&bytes)
-                .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", dirty_key, e));
+                .map_err(|e| {
+                    format!("Error while parsing the inventory of folder \"{}\": {}", dirty_key, e)
+                });
 
             let mut inventory = match inventory_result {
                 Ok(inventory) => inventory,
-                Err(e) => { result = Err(Some(e)); break; }
+                Err(e) => {
+                    result = Err(Some(e));
+                    break;
+                }
             };
 
             // An entry not checked out stays so, as in `carry_over_missing_entries_as_deleted`:
@@ -674,7 +740,8 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
     // and withdraws its start marker. Judged after phase 0, which makes every recipe the walk
     // stored readable; the blobs it made durable stay unnamed.
     if blob_batch_published {
-        let named = staged_redacted(&writes).inspect_err(|_| load_guard_utils::withdraw_start(recorded.as_ref()))?;
+        let named = staged_redacted(&writes)
+            .inspect_err(|_| load_guard_utils::withdraw_start(recorded.as_ref()))?;
 
         if let Some((path, hash)) = named {
             load_guard_utils::withdraw_start(recorded.as_ref());
@@ -691,21 +758,29 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
         // shard, which reads as an empty directory until the next load finds it stale again. A
         // blob-batch failure needs no such write: it sets `result` before the dirty-path pass,
         // which then never runs, so there are no stale keys to unregister.
-        let published = ShardLedger::read().and_then(|mut ledger| publish_shards(&mut ledger, ShardPublish {
-            writes,
-            removed: stale_keys,
-            register: new_inventory_paths,
-            expected: None,
-            extra: None,
-        }));
+        let published = ShardLedger::read().and_then(|mut ledger| {
+            publish_shards(
+                &mut ledger,
+                ShardPublish {
+                    writes,
+                    removed: stale_keys,
+                    register: new_inventory_paths,
+                    expected: None,
+                    extra: None,
+                },
+            )
+        });
 
         if let Err(e) = published {
-            if result.is_ok() { result = Err(Some(e)); }
+            if result.is_ok() {
+                result = Err(Some(e));
+            }
         }
     }
 
     if let Err(e) = result {
-        let message = e.unwrap_or("An unknown error occurred while building the inventory.".to_string());
+        let message =
+            e.unwrap_or("An unknown error occurred while building the inventory.".to_string());
 
         return Err(format!(
             "{}\nThe load did not complete; entries loaded so far were kept. \
@@ -728,8 +803,10 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
 /// # Returns
 /// * `Ok(BTreeSet<String>)` - The registered keys at or under `path`: the dirty set as populated.
 /// * `Err(String)`          - If the inventory metadata could not be read.
-async fn populate_dirty_inventory_paths(context: &InventoryBuilderContext,
-                                        path: &WarehousePath) -> Result<BTreeSet<String>, String> {
+async fn populate_dirty_inventory_paths(
+    context: &InventoryBuilderContext,
+    path: &WarehousePath,
+) -> Result<BTreeSet<String>, String> {
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
 
     let Some(metadata) = metadata_opt else {
@@ -773,9 +850,13 @@ fn key_to_metadata_entry(key: &str) -> String {
 /// # Returns
 /// * `Ok(())`      - If the removals were staged successfully.
 /// * `Err(String)` - If no inventory exists for the folder, or there was an error.
-fn stage_removal_for_directory(ledger: &mut ShardLedger, path: &WarehousePath) -> Result<(), String> {
+fn stage_removal_for_directory(
+    ledger: &mut ShardLedger,
+    path: &WarehousePath,
+) -> Result<(), String> {
     // Only registered keys hold staged content: an unregistered address is nobody's shard.
-    let keys: BTreeSet<String> = ledger.keys()
+    let keys: BTreeSet<String> = ledger
+        .keys()
         .filter(|key| path_utils::covers(path.as_key(), key))
         .map(str::to_string)
         .collect();
@@ -865,11 +946,7 @@ impl<'l> ShardMutationBatch<'l> {
     }
 
     fn over_ledger(ledger: LazyLedger<'l>) -> ShardMutationBatch<'l> {
-        ShardMutationBatch {
-            shards: BTreeMap::new(),
-            blobs: file_utils::WriteBatch::new(),
-            ledger,
-        }
+        ShardMutationBatch { shards: BTreeMap::new(), blobs: file_utils::WriteBatch::new(), ledger }
     }
 
     /// Apply `change` to the shard at `key`, reading it first if this batch has not touched it
@@ -883,16 +960,16 @@ impl<'l> ShardMutationBatch<'l> {
     /// # Returns
     /// * `Ok(())`      - If the change was applied in memory.
     /// * `Err(String)` - If the shard could not be read or parsed.
-    pub fn update(&mut self,
-                  key: &str,
-                  change: impl FnOnce(&mut Inventory)) -> Result<(), String> {
+    pub fn update(&mut self, key: &str, change: impl FnOnce(&mut Inventory)) -> Result<(), String> {
         if !self.shards.contains_key(key) {
             // Through the ledger: an unregistered key starts empty, whatever its address holds.
             let original_bytes = self.ledger.get()?.retrieve(key)?;
 
             let inventory = match &original_bytes {
                 Some(bytes) => parser::inventory::inventory_parser::parse_inventory(bytes)
-                    .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e))?,
+                    .map_err(|e| {
+                        format!("Error while parsing the inventory of folder \"{}\": {}", key, e)
+                    })?,
                 None => Inventory::new(),
             };
 
@@ -921,10 +998,12 @@ impl<'l> ShardMutationBatch<'l> {
     /// * `Ok(())`      - If the entry was recorded in memory.
     /// * `Err(String)` - If the clock probe could not be stamped, the file's metadata gathered, or
     ///                   its shard read.
-    pub fn stage_file_from_stat(&mut self,
-                                path: &str,
-                                hash: String,
-                                item_type: DirEntryType) -> Result<(), String> {
+    pub fn stage_file_from_stat(
+        &mut self,
+        path: &str,
+        hash: String,
+        item_type: DirEntryType,
+    ) -> Result<(), String> {
         let (parent_key, name) = split_path_key(path);
 
         let anchor = file_utils::take_stat_anchor()?;
@@ -935,11 +1014,18 @@ impl<'l> ShardMutationBatch<'l> {
 
     /// Record a file left out of the working directory ([`crate::util::shift_utils::NotCheckedOut`])
     /// in its parent's shard, `Unavailable` at `hash`. Nothing is statted: the path holds no file.
-    pub fn stage_unavailable(&mut self, path: &str, hash: String, item_type: DirEntryType) -> Result<(), String> {
+    pub fn stage_unavailable(
+        &mut self,
+        path: &str,
+        hash: String,
+        item_type: DirEntryType,
+    ) -> Result<(), String> {
         let (parent_key, name) = split_path_key(path);
         let item = build_unavailable_inventory_item(name, hash, item_type);
 
-        self.update(parent_key, |inventory| { inventory.add_item(item); })
+        self.update(parent_key, |inventory| {
+            inventory.add_item(item);
+        })
     }
 
     /// Stat a file just written with content not stored yet (e.g. a merge result), record it in
@@ -956,14 +1042,22 @@ impl<'l> ShardMutationBatch<'l> {
     /// * `Ok(())`      - If the entry was recorded in memory and the blob staged.
     /// * `Err(String)` - If the clock probe could not be stamped, the file's metadata gathered,
     ///                   the blob staged, or its shard read.
-    pub fn stage_file_storing_blob(&mut self,
-                                   path: &str,
-                                   object: &mut LooseObject,
-                                   item_type: DirEntryType) -> Result<(), String> {
+    pub fn stage_file_storing_blob(
+        &mut self,
+        path: &str,
+        object: &mut LooseObject,
+        item_type: DirEntryType,
+    ) -> Result<(), String> {
         let (parent_key, name) = split_path_key(path);
 
         let anchor = file_utils::take_stat_anchor()?;
-        let entry = build_inventory_item_from_stat(Path::new(path), name, object.hash.clone(), item_type, anchor)?;
+        let entry = build_inventory_item_from_stat(
+            Path::new(path),
+            name,
+            object.hash.clone(),
+            item_type,
+            anchor,
+        )?;
 
         object.store_deferred(&self.blobs)?;
 
@@ -1006,13 +1100,16 @@ impl<'l> ShardMutationBatch<'l> {
 
         let register = writes.keys().cloned().collect();
 
-        publish_shards(&mut ledger, ShardPublish {
-            writes,
-            removed: BTreeSet::new(),
-            register,
-            expected: Some(expected),
-            extra: None,
-        })
+        publish_shards(
+            &mut ledger,
+            ShardPublish {
+                writes,
+                removed: BTreeSet::new(),
+                register,
+                expected: Some(expected),
+                extra: None,
+            },
+        )
     }
 }
 
@@ -1066,11 +1163,13 @@ impl<'l> ShardMutationBatch<'l> {
 /// # Returns
 /// * `Ok(())`      - If the directory was classified successfully.
 /// * `Err(String)` - If there was an error during the operation.
-fn build_inventory(context: Arc<InventoryBuilderContext>,
-                   path: Arc<WarehousePath>,
-                   ignore_rules: Arc<file_utils::IgnoreRules>,
-                   registered: Arc<BTreeSet<String>>,
-                   parent_context: file_utils::RuleContext) -> impl Future<Output = Result<(), String>> + Send {
+fn build_inventory(
+    context: Arc<InventoryBuilderContext>,
+    path: Arc<WarehousePath>,
+    ignore_rules: Arc<file_utils::IgnoreRules>,
+    registered: Arc<BTreeSet<String>>,
+    parent_context: file_utils::RuleContext,
+) -> impl Future<Output = Result<(), String>> + Send {
     async move {
         // Taken before this task stats anything below, so every entry it records from a stat
         // proves itself against it (see `file_utils::StatAnchor`).
@@ -1086,11 +1185,20 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
         // The root is asked as the directory it is, by registration: a stale file entry under its
         // name (a file replaced by this folder) is the parent's business, and the parent's walk
         // stages its removal. Walking the folder for it would only register an empty directory.
-        if !path.is_root() && ignore_rules.excludes(path.as_key(), true, registered.contains(path.as_key()), &parent_context) {
+        if !path.is_root()
+            && ignore_rules.excludes(
+                path.as_key(),
+                true,
+                registered.contains(path.as_key()),
+                &parent_context,
+            )
+        {
             return Ok(());
         }
 
-        let context_here = ignore_rules.enter(&parent_context, path.as_key(), || file_utils::read_gitignore_in(&fs_path, &directory))?;
+        let context_here = ignore_rules.enter(&parent_context, path.as_key(), || {
+            file_utils::read_gitignore_in(&fs_path, &directory)
+        })?;
 
         // The existing inventory of this directory (if any) is the stat cache: entries whose
         // file metadata is unchanged are reused without reading or hashing the file.
@@ -1110,7 +1218,10 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
             Some(bytes) => {
                 let folder = if path.is_root() { "." } else { path.as_key() };
                 let unreadable = |e: String| unreadable_inventory_error(folder, &e, cfg!(windows));
-                Some(parser::inventory::inventory_parser::parse_inventory(&bytes).map_err(unreadable)?)
+                Some(
+                    parser::inventory::inventory_parser::parse_inventory(&bytes)
+                        .map_err(unreadable)?,
+                )
             }
             None => None,
         };
@@ -1135,8 +1246,13 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
             // entry of the other type under its name is then staged as removed. So is another
             // working tree's root, whose content is that tree's to track.
             let verdict = rule_verdict(
-                &ignore_rules, &context_here, existing_inventory.as_ref(),
-                &entry, &name, entry_path.as_key(), &registered,
+                &ignore_rules,
+                &context_here,
+                existing_inventory.as_ref(),
+                &entry,
+                &name,
+                entry_path.as_key(),
+                &registered,
             )?;
 
             if !matches!(verdict, RuleVerdict::Walk) {
@@ -1152,13 +1268,19 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
             let item_type = file_utils::get_type_of_dir_entry(&metadata)?;
 
             if item_type.is_file() {
-                let existing_entry = existing_inventory.as_ref()
-                    .and_then(|inv| inv.get_item_by_name(&name));
+                let existing_entry =
+                    existing_inventory.as_ref().and_then(|inv| inv.get_item_by_name(&name));
 
                 let index_item = match existing_entry {
                     Some(item) => {
                         let verdict = classify_file_against_entry(
-                            &item, &metadata, item_type, &entry.path(), &name, IngestMode::Store, anchor,
+                            &item,
+                            &metadata,
+                            item_type,
+                            &entry.path(),
+                            &name,
+                            IngestMode::Store,
+                            anchor,
                         )?;
 
                         match verdict {
@@ -1185,7 +1307,7 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
                             // #1): see `context.blob_batch`'s and this task's own doc comments for
                             // why staging straight from a concurrent task is safe here.
                             FileVerdict::UnchangedByHash(fresh, object)
-                                | FileVerdict::Modified(fresh, object) => {
+                            | FileVerdict::Modified(fresh, object) => {
                                 any_entry_rebuilt = true;
                                 if let Some(mut object) = object {
                                     object.store_deferred(&context.blob_batch)?;
@@ -1196,7 +1318,13 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
                     }
                     None => {
                         any_entry_rebuilt = true;
-                        build_inventory_item_from_file_deferred(&entry.path(), name.as_str(), item_type, &context.blob_batch, anchor)?
+                        build_inventory_item_from_file_deferred(
+                            &entry.path(),
+                            name.as_str(),
+                            item_type,
+                            &context.blob_batch,
+                            anchor,
+                        )?
                     }
                 };
 
@@ -1227,7 +1355,8 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
 
         let key = path.as_key().to_string();
 
-        let content_unchanged = existing_inventory.as_ref()
+        let content_unchanged = existing_inventory
+            .as_ref()
             .is_some_and(|old_inventory| inventory_content_matches(&inventory, old_inventory));
 
         // Every entry hit the pure stat-cache fast path and the entry set is unchanged: literally
@@ -1268,36 +1397,37 @@ fn build_inventory(context: Arc<InventoryBuilderContext>,
 /// # Returns
 /// * `Ok(InventoryItem)` - The inventory item.
 /// * `Err(String)`       - If the file's metadata could not be gathered.
-pub fn build_inventory_item_from_stat(path: &Path,
-                                      name: &str,
-                                      hash: String,
-                                      item_type: DirEntryType,
-                                      anchor: file_utils::StatAnchor) -> Result<InventoryItem, String> {
+pub fn build_inventory_item_from_stat(
+    path: &Path,
+    name: &str,
+    hash: String,
+    item_type: DirEntryType,
+    anchor: file_utils::StatAnchor,
+) -> Result<InventoryItem, String> {
     let metadata = file_utils::get_symlink_metadata_for_path(path)?;
 
     let (device_id, inode) = file_utils::get_device_and_inode(path, &metadata)?;
 
-    let mtime = anchor.record(device_id, file_utils::get_content_modification_timestamp_for_file(&metadata)?);
+    let mtime = anchor
+        .record(device_id, file_utils::get_content_modification_timestamp_for_file(&metadata)?);
     let ctime = file_utils::get_metadata_modification_timestamp_for_file(&metadata);
 
     let (user_id, group_id) = file_utils::get_owners_for_file(&metadata);
 
-    Ok(
-        InventoryItem {
-            metadata_change_timestamp: ctime,
-            content_change_timestamp: mtime,
-            device: device_id,
-            inode,
-            item_type,
-            user_id,
-            group_id,
-            file_size: metadata.len(),
-            hash,
-            file_name_length: name.len() as u64,
-            state: InventoryItemState::Normal,
-            name: String::from(name),
-        }
-    )
+    Ok(InventoryItem {
+        metadata_change_timestamp: ctime,
+        content_change_timestamp: mtime,
+        device: device_id,
+        inode,
+        item_type,
+        user_id,
+        group_id,
+        file_size: metadata.len(),
+        hash,
+        file_name_length: name.len() as u64,
+        state: InventoryItemState::Normal,
+        name: String::from(name),
+    })
 }
 
 /// Whether the directory at `path` may be safely replaced (by a file, or cleared to make
@@ -1340,28 +1470,46 @@ pub fn directory_is_safe_to_replace(ledger: &ShardLedger, path: &str) -> Result<
 /// * `key`          - The warehouse path key of the directory.
 /// * `ignore_rules` - The built-in ignore rules, read once by the caller.
 /// * `registered`   - The registered directory keys, read once by the caller.
-fn directory_has_no_untracked_content(key: &str,
-                                      ignore_rules: &file_utils::IgnoreRules,
-                                      registered: &BTreeSet<String>) -> Result<bool, String> {
-    let fs_path = if key.is_empty() { std::path::PathBuf::from(".") } else { std::path::PathBuf::from(key) };
+fn directory_has_no_untracked_content(
+    key: &str,
+    ignore_rules: &file_utils::IgnoreRules,
+    registered: &BTreeSet<String>,
+) -> Result<bool, String> {
+    let fs_path =
+        if key.is_empty() { std::path::PathBuf::from(".") } else { std::path::PathBuf::from(key) };
 
     let (_, bytes_opt) = file_utils::retrieve_inventory_or_none_by_key(key)?;
     let inventory = match bytes_opt {
-        Some(bytes) => parser::inventory::inventory_parser::parse_inventory(&bytes)
-            .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e))?,
+        Some(bytes) => {
+            parser::inventory::inventory_parser::parse_inventory(&bytes).map_err(|e| {
+                format!("Error while parsing the inventory of folder \"{}\": {}", key, e)
+            })?
+        }
         None => Inventory::new(),
     };
 
     let context = file_utils::RuleContext::above_root();
 
     for entry_result in file_utils::read_directory(&fs_path)? {
-        let entry = entry_result.map_err(|e| format!("Error while reading directory entry: {}", e))?;
+        let entry =
+            entry_result.map_err(|e| format!("Error while reading directory entry: {}", e))?;
         let name = file_utils::get_name_for_file_or_directory(&entry)?;
         let entry_key = if key.is_empty() { name.clone() } else { format!("{}/{}", key, name) };
 
         // Ignored content, an entry that took over a tracked name as the other type, and another
         // working tree's root are all untracked.
-        if !matches!(rule_verdict(ignore_rules, &context, Some(&inventory), &entry, &name, &entry_key, registered)?, RuleVerdict::Walk) {
+        if !matches!(
+            rule_verdict(
+                ignore_rules,
+                &context,
+                Some(&inventory),
+                &entry,
+                &name,
+                &entry_key,
+                registered
+            )?,
+            RuleVerdict::Walk
+        ) {
             return Ok(false);
         }
 
@@ -1373,7 +1521,8 @@ fn directory_has_no_untracked_content(key: &str,
         let is_tracked = if item_type.is_file() {
             has_live_entry(&inventory, &name)
         } else {
-            registered.contains(&entry_key) && directory_has_no_untracked_content(&entry_key, ignore_rules, registered)?
+            registered.contains(&entry_key)
+                && directory_has_no_untracked_content(&entry_key, ignore_rules, registered)?
         };
 
         if !is_tracked {
@@ -1432,19 +1581,27 @@ fn directory_has_no_untracked_content(key: &str,
 ///                   publish. Every shard before the first failure in metadata order is handed
 ///                   to the publish step when the blob batch finishes; a blob-batch failure
 ///                   publishes nothing from this pass — see the doc comment above.
-pub fn refresh_tracked_entries(refuse_redacted: impl Fn(&str, &str) -> String) -> Result<(), String> {
+pub fn refresh_tracked_entries(
+    refuse_redacted: impl Fn(&str, &str) -> String,
+) -> Result<(), String> {
     refresh_tracked(None, refuse_redacted)
 }
 
 /// [`refresh_tracked_entries`] for the entries at or under `paths` (warehouse path keys) only: a
 /// partial park's. No other entry is rehashed, marked deleted or given fresh stat data, so what is
 /// staged outside `paths`, and what is not, stays as it was.
-pub fn refresh_tracked_entries_under(paths: &[String], refuse_redacted: impl Fn(&str, &str) -> String) -> Result<(), String> {
+pub fn refresh_tracked_entries_under(
+    paths: &[String],
+    refuse_redacted: impl Fn(&str, &str) -> String,
+) -> Result<(), String> {
     refresh_tracked(Some(paths), refuse_redacted)
 }
 
 /// [`refresh_tracked_entries`], over the entries at or under `under` when it is given.
-fn refresh_tracked(under: Option<&[String]>, refuse_redacted: impl Fn(&str, &str) -> String) -> Result<(), String> {
+fn refresh_tracked(
+    under: Option<&[String]>,
+    refuse_redacted: impl Fn(&str, &str) -> String,
+) -> Result<(), String> {
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
 
     let Some(metadata) = metadata_opt else {
@@ -1470,20 +1627,34 @@ fn refresh_tracked(under: Option<&[String]>, refuse_redacted: impl Fn(&str, &str
     // own anchor, its own shard, its own files), and they are taken up below in metadata order.
     // Restricted, only a shard that can list a path at or under `under` is read: one at or under
     // a path, or an ancestor of one.
-    let keys: Vec<&str> = metadata.iter().map(|entry| metadata_entry_to_key(entry))
-        .filter(|key| under.is_none_or(|paths| paths.iter().any(|path| path_utils::covers(path, key) || path_utils::covers(key, path))))
+    let keys: Vec<&str> = metadata
+        .iter()
+        .map(|entry| metadata_entry_to_key(entry))
+        .filter(|key| {
+            under.is_none_or(|paths| {
+                paths
+                    .iter()
+                    .any(|path| path_utils::covers(path, key) || path_utils::covers(key, path))
+            })
+        })
         .collect();
-    let decisions = fanout_utils::fanout_map(&keys, |key| decide_tracked_refresh(key, under, &blob_batch));
+    let decisions =
+        fanout_utils::fanout_map(&keys, |key| decide_tracked_refresh(key, under, &blob_batch));
 
     for (key, decision) in keys.iter().zip(decisions) {
         match decision {
             // Whether only stat data went stale (the rollup kept) or content changed (every
             // rollup above cleared) is the publish's to decide, against the shard on disk.
-            Ok(Some(inventory)) => { writes.insert(key.to_string(), inventory); }
+            Ok(Some(inventory)) => {
+                writes.insert(key.to_string(), inventory);
+            }
             Ok(None) => {}
             // The first failure in metadata order ends the pass there: no shard after it is
             // published, though the fan-out decided them too (see the function's doc comment).
-            Err(e) => { result = Err(e); break; }
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
         }
     }
 
@@ -1505,7 +1676,12 @@ fn refresh_tracked(under: Option<&[String]>, refuse_redacted: impl Fn(&str, &str
     // publishing the clean shard over a blob that never landed.
     let blob_batch_published = match blob_batch.finish() {
         Ok(()) => true,
-        Err(e) => { if result.is_ok() { result = Err(e); } false }
+        Err(e) => {
+            if result.is_ok() {
+                result = Err(e);
+            }
+            false
+        }
     };
 
     // Publish every shard this pass decided to rewrite — see `shard_write::publish_shards`'s doc
@@ -1517,7 +1693,9 @@ fn refresh_tracked(under: Option<&[String]>, refuse_redacted: impl Fn(&str, &str
         }
 
         if let Err(e) = publish_shards(&mut ledger, ShardPublish::of(writes)) {
-            if result.is_ok() { result = Err(e); }
+            if result.is_ok() {
+                result = Err(e);
+            }
         }
     }
 
@@ -1531,9 +1709,11 @@ fn refresh_tracked(under: Option<&[String]>, refuse_redacted: impl Fn(&str, &str
 /// * `Ok(Some(Inventory))` - The shard's new content, when any entry changed (stat data included).
 /// * `Ok(None)`            - When nothing about the shard changed, or it has no shard file.
 /// * `Err(String)`         - If the shard could not be read or parsed, or a file not processed.
-fn decide_tracked_refresh(key: &str,
-                          under: Option<&[String]>,
-                          blob_batch: &file_utils::WriteBatch) -> Result<Option<Inventory>, String> {
+fn decide_tracked_refresh(
+    key: &str,
+    under: Option<&[String]>,
+    blob_batch: &file_utils::WriteBatch,
+) -> Result<Option<Inventory>, String> {
     // Before this decision stats anything below — see `refresh_tracked_entries`'s doc comment.
     let anchor = file_utils::take_stat_anchor()?;
 
@@ -1558,7 +1738,8 @@ fn decide_tracked_refresh(key: &str,
 
         let entry_key = if key.is_empty() { name.clone() } else { format!("{}/{}", key, name) };
 
-        if under.is_some_and(|paths| !paths.iter().any(|path| path_utils::covers(path, &entry_key))) {
+        if under.is_some_and(|paths| !paths.iter().any(|path| path_utils::covers(path, &entry_key)))
+        {
             continue;
         }
 
@@ -1583,10 +1764,17 @@ fn decide_tracked_refresh(key: &str,
         // `refresh_tracked_entries`'s batch comment. Staging an unchanged file's blob too heals one
         // that went missing from the store, as `load` does.
         let rebuilt = match classify_file_against_entry(
-            &item, &metadata, item_type, &file_path, &name, IngestMode::Store, anchor,
+            &item,
+            &metadata,
+            item_type,
+            &file_path,
+            &name,
+            IngestMode::Store,
+            anchor,
         )? {
             FileVerdict::UnchangedByStat => continue,
-            FileVerdict::UnchangedByHash(rebuilt, object) | FileVerdict::Modified(rebuilt, object) => {
+            FileVerdict::UnchangedByHash(rebuilt, object)
+            | FileVerdict::Modified(rebuilt, object) => {
                 if let Some(mut object) = object {
                     object.store_deferred(blob_batch)?;
                 }
@@ -1706,17 +1894,23 @@ pub struct RollupSkipPlan {
 /// * `Err(String)`           - If the metadata file, a head tree on the walk, or a read shard at
 ///                             or before the first conflict in sorted key order could not be
 ///                             read or parsed.
-pub fn prepare_stack_inventory(skip: Option<(&str, &PathScope)>) -> Result<PreparedInventory, String> {
+pub fn prepare_stack_inventory(
+    skip: Option<(&str, &PathScope)>,
+) -> Result<PreparedInventory, String> {
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
 
     let Some(metadata) = metadata_opt else {
         return Ok(PreparedInventory {
-            metadata: None, shards: BTreeMap::new(), has_conflict: false, skip: RollupSkipPlan::default(),
+            metadata: None,
+            shards: BTreeMap::new(),
+            has_conflict: false,
+            skip: RollupSkipPlan::default(),
             layout: DirectoryLayout::default(),
         });
     };
 
-    let registered: BTreeSet<&str> = metadata.iter().map(|entry| metadata_entry_to_key(entry)).collect();
+    let registered: BTreeSet<&str> =
+        metadata.iter().map(|entry| metadata_entry_to_key(entry)).collect();
     let (keys, children) = directory_relation(&registered);
 
     let mut parsed: BTreeMap<String, Result<Option<(Inventory, bool)>, String>> = BTreeMap::new();
@@ -1725,24 +1919,39 @@ pub fn prepare_stack_inventory(skip: Option<(&str, &PathScope)>) -> Result<Prepa
     match skip.filter(|_| rollup_skip_enabled()) {
         None => {
             let keys: Vec<&str> = registered.iter().copied().collect();
-            for (key, result) in keys.iter().zip(fanout_utils::fanout_map(&keys, |key| read_stack_shard(key))) {
+            for (key, result) in
+                keys.iter().zip(fanout_utils::fanout_map(&keys, |key| read_stack_shard(key)))
+            {
                 parsed.insert(key.to_string(), result);
             }
         }
         Some((head_root_tree_hash, scope)) => {
-            read_unskipped_shards(&registered, &children, head_root_tree_hash, scope, &mut parsed, &mut plan)?;
+            read_unskipped_shards(
+                &registered,
+                &children,
+                head_root_tree_hash,
+                scope,
+                &mut parsed,
+                &mut plan,
+            )?;
         }
     }
 
     let layout = if plan.pruned.is_empty() {
         DirectoryLayout { keys, children: Arc::new(children) }
     } else {
-        let children = children.into_iter()
+        let children = children
+            .into_iter()
             .filter(|(key, _)| !plan.pruned.contains(key))
-            .map(|(key, child_keys)| (key, child_keys.into_iter().filter(|c| !plan.pruned.contains(c)).collect()))
+            .map(|(key, child_keys)| {
+                (key, child_keys.into_iter().filter(|c| !plan.pruned.contains(c)).collect())
+            })
             .collect();
 
-        DirectoryLayout { keys: keys.difference(&plan.pruned).cloned().collect(), children: Arc::new(children) }
+        DirectoryLayout {
+            keys: keys.difference(&plan.pruned).cloned().collect(),
+            children: Arc::new(children),
+        }
     };
 
     // The deterministic fold: `parsed` is a `BTreeMap`, so walking it stops at the first `Err` or
@@ -1756,33 +1965,53 @@ pub fn prepare_stack_inventory(skip: Option<(&str, &PathScope)>) -> Result<Prepa
                 shards.insert(key, inventory);
 
                 if has_conflict {
-                    return Ok(PreparedInventory { metadata: Some(metadata), shards, has_conflict: true, skip: plan, layout });
+                    return Ok(PreparedInventory {
+                        metadata: Some(metadata),
+                        shards,
+                        has_conflict: true,
+                        skip: plan,
+                        layout,
+                    });
                 }
             }
             Err(e) => return Err(e),
         }
     }
 
-    Ok(PreparedInventory { metadata: Some(metadata), shards, has_conflict: false, skip: plan, layout })
+    Ok(PreparedInventory {
+        metadata: Some(metadata),
+        shards,
+        has_conflict: false,
+        skip: plan,
+        layout,
+    })
 }
 
 /// Every registered key plus all of its ancestors and the root `""` (none when nothing is
 /// registered), and the parent → children relation over them, each child list in key order.
-fn directory_relation(registered: &BTreeSet<&str>) -> (BTreeSet<String>, BTreeMap<String, Vec<String>>) {
+fn directory_relation(
+    registered: &BTreeSet<&str>,
+) -> (BTreeSet<String>, BTreeMap<String, Vec<String>>) {
     let mut keys: BTreeSet<String> = BTreeSet::new();
 
     for &registered_key in registered {
         let mut key = registered_key;
 
         while keys.insert(key.to_string()) && !key.is_empty() {
-            key = key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR).map(|(parent, _)| parent).unwrap_or("");
+            key = key
+                .rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
+                .map(|(parent, _)| parent)
+                .unwrap_or("");
         }
     }
 
     let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for key in keys.iter().filter(|key| !key.is_empty()) {
-        let parent = key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR).map(|(parent, _)| parent).unwrap_or("");
+        let parent = key
+            .rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
+            .map(|(parent, _)| parent)
+            .unwrap_or("");
         children.entry(parent.to_string()).or_default().push(key.clone());
     }
 
@@ -1804,7 +2033,8 @@ fn directory_relation(registered: &BTreeSet<&str>) -> (BTreeSet<String>, BTreeMa
 /// * `Err(String)`    - If the volume could not say for some name.
 pub fn nested_metadata_entry(prepared: &PreparedInventory) -> Result<Option<String>, String> {
     for (key, shard) in &prepared.shards {
-        let live: Vec<&str> = shard.get_items()
+        let live: Vec<&str> = shard
+            .get_items()
             .filter(|(_, item)| item.state != InventoryItemState::Deleted)
             .map(|(name, _)| name.as_str())
             .collect();
@@ -1839,29 +2069,35 @@ pub fn nested_metadata_entry(prepared: &PreparedInventory) -> Result<Option<Stri
 fn read_stack_shard(key: &str) -> Result<Option<(Inventory, bool)>, String> {
     let (_, bytes_opt) = file_utils::retrieve_inventory_or_none_by_key(key)?;
 
-    let Some(bytes) = bytes_opt else { return Ok(None); };
+    let Some(bytes) = bytes_opt else {
+        return Ok(None);
+    };
 
     let inventory = parser::inventory::inventory_parser::parse_inventory(&bytes)
         .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e))?;
 
-    let has_conflict = inventory.get_items().any(|(_, item)| matches!(
-        item.state,
-        InventoryItemState::FirstParentConflict
-            | InventoryItemState::SecondParentConflict
-            | InventoryItemState::ThirdParentConflict
-    ));
+    let has_conflict = inventory.get_items().any(|(_, item)| {
+        matches!(
+            item.state,
+            InventoryItemState::FirstParentConflict
+                | InventoryItemState::SecondParentConflict
+                | InventoryItemState::ThirdParentConflict
+        )
+    });
 
     Ok(Some((inventory, has_conflict)))
 }
 
 /// The top-down walk behind [`prepare_stack_inventory`]'s skip: read one depth of the tree at a
 /// time, decide which of its keys are skip roots, and descend only into the rest.
-fn read_unskipped_shards(registered: &BTreeSet<&str>,
-                         children: &BTreeMap<String, Vec<String>>,
-                         head_root_tree_hash: &str,
-                         scope: &PathScope,
-                         parsed: &mut BTreeMap<String, Result<Option<(Inventory, bool)>, String>>,
-                         plan: &mut RollupSkipPlan) -> Result<(), String> {
+fn read_unskipped_shards(
+    registered: &BTreeSet<&str>,
+    children: &BTreeMap<String, Vec<String>>,
+    head_root_tree_hash: &str,
+    scope: &PathScope,
+    parsed: &mut BTreeMap<String, Result<Option<(Inventory, bool)>, String>>,
+    plan: &mut RollupSkipPlan,
+) -> Result<(), String> {
     let scope_is_full = scope.is_full();
     let in_scope = |key: &str| scope_is_full || scope.classify(key) == ScopeClass::InScope;
 
@@ -1871,9 +2107,15 @@ fn read_unskipped_shards(registered: &BTreeSet<&str>,
         vec![("", Some(head_root_tree_hash.to_string()), scope_is_full)];
 
     while !frontier.is_empty() {
-        let to_read: Vec<&str> = frontier.iter().map(|(key, _, _)| *key).filter(|key| registered.contains(key)).collect();
+        let to_read: Vec<&str> = frontier
+            .iter()
+            .map(|(key, _, _)| *key)
+            .filter(|key| registered.contains(key))
+            .collect();
 
-        for (key, result) in to_read.iter().zip(fanout_utils::fanout_map(&to_read, |key| read_stack_shard(key))) {
+        for (key, result) in
+            to_read.iter().zip(fanout_utils::fanout_map(&to_read, |key| read_stack_shard(key)))
+        {
             parsed.insert(key.to_string(), result);
         }
 
@@ -1896,8 +2138,12 @@ fn read_unskipped_shards(registered: &BTreeSet<&str>,
                         return Ok(());
                     }
 
-                    let (parent, name) = key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR).unwrap_or(("", key));
-                    plan.injections.entry(parent.to_string()).or_default().push((name.to_string(), rollup.clone()));
+                    let (parent, name) =
+                        key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR).unwrap_or(("", key));
+                    plan.injections
+                        .entry(parent.to_string())
+                        .or_default()
+                        .push((name.to_string(), rollup.clone()));
                     continue;
                 }
             }
@@ -1918,14 +2164,24 @@ fn read_unskipped_shards(registered: &BTreeSet<&str>,
         for ((key, _), head_tree) in descend.iter().zip(head_trees) {
             let head_tree = head_tree?;
             let head_subtrees: BTreeMap<&str, &str> = match &head_tree {
-                Some(tree) => tree.get_subtrees().map(|(name, item)| (name.as_str(), item.hash.as_str())).collect(),
+                Some(tree) => tree
+                    .get_subtrees()
+                    .map(|(name, item)| (name.as_str(), item.hash.as_str()))
+                    .collect(),
                 None => BTreeMap::new(),
             };
             let key_in_scope = in_scope(key);
 
             for child_key in children[*key].iter().map(String::as_str) {
-                let child_name = child_key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR).map(|(_, name)| name).unwrap_or(child_key);
-                next.push((child_key, head_subtrees.get(child_name).map(|hash| hash.to_string()), key_in_scope));
+                let child_name = child_key
+                    .rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
+                    .map(|(_, name)| name)
+                    .unwrap_or(child_key);
+                next.push((
+                    child_key,
+                    head_subtrees.get(child_name).map(|hash| hash.to_string()),
+                    key_in_scope,
+                ));
             }
         }
 
@@ -1936,7 +2192,11 @@ fn read_unskipped_shards(registered: &BTreeSet<&str>,
 }
 
 /// Add `key` and every key beneath it (through `children`) to `pruned`.
-fn prune_keys_under(key: &str, children: &BTreeMap<String, Vec<String>>, pruned: &mut BTreeSet<String>) {
+fn prune_keys_under(
+    key: &str,
+    children: &BTreeMap<String, Vec<String>>,
+    pruned: &mut BTreeSet<String>,
+) {
     pruned.insert(key.to_string());
 
     if let Some(child_keys) = children.get(key) {
@@ -1978,7 +2238,6 @@ pub fn has_conflict_entries() -> Result<bool, String> {
     Ok(false)
 }
 
-
 /// Like [`has_conflict_entries`], but against an already-parsed [`PreparedInventory`] snapshot
 /// instead of reading and parsing the shards again. Used by `stack` (`stack_utils::stack_parcel`),
 /// which must still abort before any warehouse mutation when this is true.
@@ -2018,8 +2277,10 @@ pub fn list_conflict_paths() -> Result<Vec<String>, String> {
             continue;
         };
 
-        let inventory = parser::inventory::inventory_parser::parse_inventory(&bytes)
-            .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e))?;
+        let inventory =
+            parser::inventory::inventory_parser::parse_inventory(&bytes).map_err(|e| {
+                format!("Error while parsing the inventory of folder \"{}\": {}", key, e)
+            })?;
 
         for (name, item) in inventory.get_items() {
             let is_conflict = matches!(
@@ -2053,7 +2314,11 @@ pub fn list_conflict_paths() -> Result<Vec<String>, String> {
 ///
 /// # Returns
 /// * `InventoryItem` - The stale inventory item.
-pub fn build_stale_inventory_item(name: &str, hash: String, item_type: DirEntryType) -> InventoryItem {
+pub fn build_stale_inventory_item(
+    name: &str,
+    hash: String,
+    item_type: DirEntryType,
+) -> InventoryItem {
     InventoryItem {
         metadata_change_timestamp: 0,
         content_change_timestamp: UNPROVEN_MTIME,
@@ -2072,8 +2337,15 @@ pub fn build_stale_inventory_item(name: &str, hash: String, item_type: DirEntryT
 
 /// Build the entry of a file not checked out because its content is unavailable: the tree's hash
 /// and type, no stat, at [`InventoryItemState::Unavailable`].
-pub fn build_unavailable_inventory_item(name: &str, hash: String, item_type: DirEntryType) -> InventoryItem {
-    InventoryItem { state: InventoryItemState::Unavailable, ..build_stale_inventory_item(name, hash, item_type) }
+pub fn build_unavailable_inventory_item(
+    name: &str,
+    hash: String,
+    item_type: DirEntryType,
+) -> InventoryItem {
+    InventoryItem {
+        state: InventoryItemState::Unavailable,
+        ..build_stale_inventory_item(name, hash, item_type)
+    }
 }
 
 impl ShardLedger {
@@ -2087,17 +2359,22 @@ impl ShardLedger {
     /// # Returns
     /// * `Ok(())`      - If the shard was updated.
     /// * `Err(String)` - If the shard could not be read, parsed or written.
-    pub fn update_shard(&mut self,
-                        key: &str,
-                        change: impl FnOnce(&mut Inventory) -> Result<(), String>) -> Result<(), String> {
+    pub fn update_shard(
+        &mut self,
+        key: &str,
+        change: impl FnOnce(&mut Inventory) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut inventory = self.inventory(key)?.unwrap_or_else(Inventory::new);
 
         change(&mut inventory)?;
 
-        publish_shards(self, ShardPublish {
-            register: BTreeSet::from([key.to_string()]),
-            ..ShardPublish::one(key, inventory)
-        })
+        publish_shards(
+            self,
+            ShardPublish {
+                register: BTreeSet::from([key.to_string()]),
+                ..ShardPublish::one(key, inventory)
+            },
+        )
     }
 }
 
@@ -2137,7 +2414,9 @@ fn sweep_unregistered_shards() {
         return;
     };
 
-    let registered: BTreeSet<(String, String)> = metadata_opt.unwrap_or_default().iter()
+    let registered: BTreeSet<(String, String)> = metadata_opt
+        .unwrap_or_default()
+        .iter()
         .map(|entry| file_utils::shard_address(metadata_entry_to_key(entry)))
         .collect();
 
@@ -2152,7 +2431,9 @@ fn sweep_unregistered_shards() {
     }
 
     let read = |folder: &Path| -> Vec<std::fs::DirEntry> {
-        std::fs::read_dir(folder).map(|entries| entries.filter_map(Result::ok).collect()).unwrap_or_default()
+        std::fs::read_dir(folder)
+            .map(|entries| entries.filter_map(Result::ok).collect())
+            .unwrap_or_default()
     };
 
     for fan_out in read(&store_root) {
@@ -2208,10 +2489,13 @@ pub(crate) fn non_directory_stands_over(key: &str) -> bool {
 /// * `old_inventory` - The inventory of the previous load.
 /// * `new_inventory` - The inventory being rebuilt from the working directory.
 /// * `directory_names` - The names of the directories the walk found in this directory.
-fn carry_over_missing_entries_as_deleted(old_inventory: &Inventory,
-                                         new_inventory: &mut Inventory,
-                                         directory_names: &HashSet<String>) {
-    let missing_items: Vec<InventoryItem> = old_inventory.get_items()
+fn carry_over_missing_entries_as_deleted(
+    old_inventory: &Inventory,
+    new_inventory: &mut Inventory,
+    directory_names: &HashSet<String>,
+) {
+    let missing_items: Vec<InventoryItem> = old_inventory
+        .get_items()
         .filter(|(name, _)| new_inventory.get_item_by_name(name).is_none())
         .map(|(_, item)| (**item).clone())
         .collect();
@@ -2271,7 +2555,9 @@ fn write_metadata_to_file(path: &Path, metadata: &BTreeSet<String>) -> Result<()
     let closed = close_under_ancestors(metadata);
 
     let metadata_bytes = record_utils::to_bytes(
-        file_utils::INVENTORY_METADATA_RECORD, file_utils::INVENTORY_METADATA_VERSION, &closed
+        file_utils::INVENTORY_METADATA_RECORD,
+        file_utils::INVENTORY_METADATA_VERSION,
+        &closed,
     );
 
     // Replaced atomically, so a crash mid-write leaves the old metadata and never a torn file
@@ -2442,8 +2728,11 @@ impl ShardLedger {
     /// * `Err(String)`           - If the shard of a registered key could not be read or parsed.
     pub fn inventory(&self, key: &str) -> Result<Option<Inventory>, String> {
         self.retrieve(key)?
-            .map(|bytes| parser::inventory::inventory_parser::parse_inventory(&bytes)
-                .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e)))
+            .map(|bytes| {
+                parser::inventory::inventory_parser::parse_inventory(&bytes).map_err(|e| {
+                    format!("Error while parsing the inventory of folder \"{}\": {}", key, e)
+                })
+            })
             .transpose()
     }
 
@@ -2482,14 +2771,19 @@ impl ShardLedger {
     ///                   their ancestors.
     /// * `Err(String)` - If an address could not be cleared or synced, or the metadata written;
     ///                   no key of `keys` this call would have added may then be published.
-    pub fn update(&mut self, removed: &BTreeSet<String>, keys: &BTreeSet<String>) -> Result<(), String> {
+    pub fn update(
+        &mut self,
+        removed: &BTreeSet<String>,
+        keys: &BTreeSet<String>,
+    ) -> Result<(), String> {
         let mut kept = self.entries.clone();
 
         for key in removed {
             kept.remove(&key_to_metadata_entry(key));
         }
 
-        let wanted = close_under_ancestors(&keys.iter().map(|key| key_to_metadata_entry(key)).collect());
+        let wanted =
+            close_under_ancestors(&keys.iter().map(|key| key_to_metadata_entry(key)).collect());
         let new_entries: BTreeSet<String> = wanted.difference(&kept).cloned().collect();
 
         kept.extend(wanted);
@@ -2518,13 +2812,15 @@ impl ShardLedger {
     pub fn replace(keys: &BTreeSet<String>) -> Result<ShardLedger, String> {
         let store_root = file_utils::get_inventory_store_root()?;
 
-        remove_store_entry(&store_root).map_err(|e| format!("Error while clearing the staging area: {}", e))?;
+        remove_store_entry(&store_root)
+            .map_err(|e| format!("Error while clearing the staging area: {}", e))?;
 
         let inventory_root = file_utils::get_path_inventory_root();
         file_utils::create_folder_if_not_exists(&inventory_root)?;
         file_utils::sync_folders_before_flushed_write(&BTreeSet::from([inventory_root]))?;
 
-        let entries = close_under_ancestors(&keys.iter().map(|key| key_to_metadata_entry(key)).collect());
+        let entries =
+            close_under_ancestors(&keys.iter().map(|key| key_to_metadata_entry(key)).collect());
         write_metadata_to_file(&file_utils::get_inventory_metadata_path(), &entries)?;
 
         Ok(ShardLedger { entries })
@@ -2542,14 +2838,19 @@ impl ShardLedger {
     /// * `Ok(ShardLedger)` - The new registered set, durably written.
     /// * `Err(String)`     - If the metadata could not be written.
     pub fn rebuild(keys: &BTreeSet<String>) -> Result<ShardLedger, String> {
-        let entries = close_under_ancestors(&keys.iter().map(|key| key_to_metadata_entry(key)).collect());
+        let entries =
+            close_under_ancestors(&keys.iter().map(|key| key_to_metadata_entry(key)).collect());
         write_metadata_to_file(&file_utils::get_inventory_metadata_path(), &entries)?;
 
         Ok(ShardLedger { entries })
     }
 
     /// Clear and sync `new_entries`' addresses, then write `entries` as the metadata.
-    fn publish(&mut self, new_entries: &BTreeSet<String>, entries: BTreeSet<String>) -> Result<(), String> {
+    fn publish(
+        &mut self,
+        new_entries: &BTreeSet<String>,
+        entries: BTreeSet<String>,
+    ) -> Result<(), String> {
         if !new_entries.is_empty() {
             clear_new_addresses(new_entries)?;
         }
@@ -2597,17 +2898,19 @@ fn clear_new_addresses(new_entries: &BTreeSet<String>) -> Result<(), String> {
     let mut folders: BTreeSet<std::path::PathBuf> = BTreeSet::new();
     folders.insert(inventory_root);
 
-    let judge_error = |path: &Path, e: std::io::Error| format!(
-        "Error while reading \"{}\" in the staging area: {}", path.to_string_lossy(), e
-    );
+    let judge_error = |path: &Path, e: std::io::Error| {
+        format!("Error while reading \"{}\" in the staging area: {}", path.to_string_lossy(), e)
+    };
 
     let store_exists = match std::fs::symlink_metadata(&store_root) {
         Ok(metadata) if metadata.is_dir() => true,
-        Ok(_) => return Err(format!(
-            "The staging area's store \"{}\" is not a folder, so nothing can be staged. Remove it, then \
+        Ok(_) => {
+            return Err(format!(
+                "The staging area's store \"{}\" is not a folder, so nothing can be staged. Remove it, then \
             run \"forklift unload .\" to reset the staging area to the pallet head.",
-            store_root.to_string_lossy()
-        )),
+                store_root.to_string_lossy()
+            ));
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(judge_error(&store_root, e)),
     };
@@ -2618,9 +2921,13 @@ fn clear_new_addresses(new_entries: &BTreeSet<String>) -> Result<(), String> {
             let (fan_out_name, shard_name) = file_utils::shard_address(key);
             let fan_out = store_root.join(&fan_out_name);
 
-            let clear_error = |e: std::io::Error| format!(
-                "Error while clearing the inventory of folder \"{}\": {}", load_guard_utils::display_path(key), e
-            );
+            let clear_error = |e: std::io::Error| {
+                format!(
+                    "Error while clearing the inventory of folder \"{}\": {}",
+                    load_guard_utils::display_path(key),
+                    e
+                )
+            };
 
             match std::fs::symlink_metadata(&fan_out) {
                 Ok(metadata) if metadata.is_dir() => {
@@ -2642,9 +2949,11 @@ fn clear_new_addresses(new_entries: &BTreeSet<String>) -> Result<(), String> {
 /// The kind a file has against its entry, given the kind a fresh `stat` reports (see
 /// [`file_utils::effective_kind`]). The bit belongs to the path until a removal is stacked: an
 /// entry staged for removal lends it too, so `remove` then `load` of the same file round-trips.
-pub fn effective_kind(existing: &InventoryItem,
-                      metadata: &std::fs::Metadata,
-                      stat_kind: DirEntryType) -> Result<DirEntryType, String> {
+pub fn effective_kind(
+    existing: &InventoryItem,
+    metadata: &std::fs::Metadata,
+    stat_kind: DirEntryType,
+) -> Result<DirEntryType, String> {
     file_utils::effective_kind(metadata, stat_kind, existing.item_type)
 }
 
@@ -2675,10 +2984,12 @@ pub fn effective_kind(existing: &InventoryItem,
 /// # Returns
 /// * `true`  - If the file is unchanged and the existing entry can be reused.
 /// * `false` - If the file changed (or freshness could not be determined).
-pub fn is_entry_unchanged(existing: &InventoryItem,
-                      metadata: &std::fs::Metadata,
-                      item_type: DirEntryType,
-                      path: &Path) -> bool {
+pub fn is_entry_unchanged(
+    existing: &InventoryItem,
+    metadata: &std::fs::Metadata,
+    item_type: DirEntryType,
+    path: &Path,
+) -> bool {
     // Compare the on-disk kind, not the chunked storage decision: `item_type` is derived from a
     // fresh `stat` and can only ever be `Normal`/`Executable`/`SymbolicLink`, while the inventory
     // entry may hold a `*Chunked` variant for the same file. Chunking is a storage choice a stat
@@ -2704,8 +3015,8 @@ pub fn is_entry_unchanged(existing: &InventoryItem,
 
     // For symlinks the stored size is the length of the target path, which is not comparable
     // to the metadata size on every platform; the other fields are sufficient for them.
-    let size_matches = item_type == DirEntryType::SymbolicLink
-        || existing.file_size == metadata.len();
+    let size_matches =
+        item_type == DirEntryType::SymbolicLink || existing.file_size == metadata.len();
 
     existing.content_change_timestamp != UNPROVEN_MTIME
         && existing.content_change_timestamp == mtime
@@ -2727,13 +3038,16 @@ pub fn is_entry_unchanged(existing: &InventoryItem,
 /// # Returns
 /// * `Ok(InventoryItem)` - The inventory item for the file.
 /// * `Err(String)`       - The error message if the inventory item could not be created.
-pub fn build_inventory_item_from_file(path: &Path,
-                                      name: &str,
-                                      item_type: DirEntryType,
-                                      anchor: file_utils::StatAnchor) -> Result<InventoryItem, String> {
+pub fn build_inventory_item_from_file(
+    path: &Path,
+    name: &str,
+    item_type: DirEntryType,
+    anchor: file_utils::StatAnchor,
+) -> Result<InventoryItem, String> {
     // A first-time `load` of a file: persist its objects. A small file returns its blob for us to
     // store; a chunked file already stored its chunks and recipe during ingest (`None`).
-    let (item, object) = build_item_and_object_for_file(path, name, item_type, IngestMode::Store, anchor)?;
+    let (item, object) =
+        build_item_and_object_for_file(path, name, item_type, IngestMode::Store, anchor)?;
 
     if let Some(mut object) = object {
         object.store()?;
@@ -2761,12 +3075,15 @@ pub fn build_inventory_item_from_file(path: &Path,
 ///                         return `Ok`) before anything may depend on it.
 /// * `Err(String)`       - The error message if the inventory item could not be created or its
 ///                         blob could not be staged.
-pub fn build_inventory_item_from_file_deferred(path: &Path,
-                                               name: &str,
-                                               item_type: DirEntryType,
-                                               batch: &file_utils::WriteBatch,
-                                               anchor: file_utils::StatAnchor) -> Result<InventoryItem, String> {
-    let (item, object) = build_item_and_object_for_file(path, name, item_type, IngestMode::Store, anchor)?;
+pub fn build_inventory_item_from_file_deferred(
+    path: &Path,
+    name: &str,
+    item_type: DirEntryType,
+    batch: &file_utils::WriteBatch,
+    anchor: file_utils::StatAnchor,
+) -> Result<InventoryItem, String> {
+    let (item, object) =
+        build_item_and_object_for_file(path, name, item_type, IngestMode::Store, anchor)?;
 
     if let Some(mut object) = object {
         object.store_deferred(batch)?;
@@ -2798,17 +3115,19 @@ pub fn build_inventory_item_from_file_deferred(path: &Path,
 /// * `Ok((InventoryItem, Option<LooseObject>))` - The item, and the unstored blob for a small
 ///   file (`None` for a chunked file, whose objects were handled per `mode`).
 /// * `Err(String)`                              - If the file could not be read or stat'ed.
-fn build_item_and_object_for_file(path: &Path,
-                                  name: &str,
-                                  item_type: DirEntryType,
-                                  mode: IngestMode,
-                                  anchor: file_utils::StatAnchor)
-                                  -> Result<(InventoryItem, Option<LooseObject>), String> {
+fn build_item_and_object_for_file(
+    path: &Path,
+    name: &str,
+    item_type: DirEntryType,
+    mode: IngestMode,
+    anchor: file_utils::StatAnchor,
+) -> Result<(InventoryItem, Option<LooseObject>), String> {
     let metadata = file_utils::get_symlink_metadata_for_path(path)?;
 
     let (device_id, inode) = file_utils::get_device_and_inode(path, &metadata)?;
 
-    let mtime = anchor.record(device_id, file_utils::get_content_modification_timestamp_for_file(&metadata)?);
+    let mtime = anchor
+        .record(device_id, file_utils::get_content_modification_timestamp_for_file(&metadata)?);
     let ctime = file_utils::get_metadata_modification_timestamp_for_file(&metadata);
 
     let (user_id, group_id) = file_utils::get_owners_for_file(&metadata);
@@ -2883,13 +3202,15 @@ pub enum FileVerdict {
 /// # Returns
 /// * `Ok(FileVerdict)` - The verdict.
 /// * `Err(String)`     - If the file could not be read or stat'ed.
-pub fn classify_file_against_entry(existing: &InventoryItem,
-                                   metadata: &std::fs::Metadata,
-                                   item_type: DirEntryType,
-                                   path: &Path,
-                                   name: &str,
-                                   mode: IngestMode,
-                                   anchor: file_utils::StatAnchor) -> Result<FileVerdict, String> {
+pub fn classify_file_against_entry(
+    existing: &InventoryItem,
+    metadata: &std::fs::Metadata,
+    item_type: DirEntryType,
+    path: &Path,
+    name: &str,
+    mode: IngestMode,
+    anchor: file_utils::StatAnchor,
+) -> Result<FileVerdict, String> {
     let item_type = effective_kind(existing, metadata, item_type)?;
 
     // A file standing where an entry is not checked out (its content unavailable) is never taken
@@ -2936,9 +3257,11 @@ pub fn classify_file_against_entry(existing: &InventoryItem,
 /// ingest's own hash decides whether the file still holds the entry's content (see
 /// [`object_utils::hash_file_as_entry`], which this must agree with). A symlink↔file flip never
 /// does: a link target and a file's bytes can hash alike without being the same content.
-fn ingest_keeps_representation(existing: &InventoryItem,
-                               metadata: &std::fs::Metadata,
-                               item_type: DirEntryType) -> bool {
+fn ingest_keeps_representation(
+    existing: &InventoryItem,
+    metadata: &std::fs::Metadata,
+    item_type: DirEntryType,
+) -> bool {
     let entry_is_link = existing.item_type == DirEntryType::SymbolicLink;
     if entry_is_link != (item_type == DirEntryType::SymbolicLink) {
         return false;
@@ -2975,13 +3298,15 @@ fn ingest_keeps_representation(existing: &InventoryItem,
 ///   missing from the store.
 /// * `Ok(None)`    - It does not (or it changed between a symlink and a file).
 /// * `Err(String)` - If the file could not be read or stat'ed.
-pub fn reprove_file(existing: &InventoryItem,
-                    item_type: DirEntryType,
-                    path: &Path,
-                    name: &str,
-                    anchor: file_utils::StatAnchor)
-                    -> Result<Option<(InventoryItem, Option<LooseObject>)>, String> {
-    let Some(hashed) = object_utils::hash_file_as_entry(name, path, existing.item_type, item_type)? else {
+pub fn reprove_file(
+    existing: &InventoryItem,
+    item_type: DirEntryType,
+    path: &Path,
+    name: &str,
+    anchor: file_utils::StatAnchor,
+) -> Result<Option<(InventoryItem, Option<LooseObject>)>, String> {
+    let Some(hashed) = object_utils::hash_file_as_entry(name, path, existing.item_type, item_type)?
+    else {
         return Ok(None);
     };
 
@@ -2989,7 +3314,8 @@ pub fn reprove_file(existing: &InventoryItem,
         return Ok(None);
     }
 
-    let stored_type = if existing.item_type.is_chunked() { item_type.to_chunked() } else { item_type };
+    let stored_type =
+        if existing.item_type.is_chunked() { item_type.to_chunked() } else { item_type };
     let mut item = build_inventory_item_from_stat(path, name, hashed.hash, stored_type, anchor)?;
     item.file_size = hashed.file_size;
     let object = hashed.blob;
@@ -3026,14 +3352,23 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
     let item = match existing {
         Some(existing) => {
             let verdict = classify_file_against_entry(
-                &existing, &file_metadata, item_type, &fs_path, &file_name, IngestMode::Store, anchor,
+                &existing,
+                &file_metadata,
+                item_type,
+                &fs_path,
+                &file_name,
+                IngestMode::Store,
+                anchor,
             )?;
 
             match verdict {
                 // Loading stages the current state, so a file staged for removal comes back.
-                FileVerdict::UnchangedByStat => InventoryItem { state: InventoryItemState::Normal, ..existing },
+                FileVerdict::UnchangedByStat => {
+                    InventoryItem { state: InventoryItemState::Normal, ..existing }
+                }
                 // Storing on the unchanged-by-hash path too heals a blob missing from the store.
-                FileVerdict::UnchangedByHash(fresh, object) | FileVerdict::Modified(fresh, object) => {
+                FileVerdict::UnchangedByHash(fresh, object)
+                | FileVerdict::Modified(fresh, object) => {
                     if let Some(mut object) = object {
                         object.store()?;
                     }
@@ -3063,17 +3398,22 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
     let marker_bytes = load_guard_utils::pending_start_marker(path.as_key());
     let extra = marker_bytes.as_deref().map(|bytes| (&marker_path, bytes));
 
-    publish_shards(&mut ledger, ShardPublish {
-        register: BTreeSet::from([parent.as_key().to_string()]),
-        extra,
-        ..ShardPublish::one(parent.as_key(), inventory)
-    })
+    publish_shards(
+        &mut ledger,
+        ShardPublish {
+            register: BTreeSet::from([parent.as_key().to_string()]),
+            extra,
+            ..ShardPublish::one(parent.as_key(), inventory)
+        },
+    )
 }
 
 /// The first live entry of `writes`, shards a load is about to publish keyed by directory, whose
 /// content a redaction removes: its path and the redacted hash. A staged removal names content
 /// only to remove it, so it passes.
-fn staged_redacted(writes: &BTreeMap<String, Inventory>) -> Result<Option<(String, String)>, String> {
+fn staged_redacted(
+    writes: &BTreeMap<String, Inventory>,
+) -> Result<Option<(String, String)>, String> {
     let Some(guard) = redaction_utils::staging_guard()? else {
         return Ok(None);
     };
@@ -3085,7 +3425,8 @@ fn staged_redacted(writes: &BTreeMap<String, Inventory>) -> Result<Option<(Strin
             }
 
             if let Some(hash) = guard.names_file(&item.hash, item.item_type)? {
-                let path = if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) };
+                let path =
+                    if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) };
 
                 return Ok(Some((path, hash)));
             }
@@ -3147,15 +3488,25 @@ mod tests {
             ("src/api", false, "\"forklift unload src/api\" resets it"),
             ("src/api", true, "\"forklift unload src/api\" resets it"),
             ("my docs", false, "\"forklift unload 'my docs'\" resets it"),
-            ("my docs", true, "\"forklift unload -- <folder>\", with that path quoted for your shell, resets it"),
+            (
+                "my docs",
+                true,
+                "\"forklift unload -- <folder>\", with that path quoted for your shell, resets it",
+            ),
         ];
 
         for (folder, windows, expected) in cases {
             let message = unreadable_inventory_error(folder, "bad header.", windows);
             assert!(
-                message.starts_with(&format!("The inventory of folder \"{}\" cannot be read: bad header. \
-                    From the working tree's root, {}", folder, expected)),
-                "{:?} (windows: {}): {}", folder, windows, message
+                message.starts_with(&format!(
+                    "The inventory of folder \"{}\" cannot be read: bad header. \
+                    From the working tree's root, {}",
+                    folder, expected
+                )),
+                "{:?} (windows: {}): {}",
+                folder,
+                windows,
+                message
             );
         }
     }
@@ -3195,8 +3546,13 @@ mod tests {
         carry_over_missing_entries_as_deleted(&old_inventory, &mut new_inventory, &HashSet::new());
 
         assert_eq!(new_inventory.get_items_count(), 2);
-        assert!(new_inventory.get_item_by_name("kept.txt").unwrap().state == InventoryItemState::Normal);
-        assert!(new_inventory.get_item_by_name("gone.txt").unwrap().state == InventoryItemState::Deleted);
+        assert!(
+            new_inventory.get_item_by_name("kept.txt").unwrap().state == InventoryItemState::Normal
+        );
+        assert!(
+            new_inventory.get_item_by_name("gone.txt").unwrap().state
+                == InventoryItemState::Deleted
+        );
     }
 
     #[test]
@@ -3208,7 +3564,10 @@ mod tests {
 
         carry_over_missing_entries_as_deleted(&old_inventory, &mut new_inventory, &HashSet::new());
 
-        assert!(new_inventory.get_item_by_name("removed.txt").unwrap().state == InventoryItemState::Deleted);
+        assert!(
+            new_inventory.get_item_by_name("removed.txt").unwrap().state
+                == InventoryItemState::Deleted
+        );
     }
 
     /// A fresh warehouse root for one test — mirrors `journal_utils::tests::Scratch`.
@@ -3223,7 +3582,10 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-inventory-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-inventory-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
@@ -3254,14 +3616,21 @@ mod tests {
         std::fs::write(&target, "content\n").unwrap();
         std::os::unix::fs::symlink("target.txt", &link).unwrap();
 
-        let recorded = build_inventory_item_from_stat(&link, "link", "hash".to_string(),
-                                                      DirEntryType::SymbolicLink,
-                                                      anchor_proving_all_on(&link)).unwrap();
+        let recorded = build_inventory_item_from_stat(
+            &link,
+            "link",
+            "hash".to_string(),
+            DirEntryType::SymbolicLink,
+            anchor_proving_all_on(&link),
+        )
+        .unwrap();
         let link_metadata = std::fs::symlink_metadata(&link).unwrap();
         assert_eq!(recorded.inode, std::os::unix::fs::MetadataExt::ino(&link_metadata));
 
-        assert!(is_entry_unchanged(&recorded, &link_metadata, DirEntryType::SymbolicLink, &link),
-            "a symlink recorded from its own stat must hit the stat cache");
+        assert!(
+            is_entry_unchanged(&recorded, &link_metadata, DirEntryType::SymbolicLink, &link),
+            "a symlink recorded from its own stat must hit the stat cache"
+        );
     }
 
     /// The Windows identity opens the link itself, not its target, so a dangling link has one and
@@ -3284,11 +3653,16 @@ mod tests {
             .expect("a dangling symlink must have an identity");
 
         std::fs::write(&target, "content\n").unwrap();
-        let target_identity = file_utils::get_device_and_inode(&target, &std::fs::metadata(&target).unwrap()).unwrap();
+        let target_identity =
+            file_utils::get_device_and_inode(&target, &std::fs::metadata(&target).unwrap())
+                .unwrap();
 
         assert_ne!(identity, target_identity, "a symlink's identity must not be its target's");
-        assert_eq!(file_utils::get_device_and_inode(&link, &dangling).unwrap(), identity,
-            "a symlink's identity must not change when its target appears");
+        assert_eq!(
+            file_utils::get_device_and_inode(&link, &dangling).unwrap(),
+            identity,
+            "a symlink's identity must not change when its target appears"
+        );
     }
 
     /// The alias probe's full id names an entry, not a spelling: two hard links to one file share
@@ -3305,10 +3679,16 @@ mod tests {
         std::fs::hard_link(&first, &hard_link).unwrap();
 
         let first_id = file_utils::get_full_file_id(&first).unwrap();
-        assert_eq!(file_utils::get_full_file_id(&hard_link).unwrap(), first_id,
-            "two hard links to one file must share an id");
-        assert_ne!(file_utils::get_full_file_id(&second).unwrap(), first_id,
-            "two files must not share an id");
+        assert_eq!(
+            file_utils::get_full_file_id(&hard_link).unwrap(),
+            first_id,
+            "two hard links to one file must share an id"
+        );
+        assert_ne!(
+            file_utils::get_full_file_id(&second).unwrap(),
+            first_id,
+            "two files must not share an id"
+        );
 
         let link = scratch.root.join("link");
         if std::os::windows::fs::symlink_file("missing.txt", &link).is_err() {
@@ -3316,10 +3696,14 @@ mod tests {
             return;
         }
 
-        let dangling_id = file_utils::get_full_file_id(&link).expect("a dangling symlink must have an id");
+        let dangling_id =
+            file_utils::get_full_file_id(&link).expect("a dangling symlink must have an id");
         assert_ne!(dangling_id, first_id, "a symlink must have its own id");
-        assert_eq!(file_utils::get_full_file_id(&link).unwrap(), dangling_id,
-            "a dangling symlink's id must be stable");
+        assert_eq!(
+            file_utils::get_full_file_id(&link).unwrap(),
+            dangling_id,
+            "a dangling symlink's id must be stable"
+        );
     }
 
     #[test]
@@ -3347,8 +3731,11 @@ mod tests {
         let (metadata_path, _) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
         write_metadata_to_file(&metadata_path, &metadata).unwrap();
 
-        assert_eq!(has_conflict_entries(), Ok(true),
-            "park's check must report the conflict in \"aaa\", not \"zzz\"'s parse error");
+        assert_eq!(
+            has_conflict_entries(),
+            Ok(true),
+            "park's check must report the conflict in \"aaa\", not \"zzz\"'s parse error"
+        );
 
         let prepared = prepare_stack_inventory(None)
             .expect("the conflict in \"aaa\" must be reported, not \"zzz\"'s parse error");
@@ -3411,8 +3798,12 @@ mod tests {
         write_metadata_to_file(&metadata_path, &metadata).unwrap();
 
         match has_conflict_entries() {
-            Ok(answer) => panic!("a corrupt shard before the conflict must fail the check, got Ok({answer})"),
-            Err(message) => assert!(message.contains("aaa"), "the error should name \"aaa\", got: {message}"),
+            Ok(answer) => {
+                panic!("a corrupt shard before the conflict must fail the check, got Ok({answer})")
+            }
+            Err(message) => {
+                assert!(message.contains("aaa"), "the error should name \"aaa\", got: {message}")
+            }
         }
     }
 
@@ -3432,26 +3823,39 @@ mod tests {
         std::fs::create_dir_all(corrupt_path.parent().unwrap()).unwrap();
         std::fs::write(&corrupt_path, b"not a valid inventory shard").unwrap();
 
-        let metadata: BTreeSet<String> = ["aaa", "bbb", "ccc"].iter().map(|key| key.to_string()).collect();
+        let metadata: BTreeSet<String> =
+            ["aaa", "bbb", "ccc"].iter().map(|key| key.to_string()).collect();
         let (metadata_path, _) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
         write_metadata_to_file(&metadata_path, &metadata).unwrap();
 
-        let error = refresh_tracked_entries(|_, _| String::new()).expect_err("the corrupt shard must fail the refresh");
+        let error = refresh_tracked_entries(|_, _| String::new())
+            .expect_err("the corrupt shard must fail the refresh");
         assert!(error.contains("bbb"), "the error should name \"bbb\", got: {error}");
 
         let state_of = |key: &str| {
             let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
-            let shard = parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
+            let shard =
+                parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
             shard.get_item_by_name("gone-from-disk.txt").unwrap().state
         };
-        assert!(state_of("aaa") == InventoryItemState::Deleted, "the shard before the failure must be published");
-        assert!(state_of("ccc") == InventoryItemState::Normal, "no shard after the failure may be published");
+        assert!(
+            state_of("aaa") == InventoryItemState::Deleted,
+            "the shard before the failure must be published"
+        );
+        assert!(
+            state_of("ccc") == InventoryItemState::Normal,
+            "no shard after the failure may be published"
+        );
     }
 
     /// Write a shard straight to `key`'s address, registered or not: a fixture placing one, never
     /// a writer (every writer goes through a `ShardLedger`).
     fn plant_shard(inventory: &Inventory, key: &str) {
-        let path = crate::util::taint_utils::DurablePath::shard(&crate::util::taint_utils::Checkout::active(), key).unwrap();
+        let path = crate::util::taint_utils::DurablePath::shard(
+            &crate::util::taint_utils::Checkout::active(),
+            key,
+        )
+        .unwrap();
         file_utils::create_folder_if_not_exists(path.as_path().parent().unwrap()).unwrap();
         file_utils::write_file_atomically(&path, &InventoryBuilder::build(inventory)).unwrap();
     }
@@ -3470,7 +3874,8 @@ mod tests {
 
     fn read_rollup(key: &str) -> Option<String> {
         let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
-        let inventory = parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
+        let inventory =
+            parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
         inventory.get_rollup_hash().cloned()
     }
 
@@ -3493,18 +3898,27 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("a/b", |inventory| {
-            inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("a/b", |inventory| {
+                inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
+            })
+            .unwrap();
         batch.publish().unwrap();
 
         let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key("a/b").unwrap();
         let shard = parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
-        assert_eq!(shard.get_item_by_name("file.txt").unwrap().inode, 7, "the stat refresh must be published");
+        assert_eq!(
+            shard.get_item_by_name("file.txt").unwrap().inode,
+            7,
+            "the stat refresh must be published"
+        );
 
         for key in ["", "a", "a/b", "x"] {
-            assert_eq!(read_rollup(key).as_deref(), Some("rollup"),
-                "a stat-only refresh must keep the rollup of \"{key}\"");
+            assert_eq!(
+                read_rollup(key).as_deref(),
+                Some("rollup"),
+                "a stat-only refresh must keep the rollup of \"{key}\""
+            );
         }
     }
 
@@ -3514,15 +3928,21 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("a/b", |inventory| {
-            inventory.add_item(item("file.txt", 1, InventoryItemState::FirstParentConflict));
-        }).unwrap();
+        batch
+            .update("a/b", |inventory| {
+                inventory.add_item(item("file.txt", 1, InventoryItemState::FirstParentConflict));
+            })
+            .unwrap();
         batch.publish().unwrap();
 
         for key in ["", "a", "a/b"] {
             assert_eq!(read_rollup(key), None, "a state change must clear the rollup of \"{key}\"");
         }
-        assert_eq!(read_rollup("x").as_deref(), Some("rollup"), "an unrelated sibling must keep its rollup");
+        assert_eq!(
+            read_rollup("x").as_deref(),
+            Some("rollup"),
+            "an unrelated sibling must keep its rollup"
+        );
     }
 
     /// One shard listing `file.txt` as the fixture writes it, with stat data `inode` and `state`,
@@ -3535,10 +3955,14 @@ mod tests {
     }
 
     fn publish(writes: Vec<(&str, Inventory)>, removed: &[&str]) -> Result<(), String> {
-        let writes = writes.into_iter().map(|(key, inventory)| (key.to_string(), inventory)).collect();
+        let writes =
+            writes.into_iter().map(|(key, inventory)| (key.to_string(), inventory)).collect();
         let removed = removed.iter().map(|key| key.to_string()).collect();
 
-        publish_shards(&mut ShardLedger::read().unwrap(), ShardPublish { removed, ..ShardPublish::of(writes) })
+        publish_shards(
+            &mut ShardLedger::read().unwrap(),
+            ShardPublish { removed, ..ShardPublish::of(writes) },
+        )
     }
 
     /// The shard and the load marker are read where they are written, under a root whose name is
@@ -3547,18 +3971,25 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn readers_and_writers_name_the_same_inventory_paths_under_a_root_that_is_not_utf8() {
-        use std::os::unix::ffi::OsStrExt;
         use crate::util::taint_utils::{Checkout, DurablePath};
+        use std::os::unix::ffi::OsStrExt;
 
-        let root = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"forklift-not-utf8-\xff"));
+        let root =
+            std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"forklift-not-utf8-\xff"));
         let _scope = crate::globals::StorageRootScope::enter(&root);
 
         for key in ["", "a", "a/b"] {
-            assert_eq!(DurablePath::shard(&Checkout::Main, key).unwrap().as_path(),
-                file_utils::get_inventory_data_path_for_key(key).unwrap(), "the shard of {key:?}");
+            assert_eq!(
+                DurablePath::shard(&Checkout::Main, key).unwrap().as_path(),
+                file_utils::get_inventory_data_path_for_key(key).unwrap(),
+                "the shard of {key:?}"
+            );
         }
-        assert_eq!(DurablePath::load_marker(&Checkout::Main).as_path().parent(),
-            Some(file_utils::get_path_inventory_root().as_path()), "the load marker's folder");
+        assert_eq!(
+            DurablePath::load_marker(&Checkout::Main).as_path().parent(),
+            Some(file_utils::get_path_inventory_root().as_path()),
+            "the load marker's folder"
+        );
     }
 
     /// The funnel decides every rollup from the shard on disk: a stat-only rewrite keeps the one on
@@ -3568,13 +3999,25 @@ mod tests {
         let _scratch = Scratch::new("publish-classify");
         stamped_chain_with_sibling();
 
-        publish(vec![
-            ("a/b", forged_shard(7, InventoryItemState::Normal)),
-            ("x", forged_shard(1, InventoryItemState::FirstParentConflict)),
-        ], &[]).unwrap();
+        publish(
+            vec![
+                ("a/b", forged_shard(7, InventoryItemState::Normal)),
+                ("x", forged_shard(1, InventoryItemState::FirstParentConflict)),
+            ],
+            &[],
+        )
+        .unwrap();
 
-        assert_eq!(read_rollup("a/b").as_deref(), Some("rollup"), "a stat-only rewrite keeps the rollup on disk");
-        assert_eq!(read_rollup("a").as_deref(), Some("rollup"), "nothing below \"a\" changed content");
+        assert_eq!(
+            read_rollup("a/b").as_deref(),
+            Some("rollup"),
+            "a stat-only rewrite keeps the rollup on disk"
+        );
+        assert_eq!(
+            read_rollup("a").as_deref(),
+            Some("rollup"),
+            "nothing below \"a\" changed content"
+        );
         assert_eq!(read_rollup("x"), None, "a content change keeps no rollup");
         assert_eq!(read_rollup(""), None, "the ancestor of a content change keeps no rollup");
         assert_eq!(registered_inode("a/b", "file.txt"), 7, "the stat refresh is published");
@@ -3587,15 +4030,23 @@ mod tests {
         let _scratch = Scratch::new("publish-carried-ancestor");
         stamped_chain_with_sibling();
 
-        publish(vec![
-            ("a", forged_shard(7, InventoryItemState::Normal)),
-            ("a/b", forged_shard(1, InventoryItemState::FirstParentConflict)),
-        ], &[]).unwrap();
+        publish(
+            vec![
+                ("a", forged_shard(7, InventoryItemState::Normal)),
+                ("a/b", forged_shard(1, InventoryItemState::FirstParentConflict)),
+            ],
+            &[],
+        )
+        .unwrap();
 
         for key in ["", "a", "a/b"] {
             assert_eq!(read_rollup(key), None, "\"{key}\" is above or at the change");
         }
-        assert_eq!(read_rollup("x").as_deref(), Some("rollup"), "an unrelated sibling keeps its rollup");
+        assert_eq!(
+            read_rollup("x").as_deref(),
+            Some("rollup"),
+            "an unrelated sibling keeps its rollup"
+        );
         assert_eq!(registered_inode("a", "file.txt"), 7, "the carried shard is still published");
     }
 
@@ -3611,18 +4062,33 @@ mod tests {
         stamped_chain_with_sibling();
 
         // The change's own shard folder refuses the staged write, so no shard of the call lands.
-        let folder = file_utils::get_inventory_data_path_for_key("a/b").unwrap().parent().unwrap().to_path_buf();
+        let folder = file_utils::get_inventory_data_path_for_key("a/b")
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        let published = publish(vec![
-            ("a", forged_shard(7, InventoryItemState::Normal)),
-            ("a/b", forged_shard(1, InventoryItemState::FirstParentConflict)),
-        ], &[]);
+        let published = publish(
+            vec![
+                ("a", forged_shard(7, InventoryItemState::Normal)),
+                ("a/b", forged_shard(1, InventoryItemState::FirstParentConflict)),
+            ],
+            &[],
+        );
 
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert_eq!(read_rollup("a"), None, "the carried ancestor's clear is durable before the shards' barrier");
-        assert_eq!(read_rollup("a/b").as_deref(), Some("rollup"), "the change's shard did not land");
+        assert_eq!(
+            read_rollup("a"),
+            None,
+            "the carried ancestor's clear is durable before the shards' barrier"
+        );
+        assert_eq!(
+            read_rollup("a/b").as_deref(),
+            Some("rollup"),
+            "the change's shard did not land"
+        );
         assert!(published.is_err(), "the change's shard could not be staged");
     }
 
@@ -3636,7 +4102,11 @@ mod tests {
 
         assert_eq!(read_rollup(""), None, "the root is above the removal");
         assert_eq!(read_rollup("a"), None, "a carried shard above the removal keeps no rollup");
-        assert_eq!(read_rollup("x").as_deref(), Some("rollup"), "an unrelated sibling keeps its rollup");
+        assert_eq!(
+            read_rollup("x").as_deref(),
+            Some("rollup"),
+            "an unrelated sibling keeps its rollup"
+        );
     }
 
     /// A removed key is unregistered only once every rollup above it is cleared: when the clear
@@ -3649,14 +4119,21 @@ mod tests {
         let _scratch = Scratch::new("publish-unregister-after-clear");
         stamped_chain_with_sibling();
 
-        let folder = file_utils::get_inventory_data_path_for_key("").unwrap().parent().unwrap().to_path_buf();
+        let folder = file_utils::get_inventory_data_path_for_key("")
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
 
         let published = publish(vec![], &["a/b"]);
 
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(ShardLedger::read().unwrap().holds("a/b"), "a removal whose ancestor clear failed stays registered");
+        assert!(
+            ShardLedger::read().unwrap().holds("a/b"),
+            "a removal whose ancestor clear failed stays registered"
+        );
         assert!(published.is_err(), "the root's clear could not be staged");
     }
 
@@ -3669,13 +4146,21 @@ mod tests {
         let corrupt_path = file_utils::get_inventory_data_path_for_key("a/b").unwrap();
         std::fs::write(&corrupt_path, b"not an inventory").unwrap();
 
-        let error = publish(vec![
-            ("a/b", forged_shard(7, InventoryItemState::Normal)),
-            ("x", forged_shard(1, InventoryItemState::FirstParentConflict)),
-        ], &[]).unwrap_err();
+        let error = publish(
+            vec![
+                ("a/b", forged_shard(7, InventoryItemState::Normal)),
+                ("x", forged_shard(1, InventoryItemState::FirstParentConflict)),
+            ],
+            &[],
+        )
+        .unwrap_err();
 
         assert!(error.contains("a/b"), "the error names the shard: {error}");
-        assert_eq!(std::fs::read(&corrupt_path).unwrap(), b"not an inventory", "the damaged shard is not overwritten");
+        assert_eq!(
+            std::fs::read(&corrupt_path).unwrap(),
+            b"not an inventory",
+            "the damaged shard is not overwritten"
+        );
         assert_eq!(registered_inode("x", "file.txt"), 1, "no other shard of the call is written");
         for key in ["", "a", "x"] {
             assert_eq!(read_rollup(key).as_deref(), Some("rollup"), "\"{key}\" keeps its rollup");
@@ -3683,7 +4168,14 @@ mod tests {
     }
 
     fn registered_inode(key: &str, name: &str) -> u64 {
-        ShardLedger::read().unwrap().inventory(key).unwrap().unwrap().get_item_by_name(name).unwrap().inode
+        ShardLedger::read()
+            .unwrap()
+            .inventory(key)
+            .unwrap()
+            .unwrap()
+            .get_item_by_name(name)
+            .unwrap()
+            .inode
     }
 
     /// A case-only rename of a directory: the old spelling's entry is removed, then the new
@@ -3693,31 +4185,47 @@ mod tests {
         let _scratch = Scratch::new("batch-case-alias");
 
         let mut setup = ShardMutationBatch::new();
-        setup.update("dir", |inventory| {
-            inventory.add_item(item("a.txt", 1, InventoryItemState::Normal));
-        }).unwrap();
+        setup
+            .update("dir", |inventory| {
+                inventory.add_item(item("a.txt", 1, InventoryItemState::Normal));
+            })
+            .unwrap();
         setup.publish().unwrap();
 
-        assert_ne!(file_utils::get_inventory_data_path_for_key("Dir").unwrap(),
-            file_utils::get_inventory_data_path_for_key("dir").unwrap());
+        assert_ne!(
+            file_utils::get_inventory_data_path_for_key("Dir").unwrap(),
+            file_utils::get_inventory_data_path_for_key("dir").unwrap()
+        );
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("dir", |inventory| { inventory.mark_item_deleted("a.txt"); }).unwrap();
-        batch.update("Dir", |inventory| {
-            inventory.add_item(item("a.txt", 2, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("dir", |inventory| {
+                inventory.mark_item_deleted("a.txt");
+            })
+            .unwrap();
+        batch
+            .update("Dir", |inventory| {
+                inventory.add_item(item("a.txt", 2, InventoryItemState::Normal));
+            })
+            .unwrap();
         batch.publish().unwrap();
 
         let item_in = |key: &str| {
             let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
-            let shard = parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
+            let shard =
+                parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
             shard.get_item_by_name("a.txt").map(|item| (item.state, item.inode))
         };
 
-        assert!(item_in("dir") == Some((InventoryItemState::Deleted, 1)), "the old spelling keeps its removal");
-        assert!(item_in("Dir") == Some((InventoryItemState::Normal, 2)), "the new spelling keeps its write");
-        assert!(is_registered("dir") && is_registered("Dir"),
-            "both spellings are registered");
+        assert!(
+            item_in("dir") == Some((InventoryItemState::Deleted, 1)),
+            "the old spelling keeps its removal"
+        );
+        assert!(
+            item_in("Dir") == Some((InventoryItemState::Normal, 2)),
+            "the new spelling keeps its write"
+        );
+        assert!(is_registered("dir") && is_registered("Dir"), "both spellings are registered");
     }
 
     /// A rollup is cleared only for the key a change is beneath: `A` is another directory than `a`.
@@ -3727,15 +4235,23 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("a", |inventory| {
-            inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
-        }).unwrap();
-        batch.update("A/b/new", |inventory| {
-            inventory.add_item(item("file.txt", 1, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("a", |inventory| {
+                inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
+            })
+            .unwrap();
+        batch
+            .update("A/b/new", |inventory| {
+                inventory.add_item(item("file.txt", 1, InventoryItemState::Normal));
+            })
+            .unwrap();
         batch.publish().unwrap();
 
-        assert_eq!(read_rollup("a").as_deref(), Some("rollup"), "a change beneath \"A\" leaves \"a\"'s rollup");
+        assert_eq!(
+            read_rollup("a").as_deref(),
+            Some("rollup"),
+            "a change beneath \"A\" leaves \"a\"'s rollup"
+        );
         assert_eq!(read_rollup(""), None, "the shared root is an ancestor of the change");
     }
 
@@ -3745,9 +4261,11 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("a/b/new", |inventory| {
-            inventory.add_item(item("file.txt", 1, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("a/b/new", |inventory| {
+                inventory.add_item(item("file.txt", 1, InventoryItemState::Normal));
+            })
+            .unwrap();
         batch.publish().unwrap();
 
         assert!(is_registered("a/b/new"), "a shard the batch created must be registered");
@@ -3760,18 +4278,25 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("x", |inventory| {
-            inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
-        }).unwrap();
-        batch.update("a/b", |inventory| {
-            inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("x", |inventory| {
+                inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
+            })
+            .unwrap();
+        batch
+            .update("a/b", |inventory| {
+                inventory.add_item(item("file.txt", 7, InventoryItemState::Normal));
+            })
+            .unwrap();
 
         // Someone else rewrites a touched shard before the batch publishes.
-        ShardLedger::read().unwrap().update_shard("a/b", |inventory| {
-            inventory.add_item(item("other.txt", 9, InventoryItemState::Normal));
-            Ok(())
-        }).unwrap();
+        ShardLedger::read()
+            .unwrap()
+            .update_shard("a/b", |inventory| {
+                inventory.add_item(item("other.txt", 9, InventoryItemState::Normal));
+                Ok(())
+            })
+            .unwrap();
         let (_, rewritten) = file_utils::retrieve_inventory_or_none_by_key("a/b").unwrap();
         let (_, sibling_before) = file_utils::retrieve_inventory_or_none_by_key("x").unwrap();
 
@@ -3790,9 +4315,11 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("a/b", |inventory| {
-            inventory.add_item(item("first.txt", 1, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("a/b", |inventory| {
+                inventory.add_item(item("first.txt", 1, InventoryItemState::Normal));
+            })
+            .unwrap();
 
         std::thread::sleep(std::time::Duration::from_millis(50));
         // Linux stamps a file from its coarse clock, which can trail `now()` by a tick, so a
@@ -3800,16 +4327,26 @@ mod tests {
         // well inside the sleep, so a shard published at its first change still reads early.
         let between = std::time::SystemTime::now() - std::time::Duration::from_millis(20);
 
-        batch.update("a/b", |inventory| {
-            inventory.add_item(item("second.txt", 2, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("a/b", |inventory| {
+                inventory.add_item(item("second.txt", 2, InventoryItemState::Normal));
+            })
+            .unwrap();
         batch.publish().unwrap();
 
         let published_mtime = file_utils::get_symlink_metadata_for_path(
-            &file_utils::get_inventory_data_path_for_key("a/b").unwrap()).unwrap().modified().unwrap();
-        assert!(published_mtime >= between,
+            &file_utils::get_inventory_data_path_for_key("a/b").unwrap(),
+        )
+        .unwrap()
+        .modified()
+        .unwrap();
+        assert!(
+            published_mtime >= between,
             "a file restored before the shard's last change must be trusted as it is with one \
-            update_shard per change: got {:?}, expected no earlier than {:?}", published_mtime, between);
+            update_shard per change: got {:?}, expected no earlier than {:?}",
+            published_mtime,
+            between
+        );
     }
 
     #[test]
@@ -3830,21 +4367,31 @@ mod tests {
         write_metadata_to_file(&metadata_path, &metadata).unwrap();
 
         // A content-changing mutation three levels deep.
-        ShardLedger::read().unwrap().update_shard("a/b/c", |inventory| {
-            inventory.add_item(item("new.txt", 99, InventoryItemState::Normal));
-            Ok(())
-        }).unwrap();
+        ShardLedger::read()
+            .unwrap()
+            .update_shard("a/b/c", |inventory| {
+                inventory.add_item(item("new.txt", 99, InventoryItemState::Normal));
+                Ok(())
+            })
+            .unwrap();
 
         // Every ancestor, root first, is cleared — and the mutated shard itself never keeps a
         // stale rollup (the funnel always writes `None` for the shard it mutates).
         assert_eq!(read_rollup(""), None, "the root's stale rollup must be cleared");
-        assert_eq!(read_rollup("a"), None, "an intermediate ancestor's stale rollup must be cleared");
+        assert_eq!(
+            read_rollup("a"),
+            None,
+            "an intermediate ancestor's stale rollup must be cleared"
+        );
         assert_eq!(read_rollup("a/b"), None, "the immediate parent's stale rollup must be cleared");
         assert_eq!(read_rollup("a/b/c"), None, "the mutated shard itself must not keep a rollup");
 
         // An unrelated sibling subtree is untouched.
-        assert_eq!(read_rollup("x").as_deref(), Some("stale-rollup"),
-            "a sibling subtree outside the mutated chain must keep its rollup");
+        assert_eq!(
+            read_rollup("x").as_deref(),
+            Some("stale-rollup"),
+            "a sibling subtree outside the mutated chain must keep its rollup"
+        );
     }
 
     #[test]
@@ -3864,10 +4411,13 @@ mod tests {
         let (metadata_path, _) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
         write_metadata_to_file(&metadata_path, &metadata).unwrap();
 
-        ShardLedger::read().unwrap().update_shard("a", |inventory| {
-            inventory.add_item(item("new.txt", 1, InventoryItemState::Normal));
-            Ok(())
-        }).unwrap();
+        ShardLedger::read()
+            .unwrap()
+            .update_shard("a", |inventory| {
+                inventory.add_item(item("new.txt", 1, InventoryItemState::Normal));
+                Ok(())
+            })
+            .unwrap();
 
         assert_eq!(read_rollup(""), None);
         assert_eq!(read_rollup("a"), None);
@@ -3902,7 +4452,8 @@ mod tests {
 
         let registered = |expected: &[&str]| {
             let (_, metadata) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
-            let expected: BTreeSet<String> = expected.iter().map(|key| key_to_metadata_entry(key)).collect();
+            let expected: BTreeSet<String> =
+                expected.iter().map(|key| key_to_metadata_entry(key)).collect();
             assert_eq!(metadata.unwrap(), expected);
         };
 
@@ -3928,15 +4479,20 @@ mod tests {
         let mut b = Inventory::new();
         b.add_item(item("file.txt", 2, InventoryItemState::Normal)); // different inode only
 
-        assert!(inventory_content_matches(&a, &b),
-            "a stat-only difference (inode) must not count as a content change");
+        assert!(
+            inventory_content_matches(&a, &b),
+            "a stat-only difference (inode) must not count as a content change"
+        );
 
         let mut c = Inventory::new();
         let mut changed = item("file.txt", 1, InventoryItemState::Normal);
         changed.hash = "different-hash".to_string();
         c.add_item(changed);
 
-        assert!(!inventory_content_matches(&a, &c), "a real hash change must count as a content change");
+        assert!(
+            !inventory_content_matches(&a, &c),
+            "a real hash change must count as a content change"
+        );
     }
 
     /// Set a file's modification time directly, through an open write handle — never a
@@ -3944,7 +4500,10 @@ mod tests {
     /// An anchor that proves every mtime on `path`'s device, as one stamped long after the file was.
     fn anchor_proving_all_on(path: &Path) -> file_utils::StatAnchor {
         let metadata = file_utils::get_symlink_metadata_for_path(path).unwrap();
-        file_utils::StatAnchor::At { device: file_utils::get_device_and_inode(path, &metadata).unwrap().0, stamp: u64::MAX }
+        file_utils::StatAnchor::At {
+            device: file_utils::get_device_and_inode(path, &metadata).unwrap().0,
+            stamp: u64::MAX,
+        }
     }
 
     fn set_mtime(path: &Path, mtime: std::time::SystemTime) {
@@ -3956,7 +4515,8 @@ mod tests {
     /// trusts it against the file as it is now.
     fn root_entry_is_trusted(file: &Path) -> bool {
         let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key("").unwrap();
-        let inventory = parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
+        let inventory =
+            parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
         let entry = inventory.get_item_by_name("a.txt").unwrap().clone();
         let metadata = file_utils::get_symlink_metadata_for_path(file).unwrap();
         is_entry_unchanged(&entry, &metadata, DirEntryType::Normal, file)
@@ -3973,15 +4533,38 @@ mod tests {
 
         // The hash is of earlier content, edited within the same second: a racy entry.
         let anchor = file_utils::take_stat_anchor().unwrap();
-        let entry = build_inventory_item_from_stat(&file, "a.txt", "hash-of-one".to_string(),
-                                                   DirEntryType::Normal, anchor).unwrap();
-        assert_eq!(entry.content_change_timestamp, UNPROVEN_MTIME,
-            "a stat taken in the same second as the write must record the unproven sentinel");
-        ShardLedger::read().unwrap().update_shard("", |inventory| { inventory.add_item(entry); Ok(()) }).unwrap();
+        let entry = build_inventory_item_from_stat(
+            &file,
+            "a.txt",
+            "hash-of-one".to_string(),
+            DirEntryType::Normal,
+            anchor,
+        )
+        .unwrap();
+        assert_eq!(
+            entry.content_change_timestamp, UNPROVEN_MTIME,
+            "a stat taken in the same second as the write must record the unproven sentinel"
+        );
+        ShardLedger::read()
+            .unwrap()
+            .update_shard("", |inventory| {
+                inventory.add_item(entry);
+                Ok(())
+            })
+            .unwrap();
         assert!(!root_entry_is_trusted(&file), "a racy entry must not be trusted");
 
-        ShardLedger::read().unwrap().update_shard("", |inventory| { inventory.add_item(item("b.txt", 9, InventoryItemState::Normal)); Ok(()) }).unwrap();
-        assert!(!root_entry_is_trusted(&file), "a sibling's republish must not make the racy entry trusted");
+        ShardLedger::read()
+            .unwrap()
+            .update_shard("", |inventory| {
+                inventory.add_item(item("b.txt", 9, InventoryItemState::Normal));
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !root_entry_is_trusted(&file),
+            "a sibling's republish must not make the racy entry trusted"
+        );
     }
 
     /// The trust rule's boundary, under an injected anchor: an mtime two whole seconds before the
@@ -3991,22 +4574,46 @@ mod tests {
         let scratch = Scratch::new("anchor-boundary");
         let file = scratch.root.join("a.txt");
         std::fs::write(&file, "content").unwrap();
-        set_mtime(&file, std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000));
+        set_mtime(
+            &file,
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000),
+        );
         let mtime = file_utils::get_content_modification_timestamp_for_file(
-            &file_utils::get_symlink_metadata_for_path(&file).unwrap()).unwrap();
+            &file_utils::get_symlink_metadata_for_path(&file).unwrap(),
+        )
+        .unwrap();
         assert_eq!(mtime, 1_000_000);
 
-        let file_utils::StatAnchor::At { device, .. } = anchor_proving_all_on(&file) else { unreachable!() };
-        let recorded = |stamp: u64| build_inventory_item_from_stat(
-            &file, "a.txt", "hash".to_string(), DirEntryType::Normal,
-            file_utils::StatAnchor::At { device, stamp }).unwrap().content_change_timestamp;
+        let file_utils::StatAnchor::At { device, .. } = anchor_proving_all_on(&file) else {
+            unreachable!()
+        };
+        let recorded = |stamp: u64| {
+            build_inventory_item_from_stat(
+                &file,
+                "a.txt",
+                "hash".to_string(),
+                DirEntryType::Normal,
+                file_utils::StatAnchor::At { device, stamp },
+            )
+            .unwrap()
+            .content_change_timestamp
+        };
         assert_eq!(recorded(mtime + 2), mtime, "two whole seconds before the anchor is proven");
-        assert_eq!(recorded(mtime + 1), UNPROVEN_MTIME, "one second before the anchor is not proven");
+        assert_eq!(
+            recorded(mtime + 1),
+            UNPROVEN_MTIME,
+            "one second before the anchor is not proven"
+        );
         assert_eq!(recorded(mtime), UNPROVEN_MTIME, "the anchor's own second is not proven");
         assert_eq!(recorded(0), UNPROVEN_MTIME);
-        let unproven = build_inventory_item_from_stat(&file, "a.txt", "hash".to_string(),
-                                                      DirEntryType::Normal,
-                                                      file_utils::StatAnchor::Unproven).unwrap();
+        let unproven = build_inventory_item_from_stat(
+            &file,
+            "a.txt",
+            "hash".to_string(),
+            DirEntryType::Normal,
+            file_utils::StatAnchor::Unproven,
+        )
+        .unwrap();
         assert_eq!(unproven.content_change_timestamp, UNPROVEN_MTIME);
     }
 
@@ -4017,14 +4624,30 @@ mod tests {
         let scratch = Scratch::new("anchor-other-device");
         let file = scratch.root.join("a.txt");
         std::fs::write(&file, "content").unwrap();
-        set_mtime(&file, std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000));
+        set_mtime(
+            &file,
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000),
+        );
 
-        let file_utils::StatAnchor::At { device, stamp } = anchor_proving_all_on(&file) else { unreachable!() };
-        let recorded = |device| build_inventory_item_from_stat(
-            &file, "a.txt", "hash".to_string(), DirEntryType::Normal,
-            file_utils::StatAnchor::At { device, stamp }).unwrap().content_change_timestamp;
-        assert_eq!(recorded(device.wrapping_add(1)), UNPROVEN_MTIME,
-                   "an anchor on another device must not prove the file");
+        let file_utils::StatAnchor::At { device, stamp } = anchor_proving_all_on(&file) else {
+            unreachable!()
+        };
+        let recorded = |device| {
+            build_inventory_item_from_stat(
+                &file,
+                "a.txt",
+                "hash".to_string(),
+                DirEntryType::Normal,
+                file_utils::StatAnchor::At { device, stamp },
+            )
+            .unwrap()
+            .content_change_timestamp
+        };
+        assert_eq!(
+            recorded(device.wrapping_add(1)),
+            UNPROVEN_MTIME,
+            "an anchor on another device must not prove the file"
+        );
         assert_eq!(recorded(device), 1_000_000, "the file's own device's anchor proves it");
     }
 
@@ -4045,49 +4668,91 @@ mod tests {
         let stat_kind = file_utils::get_type_of_dir_entry(&metadata).unwrap();
         assert_eq!(stat_kind, DirEntryType::Normal);
         let observable = file_utils::executable_bit_is_observable(&metadata).unwrap();
-        assert_eq!(observable, cfg!(unix), "the scratch folder is on a volume that keeps the bit where the platform has one");
-        let (hashed, _) = build_item_and_object_for_file(&file, "tool.sh", DirEntryType::Normal,
-                                                         IngestMode::ComputeOnly,
-                                                         file_utils::StatAnchor::Unproven).unwrap();
-        let entry_of = |kind: DirEntryType| build_inventory_item_from_stat(
-            &file, "tool.sh", hashed.hash.clone(), kind, anchor_proving_all_on(&file)).unwrap();
-        let classify = |entry: &InventoryItem| classify_file_against_entry(
-            entry, &metadata, stat_kind, &file, "tool.sh", IngestMode::ComputeOnly,
-            file_utils::StatAnchor::Unproven).unwrap();
+        assert_eq!(
+            observable,
+            cfg!(unix),
+            "the scratch folder is on a volume that keeps the bit where the platform has one"
+        );
+        let (hashed, _) = build_item_and_object_for_file(
+            &file,
+            "tool.sh",
+            DirEntryType::Normal,
+            IngestMode::ComputeOnly,
+            file_utils::StatAnchor::Unproven,
+        )
+        .unwrap();
+        let entry_of = |kind: DirEntryType| {
+            build_inventory_item_from_stat(
+                &file,
+                "tool.sh",
+                hashed.hash.clone(),
+                kind,
+                anchor_proving_all_on(&file),
+            )
+            .unwrap()
+        };
+        let classify = |entry: &InventoryItem| {
+            classify_file_against_entry(
+                entry,
+                &metadata,
+                stat_kind,
+                &file,
+                "tool.sh",
+                IngestMode::ComputeOnly,
+                file_utils::StatAnchor::Unproven,
+            )
+            .unwrap()
+        };
 
-        assert!(matches!(classify(&entry_of(DirEntryType::Normal)), FileVerdict::UnchangedByStat),
-            "a plain entry over the same plain file is unchanged");
+        assert!(
+            matches!(classify(&entry_of(DirEntryType::Normal)), FileVerdict::UnchangedByStat),
+            "a plain entry over the same plain file is unchanged"
+        );
 
         let executable = entry_of(DirEntryType::Executable);
         match classify(&executable) {
             FileVerdict::Modified(item, _) if observable => {
                 assert_eq!(item.hash, hashed.hash, "a chmod keeps the hash");
-                assert_eq!(item.item_type, DirEntryType::Normal, "the rebuilt item takes the file's kind");
+                assert_eq!(
+                    item.item_type,
+                    DirEntryType::Normal,
+                    "the rebuilt item takes the file's kind"
+                );
             }
             FileVerdict::UnchangedByStat if !observable => {}
-            other => panic!("unexpected verdict for a kind-only difference: {}", match other {
-                FileVerdict::UnchangedByStat => "unchanged by stat",
-                FileVerdict::UnchangedByHash(..) => "unchanged by hash",
-                FileVerdict::Modified(..) => "modified",
-            }),
+            other => panic!(
+                "unexpected verdict for a kind-only difference: {}",
+                match other {
+                    FileVerdict::UnchangedByStat => "unchanged by stat",
+                    FileVerdict::UnchangedByHash(..) => "unchanged by hash",
+                    FileVerdict::Modified(..) => "modified",
+                }
+            ),
         }
-        assert_eq!(is_entry_unchanged(&executable, &metadata, stat_kind, &file),
-                   !observable);
+        assert_eq!(is_entry_unchanged(&executable, &metadata, stat_kind, &file), !observable);
     }
 
     /// The bit belongs to the path until a removal is stacked: an entry staged for removal lends
     /// it like a live one, so `remove` then `load` of the same file round-trips everywhere.
     #[test]
     fn an_entry_staged_for_removal_lends_its_bit_like_a_live_one() {
-        let live = InventoryItem { item_type: DirEntryType::Executable, ..item("run.sh", 1, InventoryItemState::Normal) };
+        let live = InventoryItem {
+            item_type: DirEntryType::Executable,
+            ..item("run.sh", 1, InventoryItemState::Normal)
+        };
         let removed = InventoryItem { state: InventoryItemState::Deleted, ..live.clone() };
         let scratch = Scratch::new("removal-lends-bit");
         std::fs::write(scratch.root.join("run.sh"), "#!/bin/sh\n").unwrap();
-        let metadata = file_utils::get_symlink_metadata_for_path(&scratch.root.join("run.sh")).unwrap();
+        let metadata =
+            file_utils::get_symlink_metadata_for_path(&scratch.root.join("run.sh")).unwrap();
 
-        for stat_kind in [DirEntryType::Normal, DirEntryType::Executable, DirEntryType::SymbolicLink] {
-            assert_eq!(effective_kind(&removed, &metadata, stat_kind).unwrap(),
-                       effective_kind(&live, &metadata, stat_kind).unwrap());
+        for stat_kind in
+            [DirEntryType::Normal, DirEntryType::Executable, DirEntryType::SymbolicLink]
+        {
+            assert_eq!(
+                effective_kind(&removed, &metadata, stat_kind).unwrap(),
+                effective_kind(&live, &metadata, stat_kind).unwrap()
+            );
         }
     }
 
@@ -4098,13 +4763,20 @@ mod tests {
         let file = scratch.root.join("a.txt");
         std::fs::write(&file, "content").unwrap();
         let metadata = file_utils::get_symlink_metadata_for_path(&file).unwrap();
-        let mut entry = build_inventory_item_from_stat(&file, "a.txt", "hash".to_string(),
-                                                       DirEntryType::Normal,
-                                                       anchor_proving_all_on(&file)).unwrap();
+        let mut entry = build_inventory_item_from_stat(
+            &file,
+            "a.txt",
+            "hash".to_string(),
+            DirEntryType::Normal,
+            anchor_proving_all_on(&file),
+        )
+        .unwrap();
         assert!(is_entry_unchanged(&entry, &metadata, DirEntryType::Normal, &file));
         entry.content_change_timestamp = UNPROVEN_MTIME;
-        assert!(!is_entry_unchanged(&entry, &metadata, DirEntryType::Normal, &file),
-            "the unproven sentinel must never read unchanged");
+        assert!(
+            !is_entry_unchanged(&entry, &metadata, DirEntryType::Normal, &file),
+            "the unproven sentinel must never read unchanged"
+        );
     }
 
     #[test]
@@ -4151,9 +4823,13 @@ mod tests {
         assert!(read_rollup("").is_none());
 
         let (_, bytes) = file_utils::retrieve_inventory_or_none_by_key("").unwrap();
-        let rebuilt = parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
+        let rebuilt =
+            parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
         assert!(rebuilt.get_item_by_name("kept.txt").is_some(), "a surviving entry must be kept");
-        assert!(rebuilt.get_item_by_name("removed.txt").is_none(), "the Deleted entry must be dropped");
+        assert!(
+            rebuilt.get_item_by_name("removed.txt").is_none(),
+            "the Deleted entry must be dropped"
+        );
     }
 
     #[test]
@@ -4189,21 +4865,32 @@ mod tests {
             Ok(()) => panic!("a corrupt dirty shard must fail the load"),
             Err(message) => message,
         };
-        assert!(error.contains("did not complete"),
-            "must use the graceful-failure resilience message, not a raw parse error: {error}");
-        assert!(error.contains("gone"),
-            "the underlying parse error should still name the offending shard: {error}");
+        assert!(
+            error.contains("did not complete"),
+            "must use the graceful-failure resilience message, not a raw parse error: {error}"
+        );
+        assert!(
+            error.contains("gone"),
+            "the underlying parse error should still name the offending shard: {error}"
+        );
 
         // The walk's own real work is still durable and registered: "entries loaded so far were
         // kept" is a real guarantee, not just wording in the message.
-        assert!(file_utils::get_inventory_data_path_for_key("").unwrap().exists(),
-            "the root shard this walk produced must still exist on disk");
-        assert!(file_utils::get_inventory_data_path_for_key("real.txt").unwrap().parent().is_some());
+        assert!(
+            file_utils::get_inventory_data_path_for_key("").unwrap().exists(),
+            "the root shard this walk produced must still exist on disk"
+        );
+        assert!(
+            file_utils::get_inventory_data_path_for_key("real.txt").unwrap().parent().is_some()
+        );
 
         let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
         let metadata_after = metadata_opt.unwrap();
-        assert!(metadata_after.contains(&key_to_metadata_entry("")),
-            "the newly discovered root directory must still be registered: {:?}", metadata_after);
+        assert!(
+            metadata_after.contains(&key_to_metadata_entry("")),
+            "the newly discovered root directory must still be registered: {:?}",
+            metadata_after
+        );
     }
 
     #[test]
@@ -4216,8 +4903,13 @@ mod tests {
         write_metadata_to_file(&path, &metadata).unwrap();
 
         let (_, read) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
-        let expected: BTreeSet<String> =
-            [key_to_metadata_entry(""), "src".to_string(), "src/a\nb".to_string(), "c\rd".to_string()].into();
+        let expected: BTreeSet<String> = [
+            key_to_metadata_entry(""),
+            "src".to_string(),
+            "src/a\nb".to_string(),
+            "c\rd".to_string(),
+        ]
+        .into();
         assert_eq!(read.unwrap(), expected);
     }
 
@@ -4230,7 +4922,12 @@ mod tests {
         std::fs::write(&path, b"./\nsrc\n").unwrap();
 
         let error = file_utils::retrieve_inventory_metadata_or_none().unwrap_err();
-        assert!(error.contains("inventory_damaged") && error.contains("does not open with its format header"), "{}", error);
+        assert!(
+            error.contains("inventory_damaged")
+                && error.contains("does not open with its format header"),
+            "{}",
+            error
+        );
     }
 
     /// Every shard folder in the store, by path.
@@ -4250,15 +4947,21 @@ mod tests {
     /// The shard folder of every registered key.
     fn registered_shards() -> BTreeSet<std::path::PathBuf> {
         let (_, metadata) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
-        metadata.unwrap_or_default().iter()
-            .map(|entry| file_utils::get_inventory_folder_for_key(metadata_entry_to_key(entry)).unwrap())
+        metadata
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| {
+                file_utils::get_inventory_folder_for_key(metadata_entry_to_key(entry)).unwrap()
+            })
             .collect()
     }
 
     /// A shard no registered key addresses: written, never registered.
     fn plant_ghost() {
         write_stamped_shard("ghost", None);
-        assert!(stored_shards().contains(&file_utils::get_inventory_folder_for_key("ghost").unwrap()));
+        assert!(
+            stored_shards().contains(&file_utils::get_inventory_folder_for_key("ghost").unwrap())
+        );
     }
 
     /// After a subtree removal, the store holds exactly the registered keys' shards, so a key
@@ -4276,9 +4979,15 @@ mod tests {
 
         let mut replacement = Inventory::new();
         replacement.add_item(item("new.txt", 9, InventoryItemState::Normal));
-        ShardLedger::read().unwrap().replace_subtree("a", &BTreeMap::from([("a".to_string(), replacement)])).unwrap();
+        ShardLedger::read()
+            .unwrap()
+            .replace_subtree("a", &BTreeMap::from([("a".to_string(), replacement)]))
+            .unwrap();
 
-        assert!(!file_utils::get_inventory_folder_for_key("a/b").unwrap().exists(), "a/b was replaced away");
+        assert!(
+            !file_utils::get_inventory_folder_for_key("a/b").unwrap().exists(),
+            "a/b was replaced away"
+        );
         assert_only_registered_shards_remain();
     }
 
@@ -4306,7 +5015,8 @@ mod tests {
         emptied.add_item(item("removed.txt", 2, InventoryItemState::Deleted));
         plant_shard(&emptied, "a");
 
-        let metadata: BTreeSet<String> = ["", "a"].iter().map(|key| key_to_metadata_entry(key)).collect();
+        let metadata: BTreeSet<String> =
+            ["", "a"].iter().map(|key| key_to_metadata_entry(key)).collect();
         let (metadata_path, _) = file_utils::retrieve_inventory_metadata_or_none().unwrap();
         write_metadata_to_file(&metadata_path, &metadata).unwrap();
         plant_ghost();
@@ -4368,13 +5078,18 @@ mod tests {
 
         let mut replacement = Inventory::new();
         replacement.add_item(item("new.txt", 9, InventoryItemState::Normal));
-        let result = ShardLedger::read().unwrap().replace_subtree("a", &BTreeMap::from([("a".to_string(), replacement)]));
+        let result = ShardLedger::read()
+            .unwrap()
+            .replace_subtree("a", &BTreeMap::from([("a".to_string(), replacement)]));
 
         let ghost_survived = fan_out.join("ghost").exists();
         make_writable(&fan_out);
 
         result.expect("a sweep failure must not fail a replacement that has landed");
-        assert!(load_guard_utils::check_no_incomplete_load().is_ok(), "the rebuilt subtree's marker is cleared");
+        assert!(
+            load_guard_utils::check_no_incomplete_load().is_ok(),
+            "the rebuilt subtree's marker is cleared"
+        );
         assert!(ghost_survived || unsafe { libc::geteuid() } == 0, "the sweep was really blocked");
     }
 
@@ -4423,7 +5138,10 @@ mod tests {
 
         remove_inventories_under("a").unwrap();
 
-        assert!(std::fs::symlink_metadata(&stray).is_err(), "the file at the fan-out level is gone");
+        assert!(
+            std::fs::symlink_metadata(&stray).is_err(),
+            "the file at the fan-out level is gone"
+        );
     }
 
     /// A link at the fan-out level is damage: the sweep removes the link and never enters it, so
@@ -4444,7 +5162,11 @@ mod tests {
         remove_inventories_under("a").unwrap();
 
         assert!(std::fs::symlink_metadata(&link).is_err(), "the link is gone");
-        assert_eq!(std::fs::read(outside.join("notes.txt")).unwrap(), b"kept", "a file behind the link is kept");
+        assert_eq!(
+            std::fs::read(outside.join("notes.txt")).unwrap(),
+            b"kept",
+            "a file behind the link is kept"
+        );
         assert!(outside.join("project").is_dir(), "a folder behind the link is kept");
     }
 
@@ -4466,9 +5188,16 @@ mod tests {
 
         sweep_unregistered_shards();
 
-        assert_eq!(std::fs::read(outside.join("notes.txt")).unwrap(), b"kept", "a file behind the link is kept");
-        assert_eq!(std::fs::read(outside.join("src").join("main.rs")).unwrap(), b"kept",
-            "a folder's contents behind the link are kept");
+        assert_eq!(
+            std::fs::read(outside.join("notes.txt")).unwrap(),
+            b"kept",
+            "a file behind the link is kept"
+        );
+        assert_eq!(
+            std::fs::read(outside.join("src").join("main.rs")).unwrap(),
+            b"kept",
+            "a folder's contents behind the link are kept"
+        );
     }
 
     /// A link in a shard slot is removed itself, on every platform, and what it points at is kept.
@@ -4565,15 +5294,20 @@ mod tests {
     /// rewrite shows in [`shard_file_identity`] even where the clock is coarse and there is no inode.
     fn pin_shard_mtimes(keys: &[&str]) {
         for key in keys {
-            std::fs::File::options().write(true).open(file_utils::get_inventory_data_path_for_key(key).unwrap()).unwrap()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(file_utils::get_inventory_data_path_for_key(key).unwrap())
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+                .unwrap();
         }
     }
 
     /// What any write of `key`'s shard file changes: its inode (a write renames a new file over it)
     /// and its mtime (see [`pin_shard_mtimes`]).
     fn shard_file_identity(key: &str) -> (u64, std::time::SystemTime) {
-        let metadata = std::fs::metadata(file_utils::get_inventory_data_path_for_key(key).unwrap()).unwrap();
+        let metadata =
+            std::fs::metadata(file_utils::get_inventory_data_path_for_key(key).unwrap()).unwrap();
         #[cfg(unix)]
         let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
         #[cfg(not(unix))]
@@ -4585,8 +5319,11 @@ mod tests {
     /// ancestor of another may have none.
     fn assert_no_unregistered_shards() {
         let stored = stored_shards();
-        assert!(stored.is_subset(&registered_shards()), "unregistered shards remain: {:?}",
-            stored.difference(&registered_shards()).collect::<Vec<_>>());
+        assert!(
+            stored.is_subset(&registered_shards()),
+            "unregistered shards remain: {:?}",
+            stored.difference(&registered_shards()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -4603,14 +5340,23 @@ mod tests {
             ("a", chain_shard(1, None, Some("rollup2"))),
             ("a/b", chain_shard(1, Some("new.txt"), Some("rollup2"))),
             ("x", chain_shard(1, None, Some("rollup"))),
-        ])).unwrap();
+        ]))
+        .unwrap();
 
-        assert_eq!(shard_file_identity("x"), sibling, "a shard whose bytes are equal is never rewritten");
+        assert_eq!(
+            shard_file_identity("x"),
+            sibling,
+            "a shard whose bytes are equal is never rewritten"
+        );
         assert_eq!(read_rollup("x").as_deref(), Some("rollup"));
         assert_ne!(shard_file_identity("a"), ancestor, "a shard whose bytes differ is rewritten");
         assert_eq!(registered_names("a/b"), vec!["file.txt".to_string(), "new.txt".to_string()]);
         for key in ["", "a", "a/b"] {
-            assert_eq!(read_rollup(key).as_deref(), Some("rollup2"), "\"{key}\" carries its fresh stamp");
+            assert_eq!(
+                read_rollup(key).as_deref(),
+                Some("rollup2"),
+                "\"{key}\" carries its fresh stamp"
+            );
         }
     }
 
@@ -4621,7 +5367,8 @@ mod tests {
         let _scratch = Scratch::new("diff-stat-only");
         stamped_chain_with_sibling();
         pin_shard_mtimes(&["", "a", "a/b", "x"]);
-        let untouched: Vec<_> = ["", "a", "x"].iter().map(|key| (*key, shard_file_identity(key))).collect();
+        let untouched: Vec<_> =
+            ["", "a", "x"].iter().map(|key| (*key, shard_file_identity(key))).collect();
 
         crate::util::operation_utils::raise_for_fixture();
         replace_all_inventories(&new_set(vec![
@@ -4629,7 +5376,8 @@ mod tests {
             ("a", chain_shard(1, None, Some("rollup"))),
             ("a/b", chain_shard(7, None, Some("rollup"))),
             ("x", chain_shard(1, None, Some("rollup"))),
-        ])).unwrap();
+        ]))
+        .unwrap();
 
         assert_eq!(registered_inode("a/b", "file.txt"), 7, "the stat refresh is written");
         for (key, identity) in untouched {
@@ -4656,14 +5404,19 @@ mod tests {
             ("a/b", chain_shard(1, Some("new.txt"), Some("rollup2"))),
             ("a/b/c", chain_shard(1, None, Some("rollup2"))),
             ("x", chain_shard(1, None, Some("rollup"))),
-        ])).expect_err("the registration of a/b/c fails");
+        ]))
+        .expect_err("the registration of a/b/c fails");
         drop(fault);
 
         assert_eq!(registered_names("a/b"), vec!["file.txt".to_string()], "no new content landed");
         for key in ["", "a", "a/b"] {
             assert_eq!(read_rollup(key), None, "the going stamp of \"{key}\" is cleared first");
         }
-        assert_eq!(read_rollup("x").as_deref(), Some("rollup"), "a stamp that stays is never cleared");
+        assert_eq!(
+            read_rollup("x").as_deref(),
+            Some("rollup"),
+            "a stamp that stays is never cleared"
+        );
     }
 
     #[test]
@@ -4672,14 +5425,16 @@ mod tests {
         stamped_chain_with_sibling();
         pin_shard_mtimes(&["", "a", "a/b", "x"]);
         let ancestor = shard_file_identity("a");
-        std::fs::write(file_utils::get_inventory_data_path_for_key("x").unwrap(), b"not a shard").unwrap();
+        std::fs::write(file_utils::get_inventory_data_path_for_key("x").unwrap(), b"not a shard")
+            .unwrap();
 
         crate::util::operation_utils::raise_for_fixture();
         replace_all_inventories(&new_set(vec![
             ("", chain_shard(1, None, Some("rollup"))),
             ("a", chain_shard(1, None, Some("rollup"))),
             ("x", chain_shard(1, None, Some("rollup"))),
-        ])).expect("a shard that does not parse must not block the reset");
+        ]))
+        .expect("a shard that does not parse must not block the reset");
 
         assert_eq!(registered_names("x"), vec!["file.txt".to_string()]);
         assert_ne!(shard_file_identity("a"), ancestor, "the store was rewritten whole");
@@ -4699,7 +5454,8 @@ mod tests {
         replace_all_inventories(&new_set(vec![
             ("", chain_shard(1, None, Some("rollup"))),
             ("x", chain_shard(1, None, Some("rollup"))),
-        ])).expect("a damaged shard address must not block the reset");
+        ]))
+        .expect("a damaged shard address must not block the reset");
 
         assert_eq!(registered_names("x"), vec!["file.txt".to_string()]);
         assert_only_registered_shards_remain();
@@ -4712,7 +5468,8 @@ mod tests {
         let store_root = file_utils::get_inventory_store_root().unwrap();
         std::fs::create_dir_all(store_root.parent().unwrap()).unwrap();
         std::fs::write(&store_root, b"not a folder").unwrap();
-        write_metadata_to_file(&file_utils::get_inventory_metadata_path(), &BTreeSet::new()).unwrap();
+        write_metadata_to_file(&file_utils::get_inventory_metadata_path(), &BTreeSet::new())
+            .unwrap();
 
         crate::util::operation_utils::raise_for_fixture();
         replace_all_inventories(&new_set(vec![("", chain_shard(1, None, None))]))
@@ -4726,7 +5483,8 @@ mod tests {
     fn replacing_every_inventory_resets_damaged_metadata_over_a_populated_store() {
         let _scratch = Scratch::new("diff-metadata-damaged");
         stamped_chain_with_sibling();
-        std::fs::write(file_utils::get_inventory_metadata_path(), b"not a metadata record").unwrap();
+        std::fs::write(file_utils::get_inventory_metadata_path(), b"not a metadata record")
+            .unwrap();
 
         crate::util::operation_utils::raise_for_fixture();
         replace_all_inventories(&new_set(vec![("a", chain_shard(1, None, Some("rollup")))]))
@@ -4750,10 +5508,14 @@ mod tests {
             ("", chain_shard(1, None, Some("rollup2"))),
             ("a", chain_shard(1, None, Some("rollup2"))),
             ("x", chain_shard(1, None, Some("rollup"))),
-        ])).unwrap();
+        ]))
+        .unwrap();
 
         assert!(!is_registered("a/b"), "the dropped directory is unregistered");
-        assert!(!file_utils::get_inventory_folder_for_key("a/b").unwrap().exists(), "and its shard is gone");
+        assert!(
+            !file_utils::get_inventory_folder_for_key("a/b").unwrap().exists(),
+            "and its shard is gone"
+        );
         assert_eq!(shard_file_identity("x"), sibling);
         assert_only_registered_shards_remain();
     }
@@ -4765,11 +5527,13 @@ mod tests {
         let _scratch = Scratch::new("diff-dropped-no-shard");
         write_stamped_shard("", Some("rollup"));
         write_stamped_shard("a/b/c", Some("rollup"));
-        let metadata: BTreeSet<String> = ["", "a", "a/b", "a/b/c"].iter().map(|key| key_to_metadata_entry(key)).collect();
+        let metadata: BTreeSet<String> =
+            ["", "a", "a/b", "a/b/c"].iter().map(|key| key_to_metadata_entry(key)).collect();
         write_metadata_to_file(&file_utils::get_inventory_metadata_path(), &metadata).unwrap();
 
         crate::util::operation_utils::raise_for_fixture();
-        replace_all_inventories(&new_set(vec![("", chain_shard(1, None, Some("rollup2")))])).unwrap();
+        replace_all_inventories(&new_set(vec![("", chain_shard(1, None, Some("rollup2")))]))
+            .unwrap();
 
         for key in ["a", "a/b", "a/b/c"] {
             assert!(!is_registered(key), "\"{key}\" is dropped");
@@ -4792,7 +5556,8 @@ mod tests {
             ("a/b", chain_shard(1, None, Some("rollup"))),
             ("x", chain_shard(1, Some("new.txt"), Some("rollup2"))),
             ("y", chain_shard(1, None, Some("rollup2"))),
-        ])).expect_err("the registration of y fails");
+        ]))
+        .expect_err("the registration of y fails");
         drop(fault);
 
         assert_eq!(read_rollup(""), None, "the root is above the change");
@@ -4806,7 +5571,8 @@ mod tests {
         let _scratch = Scratch::new("diff-folder-sync");
         write_stamped_shard("", None);
         write_stamped_shard("a/b", None);
-        let metadata: BTreeSet<String> = ["", "a", "a/b"].iter().map(|key| key_to_metadata_entry(key)).collect();
+        let metadata: BTreeSet<String> =
+            ["", "a", "a/b"].iter().map(|key| key_to_metadata_entry(key)).collect();
         write_metadata_to_file(&file_utils::get_inventory_metadata_path(), &metadata).unwrap();
         let folder = file_utils::get_inventory_folder_for_key("a").unwrap();
         assert!(!folder.exists());
@@ -4817,13 +5583,16 @@ mod tests {
             ("", chain_shard(1, None, None)),
             ("a", chain_shard(1, None, None)),
             ("a/b", chain_shard(1, None, None)),
-        ])).unwrap();
+        ]))
+        .unwrap();
         let attempts = file_utils::dir_sync_attempts();
         drop(syncs);
 
         if cfg!(unix) {
-            assert!(attempts.contains(&folder.parent().unwrap().to_path_buf()),
-                "the fan-out folder holding a's new shard folder is synced: {attempts:?}");
+            assert!(
+                attempts.contains(&folder.parent().unwrap().to_path_buf()),
+                "the fan-out folder holding a's new shard folder is synced: {attempts:?}"
+            );
         }
         assert_eq!(registered_names("a"), vec!["file.txt".to_string()]);
     }
@@ -4840,7 +5609,8 @@ mod tests {
             ("", chain_shard(1, None, Some("rollup2"))),
             ("a/b", chain_shard(1, None, Some("rollup"))),
             ("x", chain_shard(1, None, Some("rollup"))),
-        ])).unwrap();
+        ]))
+        .unwrap();
 
         assert!(is_registered("a"), "the ancestor stays registered");
         assert!(ShardLedger::read().unwrap().retrieve("a").unwrap().is_none(), "with no shard");
@@ -4849,7 +5619,10 @@ mod tests {
 
     /// The names the registered shard at `key` lists, read through the ledger as every writer reads.
     fn registered_names(key: &str) -> Vec<String> {
-        ShardLedger::read().unwrap().inventory(key).unwrap()
+        ShardLedger::read()
+            .unwrap()
+            .inventory(key)
+            .unwrap()
             .map(|inventory| inventory.get_items().map(|(name, _)| name.clone()).collect())
             .unwrap_or_default()
     }
@@ -4919,7 +5692,10 @@ mod tests {
 
         let names = registered_names(LOADED_FOLDER);
         assert!(names.iter().any(|name| name == "object.rs"), "{names:?}");
-        assert!(!names.iter().any(|name| name == "file.txt"), "the unregistered shard's entry was adopted: {names:?}");
+        assert!(
+            !names.iter().any(|name| name == "file.txt"),
+            "the unregistered shard's entry was adopted: {names:?}"
+        );
     }
 
     #[test]
@@ -4927,7 +5703,11 @@ mod tests {
         let _scratch = Scratch::new("adopt-file-removal");
         plant_ghost_at("ghost");
 
-        let error = stage_removal_for_file(&mut ShardLedger::read().unwrap(), &WarehousePath::from_user_input("ghost/file.txt").unwrap()).unwrap_err();
+        let error = stage_removal_for_file(
+            &mut ShardLedger::read().unwrap(),
+            &WarehousePath::from_user_input("ghost/file.txt").unwrap(),
+        )
+        .unwrap_err();
 
         assert!(error.contains("is not in the inventory"), "{error}");
         assert!(!is_registered("ghost"));
@@ -4948,7 +5728,8 @@ mod tests {
 
     /// Every shard in the store is at a registered key.
     fn assert_no_unregistered_shard() {
-        let unregistered: Vec<_> = stored_shards().difference(&registered_shards()).cloned().collect();
+        let unregistered: Vec<_> =
+            stored_shards().difference(&registered_shards()).cloned().collect();
         assert!(unregistered.is_empty(), "shards published at unregistered keys: {unregistered:?}");
     }
 
@@ -5002,7 +5783,8 @@ mod tests {
             inventory.add_item(item("new.txt", 9, InventoryItemState::Normal));
             inventory
         };
-        let shards = BTreeMap::from([("a".to_string(), replacement()), ("a/c".to_string(), replacement())]);
+        let shards =
+            BTreeMap::from([("a".to_string(), replacement()), ("a/c".to_string(), replacement())]);
         let error = ShardLedger::read().unwrap().replace_subtree("a", &shards).unwrap_err();
 
         drop(fault);
@@ -5018,9 +5800,11 @@ mod tests {
         plant_ghost_at("ghost");
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("ghost", |inventory| {
-            inventory.add_item(item("new.txt", 2, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("ghost", |inventory| {
+                inventory.add_item(item("new.txt", 2, InventoryItemState::Normal));
+            })
+            .unwrap();
         batch.publish().expect("an unregistered shard is not a rewrite since the batch read");
 
         assert_eq!(registered_names("ghost"), ["new.txt"]);
@@ -5031,18 +5815,27 @@ mod tests {
         let _scratch = Scratch::new("batch-late-registration");
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("late", |inventory| {
-            inventory.add_item(item("new.txt", 2, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("late", |inventory| {
+                inventory.add_item(item("new.txt", 2, InventoryItemState::Normal));
+            })
+            .unwrap();
 
-        ShardLedger::read().unwrap().update_shard("late", |inventory| {
-            inventory.add_item(item("other.txt", 9, InventoryItemState::Normal));
-            Ok(())
-        }).unwrap();
+        ShardLedger::read()
+            .unwrap()
+            .update_shard("late", |inventory| {
+                inventory.add_item(item("other.txt", 9, InventoryItemState::Normal));
+                Ok(())
+            })
+            .unwrap();
 
         let error = batch.publish().unwrap_err();
         assert!(error.contains("changed while it was being updated"), "unexpected error: {error}");
-        assert_eq!(registered_names("late"), ["other.txt"], "the other writer's shard must not be overwritten");
+        assert_eq!(
+            registered_names("late"),
+            ["other.txt"],
+            "the other writer's shard must not be overwritten"
+        );
     }
 
     /// A batch whose shard was removed since it read it refuses before it registers anything: the
@@ -5053,15 +5846,20 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut batch = ShardMutationBatch::new();
-        batch.update("a/b", |inventory| {
-            inventory.add_item(item("new.txt", 2, InventoryItemState::Normal));
-        }).unwrap();
+        batch
+            .update("a/b", |inventory| {
+                inventory.add_item(item("new.txt", 2, InventoryItemState::Normal));
+            })
+            .unwrap();
 
         remove_inventories_under("a/b").unwrap();
 
         let error = batch.publish().unwrap_err();
         assert!(error.contains("changed while it was being updated"), "unexpected error: {error}");
-        assert!(!ShardLedger::read().unwrap().holds("a/b"), "the dropped key is not registered again");
+        assert!(
+            !ShardLedger::read().unwrap().holds("a/b"),
+            "the dropped key is not registered again"
+        );
     }
 
     #[test]
@@ -5079,7 +5877,10 @@ mod tests {
         };
         refused(write_shard_mutation(&mut ledger, "stray", inventory));
 
-        assert!(file_utils::retrieve_inventory_or_none_by_key("stray").unwrap().1.is_none(), "nothing was written");
+        assert!(
+            file_utils::retrieve_inventory_or_none_by_key("stray").unwrap().1.is_none(),
+            "nothing was written"
+        );
         assert_eq!(read_rollup(""), Some("rollup".to_string()), "a refused write clears no rollup");
     }
 
@@ -5117,11 +5918,24 @@ mod tests {
         ShardLedger::read().unwrap().update_shard(&key, add_new_txt).unwrap();
 
         let fan_out = std::fs::symlink_metadata(fan_out_of(&key)).unwrap();
-        assert!(fan_out.is_dir() && !fan_out.is_symlink(), "the link is replaced by a fan-out folder");
-        assert_eq!(std::fs::read(outside.join("notes.txt")).unwrap(), b"kept", "a file behind the link is kept");
-        assert_eq!(std::fs::read(outside.join(&slot_name).join("kept")).unwrap(), b"kept",
-            "a folder behind the link is kept with what it holds");
-        assert!(!outside.join(&slot_name).join("data").exists(), "no shard was written behind the link");
+        assert!(
+            fan_out.is_dir() && !fan_out.is_symlink(),
+            "the link is replaced by a fan-out folder"
+        );
+        assert_eq!(
+            std::fs::read(outside.join("notes.txt")).unwrap(),
+            b"kept",
+            "a file behind the link is kept"
+        );
+        assert_eq!(
+            std::fs::read(outside.join(&slot_name).join("kept")).unwrap(),
+            b"kept",
+            "a folder behind the link is kept with what it holds"
+        );
+        assert!(
+            !outside.join(&slot_name).join("data").exists(),
+            "no shard was written behind the link"
+        );
         assert_eq!(registered_names(&key), ["new.txt"]);
     }
 
@@ -5132,9 +5946,13 @@ mod tests {
 
         let ledger = ShardLedger::replace(&BTreeSet::from(["p/q".to_string()])).unwrap();
 
-        let expected: BTreeSet<String> = ["", "p", "p/q"].iter().map(|key| key.to_string()).collect();
+        let expected: BTreeSet<String> =
+            ["", "p", "p/q"].iter().map(|key| key.to_string()).collect();
         assert_eq!(ledger.keys().map(|key| key.to_string()).collect::<BTreeSet<_>>(), expected);
-        assert_eq!(ShardLedger::read().unwrap().keys().map(|key| key.to_string()).collect::<BTreeSet<_>>(), expected);
+        assert_eq!(
+            ShardLedger::read().unwrap().keys().map(|key| key.to_string()).collect::<BTreeSet<_>>(),
+            expected
+        );
     }
 
     /// Register `key` while the sync of `folder` fails: the registration fails with it, before the
@@ -5147,7 +5965,11 @@ mod tests {
         let result = ShardLedger::read().unwrap().update_shard(key, add_new_txt);
         drop(fault);
 
-        assert!(!is_registered(key), "\"{key}\" was registered before {} was synced", folder.display());
+        assert!(
+            !is_registered(key),
+            "\"{key}\" was registered before {} was synced",
+            folder.display()
+        );
         assert!(result.unwrap_err().contains("injected directory-sync failure"));
     }
 
@@ -5186,7 +6008,10 @@ mod tests {
 
         let key = key_where(|key| !fan_out_of(key).exists());
 
-        assert_registration_waits_for_the_sync_of(&key, &file_utils::get_inventory_store_root().unwrap());
+        assert_registration_waits_for_the_sync_of(
+            &key,
+            &file_utils::get_inventory_store_root().unwrap(),
+        );
     }
 
     #[cfg(unix)]
@@ -5219,16 +6044,25 @@ mod tests {
 
         let result = ShardLedger::read().unwrap().update_shard("new", add_new_txt);
 
-        assert_eq!(std::fs::read(outside.join(&fan_out_name).join(&slot_name).join("kept")).unwrap(), b"kept",
-            "nothing behind the link is cleared");
-        assert!(!outside.join(&fan_out_name).join(&slot_name).join("data").exists(), "nothing behind the link is written");
+        assert_eq!(
+            std::fs::read(outside.join(&fan_out_name).join(&slot_name).join("kept")).unwrap(),
+            b"kept",
+            "nothing behind the link is cleared"
+        );
+        assert!(
+            !outside.join(&fan_out_name).join(&slot_name).join("data").exists(),
+            "nothing behind the link is written"
+        );
         assert!(!is_registered("new"));
         let error = result.unwrap_err();
         assert!(error.contains("is not a folder") && error.contains("unload ."), "{error}");
 
         // The way out: remove the link, then reset the staging area to the head (here, empty).
         file_utils::remove_file(&store_root).unwrap();
-        ShardLedger::read().unwrap().replace_subtree("", &BTreeMap::from([("".to_string(), Inventory::new())])).unwrap();
+        ShardLedger::read()
+            .unwrap()
+            .replace_subtree("", &BTreeMap::from([("".to_string(), Inventory::new())]))
+            .unwrap();
         ShardLedger::read().unwrap().update_shard("new", add_new_txt).unwrap();
         assert_eq!(registered_names("new"), ["new.txt"]);
     }
@@ -5256,7 +6090,11 @@ mod tests {
             let is_dir = level != "data";
             link_to(&outside, &linked, is_dir);
 
-            let behind = if is_dir { outside.join(data_path.strip_prefix(&linked).unwrap()) } else { outside.clone() };
+            let behind = if is_dir {
+                outside.join(data_path.strip_prefix(&linked).unwrap())
+            } else {
+                outside.clone()
+            };
             let shard_behind = std::fs::read(&behind).unwrap();
             let mut ledger = ShardLedger::read().unwrap();
 
@@ -5264,15 +6102,25 @@ mod tests {
             let written = write_shard_mutation(&mut ledger, "a/b", Inventory::new());
             let updated = ShardLedger::read().unwrap().update_shard("a/b", add_new_txt);
 
-            assert_eq!(std::fs::read(&behind).unwrap(), shard_behind, "{level}: nothing is written behind the link");
+            assert_eq!(
+                std::fs::read(&behind).unwrap(),
+                shard_behind,
+                "{level}: nothing is written behind the link"
+            );
             assert!(written.is_err(), "{level}: a write through the link is refused");
             assert!(updated.is_err(), "{level}: an update through the link is refused");
             let error = read.expect_err(level);
-            assert!(error.contains("a link is never followed") && error.contains("unload ."), "{level}: {error}");
+            assert!(
+                error.contains("a link is never followed") && error.contains("unload ."),
+                "{level}: {error}"
+            );
 
             // The way out: remove the link, then reset the staging area to the head (here, empty).
             unlink(&linked, is_dir);
-            ShardLedger::read().unwrap().replace_subtree("", &BTreeMap::from([("".to_string(), Inventory::new())])).unwrap();
+            ShardLedger::read()
+                .unwrap()
+                .replace_subtree("", &BTreeMap::from([("".to_string(), Inventory::new())]))
+                .unwrap();
             ShardLedger::read().unwrap().update_shard("a/b", add_new_txt).unwrap();
             assert_eq!(registered_names("a/b"), ["new.txt"], "{level}");
         }
@@ -5296,8 +6144,11 @@ mod tests {
 
         for (what, result) in [("ledger", ledger.map(|_| ())), ("shard", shard.map(|_| ()))] {
             let error = result.expect_err(what);
-            assert!(error.contains("does not resolve to a folder") && error.contains("make its target available"),
-                    "{what}: {error}");
+            assert!(
+                error.contains("does not resolve to a folder")
+                    && error.contains("make its target available"),
+                "{what}: {error}"
+            );
             assert!(!error.contains("a link is never followed"), "{what}: {error}");
         }
 
@@ -5320,7 +6171,11 @@ mod tests {
         link_to(&outside, &metadata, false);
 
         let error = ShardLedger::read().map(|_| ()).expect_err("a linked metadata file");
-        assert!(error.contains("is not a file (a link is never followed)") && error.contains("forklift heal"), "{error}");
+        assert!(
+            error.contains("is not a file (a link is never followed)")
+                && error.contains("forklift heal"),
+            "{error}"
+        );
 
         // The way out: remove the link, then heal, whose rebuild finds the staged folders' shards.
         // A reset reads the record first, so it is refused.
@@ -5375,18 +6230,24 @@ mod tests {
         let _scratch = Scratch::new("sync-replace-subtree");
         stamped_chain_with_sibling();
 
-        let key = key_where(|key| key != "x" && fan_out_of(key) == fan_out_of("x") && fan_out_of(key) != fan_out_of(""));
+        let key = key_where(|key| {
+            key != "x" && fan_out_of(key) == fan_out_of("x") && fan_out_of(key) != fan_out_of("")
+        });
         ShardLedger::read().unwrap().update_shard(&key, add_new_txt).unwrap();
 
         let mut replacement = Inventory::new();
         replacement.add_item(item("replaced.txt", 9, InventoryItemState::Normal));
 
         let fault = file_utils::DirSyncFaultGuard::failing_exactly(&fan_out_of(&key));
-        let result = ShardLedger::read().unwrap().replace_subtree(&key, &BTreeMap::from([(key.clone(), replacement)]));
+        let result = ShardLedger::read()
+            .unwrap()
+            .replace_subtree(&key, &BTreeMap::from([(key.clone(), replacement)]));
         drop(fault);
 
-        assert!(file_utils::retrieve_inventory_or_none_by_key(&key).unwrap().1.is_none(),
-            "no shard is published before its address is synced");
+        assert!(
+            file_utils::retrieve_inventory_or_none_by_key(&key).unwrap().1.is_none(),
+            "no shard is published before its address is synced"
+        );
         assert!(result.unwrap_err().contains("injected directory-sync failure"));
     }
 
@@ -5401,9 +6262,16 @@ mod tests {
         plant_shard(&ghost, "src");
         assert!(!is_registered("src"));
 
-        let kind = tracked_kind(&ShardLedger::read().unwrap(), &WarehousePath::from_user_input(LOADED_FOLDER).unwrap()).unwrap();
+        let kind = tracked_kind(
+            &ShardLedger::read().unwrap(),
+            &WarehousePath::from_user_input(LOADED_FOLDER).unwrap(),
+        )
+        .unwrap();
 
-        assert!(matches!(kind, TrackedKind::UntrackedDirectory), "a folder on disk the ledger does not hold");
+        assert!(
+            matches!(kind, TrackedKind::UntrackedDirectory),
+            "a folder on disk the ledger does not hold"
+        );
     }
 
     /// Whether a merge may write over a file is decided by whether the inventory tracks it, so a
@@ -5417,8 +6285,14 @@ mod tests {
         let ledger = ShardLedger::read().unwrap();
         let mut check = alias_utils::AliasCheck::new();
 
-        assert!(alias_utils::tracked_file(&ledger, "a/file.txt").unwrap(), "a registered parent's file");
-        assert!(!alias_utils::tracked_file(&ledger, "ghost/file.txt").unwrap(), "read through the ledger");
+        assert!(
+            alias_utils::tracked_file(&ledger, "a/file.txt").unwrap(),
+            "a registered parent's file"
+        );
+        assert!(
+            !alias_utils::tracked_file(&ledger, "ghost/file.txt").unwrap(),
+            "read through the ledger"
+        );
         assert!(!check.tracked_file("ghost/file.txt").unwrap(), "read through the check's ledger");
     }
 
@@ -5429,15 +6303,28 @@ mod tests {
         stamped_chain_with_sibling();
 
         let mut ledger = ShardLedger::read().unwrap();
-        ledger.update(&BTreeSet::from(["a/b".to_string()]), &BTreeSet::from(["a/b".to_string(), "x".to_string()])).unwrap();
+        ledger
+            .update(
+                &BTreeSet::from(["a/b".to_string()]),
+                &BTreeSet::from(["a/b".to_string(), "x".to_string()]),
+            )
+            .unwrap();
 
-        assert_eq!(read_rollup("x").as_deref(), Some("rollup"), "the kept key's shard is untouched");
-        assert!(file_utils::retrieve_inventory_or_none_by_key("a/b").unwrap().1.is_none(), "the removed key republished is cleared");
+        assert_eq!(
+            read_rollup("x").as_deref(),
+            Some("rollup"),
+            "the kept key's shard is untouched"
+        );
+        assert!(
+            file_utils::retrieve_inventory_or_none_by_key("a/b").unwrap().1.is_none(),
+            "the removed key republished is cleared"
+        );
     }
 
     /// Put a shard data file at `key`'s address, as a load would, and return its path.
     fn plant(key: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let folder = file_utils::get_path_inventory_root().join(file_utils::shard_folder_relative(key));
+        let folder =
+            file_utils::get_path_inventory_root().join(file_utils::shard_folder_relative(key));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("data"), bytes).unwrap();
         folder.join("data")
@@ -5448,15 +6335,22 @@ mod tests {
     #[test]
     fn shard_data_addresses_lists_each_data_file_and_stops_at_the_first_when_asked() {
         let _scratch = Scratch::new("shard-data-addresses");
-        assert!(file_utils::shard_data_addresses(false).unwrap().is_empty(), "a missing store holds none");
+        assert!(
+            file_utils::shard_data_addresses(false).unwrap().is_empty(),
+            "a missing store holds none"
+        );
 
         plant("a", b"one");
         plant("c", b"two");
-        let bare = file_utils::get_path_inventory_root().join(file_utils::shard_folder_relative("d"));
+        let bare =
+            file_utils::get_path_inventory_root().join(file_utils::shard_folder_relative("d"));
         std::fs::create_dir_all(&bare).unwrap();
 
         let all = file_utils::shard_data_addresses(false).unwrap();
-        assert_eq!(all, [file_utils::shard_address("a"), file_utils::shard_address("c")].into_iter().collect());
+        assert_eq!(
+            all,
+            [file_utils::shard_address("a"), file_utils::shard_address("c")].into_iter().collect()
+        );
         assert_eq!(file_utils::shard_data_addresses(true).unwrap().len(), 1);
     }
 
@@ -5478,6 +6372,10 @@ mod tests {
         }
         assert!(!ledger.holds("z"));
         assert_eq!(std::fs::read(&kept).unwrap(), b"kept", "a registered key's shard is kept");
-        assert_eq!(std::fs::read(&unmatched).unwrap(), b"left", "an unmatched shard is left for the sweep");
+        assert_eq!(
+            std::fs::read(&unmatched).unwrap(),
+            b"left",
+            "an unmatched shard is left for the sweep"
+        );
     }
 }

@@ -20,11 +20,11 @@
 //! [`record_utils`] file of one `<head> <pallet>` entry per line. A full warehouse records nothing,
 //! so the file does not exist there.
 
-use std::path::PathBuf;
 use crate::globals;
 use crate::util::lock_utils::RefLock;
-use crate::util::{file_utils, object_utils, origin_move, record_utils};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{file_utils, object_utils, origin_move, record_utils};
+use std::path::PathBuf;
 
 /// The ledger file's name in the shared forklift root, and its [`record_utils`] kind and version.
 pub(crate) const FILE_NAME_LEDGER: &str = "fetched-heads";
@@ -85,7 +85,10 @@ pub fn write_ledger(lock: &RefLock, entries: &[LedgerEntry]) -> Result<(), Strin
 
     let lines = entries.iter().map(|entry| format!("{} {}", entry.head, entry.pallet));
 
-    file_utils::write_file_atomically(&DurablePath::fetch_ledger(), &record_utils::to_bytes(LEDGER_RECORD, LEDGER_VERSION, lines))
+    file_utils::write_file_atomically(
+        &DurablePath::fetch_ledger(),
+        &record_utils::to_bytes(LEDGER_RECORD, LEDGER_VERSION, lines),
+    )
 }
 
 /// Add `head` to the ledger, unless it is there already: a scoped fetch about to run, in the same
@@ -119,7 +122,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-ledger-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-ledger-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
@@ -146,13 +153,20 @@ mod tests {
         record_fetch(&lock, &head, "side").unwrap();
         drop(lock);
 
-        assert_eq!(read_ledger().unwrap(), vec![LedgerEntry { head: head.clone(), pallet: "main".to_string() }]);
+        assert_eq!(
+            read_ledger().unwrap(),
+            vec![LedgerEntry { head: head.clone(), pallet: "main".to_string() }]
+        );
     }
 
     #[test]
     fn a_malformed_ledger_entry_is_refused_not_skipped() {
         let _scratch = Scratch::new("malformed");
-        std::fs::write(ledger_path(), record_utils::to_bytes(LEDGER_RECORD, LEDGER_VERSION, ["nothash main"])).unwrap();
+        std::fs::write(
+            ledger_path(),
+            record_utils::to_bytes(LEDGER_RECORD, LEDGER_VERSION, ["nothash main"]),
+        )
+        .unwrap();
 
         let error = read_ledger().unwrap_err();
         assert!(error.contains("not a parcel hash"), "{}", error);

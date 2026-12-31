@@ -1,9 +1,9 @@
-use serde::Serialize;
+use crate::events;
+use crate::output::{self, CommandOutput};
 use forklift_core::util::evict_utils;
 use forklift_core::util::lock_utils::{ServeLock, StoreAccessLock, StoreLock};
 use forklift_core::util::{scope_utils, unavailable};
-use crate::events;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the evict command (§7.6.1): free the content of a cache warehouse that its origin holds
 /// and nothing here needs, so a later read fetches it again.
@@ -58,7 +58,13 @@ pub async fn handle_command(dry_run: bool) -> Result<(), String> {
     let stats = if dry_run {
         None
     } else {
-        Some(evict_utils::carry_out(&plan, &store_lock, &serve_lock, &store_access, &events::progress())?)
+        Some(evict_utils::carry_out(
+            &plan,
+            &store_lock,
+            &serve_lock,
+            &store_access,
+            &events::progress(),
+        )?)
     };
 
     // Under the same hold, drop what the unavailable record lists that is present again, or that
@@ -162,9 +168,14 @@ impl CommandOutput for EvictReport {
         if self.dry_run {
             println!("Dry run: evicting would free {} object(s).", self.would_evict);
             if self.would_drop > 0 {
-                println!("{} of them are inside packs, which would be rewritten without them.", self.would_drop);
+                println!(
+                    "{} of them are inside packs, which would be rewritten without them.",
+                    self.would_drop
+                );
             } else if self.repack {
-                println!("Packed content stands on some of them, so the packs would be rewritten first.");
+                println!(
+                    "Packed content stands on some of them, so the packs would be rewritten first."
+                );
             }
         } else if self.evicted == 0 {
             println!("Nothing to evict.");
@@ -192,7 +203,10 @@ impl CommandOutput for EvictReport {
         }
 
         if self.kept_for_checkouts > 0 {
-            println!("{} object(s) were kept because a checkout's files stand on them.", self.kept_for_checkouts);
+            println!(
+                "{} object(s) were kept because a checkout's files stand on them.",
+                self.kept_for_checkouts
+            );
         }
 
         if self.kept_local > 0 {

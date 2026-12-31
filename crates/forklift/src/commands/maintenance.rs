@@ -1,8 +1,8 @@
-use std::path::Path;
 use forklift_core::globals::forklift_root;
 use forklift_core::util::pack_utils::{self, AutoCompaction};
 use forklift_core::util::progress_utils::Progress;
 use forklift_core::util::taint_utils;
+use std::path::Path;
 
 /// Run background object-store maintenance if it is due — the recurring counterpart of
 /// `git import`'s one-shot compaction (git's `gc --auto`): pack accumulated loose objects, or
@@ -64,8 +64,12 @@ pub fn run_if_due() {
     };
 
     let result = match action {
-        AutoCompaction::Incremental => pack_utils::compact(false, false, false, &Progress::NONE).map(|_| ()),
-        AutoCompaction::Repack => pack_utils::compact(true, false, false, &Progress::NONE).map(|_| ()),
+        AutoCompaction::Incremental => {
+            pack_utils::compact(false, false, false, &Progress::NONE).map(|_| ())
+        }
+        AutoCompaction::Repack => {
+            pack_utils::compact(true, false, false, &Progress::NONE).map(|_| ())
+        }
         AutoCompaction::None => return,
     };
 
@@ -114,8 +118,11 @@ mod tests {
     use forklift_core::globals::StorageRootScope;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-maintenance-test-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-maintenance-test-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -172,8 +179,11 @@ mod tests {
         // And — mirroring `run_if_due`'s own exit-code contract — a *successful* `compact` must
         // still never surface a taint recorded by an unrelated, earlier failure; only a failing
         // `result` triggers the check at all.
-        assert_eq!(report_maintenance_outcome(Ok(()), &root), None,
-            "a successful compact result must never be surfaced, even with a taint standing");
+        assert_eq!(
+            report_maintenance_outcome(Ok(()), &root),
+            None,
+            "a successful compact result must never be surfaced, even with a taint standing"
+        );
 
         // No cleanup of the gate/taint file: `root` is this test's own unique scratch directory
         // (never reused by another test), so leaving it gated for the rest of this process's life

@@ -23,7 +23,8 @@ struct Area {
 
 impl Area {
     fn new(name: &str) -> Area {
-        let base = std::env::temp_dir().join(format!("forklift-marker-{}-{}", name, std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("forklift-marker-{}-{}", name, std::process::id()));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
         let home = base.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -61,7 +62,14 @@ impl Area {
 
     fn run_ok(&self, dir: &Path, args: &[&str]) -> Output {
         let output = self.run(dir, args);
-        assert!(output.status.success(), "{:?} in {:?} failed: {}{}", args, dir, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} in {:?} failed: {}{}",
+            args,
+            dir,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     }
 
@@ -80,8 +88,15 @@ impl Area {
     /// with exit code 3.
     fn refused(&self, dir: &Path, args: &[&str]) -> Refusal {
         let output = self.run(dir, &[&["--json"][..], args].concat());
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|_| panic!("{:?}: not one JSON document: {}{}", args, text(&output.stdout), text(&output.stderr)));
+        let value: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+                panic!(
+                    "{:?}: not one JSON document: {}{}",
+                    args,
+                    text(&output.stdout),
+                    text(&output.stderr)
+                )
+            });
         assert_eq!(value["error"]["code"], "not_a_warehouse", "{:?}: {}", args, value);
         assert_eq!(output.status.code(), Some(3), "{:?}: {}", args, value);
 
@@ -138,11 +153,31 @@ fn an_empty_forklift_folder_is_refused_before_anything_is_written() {
     std::fs::write(root.join("a.txt"), "a\n").unwrap();
     let deep = area.dir("plain/sub/deep");
 
-    for (dir, args) in [(&root, &["load", "."][..]), (&root, &["heal"]), (&root, &["audit"]), (&deep, &["stocktake"])] {
+    for (dir, args) in [
+        (&root, &["load", "."][..]),
+        (&root, &["heal"]),
+        (&root, &["audit"]),
+        (&deep, &["stocktake"]),
+    ] {
         let refusal = area.refused(dir, args);
-        assert!(refusal.message.contains(&quoted(&root.join(FOLDER_NAME_FORKLIFT_ROOT))), "{:?}: {}", args, refusal.message);
-        assert_eq!(refusal.next_step, format!("Run \"forklift prepare\" in {}.", quoted(&root)), "{:?}", args);
-        assert_eq!(listing(&root.join(FOLDER_NAME_FORKLIFT_ROOT)), Vec::<String>::new(), "{:?} wrote into it", args);
+        assert!(
+            refusal.message.contains(&quoted(&root.join(FOLDER_NAME_FORKLIFT_ROOT))),
+            "{:?}: {}",
+            args,
+            refusal.message
+        );
+        assert_eq!(
+            refusal.next_step,
+            format!("Run \"forklift prepare\" in {}.", quoted(&root)),
+            "{:?}",
+            args
+        );
+        assert_eq!(
+            listing(&root.join(FOLDER_NAME_FORKLIFT_ROOT)),
+            Vec::<String>::new(),
+            "{:?} wrote into it",
+            args
+        );
     }
 
     // Following the step makes it one.
@@ -162,12 +197,29 @@ fn an_unmarked_folder_is_refused_and_prepare_will_not_take_it() {
     forklift_core::util::file_utils::remove_file(forklift.join("warehouse-copy")).unwrap();
     let before = listing(&forklift);
 
-    for args in [&["stocktake"][..], &["load", "."], &["prepare"], &["config", "set", "operator.identifier", "x@y"], &["profile", "use", "work"]] {
+    for args in [
+        &["stocktake"][..],
+        &["load", "."],
+        &["prepare"],
+        &["config", "set", "operator.identifier", "x@y"],
+        &["profile", "use", "work"],
+    ] {
         let refusal = area.refused(&root, args);
-        assert!(refusal.message.contains("holds neither a warehouse marker nor its copy"), "{:?}: {}", args, refusal.message);
         assert!(
-            refusal.next_step.starts_with(&format!("Move {} aside, run \"forklift prepare\" in {}", quoted(&forklift), quoted(&root))),
-            "{:?}: {}", args, refusal.next_step
+            refusal.message.contains("holds neither a warehouse marker nor its copy"),
+            "{:?}: {}",
+            args,
+            refusal.message
+        );
+        assert!(
+            refusal.next_step.starts_with(&format!(
+                "Move {} aside, run \"forklift prepare\" in {}",
+                quoted(&forklift),
+                quoted(&root)
+            )),
+            "{:?}: {}",
+            args,
+            refusal.next_step
         );
         assert_eq!(listing(&forklift), before, "{:?} changed the folder", args);
     }
@@ -207,7 +259,9 @@ fn an_empty_forklift_folder_inside_a_warehouse_points_at_the_warehouse() {
         refusal.next_step,
         format!(
             "Remove the empty {} to use the warehouse at {}, or run \"forklift prepare\" in {}.",
-            quoted(&sub.join(FOLDER_NAME_FORKLIFT_ROOT)), quoted(&root), quoted(&sub)
+            quoted(&sub.join(FOLDER_NAME_FORKLIFT_ROOT)),
+            quoted(&root),
+            quoted(&sub)
         )
     );
 
@@ -219,7 +273,11 @@ fn an_empty_forklift_folder_inside_a_warehouse_points_at_the_warehouse() {
     // Not empty: still refused, never skipped for the warehouse above.
     std::fs::create_dir_all(sub.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects")).unwrap();
     let refusal = area.refused(&sub, &["stocktake"]);
-    assert!(refusal.message.contains(&quoted(&sub.join(FOLDER_NAME_FORKLIFT_ROOT))), "{}", refusal.message);
+    assert!(
+        refusal.message.contains(&quoted(&sub.join(FOLDER_NAME_FORKLIFT_ROOT))),
+        "{}",
+        refusal.message
+    );
 }
 
 /// A bay whose warehouse lost its marker is refused, naming that warehouse, and nothing is
@@ -231,16 +289,34 @@ fn a_bay_of_an_unmarked_warehouse_is_refused_and_nothing_is_written() {
     let bay = area.path("bay");
     area.run_ok(&root, &["bay", "add", "feature", bay.to_str().unwrap()]);
     std::fs::write(bay.join("new.txt"), "new\n").unwrap();
-    forklift_core::util::file_utils::remove_file(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse")).unwrap();
-    forklift_core::util::file_utils::remove_file(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse-copy")).unwrap();
-    let (shared, own) = (listing(&root.join(FOLDER_NAME_FORKLIFT_ROOT)), listing(&bay.join(FOLDER_NAME_FORKLIFT_ROOT)));
+    forklift_core::util::file_utils::remove_file(
+        root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse"),
+    )
+    .unwrap();
+    forklift_core::util::file_utils::remove_file(
+        root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse-copy"),
+    )
+    .unwrap();
+    let (shared, own) = (
+        listing(&root.join(FOLDER_NAME_FORKLIFT_ROOT)),
+        listing(&bay.join(FOLDER_NAME_FORKLIFT_ROOT)),
+    );
 
-    for args in [&["load", "."][..], &["config", "set", "operator.identifier", "x@y"], &["profile", "use", "work"]] {
+    for args in [
+        &["load", "."][..],
+        &["config", "set", "operator.identifier", "x@y"],
+        &["profile", "use", "work"],
+    ] {
         let refusal = area.refused(&bay, args);
         assert_eq!(
             refusal.message,
-            format!("The bay {} belongs to {}, whose \".forklift\" holds neither a warehouse marker nor its copy.", quoted(&bay), quoted(&root)),
-            "{:?}", args
+            format!(
+                "The bay {} belongs to {}, whose \".forklift\" holds neither a warehouse marker nor its copy.",
+                quoted(&bay),
+                quoted(&root)
+            ),
+            "{:?}",
+            args
         );
         // Prepare's remedy alone would leave a warehouse that does not know the bay.
         assert_eq!(
@@ -249,16 +325,23 @@ fn a_bay_of_an_unmarked_warehouse_is_refused_and_nothing_is_written() {
                 "Re-create the warehouse at {} (move its \".forklift\" aside, run \"forklift prepare\" there, then \
                 import the history again with \"forklift git import <git-repository>\" or clone it again), then move {} aside and add \
                 the bay again with \"forklift bay add\" in {}.",
-                quoted(&root), quoted(&bay), quoted(&root)
+                quoted(&root),
+                quoted(&bay),
+                quoted(&root)
             ),
-            "{:?}", args
+            "{:?}",
+            args
         );
     }
     assert_eq!(listing(&root.join(FOLDER_NAME_FORKLIFT_ROOT)), shared, "the warehouse was written");
     assert_eq!(listing(&bay.join(FOLDER_NAME_FORKLIFT_ROOT)), own, "the bay was written");
 
     // The steps give a working bay (the history coming back as a fresh stack of the same files).
-    forklift_core::util::file_utils::rename(root.join(FOLDER_NAME_FORKLIFT_ROOT), root.join(".forklift.old")).unwrap();
+    forklift_core::util::file_utils::rename(
+        root.join(FOLDER_NAME_FORKLIFT_ROOT),
+        root.join(".forklift.old"),
+    )
+    .unwrap();
     area.run_ok(&root, &["prepare"]);
     area.run_ok(&root, &["config", "set", "operator.identifier", "marker@forklift"]);
     area.run_ok(&root, &["load", "app.txt"]);
@@ -280,7 +363,11 @@ fn an_old_format_bay_is_refused_as_no_warehouse() {
     forklift_core::util::file_utils::remove_dir_all(&forklift).unwrap();
     std::fs::write(&forklift, format!("{}\n", root.to_string_lossy())).unwrap();
     let refusal = area.refused(&bay, &["stocktake"]);
-    assert!(refusal.message.contains("written by an older version of Forklift"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("written by an older version of Forklift"),
+        "{}",
+        refusal.message
+    );
     assert!(refusal.next_step.starts_with("Convert it in place: "), "{}", refusal.next_step);
 }
 
@@ -312,16 +399,32 @@ fn an_unreadable_marker_is_not_answered_with_prepare() {
     let marker = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse");
     assert_eq!(std::fs::read(&marker).unwrap(), frame("format 1\nfull\n"));
     // With its copy gone too, nothing stands in for a marker this build cannot read.
-    forklift_core::util::file_utils::remove_file(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse-copy")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse-copy"),
+    )
+    .unwrap();
 
-    let old_records: Vec<Vec<u8>> = vec![b"/forklift-warehouse 1\n".to_vec(), b"/forklift-warehouse 2\nfull\n".to_vec(),
-                                         b"/forklift-warehouse 3\nformat 1\nfull\n".to_vec()];
-    let damaged = ["", "full\n", "format 1\n",
-                   "format 1\nfull\ncache\n", "format one\nfull\n",
-                   "format 01\nfull\n", "format 1\nshallow\n",
-                   "format 1\nfull\nupgrading 2\n"].map(frame);
+    let old_records: Vec<Vec<u8>> = vec![
+        b"/forklift-warehouse 1\n".to_vec(),
+        b"/forklift-warehouse 2\nfull\n".to_vec(),
+        b"/forklift-warehouse 3\nformat 1\nfull\n".to_vec(),
+    ];
+    let damaged = [
+        "",
+        "full\n",
+        "format 1\n",
+        "format 1\nfull\ncache\n",
+        "format one\nfull\n",
+        "format 01\nfull\n",
+        "format 1\nshallow\n",
+        "format 1\nfull\nupgrading 2\n",
+    ]
+    .map(frame);
     // A version this build does not know, and this build's own version with its digest torn off.
-    let unframed = [b"/forklift-warehouse 99\nformat 1\nfull\n".to_vec(), b"/forklift-warehouse 4\nformat 1\nfull\n".to_vec()];
+    let unframed = [
+        b"/forklift-warehouse 99\nformat 1\nfull\n".to_vec(),
+        b"/forklift-warehouse 4\nformat 1\nfull\n".to_vec(),
+    ];
     for bad in damaged.iter().chain(&unframed).chain(&old_records) {
         std::fs::write(&marker, bad).unwrap();
         let before = listing(&root);
@@ -333,8 +436,17 @@ fn an_unreadable_marker_is_not_answered_with_prepare() {
             assert_ne!(value["error"]["code"], "not_a_warehouse", "{}", value);
             let message = value["error"]["message"].as_str().unwrap();
             assert!(message.starts_with("The warehouse marker "), "{}", value);
-            assert_eq!(message.contains("older version of Forklift"), old_records.contains(bad), "{}", value);
-            assert!(!value["error"]["next_step"].as_str().unwrap_or("").contains("prepare"), "{}", value);
+            assert_eq!(
+                message.contains("older version of Forklift"),
+                old_records.contains(bad),
+                "{}",
+                value
+            );
+            assert!(
+                !value["error"]["next_step"].as_str().unwrap_or("").contains("prepare"),
+                "{}",
+                value
+            );
         }
         assert_eq!(listing(&root), before, "{:?}: a refused command writes nothing", bad);
     }
@@ -360,11 +472,20 @@ fn a_full_warehouse_with_a_fetch_scope_is_refused() {
         assert!(!output.status.success(), "{:?}: {}", args, text(&output.stdout));
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let message = value["error"]["message"].as_str().unwrap();
-        assert!(message.contains("recorded as full but holds a fetch scope"), "{:?}: {}", args, value);
+        assert!(
+            message.contains("recorded as full but holds a fetch scope"),
+            "{:?}: {}",
+            args,
+            value
+        );
         assert!(message.contains("Delete that file"), "{:?}: {}", args, value);
     }
     let log = area.run_ok(&root, &["--json", "log"]);
-    assert!(!text(&log.stdout).contains("second"), "the stack must not land: {}", text(&log.stdout));
+    assert!(
+        !text(&log.stdout).contains("second"),
+        "the stack must not land: {}",
+        text(&log.stdout)
+    );
 
     // The named way out works.
     forklift_core::util::file_utils::remove_file(config.join("fetch-scope")).unwrap();
@@ -408,7 +529,11 @@ fn a_bay_whose_warehouse_is_gone_is_told_to_restore_it() {
     let refusal = area.refused(&bay, &["stocktake"]);
     assert_eq!(
         refusal.next_step,
-        format!("Restore the warehouse at {}, or delete {}.", quoted(&root), quoted(&bay.join(FOLDER_NAME_FORKLIFT_ROOT)))
+        format!(
+            "Restore the warehouse at {}, or delete {}.",
+            quoted(&root),
+            quoted(&bay.join(FOLDER_NAME_FORKLIFT_ROOT))
+        )
     );
 }
 
@@ -419,10 +544,17 @@ fn a_bay_without_its_redirect_is_refused() {
     let root = area.warehouse("w");
     let bay = area.path("bay");
     area.run_ok(&root, &["bay", "add", "feature", bay.to_str().unwrap()]);
-    forklift_core::util::file_utils::remove_file(bay.join(FOLDER_NAME_FORKLIFT_ROOT).join("redirect")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        bay.join(FOLDER_NAME_FORKLIFT_ROOT).join("redirect"),
+    )
+    .unwrap();
 
     let refusal = area.refused(&bay, &["stocktake"]);
-    assert!(refusal.message.contains(&quoted(&bay.join(FOLDER_NAME_FORKLIFT_ROOT))), "{}", refusal.message);
+    assert!(
+        refusal.message.contains(&quoted(&bay.join(FOLDER_NAME_FORKLIFT_ROOT))),
+        "{}",
+        refusal.message
+    );
 }
 
 /// `bay add` run inside a bay makes a bay of the warehouse, never one that redirects to the bay.
@@ -453,7 +585,8 @@ fn a_bay_redirecting_to_a_bay_is_refused_and_its_steps_give_a_working_bay() {
     let chained = area.path("chained");
     area.run_ok(&root, &["bay", "add", "chained", chained.to_str().unwrap()]);
     // The old state: the bay is registered in the warehouse, its redirect names the other bay.
-    forklift_core::util::file_utils::remove_dir_all(chained.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+    forklift_core::util::file_utils::remove_dir_all(chained.join(FOLDER_NAME_FORKLIFT_ROOT))
+        .unwrap();
     bay_utils::write_bay_redirect(&chained, &first, "chained").unwrap();
 
     let refusal = area.refused(&chained, &["stocktake"]);
@@ -463,14 +596,20 @@ fn a_bay_redirecting_to_a_bay_is_refused_and_its_steps_give_a_working_bay() {
         format!(
             "Run \"forklift bay remove chained\" in {}, delete {}, then run \"forklift bay add\" there under a new \
             name into an empty folder.",
-            quoted(&root), quoted(&chained.join(FOLDER_NAME_FORKLIFT_ROOT))
+            quoted(&root),
+            quoted(&chained.join(FOLDER_NAME_FORKLIFT_ROOT))
         )
     );
 
     // The registration goes; the folder is left, as not this bay's, for the next step to delete.
     let removed = area.run(&root, &["bay", "remove", "chained"]);
-    assert!(text(&removed.stderr).contains("The bay \"chained\" was removed."), "{}", text(&removed.stderr));
-    forklift_core::util::file_utils::remove_dir_all(chained.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+    assert!(
+        text(&removed.stderr).contains("The bay \"chained\" was removed."),
+        "{}",
+        text(&removed.stderr)
+    );
+    forklift_core::util::file_utils::remove_dir_all(chained.join(FOLDER_NAME_FORKLIFT_ROOT))
+        .unwrap();
     let fresh = area.path("fresh");
     area.run_ok(&root, &["bay", "add", "renewed", fresh.to_str().unwrap()]);
     area.run_ok(&fresh, &["stocktake"]);
@@ -487,12 +626,18 @@ fn the_server_serves_no_unmarked_root() {
     let old = area.dir("old");
     std::fs::create_dir_all(old.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects")).unwrap();
 
-    for (root, expected) in [(&empty, "Next step: Run \"forklift-server prepare\" with --root "), (&old, "Next step: Move ")] {
+    for (root, expected) in [
+        (&empty, "Next step: Run \"forklift-server prepare\" with --root "),
+        (&old, "Next step: Move "),
+    ] {
         let before = listing(root);
         // Waited on with a deadline: a server that took the folder for a warehouse would serve it forever.
         let mut serving = std::process::Command::new(common::server_binary())
             .args(["serve", "--root", root.to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while serving.try_wait().unwrap().is_none() {
             if std::time::Instant::now() > deadline {
@@ -507,20 +652,39 @@ fn the_server_serves_no_unmarked_root() {
         let stderr = text(&served.stderr);
         let (_, next_step) = stderr.trim_end().split_once('\n').expect("a message line");
         assert!(next_step.starts_with(expected), "{:?}", stderr);
-        assert!(!stderr.contains("\"forklift prepare\"") && !stderr.contains("git import"), "{:?}", stderr);
+        assert!(
+            !stderr.contains("\"forklift prepare\"") && !stderr.contains("git import"),
+            "{:?}",
+            stderr
+        );
         assert_eq!(listing(root), before, "refused before any lock is taken");
     }
 }
 
 /// Run `args` (with `--json`) in `dir`, assert the refusal's code and exit, and return its next step.
-fn format_refusal(area: &Area, dir: &Path, args: &[&str], code: &str, exit: i32) -> (String, String) {
+fn format_refusal(
+    area: &Area,
+    dir: &Path,
+    args: &[&str],
+    code: &str,
+    exit: i32,
+) -> (String, String) {
     let output = area.run(dir, &[&["--json"][..], args].concat());
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|_| panic!("{:?}: not one JSON document: {}{}", args, text(&output.stdout), text(&output.stderr)));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{:?}: not one JSON document: {}{}",
+            args,
+            text(&output.stdout),
+            text(&output.stderr)
+        )
+    });
     assert_eq!(value["error"]["code"], code, "{:?}: {}", args, value);
     assert_eq!(output.status.code(), Some(exit), "{:?}: {}", args, value);
 
-    (value["error"]["message"].as_str().unwrap().to_string(), value["error"]["next_step"].as_str().unwrap_or("").to_string())
+    (
+        value["error"]["message"].as_str().unwrap().to_string(),
+        value["error"]["next_step"].as_str().unwrap_or("").to_string(),
+    )
 }
 
 fn marker_of(root: &Path) -> PathBuf {
@@ -534,7 +698,8 @@ fn frame(entries: &str) -> Vec<u8> {
 
 /// Hold the warehouse's format lock exclusively, as an upgrade does.
 fn hold_format_exclusively(root: &Path) -> std::fs::File {
-    let file = std::fs::File::open(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("format.lock")).unwrap();
+    let file =
+        std::fs::File::open(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("format.lock")).unwrap();
     file.try_lock().unwrap();
     file
 }
@@ -556,20 +721,40 @@ fn a_warehouse_in_another_format_is_refused_with_its_own_way_out() {
         ("format 2\nfull\n", "warehouse_format_newer", 41, "Update this Forklift", false),
         // A mode of a format this build does not read is not this build's to judge.
         ("format 2\nsomething-new\n", "warehouse_format_newer", 41, "Update this Forklift", false),
-        ("format 1\nfull\nupgrading 2 3\n", "warehouse_upgrade_incomplete", 42, "forklift upgrade", false),
+        (
+            "format 1\nfull\nupgrading 2 3\n",
+            "warehouse_upgrade_incomplete",
+            42,
+            "forklift upgrade",
+            false,
+        ),
         // An unfinished upgrade this build would finish, from a format it does not reach.
-        ("format 0\nfull\nupgrading 1 0\n", "warehouse_format_older", 40, "\"forklift prepare\"", true),
+        (
+            "format 0\nfull\nupgrading 1 0\n",
+            "warehouse_format_older",
+            40,
+            "\"forklift prepare\"",
+            true,
+        ),
     ];
 
     for (content, code, exit, expected, makes_again) in cases {
         std::fs::write(&marker, frame(content)).unwrap();
         let before = listing(&root);
 
-        for args in [&["stocktake"][..], &["stack", "-m", "again"], &["prepare"], &["pallet", "list"]] {
+        for args in
+            [&["stocktake"][..], &["stack", "-m", "again"], &["prepare"], &["pallet", "list"]]
+        {
             let (_, next_step) = format_refusal(&area, &root, args, code, exit);
             assert!(next_step.contains(expected), "{:?} over {:?}: {}", args, content, next_step);
             if !makes_again {
-                assert!(!next_step.contains("prepare"), "{:?} over {:?}: {}", args, content, next_step);
+                assert!(
+                    !next_step.contains("prepare"),
+                    "{:?} over {:?}: {}",
+                    args,
+                    content,
+                    next_step
+                );
             }
         }
         assert_eq!(listing(&root), before, "{:?}: a refused command writes nothing", content);
@@ -589,8 +774,13 @@ fn a_bay_is_refused_on_its_warehouses_format() {
     area.run_ok(&bay, &["stocktake"]);
 
     std::fs::write(marker_of(&root), frame("format 1\nfull\nupgrading 2 0\n")).unwrap();
-    let (_, next_step) = format_refusal(&area, &bay, &["stocktake"], "warehouse_upgrade_incomplete", 42);
-    assert!(next_step.contains(&format!("\"forklift upgrade\" in \"{}\"", root.display())), "{}", next_step);
+    let (_, next_step) =
+        format_refusal(&area, &bay, &["stocktake"], "warehouse_upgrade_incomplete", 42);
+    assert!(
+        next_step.contains(&format!("\"forklift upgrade\" in \"{}\"", root.display())),
+        "{}",
+        next_step
+    );
 
     std::fs::write(marker_of(&root), frame("format 2\nfull\n")).unwrap();
     format_refusal(&area, &bay, &["stocktake"], "warehouse_format_newer", 41);
@@ -608,7 +798,11 @@ fn a_command_refuses_at_once_while_an_upgrade_holds_the_format() {
 
     let started = std::time::Instant::now();
     format_refusal(&area, &root, &["stocktake"], "warehouse_upgrade_running", 43);
-    assert!(started.elapsed() < std::time::Duration::from_secs(30), "waited {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "waited {:?}",
+        started.elapsed()
+    );
 
     drop(held);
     area.run_ok(&root, &["stocktake"]);
@@ -656,7 +850,8 @@ fn a_read_only_warehouse_still_takes_the_lease() {
     let lock = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("format.lock");
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o444)).unwrap();
 
-    let opened = forklift_core::util::lock_utils::FormatLease::shared(&root.join(FOLDER_NAME_FORKLIFT_ROOT));
+    let opened =
+        forklift_core::util::lock_utils::FormatLease::shared(&root.join(FOLDER_NAME_FORKLIFT_ROOT));
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).unwrap();
     opened.unwrap();
 }
@@ -686,7 +881,10 @@ fn a_marker_from_before_formats_is_told_to_make_the_warehouse_again() {
     let root = area.warehouse("w");
 
     // With its copy gone too, nothing stands in for a marker this build cannot read.
-    forklift_core::util::file_utils::remove_file(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse-copy")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        root.join(FOLDER_NAME_FORKLIFT_ROOT).join("warehouse-copy"),
+    )
+    .unwrap();
     for old in ["/forklift-warehouse 2\nfull\n", "/forklift-warehouse 1\n"] {
         std::fs::write(marker_of(&root), old).unwrap();
         let output = area.run(&root, &["--json", "stocktake"]);
@@ -705,12 +903,17 @@ fn the_server_serves_no_warehouse_in_another_format() {
     let area = Area::new("format-server");
     let root = area.warehouse("w");
 
-    for (content, expected) in [("format 0\nfull\n", "\"forklift-server prepare\""),
-                                ("format 2\nfull\n", "Update this Forklift")] {
+    for (content, expected) in [
+        ("format 0\nfull\n", "\"forklift-server prepare\""),
+        ("format 2\nfull\n", "Update this Forklift"),
+    ] {
         std::fs::write(marker_of(&root), frame(content)).unwrap();
         let mut serving = std::process::Command::new(common::server_binary())
             .args(["serve", "--root", root.to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while serving.try_wait().unwrap().is_none() {
             if std::time::Instant::now() > deadline {
@@ -740,7 +943,10 @@ fn the_server_holds_the_format_while_it_serves_and_its_other_commands_refuse() {
 
     let mut serving = std::process::Command::new(common::server_binary())
         .args(["serve", "--root", root.to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let mut line = String::new();
     std::io::BufReader::new(serving.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let during = std::fs::File::open(&lock).unwrap().try_lock().is_ok();
@@ -753,9 +959,17 @@ fn the_server_holds_the_format_while_it_serves_and_its_other_commands_refuse() {
     std::fs::write(marker_of(&root), frame("format 2\nfull\n")).unwrap();
     for args in [&["gc", "--root"][..], &["bundle", "--root"]] {
         let output = std::process::Command::new(common::server_binary())
-            .args(args).arg(&root).output().unwrap();
+            .args(args)
+            .arg(&root)
+            .output()
+            .unwrap();
         assert!(!output.status.success(), "{:?}", args);
-        assert!(text(&output.stderr).contains("Update this Forklift"), "{:?}: {}", args, text(&output.stderr));
+        assert!(
+            text(&output.stderr).contains("Update this Forklift"),
+            "{:?}: {}",
+            args,
+            text(&output.stderr)
+        );
     }
 }
 
@@ -791,7 +1005,12 @@ fn upgrade_leaves_a_current_warehouse_as_it_is() {
 
     let output = area.run_ok(&below, &["--json", "upgrade"]);
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["data"], serde_json::json!({"from": 1, "to": 1, "resumed": null, "steps_run": 0}), "{}", value);
+    assert_eq!(
+        value["data"],
+        serde_json::json!({"from": 1, "to": 1, "resumed": null, "steps_run": 0}),
+        "{}",
+        value
+    );
 
     let output = area.run_ok(&root, &["upgrade"]);
     assert!(text(&output.stdout).contains("Nothing to do."), "{}", text(&output.stdout));
@@ -807,7 +1026,9 @@ fn upgrade_leaves_a_current_warehouse_as_it_is() {
 fn upgrade_refuses_a_warehouse_in_use() {
     let area = Area::new("upgrade-in-use");
     let root = area.warehouse("w");
-    let held = forklift_core::util::lock_utils::FormatLease::shared(&root.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+    let held =
+        forklift_core::util::lock_utils::FormatLease::shared(&root.join(FOLDER_NAME_FORKLIFT_ROOT))
+            .unwrap();
 
     let (message, next_step) = format_refusal(&area, &root, &["upgrade"], "warehouse_in_use", 45);
     assert!(message.contains("is in use"), "{}", message);
@@ -865,12 +1086,20 @@ fn the_server_upgrades_only_a_warehouse_it_is_not_serving() {
 
     let area = Area::new("upgrade-server");
     let root = area.warehouse("w");
-    let upgrade = || std::process::Command::new(common::server_binary())
-        .args(["upgrade", "--root"]).arg(&root).output().unwrap();
+    let upgrade = || {
+        std::process::Command::new(common::server_binary())
+            .args(["upgrade", "--root"])
+            .arg(&root)
+            .output()
+            .unwrap()
+    };
 
     let mut serving = std::process::Command::new(common::server_binary())
         .args(["serve", "--root", root.to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let mut line = String::new();
     std::io::BufReader::new(serving.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let during = upgrade();
@@ -906,17 +1135,37 @@ fn a_faulted_marker_is_read_through_its_copy_and_rewritten() {
     let whole = std::fs::read(&marker).unwrap();
     assert_eq!(std::fs::read(&copy).unwrap(), whole, "both files are written");
 
-    for (fault, target) in [("deleted", &marker), ("format 1 to 7", &marker), ("full to cache", &marker), ("deleted", &copy),
-                            ("format 1 to 7", &copy), ("full to cache", &copy)] {
+    for (fault, target) in [
+        ("deleted", &marker),
+        ("format 1 to 7", &marker),
+        ("full to cache", &marker),
+        ("deleted", &copy),
+        ("format 1 to 7", &copy),
+        ("full to cache", &copy),
+    ] {
         match fault {
             "deleted" => forklift_core::util::file_utils::remove_file(target).unwrap(),
-            "format 1 to 7" => std::fs::write(target, text(&whole).replace("format 1\n", "format 7\n")).unwrap(),
+            "format 1 to 7" => {
+                std::fs::write(target, text(&whole).replace("format 1\n", "format 7\n")).unwrap()
+            }
             _ => std::fs::write(target, text(&whole).replace("\nfull\n", "\ncache\n")).unwrap(),
         }
         area.run_ok(&root, &["load", "."]);
         area.run_ok(&root, &["history"]);
-        assert_eq!(std::fs::read(&marker).unwrap(), whole, "{} in {:?}: the marker is rewritten", fault, target);
-        assert_eq!(std::fs::read(&copy).unwrap(), whole, "{} in {:?}: the copy is rewritten", fault, target);
+        assert_eq!(
+            std::fs::read(&marker).unwrap(),
+            whole,
+            "{} in {:?}: the marker is rewritten",
+            fault,
+            target
+        );
+        assert_eq!(
+            std::fs::read(&copy).unwrap(),
+            whole,
+            "{} in {:?}: the copy is rewritten",
+            fault,
+            target
+        );
     }
 }
 
@@ -934,7 +1183,9 @@ fn a_changed_marker_with_no_copy_is_refused_as_damaged() {
     let whole = text(&std::fs::read(&marker).unwrap());
     forklift_core::util::file_utils::remove_file(forklift.join("warehouse-copy")).unwrap();
 
-    for changed in [whole.replace("format 1\n", "format 7\n"), whole.replace("\nfull\n", "\ncache\n")] {
+    for changed in
+        [whole.replace("format 1\n", "format 7\n"), whole.replace("\nfull\n", "\ncache\n")]
+    {
         std::fs::write(&marker, &changed).unwrap();
         let before = listing(&root);
         for args in [&["load", "."][..], &["history"], &["heal"], &["prepare"]] {
@@ -942,9 +1193,19 @@ fn a_changed_marker_with_no_copy_is_refused_as_damaged() {
             assert!(!output.status.success(), "{:?} over {:?}", args, changed);
             let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             let message = value["error"]["message"].as_str().unwrap();
-            assert!(message.contains("is damaged: it does not match its digest"), "{:?}: {}", args, value);
+            assert!(
+                message.contains("is damaged: it does not match its digest"),
+                "{:?}: {}",
+                args,
+                value
+            );
             assert_ne!(value["error"]["code"], "warehouse_format_newer", "{:?}: {}", args, value);
-            assert!(!value["error"]["next_step"].as_str().unwrap_or("").contains("prepare"), "{:?}: {}", args, value);
+            assert!(
+                !value["error"]["next_step"].as_str().unwrap_or("").contains("prepare"),
+                "{:?}: {}",
+                args,
+                value
+            );
         }
         assert_eq!(listing(&root), before, "a refused command writes nothing");
     }

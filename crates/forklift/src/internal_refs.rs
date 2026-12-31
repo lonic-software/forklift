@@ -29,7 +29,11 @@ pub(crate) fn check_no_internal_refs(page: &str, text: &str) -> Result<(), Strin
 /// comment's line breaks as `\n` escapes inside one physical line, so those escapes and every
 /// whitespace run count as a single space: a label the source wrapped is still caught.
 pub(crate) fn has_internal_ref(line: &str) -> bool {
-    let upper = line.replace("\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ")
+    let upper = line
+        .replace("\\n", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
         .to_ascii_uppercase();
     let bytes = upper.as_bytes();
     let digit_at = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
@@ -48,14 +52,18 @@ pub(crate) fn has_internal_ref(line: &str) -> bool {
     let review_round = upper.contains("REVIEW ROUND");
     let round_finding = upper.match_indices("ROUND ").any(|(i, s)| {
         let end = digits_end(i + s.len());
-        starts_word(i) && end > i + s.len()
-            && upper[skip(end, b',')..].strip_prefix(" FINDING")
+        starts_word(i)
+            && end > i + s.len()
+            && upper[skip(end, b',')..]
+                .strip_prefix(" FINDING")
                 .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric()))
     });
     let label = upper.match_indices('S').any(|(i, _)| {
         let after_digits = digits_end(i + 1);
-        starts_word(i) && after_digits > i + 1
-            && upper[after_digits..].starts_with("-F") && digit_at(after_digits + 2)
+        starts_word(i)
+            && after_digits > i + 1
+            && upper[after_digits..].starts_with("-F")
+            && digit_at(after_digits + 2)
     });
     ticket || section || review_round || round_finding || label
 }

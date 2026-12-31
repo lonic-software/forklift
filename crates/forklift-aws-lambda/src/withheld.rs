@@ -28,13 +28,15 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use forklift_core::error::{append_to_message, CoreError, RefusalCode};
+use forklift_core::error::{CoreError, RefusalCode, append_to_message};
 use forklift_core::util::{object_utils, withholding};
 use serde::{Deserialize, Serialize};
 
 use crate::aws::dynamo::{ENTITY_WITHHELD_PREFIX, ENTITY_WITNESS_PREFIX};
 use crate::format::{self, StepContext};
-use crate::store::{FormatFence, ItemKey, ItemWrite, ItemsRead, RedactionWrite, RefStore, TransientCause};
+use crate::store::{
+    FormatFence, ItemKey, ItemWrite, ItemsRead, RedactionWrite, RefStore, TransientCause,
+};
 
 /// The version of the withheld item this build writes and reads.
 pub const ITEM_VERSION: u64 = 1;
@@ -255,7 +257,10 @@ impl Damage<'_> {
                     "The {} for {} is missing from the warehouse's table, though the {} is there. \
                     The two are written together and never removed, so one was lost, {}. The one that \
                     is left was not written over.",
-                    row.name(), hash, standing.name(), UNTOLD
+                    row.name(),
+                    hash,
+                    standing.name(),
+                    UNTOLD
                 )
             }
             Damage::Vanished { hash } => format!(
@@ -266,23 +271,35 @@ impl Damage<'_> {
             ),
             Damage::Stateless { entity } => format!(
                 "The item {} carries no state this build can read, {}. Nothing was written over it.",
-                entity.escape_debug(), UNTOLD
+                entity.escape_debug(),
+                UNTOLD
             ),
             Damage::Unreadable { row, hash, why } => format!(
                 "The {} for {} cannot be read ({}), {}. Nothing was written over it.",
-                row.name(), hash, why, UNTOLD
+                row.name(),
+                hash,
+                why,
+                UNTOLD
             ),
             Damage::HigherVersion { row, hash, version } => format!(
                 "The {} for {} has version {}, higher than the {} this build reads, {}. {}",
-                row.name(), hash, version, row.version(), UNTOLD, NEWER
+                row.name(),
+                hash,
+                version,
+                row.version(),
+                UNTOLD,
+                NEWER
             ),
             Damage::NoHash { entity } => format!(
                 "The item {} is keyed by no object hash, {}. Nothing was written over it.",
-                entity.escape_debug(), UNTOLD
+                entity.escape_debug(),
+                UNTOLD
             ),
             Damage::UnknownKind { entity } => format!(
                 "The item {} is of a kind this build does not know, {}. {}",
-                entity.escape_debug(), UNTOLD, NEWER
+                entity.escape_debug(),
+                UNTOLD,
+                NEWER
             ),
         })
     }
@@ -296,19 +313,31 @@ fn framed(detail: String) -> String {
 
 /// The record `stored` holds, for the `row` of `hash`. Its version is judged first and on its own,
 /// so a record with none is refused for that, and one of a higher version is never called unreadable.
-fn read_record<'a, T: serde::de::DeserializeOwned>(row: Row, hash: &'a str, stored: &str) -> Result<T, Damage<'a>> {
+fn read_record<'a, T: serde::de::DeserializeOwned>(
+    row: Row,
+    hash: &'a str,
+    stored: &str,
+) -> Result<T, Damage<'a>> {
     let unreadable = |why: String| Damage::Unreadable { row, hash, why };
-    let value: serde_json::Value = serde_json::from_str(stored).map_err(|error| unreadable(error.to_string()))?;
+    let value: serde_json::Value =
+        serde_json::from_str(stored).map_err(|error| unreadable(error.to_string()))?;
 
     let Some(version) = value.get("version") else {
         return Err(unreadable("it has no version".to_string()));
     };
 
     match version.as_u64() {
-        None => return Err(unreadable(format!("its version, {}, is not a version number", version))),
-        Some(version) if version > row.version() => return Err(Damage::HigherVersion { row, hash, version }),
+        None => {
+            return Err(unreadable(format!("its version, {}, is not a version number", version)));
+        }
+        Some(version) if version > row.version() => {
+            return Err(Damage::HigherVersion { row, hash, version });
+        }
         Some(version) if version < row.version() => {
-            return Err(unreadable(format!("its version, {}, is lower than any this build reads", version)));
+            return Err(unreadable(format!(
+                "its version, {}, is lower than any this build reads",
+                version
+            )));
         }
         Some(_) => {}
     }
@@ -324,7 +353,9 @@ fn read_record<'a, T: serde::de::DeserializeOwned>(row: Row, hash: &'a str, stor
 /// * `Err(String)` - A `withheld_damaged` refusal ([`Damage`]): the record is of a higher version,
 ///                   or cannot be read.
 fn check_witness(hash: &str, stored: &str) -> Result<(), String> {
-    read_record::<Witness>(Row::Witness, hash, stored).map(|_| ()).map_err(|damage| damage.refusal())
+    read_record::<Witness>(Row::Witness, hash, stored)
+        .map(|_| ())
+        .map_err(|damage| damage.refusal())
 }
 
 /// The record `stored` holds, for the withheld item of `hash`.
@@ -334,7 +365,8 @@ fn check_witness(hash: &str, stored: &str) -> Result<(), String> {
 /// * `Err(String)`      - A `withheld_damaged` refusal ([`Damage`]): the record is of a higher
 ///                        version, or cannot be read.
 pub fn decode(hash: &str, stored: &str) -> Result<WithheldItem, String> {
-    let item: WithheldItem = read_record(Row::Item, hash, stored).map_err(|damage| damage.refusal())?;
+    let item: WithheldItem =
+        read_record(Row::Item, hash, stored).map_err(|damage| damage.refusal())?;
 
     let unreadable = |why: String| Damage::Unreadable { row: Row::Item, hash, why }.refusal();
 
@@ -380,7 +412,11 @@ pub fn read<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<Option<Listed>
 
 /// [`read`], calling `pause` with the retry's index (from 0) before reading again after a read
 /// cancelled by a conflict.
-fn read_with<R: RefStore + ?Sized>(refs: &R, hash: &str, pause: &dyn Fn(usize)) -> Result<Option<Listed>, String> {
+fn read_with<R: RefStore + ?Sized>(
+    refs: &R,
+    hash: &str,
+    pause: &dyn Fn(usize),
+) -> Result<Option<Listed>, String> {
     for retry in 0..=LIST_RETRIES {
         match refs.get_items_together(both_rows(hash))? {
             ItemsRead::Read(rows) => {
@@ -504,7 +540,10 @@ fn read_listing<R: RefStore + ?Sized>(refs: &R) -> Result<Listing, String> {
 
     for row in refs.list_withheld()? {
         let entity = &row.entity;
-        let (kind, hash) = match (entity.strip_prefix(ENTITY_WITNESS_PREFIX), entity.strip_prefix(ENTITY_WITHHELD_PREFIX)) {
+        let (kind, hash) = match (
+            entity.strip_prefix(ENTITY_WITNESS_PREFIX),
+            entity.strip_prefix(ENTITY_WITHHELD_PREFIX),
+        ) {
             (Some(hash), _) => (Row::Witness, hash),
             (None, Some(hash)) => (Row::Item, hash),
             (None, None) => return Err(Damage::UnknownKind { entity }.refusal()),
@@ -569,13 +608,20 @@ fn write_witnesses(context: &StepContext, pause: &dyn Fn(usize)) -> Result<(), S
         for batch in unwitnessed(context.refs)?.chunks(WITNESS_BATCH) {
             let writes: Vec<ItemWrite<'_>> = batch
                 .iter()
-                .map(|hash| ItemWrite { key: ItemKey::WithheldWitness(hash), state: &state, expected: None })
+                .map(|hash| ItemWrite {
+                    key: ItemKey::WithheldWitness(hash),
+                    state: &state,
+                    expected: None,
+                })
                 .collect();
 
             match context.refs.put_items(&writes, &context.fence)? {
                 RedactionWrite::Written => refused = 0,
                 RedactionWrite::FormatMoved => {
-                    return Err("another run has taken this upgrade over, so nothing more was written".to_string());
+                    return Err(
+                        "another run has taken this upgrade over, so nothing more was written"
+                            .to_string(),
+                    );
                 }
                 // An earlier write of unknown fate landed after all: read what is still missing.
                 RedactionWrite::Moved => {
@@ -694,7 +740,11 @@ pub struct Addition {
 ///                    this build does not serve, a row held already cannot be read, or the write
 ///                    kept losing races or failing. It says what was found lost, and that a write
 ///                    may have landed when the fate of one is unknown.
-pub fn add<R: RefStore + ?Sized>(refs: &R, hash: &str, statement: &str) -> Result<Addition, String> {
+pub fn add<R: RefStore + ?Sized>(
+    refs: &R,
+    hash: &str,
+    statement: &str,
+) -> Result<Addition, String> {
     let pause = |attempt: usize| std::thread::sleep(TRANSIENT_PAUSE * (1 << attempt));
     add_at(refs, hash, statement, epoch_seconds(SystemTime::now()), &pause)
 }
@@ -719,18 +769,24 @@ impl Learnt {
         let mut error = error;
 
         if self.lost.item {
-            error = append_to_message(error, &format!(
-                "This command found the withheld item for {} lost: its witness was there without it.",
-                hash
-            ));
+            error = append_to_message(
+                error,
+                &format!(
+                    "This command found the withheld item for {} lost: its witness was there without it.",
+                    hash
+                ),
+            );
         }
 
         if self.lost.witness {
-            error = append_to_message(error, &format!(
-                "This command found the witness of the withheld item for {} lost: the item was there \
+            error = append_to_message(
+                error,
+                &format!(
+                    "This command found the witness of the withheld item for {} lost: the item was there \
                 without it.",
-                hash
-            ));
+                    hash
+                ),
+            );
         }
 
         if self.fate_unknown {
@@ -788,12 +844,10 @@ fn add_noting<R: RefStore + ?Sized>(
         })
         .map_err(|refusal| refusal.message)?
         {
-            FormatFence::Stamp(_) => {
-                return Err(
-                    "This warehouse holds nothing yet, so nothing was withheld in it: check its id."
-                        .to_string(),
-                )
-            }
+            FormatFence::Stamp(_) => return Err(
+                "This warehouse holds nothing yet, so nothing was withheld in it: check its id."
+                    .to_string(),
+            ),
             fence => fence,
         };
 
@@ -803,14 +857,13 @@ fn add_noting<R: RefStore + ?Sized>(
             }
         };
 
-        let (item, witnessed) =
-            match refs.get_items_together(both_rows(hash))? {
-                ItemsRead::Read([item, witnessed]) => (item, witnessed),
-                ItemsRead::Contended => {
-                    pause_before_next();
-                    continue;
-                }
-            };
+        let (item, witnessed) = match refs.get_items_together(both_rows(hash))? {
+            ItemsRead::Read([item, witnessed]) => (item, witnessed),
+            ItemsRead::Contended => {
+                pause_before_next();
+                continue;
+            }
+        };
 
         learnt.lost.item |= item.is_none() && witnessed.is_some();
         learnt.lost.witness |= item.is_some() && witnessed.is_none();
@@ -827,7 +880,10 @@ fn add_noting<R: RefStore + ?Sized>(
                 match held.statement == statement {
                     true if learnt.fate_unknown => (Added::Uncertain, None),
                     true => (Added::Unchanged, None),
-                    false => (Added::Restated, Some(WithheldItem { statement: statement.to_string(), ..held })),
+                    false => (
+                        Added::Restated,
+                        Some(WithheldItem { statement: statement.to_string(), ..held }),
+                    ),
                 }
             }
         };
@@ -836,10 +892,18 @@ fn add_noting<R: RefStore + ?Sized>(
         let mut writes = Vec::new();
 
         if let Some(state) = &state {
-            writes.push(ItemWrite { key: ItemKey::Withheld(hash), state, expected: item.as_deref() });
+            writes.push(ItemWrite {
+                key: ItemKey::Withheld(hash),
+                state,
+                expected: item.as_deref(),
+            });
         }
         if witnessed.is_none() {
-            writes.push(ItemWrite { key: ItemKey::WithheldWitness(hash), state: &witness, expected: None });
+            writes.push(ItemWrite {
+                key: ItemKey::WithheldWitness(hash),
+                state: &witness,
+                expected: None,
+            });
         }
         if writes.is_empty() {
             return Ok(added);
@@ -903,7 +967,11 @@ mod tests {
 
     /// The sort keys of the rows about withholding `refs` holds.
     fn withheld_rows(refs: &MemoryRefStore) -> Vec<String> {
-        refs.items().into_iter().map(|(entity, _, _)| entity).filter(|entity| entity.starts_with("withheld")).collect()
+        refs.items()
+            .into_iter()
+            .map(|(entity, _, _)| entity)
+            .filter(|entity| entity.starts_with("withheld"))
+            .collect()
     }
 
     fn is_damaged(refused: &str) -> bool {
@@ -921,22 +989,44 @@ mod tests {
         let refs = served();
         let hash = "b".repeat(64);
 
-        assert_eq!(add_at(&refs, &hash, "  court order 1 ", 7, &|_| {}).unwrap().added, Added::Added);
+        assert_eq!(
+            add_at(&refs, &hash, "  court order 1 ", 7, &|_| {}).unwrap().added,
+            Added::Added
+        );
         let listed = list(&refs).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].hash, hash);
         assert_eq!(listed[0].item, WithheldItem::new("court order 1", 7));
-        assert_eq!(withheld_rows(&refs), [item_row(&hash), witness_row(&hash)], "the two are written together");
+        assert_eq!(
+            withheld_rows(&refs),
+            [item_row(&hash), witness_row(&hash)],
+            "the two are written together"
+        );
 
-        assert_eq!(add_at(&refs, &hash, "court order 1", 9, &|_| {}).unwrap().added, Added::Unchanged);
+        assert_eq!(
+            add_at(&refs, &hash, "court order 1", 9, &|_| {}).unwrap().added,
+            Added::Unchanged
+        );
         assert_eq!(list(&refs).unwrap()[0].item.withheld_at, 7, "nothing was written");
 
         // A record the head has carried forward keeps its progress, and its digest, when restated.
-        let progressed = WithheldItem { settled: true, swept: true, chunks: Some("e".repeat(64)), ..WithheldItem::new("court order 1", 7) };
+        let progressed = WithheldItem {
+            settled: true,
+            swept: true,
+            chunks: Some("e".repeat(64)),
+            ..WithheldItem::new("court order 1", 7)
+        };
         let fence = FormatFence::At(format::AWS_FORMAT.to_string());
-        let write = ItemWrite { key: ItemKey::Withheld(&hash), state: &encode(&progressed), expected: Some(&listed[0].stored) };
+        let write = ItemWrite {
+            key: ItemKey::Withheld(&hash),
+            state: &encode(&progressed),
+            expected: Some(&listed[0].stored),
+        };
         assert_eq!(refs.put_items(&[write], &fence).unwrap(), RedactionWrite::Written);
-        assert_eq!(add_at(&refs, &hash, "court order 2", 9, &|_| {}).unwrap().added, Added::Restated);
+        assert_eq!(
+            add_at(&refs, &hash, "court order 2", 9, &|_| {}).unwrap().added,
+            Added::Restated
+        );
         assert_eq!(
             list(&refs).unwrap()[0].item,
             WithheldItem { statement: "court order 2".to_string(), ..progressed }
@@ -958,15 +1048,24 @@ mod tests {
         let pause = |attempt: usize| pauses.borrow_mut().push(attempt);
 
         refs.land_next_writes_unknown(1);
-        assert_eq!(add_at(&refs, &hash, "court order 1", 7, &pause).unwrap().added, Added::Uncertain);
+        assert_eq!(
+            add_at(&refs, &hash, "court order 1", 7, &pause).unwrap().added,
+            Added::Uncertain
+        );
         assert_eq!(list(&refs).unwrap()[0].item, WithheldItem::new("court order 1", 7));
         assert_eq!(*pauses.borrow(), vec![0], "one pause, after the write of unknown fate");
 
         refs.land_next_writes_unknown(1);
-        assert_eq!(add_at(&refs, &hash, "court order 2", 9, &pause).unwrap().added, Added::Uncertain);
+        assert_eq!(
+            add_at(&refs, &hash, "court order 2", 9, &pause).unwrap().added,
+            Added::Uncertain
+        );
         assert_eq!(list(&refs).unwrap()[0].item, WithheldItem::new("court order 2", 7));
 
-        assert_eq!(add_at(&refs, &hash, "court order 2", 9, &pause).unwrap().added, Added::Unchanged);
+        assert_eq!(
+            add_at(&refs, &hash, "court order 2", 9, &pause).unwrap().added,
+            Added::Unchanged
+        );
     }
 
     // A refusal says nothing was changed only while no write of the add's may have landed, at
@@ -974,7 +1073,8 @@ mod tests {
     // Revert: swap the two forms in `refused` → red on every row.
     #[test]
     fn a_refused_add_says_nothing_changed_only_when_nothing_of_it_can_have_landed() {
-        let mark = format!("{}>{} operator 0 99999999999", format::AWS_FORMAT, format::AWS_FORMAT + 1);
+        let mark =
+            format!("{}>{} operator 0 99999999999", format::AWS_FORMAT, format::AWS_FORMAT + 1);
         let unchanged = "Nothing in it was changed.";
         let landed = "A write of this command's may have landed before this";
 
@@ -982,7 +1082,8 @@ mod tests {
         let refs = served();
         let hash = "f5".repeat(32);
         refs.land_next_writes_unknown(1);
-        let refused = add_at(&refs, &hash, "court order", 7, &|_| refs.set_format(Some(&mark))).unwrap_err();
+        let refused =
+            add_at(&refs, &hash, "court order", 7, &|_| refs.set_format(Some(&mark))).unwrap_err();
         assert!(refused.contains(landed) && !refused.contains(unchanged), "{}", refused);
         assert!(refused.contains("being upgraded"), "{}", refused);
 
@@ -1002,9 +1103,13 @@ mod tests {
         // Its second write is refused by the mark, after a first of unknown fate that did not land.
         let refs = served();
         refs.refuse_next_writes(&[TransientCause::FateUnknown]);
-        let refused = add_at(&refs, &hash, "court order", 7, &|_| refs.set_format(Some(&mark))).unwrap_err();
+        let refused =
+            add_at(&refs, &hash, "court order", 7, &|_| refs.set_format(Some(&mark))).unwrap_err();
         assert!(refused.contains(landed) && !refused.contains(unchanged), "{}", refused);
-        assert!(refs.items().iter().all(|(entity, _, _)| !entity.starts_with("withheld")), "nothing landed");
+        assert!(
+            refs.items().iter().all(|(entity, _, _)| !entity.starts_with("withheld")),
+            "nothing landed"
+        );
     }
 
     // Revert: count every transient refusal as a write of unknown fate → the throttled add reads
@@ -1052,8 +1157,10 @@ mod tests {
         let pauses = std::cell::RefCell::new(Vec::new());
         refs.refuse_next_writes(&[TransientCause::Contended; WRITE_ATTEMPTS]);
 
-        let refused = add_at(&refs, &"d4".repeat(32), "court order", 7, &|attempt| pauses.borrow_mut().push(attempt))
-            .unwrap_err();
+        let refused = add_at(&refs, &"d4".repeat(32), "court order", 7, &|attempt| {
+            pauses.borrow_mut().push(attempt)
+        })
+        .unwrap_err();
         assert!(refused.contains("Run the command again"), "{}", refused);
         assert_eq!(*pauses.borrow(), (0..WRITE_ATTEMPTS - 1).collect::<Vec<_>>());
         assert!(list(&refs).unwrap().is_empty());
@@ -1071,16 +1178,36 @@ mod tests {
         assert!(add_at(&refs, &hash, "court order", 7, &|_| {}).is_err(), "refused, not unchanged");
 
         refs.set_format(Some(&format::AWS_FORMAT.to_string()));
-        assert_eq!(add_at(&refs, &hash, "court order", 7, &|_| {}).unwrap().added, Added::Unchanged);
+        assert_eq!(
+            add_at(&refs, &hash, "court order", 7, &|_| {}).unwrap().added,
+            Added::Unchanged
+        );
     }
 
     // Revert: skip the statement check → the two-line statement is written.
     #[test]
     fn an_add_refuses_what_is_not_a_hash_or_not_a_statement() {
         let refs = served();
-        assert!(add_at(&refs, "not-a-hash", "court order", 7, &|_| {}).unwrap_err().contains("not an object hash"));
-        assert!(add_at(&refs, &"c".repeat(64), "two\nlines", 7, &|_| {}).unwrap_err().contains("one plain line"));
-        assert!(add_at(&refs, &"c".repeat(64), &"x".repeat(withholding::STATEMENT_MAX_CHARS + 1), 7, &|_| {}).is_err());
+        assert!(
+            add_at(&refs, "not-a-hash", "court order", 7, &|_| {})
+                .unwrap_err()
+                .contains("not an object hash")
+        );
+        assert!(
+            add_at(&refs, &"c".repeat(64), "two\nlines", 7, &|_| {})
+                .unwrap_err()
+                .contains("one plain line")
+        );
+        assert!(
+            add_at(
+                &refs,
+                &"c".repeat(64),
+                &"x".repeat(withholding::STATEMENT_MAX_CHARS + 1),
+                7,
+                &|_| {}
+            )
+            .is_err()
+        );
         assert!(list(&refs).unwrap().is_empty());
     }
 
@@ -1091,7 +1218,9 @@ mod tests {
         let with = |state: &str| holding(&hash, state);
 
         let newer = with(r#"{"version":2,"statement":"s","withheld_at":1}"#);
-        assert!(list(&newer).unwrap_err().contains("has version 2, higher than the 1 this build reads"));
+        assert!(
+            list(&newer).unwrap_err().contains("has version 2, higher than the 1 this build reads")
+        );
         let unknown = with(r#"{"version":1,"statement":"s","withheld_at":1,"later":true}"#);
         assert!(list(&unknown).unwrap_err().contains("cannot be read"));
         assert!(add_at(&unknown, &hash, "other", 7, &|_| {}).is_err(), "never written over");
@@ -1128,31 +1257,87 @@ mod tests {
         let bad_statement = r#"{"version":1,"statement":"two\nlines","withheld_at":1}"#;
         let whole = |state| vec![(item.as_str(), state), (witness.as_str(), Some(WITNESS))];
         let witnessed = |state| vec![(item.as_str(), Some(ITEM)), (witness.as_str(), state)];
-        let beside = |entity| { let mut rows = whole(Some(ITEM)); rows.push((entity, Some(ITEM))); rows };
+        let beside = |entity| {
+            let mut rows = whole(Some(ITEM));
+            rows.push((entity, Some(ITEM)));
+            rows
+        };
 
         let rows: [(&str, Rows, &str); 22] = [
             ("an item of a higher version", whole(Some(newer)), "has version 2, higher than the 1"),
-            ("an item of a lower version", whole(Some(lower)), "cannot be read (its version, 0, is lower"),
-            ("an item with no version", whole(Some(unversioned)), "cannot be read (it has no version)"),
-            ("an item whose version is no number", whole(Some(misversioned)), "is not a version number"),
+            (
+                "an item of a lower version",
+                whole(Some(lower)),
+                "cannot be read (its version, 0, is lower",
+            ),
+            (
+                "an item with no version",
+                whole(Some(unversioned)),
+                "cannot be read (it has no version)",
+            ),
+            (
+                "an item whose version is no number",
+                whole(Some(misversioned)),
+                "is not a version number",
+            ),
             ("an item that does not parse", whole(Some(unparsed)), "cannot be read"),
             ("a digest that is not one", whole(Some(bad_digest)), "is not a chunk-list digest"),
-            ("a statement an add would refuse", whole(Some(bad_statement)), "must be one plain line"),
+            (
+                "a statement an add would refuse",
+                whole(Some(bad_statement)),
+                "must be one plain line",
+            ),
             ("an item with no state", whole(None), "carries no state"),
-            ("a witness of a higher version", witnessed(Some(r#"{"version":2}"#)), "has version 2, higher than the 1"),
-            ("a witness of a lower version", witnessed(Some(r#"{"version":0}"#)), "cannot be read (its version, 0, is lower"),
-            ("a witness with no version", witnessed(Some("{}")), "cannot be read (it has no version)"),
-            ("a witness whose version is no whole number", witnessed(Some(r#"{"version":2.5}"#)), "is not a version number"),
+            (
+                "a witness of a higher version",
+                witnessed(Some(r#"{"version":2}"#)),
+                "has version 2, higher than the 1",
+            ),
+            (
+                "a witness of a lower version",
+                witnessed(Some(r#"{"version":0}"#)),
+                "cannot be read (its version, 0, is lower",
+            ),
+            (
+                "a witness with no version",
+                witnessed(Some("{}")),
+                "cannot be read (it has no version)",
+            ),
+            (
+                "a witness whose version is no whole number",
+                witnessed(Some(r#"{"version":2.5}"#)),
+                "is not a version number",
+            ),
             ("a witness that is no JSON", witnessed(Some("version 1")), "cannot be read ("),
-            ("a witness that does not parse", witnessed(Some(r#"{"version":1,"later":true}"#)), "cannot be read"),
+            (
+                "a witness that does not parse",
+                witnessed(Some(r#"{"version":1,"later":true}"#)),
+                "cannot be read",
+            ),
             ("a witness with no state", witnessed(None), "carries no state"),
             ("neither with a state", vec![(&item, None), (&witness, None)], "carries no state"),
             ("an item keyed by no object hash", beside("withheld#not-a-hash"), "no object hash"),
-            ("a witness keyed by no object hash", beside("withheld-witness#not-a-hash"), "no object hash"),
-            ("a row of an unknown kind", beside("withheld-later#x"), "of a kind this build does not know"),
-            ("a row whose kind has no separator", beside("withheldlater"), "of a kind this build does not know"),
+            (
+                "a witness keyed by no object hash",
+                beside("withheld-witness#not-a-hash"),
+                "no object hash",
+            ),
+            (
+                "a row of an unknown kind",
+                beside("withheld-later#x"),
+                "of a kind this build does not know",
+            ),
+            (
+                "a row whose kind has no separator",
+                beside("withheldlater"),
+                "of a kind this build does not know",
+            ),
             ("a witness with no item", vec![(&witness, Some(WITNESS))], "The withheld item for"),
-            ("an item with no witness", vec![(&item, Some(ITEM))], "The witness of the withheld item for"),
+            (
+                "an item with no witness",
+                vec![(&item, Some(ITEM))],
+                "The witness of the withheld item for",
+            ),
         ];
 
         for (shape, rows, says) in rows {
@@ -1161,20 +1346,34 @@ mod tests {
                 store.edit_row(entity, *state);
             }
 
-            let listed = list_with(&store, &|_| panic!("{}: no read was cancelled", shape)).expect_err(shape);
+            let listed = list_with(&store, &|_| panic!("{}: no read was cancelled", shape))
+                .expect_err(shape);
             assert!(is_damaged(&listed) && listed.contains(says), "list, {}: {}", shape, listed);
             let maybe_newer = shape.contains("higher version") || shape.contains("a row ");
             assert_eq!(listed.contains("deploy that build"), maybe_newer, "{}: {}", shape, listed);
             assert!(!says.starts_with("The ") || listed.contains(&hash), "{}: {}", shape, listed);
 
-            if rows[0].0 == item && [Some(newer), Some(lower), Some(unversioned), Some(misversioned), Some(unparsed), Some(bad_digest), Some(bad_statement), None].contains(&rows[0].1) {
+            if rows[0].0 == item
+                && [
+                    Some(newer),
+                    Some(lower),
+                    Some(unversioned),
+                    Some(misversioned),
+                    Some(unparsed),
+                    Some(bad_digest),
+                    Some(bad_statement),
+                    None,
+                ]
+                .contains(&rows[0].1)
+            {
                 let applied = applies(&store, &hash).expect_err(shape);
                 assert!(is_damaged(&applied), "applies, {}: {}", shape, applied);
             }
         }
 
         // A field given twice is no record this build wrote, whichever of the two it would have taken.
-        let twice = holding(&hash, r#"{"version":1,"statement":"s","statement":"t","withheld_at":1}"#);
+        let twice =
+            holding(&hash, r#"{"version":1,"statement":"s","statement":"t","withheld_at":1}"#);
         assert!(list(&twice).unwrap_err().contains("cannot be read (duplicate field"));
 
         // A readable item with its witness is no damage, and no item applies as nothing withheld.
@@ -1210,7 +1409,8 @@ mod tests {
     #[test]
     fn a_read_of_one_hash_tells_a_lost_row_from_one_never_withheld() {
         let hash = "b".repeat(64);
-        let never = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"never_applies":true}"#;
+        let never =
+            r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"never_applies":true}"#;
 
         // The rows, and whether the hash applies; `None` where the read is refused as damage.
         for (case, item, witness, expected) in [
@@ -1231,10 +1431,20 @@ mod tests {
 
             match (applies(&refs, &hash), expected) {
                 (Ok(applied), Some(expected)) => assert_eq!(applied, expected, "{}", case),
-                (Err(refused), None) => assert!(is_damaged(&refused) && refused.contains(&hash), "{}: {}", case, refused),
+                (Err(refused), None) => assert!(
+                    is_damaged(&refused) && refused.contains(&hash),
+                    "{}: {}",
+                    case,
+                    refused
+                ),
                 (read, _) => panic!("{}: {:?}", case, read),
             }
-            assert_eq!(read(&refs, &hash).is_ok_and(|listed| listed.is_some()), expected.is_some() && item.is_some(), "{}", case);
+            assert_eq!(
+                read(&refs, &hash).is_ok_and(|listed| listed.is_some()),
+                expected.is_some() && item.is_some(),
+                "{}",
+                case
+            );
         }
     }
 
@@ -1289,29 +1499,61 @@ mod tests {
     #[test]
     fn an_add_makes_a_lost_half_anew_and_says_which_was_lost() {
         let hash = "b".repeat(64);
-        let (lost_item, lost_witness) = (Lost { item: true, witness: false }, Lost { item: false, witness: true });
+        let (lost_item, lost_witness) =
+            (Lost { item: true, witness: false }, Lost { item: false, witness: true });
         let nothing = Lost::default();
 
         assert!(nothing.notes().is_empty());
         let told = lost_item.notes().concat();
-        assert!(told.contains("had been lost from the table, and a new one stands") && told.contains("point-in-time recovery"), "{}", told);
-        assert_eq!(lost_witness.notes(), ["The witness of its record was missing from the table, and is there again."]);
+        assert!(
+            told.contains("had been lost from the table, and a new one stands")
+                && told.contains("point-in-time recovery"),
+            "{}",
+            told
+        );
+        assert_eq!(
+            lost_witness.notes(),
+            ["The witness of its record was missing from the table, and is there again."]
+        );
 
         for (stands, statement, answer, record) in [
             (None, "s", Addition { added: Added::Added, lost: nothing }, WithheldItem::new("s", 7)),
-            (Some((witness_row(&hash), WITNESS)), "s", Addition { added: Added::Added, lost: lost_item }, WithheldItem::new("s", 7)),
-            (Some((item_row(&hash), ITEM)), "s", Addition { added: Added::Unchanged, lost: lost_witness }, WithheldItem::new("s", 1)),
-            (Some((item_row(&hash), ITEM)), "t", Addition { added: Added::Restated, lost: lost_witness }, WithheldItem::new("t", 1)),
+            (
+                Some((witness_row(&hash), WITNESS)),
+                "s",
+                Addition { added: Added::Added, lost: lost_item },
+                WithheldItem::new("s", 7),
+            ),
+            (
+                Some((item_row(&hash), ITEM)),
+                "s",
+                Addition { added: Added::Unchanged, lost: lost_witness },
+                WithheldItem::new("s", 1),
+            ),
+            (
+                Some((item_row(&hash), ITEM)),
+                "t",
+                Addition { added: Added::Restated, lost: lost_witness },
+                WithheldItem::new("t", 1),
+            ),
         ] {
             let refs = served();
             if let Some((entity, state)) = &stands {
                 refs.edit_row(entity, Some(state));
             }
 
-            assert_eq!(add_at(&refs, &hash, statement, 7, &|_| {}).unwrap(), answer, "{:?}", stands);
+            assert_eq!(
+                add_at(&refs, &hash, statement, 7, &|_| {}).unwrap(),
+                answer,
+                "{:?}",
+                stands
+            );
             assert_eq!(withheld_rows(&refs), [item_row(&hash), witness_row(&hash)], "{:?}", stands);
             assert_eq!(list(&refs).unwrap()[0].item, record, "{:?}", stands);
-            assert_eq!(add_at(&refs, &hash, statement, 9, &|_| {}).unwrap(), Addition { added: Added::Unchanged, lost: nothing });
+            assert_eq!(
+                add_at(&refs, &hash, statement, 9, &|_| {}).unwrap(),
+                Addition { added: Added::Unchanged, lost: nothing }
+            );
         }
     }
 
@@ -1322,7 +1564,9 @@ mod tests {
         let hash = "b".repeat(64);
         let (item, witness) = (item_row(&hash), witness_row(&hash));
 
-        for (entity, state) in [(&witness, r#"{"version":2}"#), (&witness, "{}"), (&item, r#"{"version":2}"#)] {
+        for (entity, state) in
+            [(&witness, r#"{"version":2}"#), (&witness, "{}"), (&item, r#"{"version":2}"#)]
+        {
             let refs = served();
             refs.edit_row(entity, Some(state));
             let before = refs.items();
@@ -1358,7 +1602,9 @@ mod tests {
         match damage {
             Damage::Lost { row, .. } | Damage::Unreadable { row, .. } => of(*row),
             Damage::Vanished { .. } => of(Row::Item),
-            Damage::Stateless { entity } if entity.starts_with(ENTITY_WITNESS_PREFIX) => of(Row::Witness),
+            Damage::Stateless { entity } if entity.starts_with(ENTITY_WITNESS_PREFIX) => {
+                of(Row::Witness)
+            }
             Damage::Stateless { .. } => of(Row::Item),
             Damage::HigherVersion { row, .. } => [vec![NEWER_BUILD], of(*row)].concat(),
             Damage::NoHash { .. } => vec![WRONG_KEY],
@@ -1370,7 +1616,11 @@ mod tests {
     fn json_under<'a>(guide: &'a str, heading: &str) -> &'a str {
         let section = guide.split_once(&format!("\n{}\n", heading)).expect(heading).1;
         let section = section.split("\n###").next().unwrap_or(section);
-        section.split_once("```json\n").and_then(|(_, rest)| rest.split_once("\n```")).expect(heading).0
+        section
+            .split_once("```json\n")
+            .and_then(|(_, rest)| rest.split_once("\n```"))
+            .expect(heading)
+            .0
     }
 
     /// The deployment guide has a mend for every kind of damage, and its mends, taken in its order,
@@ -1418,8 +1668,18 @@ mod tests {
                 (Some(Some(good)), None),
                 (None, Some(Damage::Lost { row, hash: &hash })),
                 (Some(None), Some(Damage::Stateless { entity })),
-                (Some(Some("{}")), Some(Damage::Unreadable { row, hash: &hash, why: "it has no version".to_string() })),
-                (Some(Some(r#"{"version":2}"#)), Some(Damage::HigherVersion { row, hash: &hash, version: 2 })),
+                (
+                    Some(Some("{}")),
+                    Some(Damage::Unreadable {
+                        row,
+                        hash: &hash,
+                        why: "it has no version".to_string(),
+                    }),
+                ),
+                (
+                    Some(Some(r#"{"version":2}"#)),
+                    Some(Damage::HigherVersion { row, hash: &hash, version: 2 }),
+                ),
             ]
         };
         let mut walked = 0;
@@ -1445,15 +1705,27 @@ mod tests {
                         }
                     }
 
-                    let mut steps: Vec<usize> = damages.iter().flat_map(|damage| mends(damage)).collect();
+                    let mut steps: Vec<usize> =
+                        damages.iter().flat_map(|damage| mends(damage)).collect();
                     steps.sort_unstable();
                     steps.dedup();
                     steps.retain(|step| *step != skipped);
 
                     for step in steps {
                         let refused = list(&refs).expect_err(&shape);
-                        assert!(is_damaged(&refused), "{}, before {}: {}", shape, MENDS[step], refused);
-                        assert!(damages.iter().any(|damage| damage.refusal() == refused), "{}: {}", shape, refused);
+                        assert!(
+                            is_damaged(&refused),
+                            "{}, before {}: {}",
+                            shape,
+                            MENDS[step],
+                            refused
+                        );
+                        assert!(
+                            damages.iter().any(|damage| damage.refusal() == refused),
+                            "{}: {}",
+                            shape,
+                            refused
+                        );
 
                         match step {
                             WITNESS_MEND => refs.edit_row(&witness_key, Some(good_witness)),
@@ -1461,7 +1733,9 @@ mod tests {
                             ITEM_WITHOUT_COPY if item.is_none() => {
                                 add_at(&refs, &hash, "s", 1, &|_| {}).expect(&shape);
                             }
-                            ITEM_WITHOUT_COPY => refs.edit_row(&item_key, Some(&filled(record.expect("a form")))),
+                            ITEM_WITHOUT_COPY => {
+                                refs.edit_row(&item_key, Some(&filled(record.expect("a form"))))
+                            }
                             // No newer build served this table, so nothing is done.
                             _ => assert_eq!(step, NEWER_BUILD, "{}", shape),
                         }
@@ -1492,20 +1766,32 @@ mod tests {
             refs.edit_row(&witness_row(&hash), Some(WITNESS));
             refs
         };
-        let (found, may_have_landed) = (format!("found the withheld item for {} lost", hash), "may have landed");
+        let (found, may_have_landed) =
+            (format!("found the withheld item for {} lost", hash), "may have landed");
         let marked = format!("{}>{} operator 0 1", format::AWS_FORMAT, format::AWS_FORMAT + 1);
 
         let refs = losing();
         refs.land_next_writes_unknown(1);
         let answer = add_at(&refs, &hash, "s", 7, &|_| {}).unwrap();
-        assert_eq!(answer, Addition { added: Added::Uncertain, lost: Lost { item: true, witness: false } });
+        assert_eq!(
+            answer,
+            Addition { added: Added::Uncertain, lost: Lost { item: true, witness: false } }
+        );
 
         // Refused by a mark after a write of unknown fate, and after one that certainly wrote nothing.
-        for (cause, landed) in [(TransientCause::FateUnknown, true), (TransientCause::Contended, false)] {
+        for (cause, landed) in
+            [(TransientCause::FateUnknown, true), (TransientCause::Contended, false)]
+        {
             let refs = losing();
             refs.refuse_next_writes(&[cause]);
-            let refused = add_at(&refs, &hash, "s", 7, &|_| refs.set_format(Some(&marked))).unwrap_err();
-            assert!(refused.contains(&found) && refused.contains("may have stopped"), "{:?}: {}", cause, refused);
+            let refused =
+                add_at(&refs, &hash, "s", 7, &|_| refs.set_format(Some(&marked))).unwrap_err();
+            assert!(
+                refused.contains(&found) && refused.contains("may have stopped"),
+                "{:?}: {}",
+                cause,
+                refused
+            );
             assert_eq!(refused.contains(may_have_landed), landed, "{:?}: {}", cause, refused);
         }
 
@@ -1513,11 +1799,19 @@ mod tests {
         let refs = losing();
         refs.refuse_next_writes(&[TransientCause::Contended; WRITE_ATTEMPTS]);
         let refused = add_at(&refs, &hash, "s", 7, &|_| {}).unwrap_err();
-        assert!(refused.contains(&found) && refused.contains("gave up") && !refused.contains(may_have_landed), "{}", refused);
+        assert!(
+            refused.contains(&found)
+                && refused.contains("gave up")
+                && !refused.contains(may_have_landed),
+            "{}",
+            refused
+        );
 
         let refs = losing();
         refs.refuse_next_writes(&[TransientCause::Contended]);
-        let refused = add_at(&refs, &hash, "s", 7, &|_| refs.edit_row(&witness_row(&hash), Some("{}"))).unwrap_err();
+        let refused =
+            add_at(&refs, &hash, "s", 7, &|_| refs.edit_row(&witness_row(&hash), Some("{}")))
+                .unwrap_err();
         assert!(is_damaged(&refused) && refused.contains(&found), "{}", refused);
     }
 
@@ -1526,7 +1820,10 @@ mod tests {
     fn an_add_reads_again_after_a_cancelled_read() {
         let (refs, hash) = (served(), "b".repeat(64));
         refs.contend_next_reads(2);
-        assert_eq!(add_at(&refs, &hash, "s", 7, &|_| {}).unwrap(), Addition { added: Added::Added, lost: Lost::default() });
+        assert_eq!(
+            add_at(&refs, &hash, "s", 7, &|_| {}).unwrap(),
+            Addition { added: Added::Added, lost: Lost::default() }
+        );
 
         refs.contend_next_reads(WRITE_ATTEMPTS);
         let refused = add_at(&refs, &hash, "s", 7, &|_| {}).unwrap_err();
@@ -1543,12 +1840,22 @@ mod tests {
         refs.edit_row(&item_row(&hash), Some(ITEM));
         refs.set_format(Some("4"));
 
-        for refused in [list_served(&refs).unwrap_err(), add_at(&refs, &hash, "t", 7, &|_| {}).unwrap_err()] {
-            assert!(refused.contains("in format 4") && refused.ends_with("Nothing in it was changed."), "{}", refused);
+        for refused in
+            [list_served(&refs).unwrap_err(), add_at(&refs, &hash, "t", 7, &|_| {}).unwrap_err()]
+        {
+            assert!(
+                refused.contains("in format 4") && refused.ends_with("Nothing in it was changed."),
+                "{}",
+                refused
+            );
             assert!(!is_damaged(&refused) && !refused.contains("lost"), "{}", refused);
         }
 
-        assert_eq!(list_served(&MemoryRefStore::new()), Ok(Vec::new()), "a warehouse that holds nothing yet");
+        assert_eq!(
+            list_served(&MemoryRefStore::new()),
+            Ok(Vec::new()),
+            "a warehouse that holds nothing yet"
+        );
         assert_eq!(list_served(&holding(&hash, ITEM)).map(|listed| listed.len()), Ok(1));
     }
 
@@ -1562,7 +1869,8 @@ mod tests {
         let refs = served();
         let mark = "4>5 run 0 1";
         refs.set_format(Some(mark));
-        let context = StepContext { warehouse: "wh", refs: &refs, fence: FormatFence::At(mark.to_string()) };
+        let context =
+            StepContext { warehouse: "wh", refs: &refs, fence: FormatFence::At(mark.to_string()) };
 
         let hashes: Vec<String> = (0..230).map(|index| format!("{:064x}", index)).collect();
         for hash in &hashes {
@@ -1572,7 +1880,12 @@ mod tests {
         refs.edit_row(&item_row(&hashes[1]), None);
         refs.edit_row(&witness_row(&hashes[2]), Some(WITNESS));
 
-        let witnessed = || withheld_rows(&refs).into_iter().filter(|row| row.starts_with("withheld-witness#")).count();
+        let witnessed = || {
+            withheld_rows(&refs)
+                .into_iter()
+                .filter(|row| row.starts_with("withheld-witness#"))
+                .count()
+        };
 
         // One write lands with its fate unknown, and one is refused, each with a pause and a new read.
         let pauses = std::cell::RefCell::new(Vec::new());
@@ -1596,13 +1909,26 @@ mod tests {
         refs.refuse_next_writes(&[TransientCause::Contended; WRITE_ATTEMPTS - 1]);
         assert!(write_witnesses(&context, &|_| {}).unwrap_err().contains("kept being refused"));
         refs.set_format(Some("4>5 other 0 1"));
-        assert!(write_witnesses(&context, &|_| {}).unwrap_err().contains("another run has taken this upgrade over"));
+        assert!(
+            write_witnesses(&context, &|_| {})
+                .unwrap_err()
+                .contains("another run has taken this upgrade over")
+        );
         refs.set_format(Some(mark));
 
         refs.edit_row("withheld#not-a-hash", Some(ITEM));
         let refused = write_witnesses(&context, &|_| {}).unwrap_err();
-        assert!(refused.contains("\"not-a-hash\" names no object hash") && refused.contains("deployment guide"), "{}", refused);
-        assert!(!refused.contains("delete"), "the row may be the last trace of a takedown: {}", refused);
+        assert!(
+            refused.contains("\"not-a-hash\" names no object hash")
+                && refused.contains("deployment guide"),
+            "{}",
+            refused
+        );
+        assert!(
+            !refused.contains("delete"),
+            "the row may be the last trace of a takedown: {}",
+            refused
+        );
         assert_eq!(witnessed(), hashes.len(), "nothing more was written");
     }
 
@@ -1611,17 +1937,26 @@ mod tests {
     fn a_listing_fails_loudly_on_a_digest_that_is_not_one_and_reads_one_that_is() {
         let hash = "d".repeat(64);
         let with = |chunks: &str| {
-            let state = format!(r#"{{"version":1,"statement":"s","withheld_at":1,"chunks":"{}"}}"#, chunks);
+            let state =
+                format!(r#"{{"version":1,"statement":"s","withheld_at":1,"chunks":"{}"}}"#, chunks);
             holding(&hash, &state)
         };
 
         for malformed in ["", "ABC", &"A".repeat(64), &"a".repeat(63)] {
-            assert!(list(&with(malformed)).unwrap_err().contains("is not a chunk-list digest"), "{:?}", malformed);
+            assert!(
+                list(&with(malformed)).unwrap_err().contains("is not a chunk-list digest"),
+                "{:?}",
+                malformed
+            );
         }
 
         let digest = "e".repeat(64);
         let listed = list(&with(&digest)).unwrap();
         assert_eq!(listed[0].item.digest(), withholding::ChunkDigest::Known(digest.clone()));
-        assert_eq!(decode(&hash, &encode(&listed[0].item)).unwrap().chunks, Some(digest), "it encodes back");
+        assert_eq!(
+            decode(&hash, &encode(&listed[0].item)).unwrap().chunks,
+            Some(digest),
+            "it encodes back"
+        );
     }
 }

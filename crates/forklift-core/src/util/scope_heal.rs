@@ -91,7 +91,8 @@ pub struct Unread {
 impl Unread {
     /// The sentence naming the checkout, why its scope was not read, and the way out.
     pub fn sentence(&self) -> String {
-        let mut sentence = format!("{}: its scope was not read, as {}.", capitalized(&self.checkout), self.reason);
+        let mut sentence =
+            format!("{}: its scope was not read, as {}.", capitalized(&self.checkout), self.reason);
         if let Some(way_out) = &self.way_out {
             sentence.push(' ');
             sentence.push_str(way_out);
@@ -162,13 +163,18 @@ type Checkouts = (Vec<(String, PathScope)>, Vec<Unread>);
 /// The checkouts' scopes: those that parse and name a path, and the rest with why. A bays folder
 /// that cannot be listed is an error: the fetch scope is never judged against only some checkouts.
 fn checkout_scopes() -> Result<Checkouts, String> {
-    let mut checkouts: Vec<(String, PathBuf, Option<String>)> = vec![
-        ("the warehouse's own working tree".to_string(), scope_utils::main_tree_scope_path(), None),
-    ];
+    let mut checkouts: Vec<(String, PathBuf, Option<String>)> = vec![(
+        "the warehouse's own working tree".to_string(),
+        scope_utils::main_tree_scope_path(),
+        None,
+    )];
     let mut unread: Vec<Unread> = Vec::new();
 
-    let bays = bay_utils::list_bays().map_err(|error| format!("{}. Nothing was changed.", error.trim_end_matches('.')))?;
-    checkouts.extend(bays.into_iter().map(|name| (format!("bay \"{}\"", name), scope_utils::named_bay_scope_path(&name), Some(name))));
+    let bays = bay_utils::list_bays()
+        .map_err(|error| format!("{}. Nothing was changed.", error.trim_end_matches('.')))?;
+    checkouts.extend(bays.into_iter().map(|name| {
+        (format!("bay \"{}\"", name), scope_utils::named_bay_scope_path(&name), Some(name))
+    }));
 
     let mut read: Vec<(String, PathScope)> = Vec::new();
 
@@ -182,11 +188,19 @@ fn checkout_scopes() -> Result<Checkouts, String> {
             RawScope::Missing => "it is missing".to_string(),
             RawScope::Damaged(reason) => format!("it {}", reason.trim_end_matches('.')),
             RawScope::Newer(reason) => {
-                unread.push(Unread { checkout, reason: format!("it {}", reason.trim_end_matches('.')), way_out: None });
+                unread.push(Unread {
+                    checkout,
+                    reason: format!("it {}", reason.trim_end_matches('.')),
+                    way_out: None,
+                });
                 continue;
             }
         };
-        unread.push(Unread { checkout, reason, way_out: Some(scope_utils::heal_there(bay.as_deref())) });
+        unread.push(Unread {
+            checkout,
+            reason,
+            way_out: Some(scope_utils::heal_there(bay.as_deref())),
+        });
     }
 
     Ok((read, unread))
@@ -214,7 +228,9 @@ fn check_history_at(scope: &PathScope) -> Result<(), String> {
         }
 
         // Each walk keeps its own visited sets, so the retry re-checks what the failed walk marked.
-        if let Err(missing) = audit_utils::verify_ref_head_closure(&head, &checked, None, scope, None) {
+        if let Err(missing) =
+            audit_utils::verify_ref_head_closure(&head, &checked, None, scope, None)
+        {
             if tolerated.is_none() {
                 tolerated = Some(sealed_utils::read_tolerated().map_err(|error| format!(
                     "{} and the record of objects held by hash, of the redactions applied here, of \
@@ -243,7 +259,11 @@ fn fetch_scope_command(scope: &PathScope) -> String {
 
     // A path that starts with "-" would be read as an option on its own, so it goes after "=".
     for prefix in scope.prefixes() {
-        command.push_str(if prefix.starts_with('-') { " --fetch-scope=" } else { " --fetch-scope " });
+        command.push_str(if prefix.starts_with('-') {
+            " --fetch-scope="
+        } else {
+            " --fetch-scope "
+        });
         command.push_str(&shell_word(prefix));
     }
 
@@ -252,13 +272,10 @@ fn fetch_scope_command(scope: &PathScope) -> String {
 
 /// `word` as one shell word: bare when it is made only of characters no shell treats specially.
 fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-+@%:,".contains(&byte));
+    let plain = !word.is_empty()
+        && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/._-+@%:,".contains(&byte));
 
-    if plain {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
+    if plain { word.to_string() } else { format!("'{}'", word.replace('\'', "'\\''")) }
 }
 
 /// The top-level folders of the working tree heal runs in, for a step to offer when no checkout's
@@ -268,7 +285,8 @@ fn working_tree_folders() -> Vec<String> {
         return Vec::new();
     };
 
-    let mut folders: Vec<String> = entries.filter_map(Result::ok)
+    let mut folders: Vec<String> = entries
+        .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| !name.starts_with('.'))
@@ -278,7 +296,12 @@ fn working_tree_folders() -> Vec<String> {
 }
 
 fn describe_read(read: &[(String, PathScope)]) -> Vec<ReadScope> {
-    read.iter().map(|(checkout, scope)| ReadScope { checkout: checkout.clone(), scope: scope.prefixes().to_vec() }).collect()
+    read.iter()
+        .map(|(checkout, scope)| ReadScope {
+            checkout: checkout.clone(),
+            scope: scope.prefixes().to_vec(),
+        })
+        .collect()
 }
 
 /// `prefixes` quoted and joined with commas, as a sentence names them.
@@ -300,7 +323,11 @@ fn read_lines(refused: &Refused) -> Vec<String> {
     let mut lines = Vec::new();
 
     for read in &refused.read {
-        lines.push(format!("  {} checks out {}.", capitalized(&read.checkout), listed(&read.scope)));
+        lines.push(format!(
+            "  {} checks out {}.",
+            capitalized(&read.checkout),
+            listed(&read.scope)
+        ));
     }
     for unread in &refused.unread {
         lines.push(format!("  {}", unread.sentence()));
@@ -342,14 +369,17 @@ pub fn repair() -> Result<Option<ScopeRebuilt>, CoreError> {
     let was = match fetch {
         FetchFile::Newer => return Ok(None),
         FetchFile::Readable(scope) => {
-            let outside: Vec<&(String, PathScope)> = read.iter().filter(|(_, checkout)| !checkout.subset_of(&scope)).collect();
+            let outside: Vec<&(String, PathScope)> =
+                read.iter().filter(|(_, checkout)| !checkout.subset_of(&scope)).collect();
 
             if outside.is_empty() {
                 return Ok(None);
             }
 
             let mut widened: Vec<String> = scope.prefixes().to_vec();
-            widened.extend(outside.iter().flat_map(|(_, checkout)| checkout.prefixes().iter().cloned()));
+            widened.extend(
+                outside.iter().flat_map(|(_, checkout)| checkout.prefixes().iter().cloned()),
+            );
             let widened = PathScope::from_prefixes(widened);
 
             let refused = Refused {
@@ -363,7 +393,8 @@ pub fn repair() -> Result<Option<ScopeRebuilt>, CoreError> {
             let mut lines = vec![format!(
                 "The fetch scope ({}) does not hold the scope of {}, which no write leaves, so one of \
                 those files is damaged. Nothing was changed.",
-                listed(scope.prefixes()), refused.outside.join(" or "),
+                listed(scope.prefixes()),
+                refused.outside.join(" or "),
             )];
             lines.extend(read_lines(&refused));
             lines.push(
@@ -382,7 +413,8 @@ pub fn repair() -> Result<Option<ScopeRebuilt>, CoreError> {
 
     if read.is_empty() {
         let folders = working_tree_folders();
-        let refused = Refused { fetch_scope_unreadable: Some(was.clone()), unread, ..Refused::default() };
+        let refused =
+            Refused { fetch_scope_unreadable: Some(was.clone()), unread, ..Refused::default() };
 
         let mut lines = vec![format!(
             "The fetch scope {} and no checkout's scope could be read to rebuild it from. Nothing was changed.",
@@ -418,7 +450,8 @@ pub fn repair() -> Result<Option<ScopeRebuilt>, CoreError> {
         let mut lines = vec![format!(
             "The fetch scope {}. The checkouts' scopes name {}, but the history there is not all \
             present, so it was not rebuilt from them: {} Nothing was changed.",
-            was.trim_end_matches('.'), listed(scope.prefixes()),
+            was.trim_end_matches('.'),
+            listed(scope.prefixes()),
             if missing.ends_with('.') { missing.clone() } else { format!("{}.", missing) },
         )];
         lines.extend(read_lines(&refused));
@@ -462,7 +495,10 @@ pub fn repair() -> Result<Option<ScopeRebuilt>, CoreError> {
 /// # Returns
 /// * `Ok(ScopeRebuilt)` - The fetch scope was written.
 /// * `Err(CoreError)`   - It was not, and why.
-pub async fn set_chosen(prefixes: &[String], _exclusive: &StoreAccessExclusive) -> Result<ScopeRebuilt, CoreError> {
+pub async fn set_chosen(
+    prefixes: &[String],
+    _exclusive: &StoreAccessExclusive,
+) -> Result<ScopeRebuilt, CoreError> {
     if warehouse_utils::warehouse_mode()? != WarehouseMode::Sparse {
         return Err("Only a sparse warehouse has a fetch scope, so \"--fetch-scope\" has nothing to set. Nothing was changed.".into());
     }
@@ -504,39 +540,54 @@ pub async fn set_chosen(prefixes: &[String], _exclusive: &StoreAccessExclusive) 
         }
     };
 
-    let uncovered: Vec<&(String, PathScope)> = read.iter().filter(|(_, checkout)| !checkout.subset_of(&scope)).collect();
+    let uncovered: Vec<&(String, PathScope)> =
+        read.iter().filter(|(_, checkout)| !checkout.subset_of(&scope)).collect();
 
     if !uncovered.is_empty() {
         let mut wanted: Vec<String> = scope.prefixes().to_vec();
-        wanted.extend(uncovered.iter().flat_map(|(_, checkout)| checkout.prefixes().iter().cloned()));
+        wanted
+            .extend(uncovered.iter().flat_map(|(_, checkout)| checkout.prefixes().iter().cloned()));
 
         return Err(format!(
             "The fetch scope must hold the scope of every checkout, and {} not within {}. \
             Name those paths too, as in \"{}\". Nothing was changed.",
-            uncovered.iter().map(|(checkout, scope)| format!("{} checks out {}, which is", checkout, listed(scope.prefixes())))
-                .collect::<Vec<_>>().join("; "),
+            uncovered
+                .iter()
+                .map(|(checkout, scope)| format!(
+                    "{} checks out {}, which is",
+                    checkout,
+                    listed(scope.prefixes())
+                ))
+                .collect::<Vec<_>>()
+                .join("; "),
             listed(scope.prefixes()),
             fetch_scope_command(&PathScope::from_prefixes(wanted)),
-        ).into());
+        )
+        .into());
     }
 
     let client = RemoteClient::for_fetch_scope_repair()?;
 
     // The handshake sets the client to leave out the content the remote's host withholds, as
     // `scope fetch` does.
-    client.fetch_info().await.map_err(|error| crate::error::append_to_message(error, "Nothing was changed."))?;
+    client
+        .fetch_info()
+        .await
+        .map_err(|error| crate::error::append_to_message(error, "Nothing was changed."))?;
 
     let mut walk = ScopedWalk::new(scope.clone());
     let heads = pallet_utils::readable_user_heads()?;
 
     for head in &heads {
-        walk.walk(&client, head).await.map_err(|error| crate::error::append_to_message(
-            crate::error::prefix_message(
-                &format!("The history at {} could not be fetched", listed(scope.prefixes())),
-                error,
-            ),
-            "Nothing was changed.",
-        ))?;
+        walk.walk(&client, head).await.map_err(|error| {
+            crate::error::append_to_message(
+                crate::error::prefix_message(
+                    &format!("The history at {} could not be fetched", listed(scope.prefixes())),
+                    error,
+                ),
+                "Nothing was changed.",
+            )
+        })?;
     }
 
     check_history_at(&scope).map_err(|missing| format!(
@@ -549,7 +600,9 @@ pub async fn set_chosen(prefixes: &[String], _exclusive: &StoreAccessExclusive) 
 
     // Nothing else uses the store under the exclusive hold, so neither can have changed; were one to,
     // what was walked is no longer what would be written over.
-    if std::fs::read(scope_utils::fetch_scope_path()).ok() != before || pallet_utils::readable_user_heads()? != heads {
+    if std::fs::read(scope_utils::fetch_scope_path()).ok() != before
+        || pallet_utils::readable_user_heads()? != heads
+    {
         return Err("The warehouse changed while heal fetched, so the fetch scope was not written; run it again.".into());
     }
 
@@ -577,6 +630,9 @@ mod tests {
     fn a_fetch_scope_step_keeps_each_path_one_value() {
         let scope = PathScope::from_prefixes(["-build", "docs", "my docs"]);
 
-        assert_eq!(fetch_scope_command(&scope), "forklift heal --fetch-scope=-build --fetch-scope docs --fetch-scope 'my docs'");
+        assert_eq!(
+            fetch_scope_command(&scope),
+            "forklift heal --fetch-scope=-build --fetch-scope docs --fetch-scope 'my docs'"
+        );
     }
 }

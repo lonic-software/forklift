@@ -41,11 +41,11 @@ use serde::Serialize;
 use crate::error::{CoreError, RefusalCode};
 use crate::model::tree_item::TreeItem;
 use crate::util::path_utils::WarehousePath;
-use crate::util::scope_utils::{self, PathScope, RawScope, ScopeClass};
-use crate::util::warehouse_utils::{self, WarehouseMode};
 use crate::util::scope_heal::listed;
-use crate::util::{file_utils, object_utils, pallet_utils, taint_utils};
+use crate::util::scope_utils::{self, PathScope, RawScope, ScopeClass};
 use crate::util::taint_utils::DurablePath;
+use crate::util::warehouse_utils::{self, WarehouseMode};
+use crate::util::{file_utils, object_utils, pallet_utils, taint_utils};
 
 /// A checkout scope `heal` wrote.
 #[cfg_attr(feature = "docgen", derive(schemars::JsonSchema))]
@@ -75,11 +75,15 @@ impl ScopeRestored {
         match self.chosen {
             true => format!(
                 "Set the scope of {} to {}, as --scope named, since its scope file {}.",
-                self.checkout, scope, self.was.trim_end_matches('.')
+                self.checkout,
+                scope,
+                self.was.trim_end_matches('.')
             ),
             false => format!(
                 "Restored the scope of {} ({}) from its copy, since its scope file {}.",
-                self.checkout, scope, self.was.trim_end_matches('.')
+                self.checkout,
+                scope,
+                self.was.trim_end_matches('.')
             ),
         }
     }
@@ -147,12 +151,16 @@ impl Fetch {
 /// Why a scope that parses cannot be used, or `None` when it can.
 fn unusable_reason(scope: &PathScope, sparse: bool, fetch: &Fetch) -> Option<String> {
     if sparse && scope.is_full() {
-        return Some("names no path, which only a bay of a warehouse that is not sparse may do".to_string());
+        return Some(
+            "names no path, which only a bay of a warehouse that is not sparse may do".to_string(),
+        );
     }
 
     match fetch {
         Fetch::Reads(fetch) if !scope.subset_of(fetch) => Some(format!(
-            "names {}, outside the fetch scope ({})", listed(scope.prefixes()), listed(fetch.prefixes())
+            "names {}, outside the fetch scope ({})",
+            listed(scope.prefixes()),
+            listed(fetch.prefixes())
         )),
         _ => None,
     }
@@ -209,7 +217,9 @@ pub fn repair(base: Base, notes: &mut Vec<String>) -> Result<Option<ScopeRestore
                 // heal here did not restore it.
                 return match usable_copy(copy_path, sparse, &fetch)? {
                     Ok((copy, bytes)) if copy != scope => match stranded(&copy, &fetch, base) {
-                        Ok(blockers) if blockers.is_empty() => restore(&checkout, &bytes, &copy, &reason).map(Some),
+                        Ok(blockers) if blockers.is_empty() => {
+                            restore(&checkout, &bytes, &copy, &reason).map(Some)
+                        }
                         Ok(blockers) => {
                             notes.push(format!(
                                 "The copy of the scope of {} (\"{}\") names {}, but would leave these files outside \
@@ -270,8 +280,15 @@ pub fn repair(base: Base, notes: &mut Vec<String>) -> Result<Option<ScopeRestore
         format!(
             "The scope file of {} (\"{}\") {}, so Forklift cannot tell which paths it checks out. {} Nothing \
             was changed. {}",
-            checkout.name, checkout.path().as_path().to_string_lossy(), was.trim_end_matches('.'),
-            if refused_why.ends_with('.') { refused_why.clone() } else { format!("{}.", refused_why) }, remedy
+            checkout.name,
+            checkout.path().as_path().to_string_lossy(),
+            was.trim_end_matches('.'),
+            if refused_why.ends_with('.') {
+                refused_why.clone()
+            } else {
+                format!("{}.", refused_why)
+            },
+            remedy
         ),
         String::new(),
     ))
@@ -283,7 +300,8 @@ fn base_unread_remedy() -> String {
     let replace = match crate::globals::active_bay() {
         Some(name) => format!(
             "remove the bay with \"forklift bay remove {}\" and add a new one under another name, copying any \
-            uncommitted work across by hand", name
+            uncommitted work across by hand",
+            name
         ),
         None => "clone the warehouse again".to_string(),
     };
@@ -295,13 +313,22 @@ fn base_unread_remedy() -> String {
 }
 
 /// The copy, when it is usable but for the stranding guard, with its bytes; otherwise why not.
-fn usable_copy(copy_path: &Path, sparse: bool, fetch: &Fetch) -> Result<Result<(PathScope, Vec<u8>), String>, String> {
+fn usable_copy(
+    copy_path: &Path,
+    sparse: bool,
+    fetch: &Fetch,
+) -> Result<Result<(PathScope, Vec<u8>), String>, String> {
     Ok(match scope_utils::read_scope_raw(copy_path)? {
         RawScope::Read(copy) => match unusable_reason(&copy, sparse, fetch) {
             Some(reason) => Err(reason),
             None => {
-                let bytes = std::fs::read(copy_path)
-                    .map_err(|e| format!("Error while reading the scope's copy \"{}\": {}", copy_path.to_string_lossy(), e))?;
+                let bytes = std::fs::read(copy_path).map_err(|e| {
+                    format!(
+                        "Error while reading the scope's copy \"{}\": {}",
+                        copy_path.to_string_lossy(),
+                        e
+                    )
+                })?;
                 Ok((copy, bytes))
             }
         },
@@ -312,16 +339,35 @@ fn usable_copy(copy_path: &Path, sparse: bool, fetch: &Fetch) -> Result<Result<(
 }
 
 /// Write the scope file back with the copy's bytes, so it reads exactly as the copy does.
-fn restore(checkout: &Checkout, bytes: &[u8], scope: &PathScope, was: &str) -> Result<ScopeRestored, CoreError> {
-    file_utils::write_file_atomically(&checkout.path(), bytes)
-        .map_err(|e| format!("Error while restoring the scope file \"{}\": {}", checkout.path().as_path().to_string_lossy(), e))?;
+fn restore(
+    checkout: &Checkout,
+    bytes: &[u8],
+    scope: &PathScope,
+    was: &str,
+) -> Result<ScopeRestored, CoreError> {
+    file_utils::write_file_atomically(&checkout.path(), bytes).map_err(|e| {
+        format!(
+            "Error while restoring the scope file \"{}\": {}",
+            checkout.path().as_path().to_string_lossy(),
+            e
+        )
+    })?;
 
-    Ok(ScopeRestored { checkout: checkout.name.clone(), scope: scope.prefixes().to_vec(), chosen: false, was: was.to_string() })
+    Ok(ScopeRestored {
+        checkout: checkout.name.clone(),
+        scope: scope.prefixes().to_vec(),
+        chosen: false,
+        was: was.to_string(),
+    })
 }
 
 /// Rewrite a copy that is missing, damaged or different from a usable scope file. A copy a newer
 /// Forklift wrote is left as it is. A failure is a note, not an error: the scope file is sound.
-fn resync_copy(checkout: &Checkout, scope: &PathScope, notes: &mut Vec<String>) -> Result<(), String> {
+fn resync_copy(
+    checkout: &Checkout,
+    scope: &PathScope,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     match scope_utils::read_scope_raw(checkout.copy().as_path()) {
         Ok(RawScope::Read(copy)) if &copy == scope => return Ok(()),
         Ok(RawScope::Newer(_)) => return Ok(()),
@@ -359,17 +405,24 @@ pub fn set_chosen(paths: &[String], base: Base) -> Result<ScopeRestored, CoreErr
     let fetch = Fetch::read(sparse)?;
 
     let was = match scope_utils::read_scope_raw(checkout.path().as_path())? {
-        RawScope::Newer(reason) => return Err(CoreError::from(format!(
-            "The scope file of {} (\"{}\") {} This version of Forklift never writes over it, so --scope was \
+        RawScope::Newer(reason) => {
+            return Err(CoreError::from(format!(
+                "The scope file of {} (\"{}\") {} This version of Forklift never writes over it, so --scope was \
             not applied and nothing was changed.",
-            checkout.name, checkout.path().as_path().to_string_lossy(), reason
-        ))),
+                checkout.name,
+                checkout.path().as_path().to_string_lossy(),
+                reason
+            )));
+        }
         RawScope::Read(scope) => match unusable_reason(&scope, sparse, &fetch) {
-            None => return Err(CoreError::from(format!(
-                "The scope file of {} reads: it checks out {}. --scope sets only a scope that is lost or \
+            None => {
+                return Err(CoreError::from(format!(
+                    "The scope file of {} reads: it checks out {}. --scope sets only a scope that is lost or \
                 damaged, so nothing was changed.",
-                checkout.name, scope_name(&scope)
-            ))),
+                    checkout.name,
+                    scope_name(&scope)
+                )));
+            }
             Some(reason) => reason,
         },
         RawScope::Missing => "is missing".to_string(),
@@ -380,16 +433,22 @@ pub fn set_chosen(paths: &[String], base: Base) -> Result<ScopeRestored, CoreErr
 
     // What the checks below read of the base tree, or why it could not be read: a base that does
     // not read is the same coded refusal heal without --scope gives.
-    let unread = |error: String| CoreError::refusal(
-        RefusalCode::CheckoutScopeDamaged,
-        format!(
-            "The scope file of {} (\"{}\") {}, and whether the scope {} matches what this checkout holds cannot \
+    let unread = |error: String| {
+        CoreError::refusal(
+            RefusalCode::CheckoutScopeDamaged,
+            format!(
+                "The scope file of {} (\"{}\") {}, and whether the scope {} matches what this checkout holds cannot \
             be told: {} --scope was not applied, and nothing was changed. {}",
-            checkout.name, checkout.path().as_path().to_string_lossy(), was.trim_end_matches('.'), scope_name(&scope),
-            if error.ends_with('.') { error.clone() } else { format!("{}.", error) }, base_unread_remedy()
-        ),
-        String::new(),
-    );
+                checkout.name,
+                checkout.path().as_path().to_string_lossy(),
+                was.trim_end_matches('.'),
+                scope_name(&scope),
+                if error.ends_with('.') { error.clone() } else { format!("{}.", error) },
+                base_unread_remedy()
+            ),
+            String::new(),
+        )
+    };
 
     let mut base = BaseTree::of(base).map_err(unread)?;
     let (no_entry, not_held) = beyond_checkout(&scope, &mut base).map_err(unread)?;
@@ -397,15 +456,22 @@ pub fn set_chosen(paths: &[String], base: Base) -> Result<ScopeRestored, CoreErr
     if !no_entry.is_empty() || !not_held.is_empty() {
         let mut found = Vec::new();
         if !no_entry.is_empty() {
-            found.push(format!("these committed files have no working entry and would read as removed: {}", listed(&no_entry)));
+            found.push(format!(
+                "these committed files have no working entry and would read as removed: {}",
+                listed(&no_entry)
+            ));
         }
         if !not_held.is_empty() {
-            found.push(format!("these folders are not in the store, so their files cannot be checked: {}", listed(&not_held)));
+            found.push(format!(
+                "these folders are not in the store, so their files cannot be checked: {}",
+                listed(&not_held)
+            ));
         }
         return Err(CoreError::from(format!(
             "The scope {} reaches beyond what this checkout holds: {}. --scope was not applied, and nothing was \
             changed. Name only the paths this checkout held.",
-            scope_name(&scope), found.join("; and ")
+            scope_name(&scope),
+            found.join("; and ")
         )));
     }
 
@@ -425,13 +491,19 @@ pub fn set_chosen(paths: &[String], base: Base) -> Result<ScopeRestored, CoreErr
             "The scope {} would leave these files outside the checkout, where they could never be stacked \
             again: {}. --scope was not applied, and nothing was changed. Name every path this checkout held, and \
             move any untracked file that already lay outside it out of the working tree first.",
-            scope_name(&scope), listed(&blockers)
+            scope_name(&scope),
+            listed(&blockers)
         )));
     }
 
     scope_utils::write_checkout_scope(&checkout.place, &scope)?;
 
-    Ok(ScopeRestored { checkout: checkout.name, scope: scope.prefixes().to_vec(), chosen: true, was })
+    Ok(ScopeRestored {
+        checkout: checkout.name,
+        scope: scope.prefixes().to_vec(),
+        chosen: true,
+        was,
+    })
 }
 
 /// The scope `--scope` names, checked against the warehouse's mode and a fetch scope that reads.
@@ -448,7 +520,8 @@ fn chosen_scope(paths: &[String], sparse: bool, fetch: &Fetch) -> Result<PathSco
                     return Err(format!(
                         "\"{}\" is outside the warehouse's fetch scope ({}), so it cannot be in this checkout's \
                         scope. --scope was not applied, and nothing was changed.",
-                        raw, listed(fetch.prefixes())
+                        raw,
+                        listed(fetch.prefixes())
                     ));
                 }
             }
@@ -577,7 +650,10 @@ impl BaseTree {
 /// The paths where `scope` reaches beyond what the checkout holds: committed files it holds in
 /// scope with no working entry, and folders it holds in scope or walks through that the store does
 /// not hold.
-fn beyond_checkout(scope: &PathScope, base: &mut BaseTree) -> Result<(Vec<String>, Vec<String>), String> {
+fn beyond_checkout(
+    scope: &PathScope,
+    base: &mut BaseTree,
+) -> Result<(Vec<String>, Vec<String>), String> {
     let mut no_entry = Vec::new();
     let mut not_held = Vec::new();
 
@@ -628,15 +704,21 @@ fn stranded(scope: &PathScope, fetch: &Fetch, base: Base) -> Result<Vec<String>,
 /// not. Folders, ignored files, the `.forklift` state, another working tree inside this one and the
 /// files every file browser leaves behind do not count. Only folders the scope walks through or
 /// leaves out are read: an in-scope folder holds nothing it would strand.
-fn stranded_against(scope: &PathScope, fetch: &Fetch, base: &mut BaseTree) -> Result<Vec<String>, String> {
+fn stranded_against(
+    scope: &PathScope,
+    fetch: &Fetch,
+    base: &mut BaseTree,
+) -> Result<Vec<String>, String> {
     let rules = file_utils::get_ignore_rules()?;
     let mut found = Vec::new();
-    let mut pending: Vec<(String, file_utils::RuleContext)> = vec![(String::new(), file_utils::RuleContext::above_root())];
+    let mut pending: Vec<(String, file_utils::RuleContext)> =
+        vec![(String::new(), file_utils::RuleContext::above_root())];
 
     while let Some((key, parent_context)) = pending.pop() {
         let fs_path = if key.is_empty() { PathBuf::from(".") } else { PathBuf::from(&key) };
         let entries = file_utils::read_directory_entries(&fs_path)?;
-        let context = rules.enter(&parent_context, &key, || file_utils::read_gitignore_in(&fs_path, &entries))?;
+        let context = rules
+            .enter(&parent_context, &key, || file_utils::read_gitignore_in(&fs_path, &entries))?;
 
         for entry in &entries {
             let name = file_utils::get_name_for_file_or_directory(entry)?;
@@ -644,12 +726,15 @@ fn stranded_against(scope: &PathScope, fetch: &Fetch, base: &mut BaseTree) -> Re
             let is_directory = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
 
             if is_directory {
-                if scope.classify(&entry_key) == ScopeClass::InScope || warehouse_utils::is_working_tree_root(&entry.path())? {
+                if scope.classify(&entry_key) == ScopeClass::InScope
+                    || warehouse_utils::is_working_tree_root(&entry.path())?
+                {
                     continue;
                 }
                 // An ignored folder is skipped whole unless the base holds it: its committed files
                 // count whatever the rules say.
-                if !base.is_folder(&entry_key)? && rules.excludes(&entry_key, true, false, &context) {
+                if !base.is_folder(&entry_key)? && rules.excludes(&entry_key, true, false, &context)
+                {
                     continue;
                 }
                 pending.push((entry_key, context.clone()));
@@ -657,7 +742,8 @@ fn stranded_against(scope: &PathScope, fetch: &Fetch, base: &mut BaseTree) -> Re
             }
 
             if scope.classify(&entry_key) != ScopeClass::OutOfScope
-                || pallet_utils::OS_LITTER_FILE_NAMES.contains(&name.as_str()) {
+                || pallet_utils::OS_LITTER_FILE_NAMES.contains(&name.as_str())
+            {
                 continue;
             }
 
@@ -666,7 +752,9 @@ fn stranded_against(scope: &PathScope, fetch: &Fetch, base: &mut BaseTree) -> Re
                 Committed::No => {
                     !rules.excludes(&entry_key, false, false, &context)
                         && match fetch {
-                            Fetch::Reads(fetch) => fetch.is_full() || fetch.classify(&entry_key) == ScopeClass::InScope,
+                            Fetch::Reads(fetch) => {
+                                fetch.is_full() || fetch.classify(&entry_key) == ScopeClass::InScope
+                            }
                             Fetch::Unread => true,
                         }
                 }

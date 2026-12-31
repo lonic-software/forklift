@@ -1,13 +1,15 @@
-use std::collections::BTreeMap;
-use serde::Serialize;
+use crate::cli::TagAction;
+use crate::commands::lower;
+use crate::output::{self, CommandOutput};
 use forklift_core::error::sanitize;
 use forklift_core::util::kv_utils::short;
 use forklift_core::util::office_utils::{OfficeState, Role};
 use forklift_core::util::tag_utils::{AttributedTag, Tag, UnreadableTag};
-use forklift_core::util::{config_utils, file_utils, office_utils, pallet_utils, remote_utils, tag_utils};
-use crate::cli::TagAction;
-use crate::commands::lower;
-use crate::output::{self, CommandOutput};
+use forklift_core::util::{
+    config_utils, file_utils, office_utils, pallet_utils, remote_utils, tag_utils,
+};
+use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// Handle the tag command (§9.4d): signed tags / releases. Without a subcommand, the tags
 /// are listed.
@@ -24,8 +26,7 @@ use crate::output::{self, CommandOutput};
 /// * `Err(String)` - If there was an error while handling the command.
 pub async fn handle_command(action: Option<TagAction>) -> Result<(), String> {
     match action {
-        Some(TagAction::Create { name, revision, message }) =>
-            create(&name, revision, message),
+        Some(TagAction::Create { name, revision, message }) => create(&name, revision, message),
         Some(TagAction::Show { name }) => show(&name).await,
         Some(TagAction::List) | None => list().await,
     }
@@ -46,8 +47,10 @@ fn create(name: &str, revision: Option<String>, message: Option<String>) -> Resu
         None => {
             let pallet = pallet_utils::read_position()?.pallet;
 
-            pallet_utils::get_pallet_head(&pallet)?
-                .ok_or(format!("Pallet \"{}\" has nothing stacked yet; there is nothing to tag.", pallet))?
+            pallet_utils::get_pallet_head(&pallet)?.ok_or(format!(
+                "Pallet \"{}\" has nothing stacked yet; there is nothing to tag.",
+                pallet
+            ))?
         }
     };
 
@@ -56,7 +59,8 @@ fn create(name: &str, revision: Option<String>, message: Option<String>) -> Resu
 
     // Under trust, a release is signed by an admin key. Without it there are no roles.
     if let Some(office) = writer.office() {
-        let is_admin = office.find_user(&operator.identifier)
+        let is_admin = office
+            .find_user(&operator.identifier)
             .is_some_and(|user| matches!(user.role, Role::Admin));
 
         if !is_admin {
@@ -71,7 +75,8 @@ fn create(name: &str, revision: Option<String>, message: Option<String>) -> Resu
     if let Some(existing) = tag_utils::find_tag(name)? {
         return Err(format!(
             "Tag \"{}\" already exists (points at {}); tags are immutable.",
-            name, short(&existing.tag.subject)
+            name,
+            short(&existing.tag.subject)
         ));
     }
 
@@ -103,8 +108,12 @@ async fn list() -> Result<(), String> {
     let office = office_utils::read_office_state()
         .unwrap_or(OfficeState { users: Vec::new(), keys: Vec::new() });
 
-    let tags = read.tags.iter()
-        .map(|attributed| Ok(TagView::of(attributed, &names, &office, probe_subject(&attributed.tag)?)))
+    let tags = read
+        .tags
+        .iter()
+        .map(|attributed| {
+            Ok(TagView::of(attributed, &names, &office, probe_subject(&attributed.tag)?))
+        })
         .collect::<Result<Vec<_>, String>>()?;
 
     let unreadable = read.unreadable.iter().map(UnreadableView::from).collect();
@@ -121,8 +130,8 @@ async fn list() -> Result<(), String> {
 /// holds tags whose subject it never fetched, and every field shown comes from the tag itself,
 /// never from the subject object.
 async fn show(name: &str) -> Result<(), String> {
-    let attributed = tag_utils::find_tag(name)?
-        .ok_or(format!("No tag named \"{}\" exists.", name))?;
+    let attributed =
+        tag_utils::find_tag(name)?.ok_or(format!("No tag named \"{}\" exists.", name))?;
 
     let present = probe_subject(&attributed.tag)?;
 
@@ -140,10 +149,12 @@ async fn show(name: &str) -> Result<(), String> {
 /// else referenced it. A probe that cannot decide (an I/O error reading the object path) fails
 /// the command, naming the tag, rather than mislabel the row.
 fn probe_subject(tag: &Tag) -> Result<bool, String> {
-    file_utils::does_object_exist(&tag.subject).map_err(|error| format!(
-        "Could not determine whether tag \"{}\"'s subject ({}) is present in this store: {}",
-        tag.name, tag.subject, error
-    ))
+    file_utils::does_object_exist(&tag.subject).map_err(|error| {
+        format!(
+            "Could not determine whether tag \"{}\"'s subject ({}) is present in this store: {}",
+            tag.name, tag.subject, error
+        )
+    })
 }
 
 /// The result of creating a tag.
@@ -161,7 +172,9 @@ impl CommandOutput for Created {
     fn render_human(&self) {
         println!(
             "Created tag \"{}\" -> {} (signed; @tags head {}).",
-            self.name, short(&self.subject), short(&self.tags_head),
+            self.name,
+            short(&self.subject),
+            short(&self.tags_head),
         );
     }
 }
@@ -187,27 +200,45 @@ impl CommandOutput for TagList {
 
         // A tag name passed the naming rules on the way in, so it needs no sanitizing; the
         // tagger and message are another operator's text and do.
-        let width = self.tags.iter().map(|tag| tag.name.len())
+        let width = self
+            .tags
+            .iter()
+            .map(|tag| tag.name.len())
             .chain(self.unreadable.iter().map(|tag| tag.name.len()))
             .max()
             .unwrap_or(0);
 
         for tag in &self.tags {
-            let message = tag.message.lines().next().filter(|line| !line.is_empty())
+            let message = tag
+                .message
+                .lines()
+                .next()
+                .filter(|line| !line.is_empty())
                 .map(|line| format!("  {}", sanitize(line)))
                 .unwrap_or_default();
 
             // Ahead of the tagger and message, so neither can forge or blank it.
-            let absent_marker = if tag.subject_absent { "(subject not in this store)  " } else { "" };
+            let absent_marker =
+                if tag.subject_absent { "(subject not in this store)  " } else { "" };
 
             println!(
                 "{:<width$}  {}  {}by {}{}",
-                tag.name, short(&tag.subject), absent_marker, tag.tagger_label(), message, width = width,
+                tag.name,
+                short(&tag.subject),
+                absent_marker,
+                tag.tagger_label(),
+                message,
+                width = width,
             );
         }
 
         for tag in &self.unreadable {
-            println!("{:<width$}  (unreadable: {})", tag.name, sanitize(&tag.reason), width = width);
+            println!(
+                "{:<width$}  (unreadable: {})",
+                tag.name,
+                sanitize(&tag.reason),
+                width = width
+            );
         }
     }
 }
@@ -268,10 +299,12 @@ pub(crate) struct TagView {
 }
 
 impl TagView {
-    fn of(attributed: &AttributedTag,
-          names: &BTreeMap<String, String>,
-          office: &OfficeState,
-          present: bool) -> TagView {
+    fn of(
+        attributed: &AttributedTag,
+        names: &BTreeMap<String, String>,
+        office: &OfficeState,
+        present: bool,
+    ) -> TagView {
         let tagger = attributed.tagger.clone();
 
         TagView {
@@ -343,7 +376,6 @@ fn render_display_date(rfc3339: &str) -> String {
         Err(_) => rfc3339.to_string(),
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]

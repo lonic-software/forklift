@@ -51,7 +51,8 @@ pub fn probe(folder: &Path) -> Result<Probed, String> {
     let lower = folder.join("proof-load-probe");
     let folds_case = std::fs::symlink_metadata(&lower).is_ok();
     let keeps = keeps_executable_bit(&upper);
-    damage::apply(&upper, Kind::Delete, 0).map_err(|error| format!("removing the probe {}: {:?}", upper.display(), error))?;
+    damage::apply(&upper, Kind::Delete, 0)
+        .map_err(|error| format!("removing the probe {}: {:?}", upper.display(), error))?;
     Ok(Probed { folds_case, keeps_executable_bit: keeps.map_err(io(&upper))? })
 }
 
@@ -66,13 +67,20 @@ fn keeps_executable_bit(file: &Path) -> std::io::Result<bool> {
         keeps_bit_when(
             owned,
             |mode| std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)),
-            || std::fs::symlink_metadata(file).map(|metadata| crate::oracle::executable_when(true, crate::oracle::mode(&metadata))),
+            || {
+                std::fs::symlink_metadata(file).map(|metadata| {
+                    crate::oracle::executable_when(true, crate::oracle::mode(&metadata))
+                })
+            },
         )
     }
     #[cfg(not(unix))]
     {
         let _ = file;
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no executable bit is probed on this platform"))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no executable bit is probed on this platform",
+        ))
     }
 }
 
@@ -92,7 +100,11 @@ pub fn refuses_modes(error: &std::io::Error) -> bool {
 /// executable): mode 0644 must read not executable and then 0755 executable. A change of mode the
 /// volume refuses ([`refuses_modes`]) on a file the caller `owned` means it keeps no bit; any other
 /// error, or that refusal of a file someone else owns, is no answer and fails the probe.
-pub fn keeps_bit_when(owned: bool, mut set: impl FnMut(u32) -> std::io::Result<()>, mut read: impl FnMut() -> std::io::Result<bool>) -> std::io::Result<bool> {
+pub fn keeps_bit_when(
+    owned: bool,
+    mut set: impl FnMut(u32) -> std::io::Result<()>,
+    mut read: impl FnMut() -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
     for (mode, executable) in [(0o644, false), (0o755, true)] {
         match set(mode) {
             Ok(()) => {}
@@ -110,8 +122,12 @@ pub fn keeps_bit_when(owned: bool, mut set: impl FnMut(u32) -> std::io::Result<(
 /// runs.
 pub fn not_run_because(probed: &Probed, category: Category) -> Option<&'static str> {
     match category {
-        Category::CaseFolding if !probed.folds_case => Some("the folding volume given does not fold case"),
-        Category::NoExec if probed.keeps_executable_bit => Some("the folding volume given keeps the executable bit"),
+        Category::CaseFolding if !probed.folds_case => {
+            Some("the folding volume given does not fold case")
+        }
+        Category::NoExec if probed.keeps_executable_bit => {
+            Some("the folding volume given keeps the executable bit")
+        }
         Category::CaseFolding | Category::NoExec => None,
         _ => Some("not a volume fault"),
     }
@@ -121,18 +137,50 @@ pub fn not_run_because(probed: &Probed, category: Category) -> Option<&'static s
 /// command there: the readback, one plain retry, the remedies, and heal, the volume standing
 /// throughout. A history whose clone did not move the work tree graded nothing on the volume, and
 /// fails rather than passing as a run.
-pub fn folded(scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Graded, RunError> {
-    let built = runner::build(scenario, corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), scratch, environment, limit, None)?;
+pub fn folded(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Result<Graded, RunError> {
+    let built = runner::build(
+        scenario,
+        corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        scratch,
+        environment,
+        limit,
+        None,
+    )?;
     if !scratch.work_moved() {
-        return Err(RunError::Io(format!("scenario {} built without moving its work tree onto the folding volume: no clone moved it", scenario.id)));
+        return Err(RunError::Io(format!(
+            "scenario {} built without moving its work tree onto the folding volume: no clone moved it",
+            scenario.id
+        )));
     }
     let corpus = &scenario.corpus(corpus);
     let (expected, index) = faulted::expected(scenario, corpus, &built, Warehouse::Client)?;
     let context = Context {
-        tool: Tool::Forklift, corpus, programs, scratch, environment, limit, then: &scenario.then, url: built.url(), host: built.host.as_ref(),
-        scope: scenario.scope(), via_host: false, history: None,
+        tool: Tool::Forklift,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        then: &scenario.then,
+        url: built.url(),
+        host: built.host.as_ref(),
+        scope: scenario.scope(),
+        via_host: false,
+        history: None,
     };
-    faulted::grade_after(&context, &expected, index, |context, steps| context.record(index, steps).map(drop))
+    faulted::grade_after(&context, &expected, index, |context, steps| {
+        context.record(index, steps).map(drop)
+    })
 }
 
 #[cfg(test)]
@@ -160,17 +208,58 @@ mod tests {
             let answers = RefCell::new(answers.to_vec());
             move || Ok(answers.borrow_mut().remove(0))
         };
-        assert!(keeps_bit_when(true, |_| Ok(()), modes(&[false, true])).unwrap(), "an ordinary volume");
-        assert!(!keeps_bit_when(true, |_| Ok(()), modes(&[true, true])).unwrap(), "every file executable: exFAT");
-        assert!(!keeps_bit_when(true, |_| Ok(()), modes(&[false, false])).unwrap(), "no file executable");
-        assert!(!keeps_bit_when(true, |_| Err(std::io::Error::from_raw_os_error(EPERM)), modes(&[])).unwrap(), "vfat answers EPERM");
-        assert!(keeps_bit_when(true, |_| Err(std::io::Error::from_raw_os_error(13)), modes(&[])).is_err(), "EACCES is no answer");
-        assert!(keeps_bit_when(true, |_| Err(refused(std::io::ErrorKind::PermissionDenied)), modes(&[])).is_err(), "nor a denial without EPERM");
-        assert!(!keeps_bit_when(true, |_| Err(refused(std::io::ErrorKind::Unsupported)), modes(&[])).unwrap());
-        assert!(keeps_bit_when(true, |_| Err(refused(std::io::ErrorKind::Other)), modes(&[])).is_err(), "no answer is not an answer");
-        assert!(keeps_bit_when(false, |_| Err(std::io::Error::from_raw_os_error(EPERM)), modes(&[])).is_err(), "EPERM on another's file is no answer");
-        assert!(!keeps_bit_when(false, |_| Ok(()), modes(&[true, true])).unwrap(), "ownership never matters to a mode that reads back");
-        assert!(keeps_bit_when(true, |_| Ok(()), || Err(refused(std::io::ErrorKind::NotFound))).is_err());
+        assert!(
+            keeps_bit_when(true, |_| Ok(()), modes(&[false, true])).unwrap(),
+            "an ordinary volume"
+        );
+        assert!(
+            !keeps_bit_when(true, |_| Ok(()), modes(&[true, true])).unwrap(),
+            "every file executable: exFAT"
+        );
+        assert!(
+            !keeps_bit_when(true, |_| Ok(()), modes(&[false, false])).unwrap(),
+            "no file executable"
+        );
+        assert!(
+            !keeps_bit_when(true, |_| Err(std::io::Error::from_raw_os_error(EPERM)), modes(&[]))
+                .unwrap(),
+            "vfat answers EPERM"
+        );
+        assert!(
+            keeps_bit_when(true, |_| Err(std::io::Error::from_raw_os_error(13)), modes(&[]))
+                .is_err(),
+            "EACCES is no answer"
+        );
+        assert!(
+            keeps_bit_when(
+                true,
+                |_| Err(refused(std::io::ErrorKind::PermissionDenied)),
+                modes(&[])
+            )
+            .is_err(),
+            "nor a denial without EPERM"
+        );
+        assert!(
+            !keeps_bit_when(true, |_| Err(refused(std::io::ErrorKind::Unsupported)), modes(&[]))
+                .unwrap()
+        );
+        assert!(
+            keeps_bit_when(true, |_| Err(refused(std::io::ErrorKind::Other)), modes(&[])).is_err(),
+            "no answer is not an answer"
+        );
+        assert!(
+            keeps_bit_when(false, |_| Err(std::io::Error::from_raw_os_error(EPERM)), modes(&[]))
+                .is_err(),
+            "EPERM on another's file is no answer"
+        );
+        assert!(
+            !keeps_bit_when(false, |_| Ok(()), modes(&[true, true])).unwrap(),
+            "ownership never matters to a mode that reads back"
+        );
+        assert!(
+            keeps_bit_when(true, |_| Ok(()), || Err(refused(std::io::ErrorKind::NotFound)))
+                .is_err()
+        );
     }
 
     /// Each cell runs only where its property holds, so an ordinary folder passed by mistake
@@ -186,7 +275,11 @@ mod tests {
         assert_eq!(not_run_because(&volume(true, false), exec), None);
         assert!(not_run_because(&volume(false, true), case).is_some(), "ext4");
         assert!(not_run_because(&volume(false, true), exec).is_some());
-        assert_eq!(not_run_because(&volume(true, true), case), None, "APFS folds case and keeps the bit");
+        assert_eq!(
+            not_run_because(&volume(true, true), case),
+            None,
+            "APFS folds case and keeps the bit"
+        );
         assert!(not_run_because(&volume(true, true), exec).is_some());
         assert!(not_run_because(&volume(true, false), Category::DiskFull).is_some());
     }
@@ -196,8 +289,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_probe_leaves_nothing_behind() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let folder = std::env::temp_dir().join(format!("proof-load-probe-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let folder =
+            std::env::temp_dir().join(format!("proof-load-probe-{}-{}", std::process::id(), nanos));
         std::fs::create_dir_all(&folder).unwrap();
         let probed = probe(&folder).unwrap();
         assert!(probed.keeps_executable_bit);

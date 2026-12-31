@@ -31,12 +31,32 @@ pub enum ToolError {
 impl fmt::Display for ToolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ToolError::NotAbsolute(path) => write!(f, "the tool {} is not an absolute path; tools are found by path, never on PATH", path.display()),
-            ToolError::OutsideScratch(path) => write!(f, "the working directory {} is outside the run's scratch area", path.display()),
-            ToolError::Spawn { program, reason } => write!(f, "could not start {}: {}", program.display(), reason),
-            ToolError::TimedOut { program, limit } => write!(f, "{} ran past its {} s limit and was killed", program.display(), limit.as_secs()),
-            ToolError::NotListening { program, limit, said } =>
-                write!(f, "{} was not listening within {} s: {}", program.display(), limit.as_secs(), said.trim()),
+            ToolError::NotAbsolute(path) => write!(
+                f,
+                "the tool {} is not an absolute path; tools are found by path, never on PATH",
+                path.display()
+            ),
+            ToolError::OutsideScratch(path) => write!(
+                f,
+                "the working directory {} is outside the run's scratch area",
+                path.display()
+            ),
+            ToolError::Spawn { program, reason } => {
+                write!(f, "could not start {}: {}", program.display(), reason)
+            }
+            ToolError::TimedOut { program, limit } => write!(
+                f,
+                "{} ran past its {} s limit and was killed",
+                program.display(),
+                limit.as_secs()
+            ),
+            ToolError::NotListening { program, limit, said } => write!(
+                f,
+                "{} was not listening within {} s: {}",
+                program.display(),
+                limit.as_secs(),
+                said.trim()
+            ),
         }
     }
 }
@@ -83,7 +103,9 @@ impl Outcome {
     /// The texts a refusal's remedies are extracted from: the JSON error's message and next_step.
     pub fn remedy_texts(&self) -> Vec<&str> {
         match &self.failure {
-            Some(failure) => std::iter::once(failure.message.as_str()).chain(failure.next_step.as_deref()).collect(),
+            Some(failure) => std::iter::once(failure.message.as_str())
+                .chain(failure.next_step.as_deref())
+                .collect(),
             None => Vec::new(),
         }
     }
@@ -114,39 +136,70 @@ pub(crate) fn drain(mut source: impl Read + Send + 'static) -> std::thread::Join
 /// The command `invocation` names, checked: its program by an absolute path, its working
 /// directory inside `scratch`, its environment `environment` and nothing inherited, its output
 /// piped.
-fn prepared(invocation: &Invocation, scratch: &Scratch, environment: &Environment) -> Result<Command, ToolError> {
+fn prepared(
+    invocation: &Invocation,
+    scratch: &Scratch,
+    environment: &Environment,
+) -> Result<Command, ToolError> {
     if !invocation.program.is_absolute() {
         return Err(ToolError::NotAbsolute(invocation.program.clone()));
     }
     // `starts_with` compares components, so a `..` would climb out of a root it seems to be under.
-    let climbs = invocation.directory.components().any(|component| matches!(component, std::path::Component::ParentDir));
+    let climbs = invocation
+        .directory
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir));
     if climbs || !scratch.roots().iter().any(|root| invocation.directory.starts_with(root)) {
         return Err(ToolError::OutsideScratch(invocation.directory.clone()));
     }
 
     let mut command = Command::new(&invocation.program);
-    command.args(&invocation.arguments).current_dir(&invocation.directory).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .args(&invocation.arguments)
+        .current_dir(&invocation.directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     environment.apply(&mut command);
     Ok(command)
 }
 
 /// Runs `invocation` in `scratch` under `environment` and captures what it said. Its stdin is
 /// closed, so a tool that would prompt sees end of input instead of waiting.
-pub fn run(invocation: &Invocation, scratch: &Scratch, environment: &Environment) -> Result<Outcome, ToolError> {
+pub fn run(
+    invocation: &Invocation,
+    scratch: &Scratch,
+    environment: &Environment,
+) -> Result<Outcome, ToolError> {
     run_from(invocation, Stdio::null(), scratch, environment)
 }
 
 /// [`run`], with the file at `input` as the tool's stdin, as `git fast-import` reads its stream.
-pub fn run_with_input(invocation: &Invocation, input: &Path, scratch: &Scratch, environment: &Environment) -> Result<Outcome, ToolError> {
-    let file = std::fs::File::open(input).map_err(|error| ToolError::Spawn { program: invocation.program.clone(), reason: format!("{}: {}", input.display(), error) })?;
+pub fn run_with_input(
+    invocation: &Invocation,
+    input: &Path,
+    scratch: &Scratch,
+    environment: &Environment,
+) -> Result<Outcome, ToolError> {
+    let file = std::fs::File::open(input).map_err(|error| ToolError::Spawn {
+        program: invocation.program.clone(),
+        reason: format!("{}: {}", input.display(), error),
+    })?;
     run_from(invocation, Stdio::from(file), scratch, environment)
 }
 
-fn run_from(invocation: &Invocation, stdin: Stdio, scratch: &Scratch, environment: &Environment) -> Result<Outcome, ToolError> {
+fn run_from(
+    invocation: &Invocation,
+    stdin: Stdio,
+    scratch: &Scratch,
+    environment: &Environment,
+) -> Result<Outcome, ToolError> {
     let mut command = prepared(invocation, scratch, environment)?;
     command.stdin(stdin);
 
-    let spawn = |error: std::io::Error| ToolError::Spawn { program: invocation.program.clone(), reason: error.to_string() };
+    let spawn = |error: std::io::Error| ToolError::Spawn {
+        program: invocation.program.clone(),
+        reason: error.to_string(),
+    };
     let mut child = command.spawn().map_err(spawn)?;
     let stdout = drain(child.stdout.take().expect("stdout is piped"));
     let stderr = drain(child.stderr.take().expect("stderr is piped"));
@@ -159,14 +212,23 @@ fn run_from(invocation: &Invocation, stdin: Stdio, scratch: &Scratch, environmen
         if started.elapsed() > invocation.limit {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(ToolError::TimedOut { program: invocation.program.clone(), limit: invocation.limit });
+            return Err(ToolError::TimedOut {
+                program: invocation.program.clone(),
+                limit: invocation.limit,
+            });
         }
         std::thread::sleep(Duration::from_millis(5));
     };
 
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
-    Ok(Outcome { arguments: invocation.arguments.clone(), exit: status.code(), failure: failure_of(&stdout), stdout, stderr })
+    Ok(Outcome {
+        arguments: invocation.arguments.clone(),
+        exit: status.code(),
+        failure: failure_of(&stdout),
+        stdout,
+        stderr,
+    })
 }
 
 /// What the operating system measured of one waited child: its CPU time, and the most memory it
@@ -193,11 +255,18 @@ pub struct Timed {
 /// harness blocks until the child exits, so the wall time is not rounded up to a poll's interval;
 /// the child's own rusage gives its CPU time and peak memory. Its limit is still enforced, by a
 /// watchdog that kills it. On Windows only the wall time is read, polled every millisecond.
-pub fn timed(invocation: &Invocation, scratch: &Scratch, environment: &Environment) -> Result<Timed, ToolError> {
+pub fn timed(
+    invocation: &Invocation,
+    scratch: &Scratch,
+    environment: &Environment,
+) -> Result<Timed, ToolError> {
     let mut command = prepared(invocation, scratch, environment)?;
     command.stdin(Stdio::null());
 
-    let spawn = |error: std::io::Error| ToolError::Spawn { program: invocation.program.clone(), reason: error.to_string() };
+    let spawn = |error: std::io::Error| ToolError::Spawn {
+        program: invocation.program.clone(),
+        reason: error.to_string(),
+    };
     let started = Instant::now();
     let mut child = command.spawn().map_err(spawn)?;
     let stdout = drain(child.stdout.take().expect("stdout is piped"));
@@ -208,11 +277,20 @@ pub fn timed(invocation: &Invocation, scratch: &Scratch, environment: &Environme
     // A child killed at its limit may have left a process of its own holding its output open, so
     // its output is not waited for, as [`run`] does not wait for it.
     if reaped.killed {
-        return Err(ToolError::TimedOut { program: invocation.program.clone(), limit: invocation.limit });
+        return Err(ToolError::TimedOut {
+            program: invocation.program.clone(),
+            limit: invocation.limit,
+        });
     }
     let stdout = stdout.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
-    let outcome = Outcome { arguments: invocation.arguments.clone(), exit: reaped.exit, failure: failure_of(&stdout), stdout, stderr };
+    let outcome = Outcome {
+        arguments: invocation.arguments.clone(),
+        exit: reaped.exit,
+        failure: failure_of(&stdout),
+        stdout,
+        stderr,
+    };
     Ok(Timed { outcome, wall, usage: reaped.usage, signal: reaped.signal })
 }
 
@@ -236,7 +314,8 @@ struct Reaped {
 /// child was already reaped elsewhere.
 #[cfg(unix)]
 fn reap(child: &mut std::process::Child, limit: Duration) -> std::io::Result<Reaped> {
-    let pid = libc::pid_t::try_from(child.id()).map_err(|_| std::io::Error::other(format!("process id {} is out of range", child.id())))?;
+    let pid = libc::pid_t::try_from(child.id())
+        .map_err(|_| std::io::Error::other(format!("process id {} is out of range", child.id())))?;
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || match stopped.recv_timeout(limit) {
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -250,7 +329,10 @@ fn reap(child: &mut std::process::Child, limit: Duration) -> std::io::Result<Rea
         // SAFETY: waitid fills the zeroed siginfo it is given and returns -1 on failure.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
         #[allow(clippy::unnecessary_cast)]
-        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) } == 0 {
+        if unsafe {
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+        } == 0
+        {
             break Ok(Instant::now());
         }
         let error = std::io::Error::last_os_error();
@@ -288,10 +370,19 @@ fn reap(child: &mut std::process::Child, limit: Duration) -> std::io::Result<Rea
     let exit = if libc::WIFEXITED(status) { Some(libc::WEXITSTATUS(status)) } else { None };
     let signal = if libc::WIFSIGNALED(status) { Some(libc::WTERMSIG(status)) } else { None };
     let killed = killed_when(fired, signal);
-    let time = |value: libc::timeval| Duration::from_secs(u64::try_from(value.tv_sec).unwrap_or(0)) + Duration::from_micros(u64::try_from(value.tv_usec).unwrap_or(0));
+    let time = |value: libc::timeval| {
+        Duration::from_secs(u64::try_from(value.tv_sec).unwrap_or(0))
+            + Duration::from_micros(u64::try_from(value.tv_usec).unwrap_or(0))
+    };
     #[allow(clippy::unnecessary_cast)]
     let peak_bytes = peak_bytes_when(!cfg!(target_os = "macos"), usage.ru_maxrss as i64);
-    Ok(Reaped { exit, signal, ended, usage: Some(Usage { user: time(usage.ru_utime), system: time(usage.ru_stime), peak_bytes }), killed })
+    Ok(Reaped {
+        exit,
+        signal,
+        ended,
+        usage: Some(Usage { user: time(usage.ru_utime), system: time(usage.ru_stime), peak_bytes }),
+        killed,
+    })
 }
 
 /// Whether a child was killed at its limit: the watchdog `fired` its kill, and the child ended on
@@ -306,12 +397,24 @@ fn reap(child: &mut std::process::Child, limit: Duration) -> std::io::Result<Rea
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(Reaped { exit: status.code(), signal: None, ended: Instant::now(), usage: None, killed: false });
+            return Ok(Reaped {
+                exit: status.code(),
+                signal: None,
+                ended: Instant::now(),
+                usage: None,
+                killed: false,
+            });
         }
         if started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(Reaped { exit: None, signal: None, ended: Instant::now(), usage: None, killed: true });
+            return Ok(Reaped {
+                exit: None,
+                signal: None,
+                ended: Instant::now(),
+                usage: None,
+                killed: true,
+            });
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -352,18 +455,32 @@ impl Served {
     pub fn stop(mut self, limit: Duration) -> Result<(), String> {
         #[cfg(unix)]
         {
-            let pid = libc::pid_t::try_from(self.child.id()).map_err(|_| format!("the server's process id {} is out of range", self.child.id()))?;
+            let pid = libc::pid_t::try_from(self.child.id()).map_err(|_| {
+                format!("the server's process id {} is out of range", self.child.id())
+            })?;
             // SAFETY: kill takes no pointers; the child is ours and not yet reaped, so its id is its own.
             if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-                return Err(format!("the server could not be asked to stop: {}", std::io::Error::last_os_error()));
+                return Err(format!(
+                    "the server could not be asked to stop: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
             let deadline = Instant::now() + limit;
             loop {
                 match self.child.try_wait() {
                     Ok(Some(_)) => return Ok(()),
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                    Ok(None) => return Err(format!("the server had not stopped within {:?} of being asked to", limit)),
-                    Err(error) => return Err(format!("the server's state could not be read: {}", error)),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Ok(None) => {
+                        return Err(format!(
+                            "the server had not stopped within {:?} of being asked to",
+                            limit
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!("the server's state could not be read: {}", error));
+                    }
                 }
             }
         }
@@ -390,7 +507,13 @@ const LISTENING: &str = "forklift-server listening on ";
 
 /// Starts `program serve` over the warehouse at `root`, open and on a port the system picks, and
 /// waits up to `limit` for the line naming the address it bound.
-pub fn serve(program: &Path, root: &Path, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Served, ToolError> {
+pub fn serve(
+    program: &Path,
+    root: &Path,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Result<Served, ToolError> {
     use std::io::BufRead;
     if !program.is_absolute() {
         return Err(ToolError::NotAbsolute(program.to_path_buf()));
@@ -399,8 +522,15 @@ pub fn serve(program: &Path, root: &Path, scratch: &Scratch, environment: &Envir
         return Err(ToolError::OutsideScratch(root.to_path_buf()));
     }
     let mut command = Command::new(program);
-    command.arg("serve").arg("--root").arg(root).args(["--open", "--addr", "127.0.0.1:0"])
-        .current_dir(scratch.root()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .arg("serve")
+        .arg("--root")
+        .arg(root)
+        .args(["--open", "--addr", "127.0.0.1:0"])
+        .current_dir(scratch.root())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     environment.apply(&mut command);
     // Under Yama's ptrace scope 1 only an ancestor may attach to a process, and the tracer the
     // harness attaches once serve is listening is its sibling: the server names any tracer as
@@ -417,7 +547,10 @@ pub fn serve(program: &Path, root: &Path, scratch: &Scratch, environment: &Envir
         }
     }
 
-    let spawn = |error: std::io::Error| ToolError::Spawn { program: program.to_path_buf(), reason: error.to_string() };
+    let spawn = |error: std::io::Error| ToolError::Spawn {
+        program: program.to_path_buf(),
+        reason: error.to_string(),
+    };
     let mut child = command.spawn().map_err(spawn)?;
     let stdout = child.stdout.take().expect("stdout is piped");
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -442,8 +575,16 @@ pub fn serve(program: &Path, root: &Path, scratch: &Scratch, environment: &Envir
         Err(_) => {
             let _ = served.child.kill();
             let _ = served.child.wait();
-            let said: Vec<u8> = served.output.drain(..).flat_map(|handle| handle.join().unwrap_or_default()).collect();
-            Err(ToolError::NotListening { program: program.to_path_buf(), limit, said: String::from_utf8_lossy(&said).into_owned() })
+            let said: Vec<u8> = served
+                .output
+                .drain(..)
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect();
+            Err(ToolError::NotListening {
+                program: program.to_path_buf(),
+                limit,
+                said: String::from_utf8_lossy(&said).into_owned(),
+            })
         }
     }
 }
@@ -460,8 +601,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn scratch(name: &str) -> Scratch {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-tool-{}-{}-{}", name, std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-tool-{}-{}-{}",
+            name,
+            std::process::id(),
+            nanos
+        ));
         Scratch::create(&root).unwrap()
     }
 
@@ -495,13 +642,25 @@ mod tests {
         let environment = Environment::scrubbed(&scratch, None, &BTreeMap::new()).unwrap();
         let limit = Duration::from_secs(10);
 
-        let relative = Invocation { program: PathBuf::from("env"), arguments: vec![], directory: scratch.work(), limit };
-        assert_eq!(run(&relative, &scratch, &environment).unwrap_err(), ToolError::NotAbsolute(PathBuf::from("env")));
+        let relative = Invocation {
+            program: PathBuf::from("env"),
+            arguments: vec![],
+            directory: scratch.work(),
+            limit,
+        };
+        assert_eq!(
+            run(&relative, &scratch, &environment).unwrap_err(),
+            ToolError::NotAbsolute(PathBuf::from("env"))
+        );
 
         let outside = std::env::temp_dir();
         let program = std::env::current_exe().unwrap();
-        let elsewhere = Invocation { program, arguments: vec![], directory: outside.clone(), limit };
-        assert_eq!(run(&elsewhere, &scratch, &environment).unwrap_err(), ToolError::OutsideScratch(outside));
+        let elsewhere =
+            Invocation { program, arguments: vec![], directory: outside.clone(), limit };
+        assert_eq!(
+            run(&elsewhere, &scratch, &environment).unwrap_err(),
+            ToolError::OutsideScratch(outside)
+        );
     }
 
     /// Once a clone moved the work tree onto a folding volume, a tool may run there, and still
@@ -512,8 +671,11 @@ mod tests {
     /// either root is admitted.
     #[test]
     fn a_moved_work_tree_is_inside_the_fence() {
-        let folding = std::env::temp_dir().join(format!("proof-load-tool-fold-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let folding = std::env::temp_dir().join(format!(
+            "proof-load-tool-fold-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         std::fs::create_dir_all(folding.join("sibling")).unwrap();
         let scratch = scratch("moved").with_folding_volume(&folding);
         let moved = scratch.move_work().unwrap().unwrap();
@@ -522,10 +684,28 @@ mod tests {
         // A program that does not exist, at a path absolute on every OS: past the fence, the run
         // fails to start, never refused.
         let program = folding.join("no-such-program");
-        let at = |directory: PathBuf| run(&Invocation { program: program.clone(), arguments: vec![], directory, limit: Duration::from_secs(10) }, &scratch, &environment);
-        assert!(matches!(at(moved.clone()), Err(ToolError::Spawn { .. })), "{:?}", at(moved.clone()));
+        let at = |directory: PathBuf| {
+            run(
+                &Invocation {
+                    program: program.clone(),
+                    arguments: vec![],
+                    directory,
+                    limit: Duration::from_secs(10),
+                },
+                &scratch,
+                &environment,
+            )
+        };
+        assert!(
+            matches!(at(moved.clone()), Err(ToolError::Spawn { .. })),
+            "{:?}",
+            at(moved.clone())
+        );
         assert!(matches!(at(scratch.root().to_path_buf()), Err(ToolError::Spawn { .. })));
-        assert_eq!(at(folding.join("sibling")).unwrap_err(), ToolError::OutsideScratch(folding.join("sibling")));
+        assert_eq!(
+            at(folding.join("sibling")).unwrap_err(),
+            ToolError::OutsideScratch(folding.join("sibling"))
+        );
         assert_eq!(at(folding.clone()).unwrap_err(), ToolError::OutsideScratch(folding.clone()));
         for climbing in [moved.join("..").join("sibling"), scratch.root().join("..")] {
             assert_eq!(at(climbing.clone()).unwrap_err(), ToolError::OutsideScratch(climbing));
@@ -544,13 +724,20 @@ mod tests {
         let limit = Duration::from_secs(10);
 
         let shell = |script: &str| Invocation {
-            program: PathBuf::from("/bin/sh"), arguments: vec!["-c".into(), script.into()], directory: scratch.work(), limit,
+            program: PathBuf::from("/bin/sh"),
+            arguments: vec!["-c".into(), script.into()],
+            directory: scratch.work(),
+            limit,
         };
-        let outcome = run(&shell("pwd; echo oops >&2; cat; exit 3"), &scratch, &environment).unwrap();
+        let outcome =
+            run(&shell("pwd; echo oops >&2; cat; exit 3"), &scratch, &environment).unwrap();
         assert_eq!(outcome.exit, Some(3));
         assert!(!outcome.succeeded());
         let printed = String::from_utf8(outcome.stdout).unwrap();
-        assert_eq!(std::fs::canonicalize(printed.trim()).unwrap(), std::fs::canonicalize(scratch.work()).unwrap());
+        assert_eq!(
+            std::fs::canonicalize(printed.trim()).unwrap(),
+            std::fs::canonicalize(scratch.work()).unwrap()
+        );
         assert_eq!(outcome.stderr, b"oops\n");
         assert_eq!(outcome.failure, None);
 
@@ -568,9 +755,17 @@ mod tests {
         let scratch = scratch("limit");
         let environment = Environment::scrubbed(&scratch, None, &BTreeMap::new()).unwrap();
         let limit = Duration::from_millis(200);
-        let slow = Invocation { program: PathBuf::from("/bin/sleep"), arguments: vec!["30".into()], directory: scratch.work(), limit };
+        let slow = Invocation {
+            program: PathBuf::from("/bin/sleep"),
+            arguments: vec!["30".into()],
+            directory: scratch.work(),
+            limit,
+        };
         let started = Instant::now();
-        assert_eq!(run(&slow, &scratch, &environment).unwrap_err(), ToolError::TimedOut { program: PathBuf::from("/bin/sleep"), limit });
+        assert_eq!(
+            run(&slow, &scratch, &environment).unwrap_err(),
+            ToolError::TimedOut { program: PathBuf::from("/bin/sleep"), limit }
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
@@ -586,11 +781,19 @@ mod tests {
         let scratch = scratch("stop");
         let marker = scratch.root().join("stopped");
         let spawn = |script: String| Served {
-            child: Command::new("/bin/sh").arg("-c").arg(script).stdin(Stdio::null()).spawn().unwrap(),
+            child: Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
             url: String::new(),
             output: Vec::new(),
         };
-        let polite = spawn(format!("trap 'touch \"{}\"; exit 0' TERM; while :; do sleep 0.05; done", marker.display()));
+        let polite = spawn(format!(
+            "trap 'touch \"{}\"; exit 0' TERM; while :; do sleep 0.05; done",
+            marker.display()
+        ));
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(polite.stop(Duration::from_secs(10)), Ok(()));
         assert!(marker.exists(), "the server's own shutdown ran");
@@ -610,14 +813,26 @@ mod tests {
     fn wall_time_is_not_quantised_by_a_poll() {
         let scratch = scratch("timed-wall");
         let environment = Environment::scrubbed(&scratch, None, &BTreeMap::new()).unwrap();
-        let invocation = Invocation { program: PathBuf::from("/usr/bin/true"), arguments: vec![], directory: scratch.root().to_path_buf(), limit: Duration::from_secs(10) };
-        let walls: Vec<Duration> = (0..20).map(|_| {
-            let timed = timed(&invocation, &scratch, &environment).unwrap();
-            assert_eq!(timed.outcome.exit, Some(0));
-            timed.wall
-        }).collect();
+        let invocation = Invocation {
+            program: PathBuf::from("/usr/bin/true"),
+            arguments: vec![],
+            directory: scratch.root().to_path_buf(),
+            limit: Duration::from_secs(10),
+        };
+        let walls: Vec<Duration> = (0..20)
+            .map(|_| {
+                let timed = timed(&invocation, &scratch, &environment).unwrap();
+                assert_eq!(timed.outcome.exit, Some(0));
+                timed.wall
+            })
+            .collect();
         let fastest = walls.iter().min().copied().unwrap_or_default();
-        assert!(fastest < Duration::from_millis(5), "fastest wall time {:?} of {:?}", fastest, walls);
+        assert!(
+            fastest < Duration::from_millis(5),
+            "fastest wall time {:?} of {:?}",
+            fastest,
+            walls
+        );
         #[allow(clippy::disallowed_methods)] // a test's own temporary folder
         let _ = std::fs::remove_dir_all(scratch.root());
     }
@@ -630,10 +845,21 @@ mod tests {
     fn peak_memory_is_in_bytes() {
         let scratch = scratch("timed-peak");
         let environment = Environment::scrubbed(&scratch, None, &BTreeMap::new()).unwrap();
-        let arguments = ["if=/dev/zero", "of=/dev/null", "bs=67108864", "count=1"].map(String::from).to_vec();
-        let invocation = Invocation { program: PathBuf::from("/bin/dd"), arguments, directory: scratch.root().to_path_buf(), limit: Duration::from_secs(30) };
+        let arguments =
+            ["if=/dev/zero", "of=/dev/null", "bs=67108864", "count=1"].map(String::from).to_vec();
+        let invocation = Invocation {
+            program: PathBuf::from("/bin/dd"),
+            arguments,
+            directory: scratch.root().to_path_buf(),
+            limit: Duration::from_secs(30),
+        };
         let timed = timed(&invocation, &scratch, &environment).unwrap();
-        assert_eq!(timed.outcome.exit, Some(0), "{}", String::from_utf8_lossy(&timed.outcome.stderr));
+        assert_eq!(
+            timed.outcome.exit,
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&timed.outcome.stderr)
+        );
         let peak = timed.usage.expect("unix reads rusage").peak_bytes;
         assert!((64 << 20..256 << 20).contains(&peak), "peak {} bytes", peak);
         #[allow(clippy::disallowed_methods)] // a test's own temporary folder
@@ -660,13 +886,31 @@ mod tests {
         let scratch = scratch("timed-limit");
         let environment = Environment::scrubbed(&scratch, None, &BTreeMap::new()).unwrap();
         let shell = |script: &str, limit: Duration| Invocation {
-            program: PathBuf::from("/bin/sh"), arguments: vec!["-c".into(), script.into()], directory: scratch.root().to_path_buf(), limit,
+            program: PathBuf::from("/bin/sh"),
+            arguments: vec!["-c".into(), script.into()],
+            directory: scratch.root().to_path_buf(),
+            limit,
         };
         let started = Instant::now();
-        assert!(matches!(timed(&shell("sleep 30", Duration::from_millis(300)), &scratch, &environment), Err(ToolError::TimedOut { .. })));
+        assert!(matches!(
+            timed(&shell("sleep 30", Duration::from_millis(300)), &scratch, &environment),
+            Err(ToolError::TimedOut { .. })
+        ));
         assert!(started.elapsed() < Duration::from_secs(10));
-        let exited = timed(&shell("echo out; echo err >&2; exit 3", Duration::from_secs(10)), &scratch, &environment).unwrap();
-        assert_eq!((exited.outcome.exit, exited.outcome.stdout.as_slice(), exited.outcome.stderr.as_slice()), (Some(3), b"out\n".as_slice(), b"err\n".as_slice()));
+        let exited = timed(
+            &shell("echo out; echo err >&2; exit 3", Duration::from_secs(10)),
+            &scratch,
+            &environment,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                exited.outcome.exit,
+                exited.outcome.stdout.as_slice(),
+                exited.outcome.stderr.as_slice()
+            ),
+            (Some(3), b"out\n".as_slice(), b"err\n".as_slice())
+        );
         #[allow(clippy::disallowed_methods)] // a test's own temporary folder
         let _ = std::fs::remove_dir_all(scratch.root());
     }

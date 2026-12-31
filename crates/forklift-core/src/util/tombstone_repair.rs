@@ -26,12 +26,15 @@
 //! freed: the cost is history kept that no clone relies on, which `tombstone drop --head`
 //! releases.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use crate::enums::object_type::ObjectType;
 use crate::util::lock_utils::{RefLock, ServeLock};
 use crate::util::tombstone_utils::{self, Entry, Tombstones};
-use crate::util::{audit_utils, bay_utils, file_utils, journal_utils, merge_utils, object_utils, pack_utils, pallet_utils, record_utils};
+use crate::util::{
+    audit_utils, bay_utils, file_utils, journal_utils, merge_utils, object_utils, pack_utils,
+    pallet_utils, record_utils,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// What a repair did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -81,7 +84,12 @@ impl Repaired {
             if self.salvaged == 1 { "y" } else { "ies" },
             match self.unreadable_lines {
                 0 => String::new(),
-                n => format!("; {} line{} did not read and {} only in the copy moved aside", n, if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" }),
+                n => format!(
+                    "; {} line{} did not read and {} only in the copy moved aside",
+                    n,
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "is" } else { "are" }
+                ),
             }
         ));
 
@@ -94,15 +102,24 @@ impl Repaired {
         }
 
         for (pallet, head) in &self.named {
-            lines.push(format!("Named {} as deleted pallet \"{}\", from its deletion in an undo journal.", head, pallet));
+            lines.push(format!(
+                "Named {} as deleted pallet \"{}\", from its deletion in an undo journal.",
+                head, pallet
+            ));
         }
 
         for note in &self.refs_unread {
-            lines.push(format!("Kept the history of a ref, or of a ref's copy, that does not read: {}", note));
+            lines.push(format!(
+                "Kept the history of a ref, or of a ref's copy, that does not read: {}",
+                note
+            ));
         }
 
         if let Some(reason) = &self.journals_unread {
-            lines.push(format!("No name was taken from the undo journals, since one could not be read: {}", reason));
+            lines.push(format!(
+                "No name was taken from the undo journals, since one could not be read: {}",
+                reason
+            ));
         }
 
         match self.kept.len() {
@@ -142,21 +159,35 @@ impl Repaired {
 /// one loss the files cannot show (see [`tombstone_utils::served_state`]), so an operator who knows
 /// the root was served repairs it like any other, keeping every unheld tip.
 pub fn repair_tombstones() -> Result<Repaired, String> {
-    let _serve_lock = ServeLock::acquire().map_err(|e| crate::util::lock_utils::refusing_to("repair the tombstones", e))?;
+    let _serve_lock = ServeLock::acquire()
+        .map_err(|e| crate::util::lock_utils::refusing_to("repair the tombstones", e))?;
     let lock = RefLock::acquire()?;
 
     let mark = std::fs::read(tombstone_utils::served_path());
     let mark_reads = match &mark {
-        Ok(bytes) => record_utils::from_bytes(bytes, tombstone_utils::SERVED_RECORD, tombstone_utils::SERVED_VERSION).is_ok(),
+        Ok(bytes) => record_utils::from_bytes(
+            bytes,
+            tombstone_utils::SERVED_RECORD,
+            tombstone_utils::SERVED_VERSION,
+        )
+        .is_ok(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("Error while reading \"{}\": {}", tombstone_utils::served_path().to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading \"{}\": {}",
+                tombstone_utils::served_path().to_string_lossy(),
+                e
+            ));
+        }
     };
 
     let list_path = tombstone_utils::tombstones_path();
     let list = match std::fs::read(&list_path) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("Error while reading \"{}\": {}", list_path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while reading \"{}\": {}", list_path.to_string_lossy(), e));
+        }
     };
 
     let strict = list.as_deref().map(strict_list);
@@ -193,10 +224,15 @@ pub fn repair_tombstones() -> Result<Repaired, String> {
         Some(bytes) => {
             let (salvaged, unreadable) = salvage(record_utils::without_digest_line(bytes));
             repaired.unreadable_lines = unreadable;
-            repaired.unverified = record_utils::has_digest_line(bytes) && matches!(
-                record_utils::from_bytes(bytes, "tombstones", tombstone_utils::TOMBSTONES_VERSION),
-                Err(record_utils::RecordError::Damaged)
-            );
+            repaired.unverified = record_utils::has_digest_line(bytes)
+                && matches!(
+                    record_utils::from_bytes(
+                        bytes,
+                        "tombstones",
+                        tombstone_utils::TOMBSTONES_VERSION
+                    ),
+                    Err(record_utils::RecordError::Damaged)
+                );
             salvaged
         }
         None => Tombstones::default(),
@@ -248,7 +284,11 @@ pub fn repair_tombstones() -> Result<Repaired, String> {
 
     if list.is_some() {
         let moved = set_aside(&list_path).map_err(|e| match repaired.set_aside.first() {
-            Some(mark) => format!("{} The damaged served mark was moved aside to \"{}\" first.", e, mark.to_string_lossy()),
+            Some(mark) => format!(
+                "{} The damaged served mark was moved aside to \"{}\" first.",
+                e,
+                mark.to_string_lossy()
+            ),
             None => e,
         })?;
         repaired.set_aside.push(moved);
@@ -259,7 +299,12 @@ pub fn repair_tombstones() -> Result<Repaired, String> {
         false => format!(
             "{} The damaged files were moved aside first; move them back before repairing again: {}",
             error,
-            repaired.set_aside.iter().map(|path| format!("\"{}\"", path.to_string_lossy())).collect::<Vec<_>>().join(", ")
+            repaired
+                .set_aside
+                .iter()
+                .map(|path| format!("\"{}\"", path.to_string_lossy()))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     };
 
@@ -267,7 +312,12 @@ pub fn repair_tombstones() -> Result<Repaired, String> {
 
     // The repaired list is in place, so a rerun finds it whole and writes only the mark.
     if !mark_reads {
-        tombstone_utils::write_mark(&lock).map_err(|e| format!("{} The tombstone list was repaired; run the repair again to write the mark.", e))?;
+        tombstone_utils::write_mark(&lock).map_err(|e| {
+            format!(
+                "{} The tombstone list was repaired; run the repair again to write the mark.",
+                e
+            )
+        })?;
         repaired.mark_written = true;
     }
 
@@ -276,12 +326,15 @@ pub fn repair_tombstones() -> Result<Repaired, String> {
 
 /// The list in `bytes`, when it reads whole as this version's list.
 fn strict_list(bytes: &[u8]) -> Option<Tombstones> {
-    let lines = record_utils::from_bytes(bytes, "tombstones", tombstone_utils::TOMBSTONES_VERSION).ok()?;
+    let lines =
+        record_utils::from_bytes(bytes, "tombstones", tombstone_utils::TOMBSTONES_VERSION).ok()?;
     let mut tombstones = Tombstones::default();
 
     for line in &lines {
         let fresh = match tombstone_utils::parse_entry(line)? {
-            Entry::Named(head, pallet) => tombstones.named.insert(pallet.to_string(), head.to_string()).is_none(),
+            Entry::Named(head, pallet) => {
+                tombstones.named.insert(pallet.to_string(), head.to_string()).is_none()
+            }
             Entry::Kept(head) => tombstones.kept.insert(head.to_string()),
         };
 
@@ -329,12 +382,18 @@ fn set_aside(path: &std::path::Path) -> Result<PathBuf, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or_default();
-    let name = format!("{}.damaged-{}", path.file_name().unwrap_or_default().to_string_lossy(), stamp);
+    let name =
+        format!("{}.damaged-{}", path.file_name().unwrap_or_default().to_string_lossy(), stamp);
     let target = path.with_file_name(name);
 
-    file_utils::rename(path, &target).map_err(|e| format!(
-        "Error while moving \"{}\" aside to \"{}\": {}", path.to_string_lossy(), target.to_string_lossy(), e
-    ))?;
+    file_utils::rename(path, &target).map_err(|e| {
+        format!(
+            "Error while moving \"{}\" aside to \"{}\": {}",
+            path.to_string_lossy(),
+            target.to_string_lossy(),
+            e
+        )
+    })?;
 
     Ok(target)
 }
@@ -344,8 +403,15 @@ fn set_aside(path: &std::path::Path) -> Result<PathBuf, String> {
 fn refuse_unlisted_packs() -> Result<(), String> {
     let status = pack_utils::store_status()?;
     let problems: Vec<String> = [
-        &status.quarantined_packs, &status.damaged_packs, &status.unenumerable_indexes, &status.foreign_version_indexes,
-    ].into_iter().flatten().map(|problem| format!("{} ({})", problem.index_path, problem.error)).collect();
+        &status.quarantined_packs,
+        &status.damaged_packs,
+        &status.unenumerable_indexes,
+        &status.foreign_version_indexes,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|problem| format!("{} ({})", problem.index_path, problem.error))
+    .collect();
 
     match problems.is_empty() {
         true => Ok(()),
@@ -373,7 +439,10 @@ struct LostParcels {
 /// Every parcel no durable holder reaches, given the tombstones the repair keeps.
 fn lost_parcels(tombstones: &Tombstones) -> Result<LostParcels, String> {
     let durable = crate::util::recovery_utils::durable_root_sources(tombstones.heads())?;
-    let (reached, _gaps) = audit_utils::collect_reachable_noting_gaps(&durable.heads(), file_utils::is_present_for_sweep)?;
+    let (reached, _gaps) = audit_utils::collect_reachable_noting_gaps(
+        &durable.heads(),
+        file_utils::is_present_for_sweep,
+    )?;
 
     let mut unheld: BTreeSet<String> = BTreeSet::new();
     let mut parents: BTreeSet<String> = BTreeSet::new();
@@ -441,8 +510,15 @@ impl JournalEvidence {
 
     /// The name unheld head `tip` gets back, if the journals settle one (see the module doc).
     /// `live` is every user pallet there is; `tombstones` what the repair keeps so far.
-    fn name_of(&self, tip: &str, live: &BTreeSet<String>, tombstones: &Tombstones) -> Result<Option<String>, String> {
-        let candidates: Vec<&String> = self.deleted.iter()
+    fn name_of(
+        &self,
+        tip: &str,
+        live: &BTreeSet<String>,
+        tombstones: &Tombstones,
+    ) -> Result<Option<String>, String> {
+        let candidates: Vec<&String> = self
+            .deleted
+            .iter()
             .filter(|(_, heads)| heads.contains(tip))
             .map(|(wire, _)| wire)
             .collect();
@@ -452,7 +528,10 @@ impl JournalEvidence {
             return Ok(None);
         };
 
-        if pallet_utils::validate_pallet_name(wire).is_err() || live.contains(*wire) || tombstones.named.contains_key(*wire) {
+        if pallet_utils::validate_pallet_name(wire).is_err()
+            || live.contains(*wire)
+            || tombstones.named.contains_key(*wire)
+        {
             return Ok(None);
         }
 

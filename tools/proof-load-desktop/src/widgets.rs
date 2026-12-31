@@ -4,12 +4,15 @@
 //! what egui keeps for focus and hover. Raised and sunk pads are a 1 px highlight and a 1 px shade
 //! stroke, as the page's note says, not real inset shadows.
 
-use eframe::egui::{self, text::LayoutJob, Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    text::LayoutJob,
+};
 use proof_load::oracle::Grade;
 use proof_load::report::Cell;
 
 use crate::grades;
-use crate::theme::{self, hairline, Palette, Type, U};
+use crate::theme::{self, Palette, Type, U, hairline};
 
 /// Text in one of the page's type styles. A `Label` is drawn upper case, as `.engraved` is.
 pub fn job(text: &str, style: Type, color: Color32) -> LayoutJob {
@@ -46,7 +49,10 @@ fn raised_edges(ctx: &egui::Context, rect: Rect, radius: u8) -> Vec<Shape> {
 /// A sunk well: its fill, a shade along the top, and in light a highlight along the bottom.
 pub fn sunk(ctx: &egui::Context, rect: Rect, fill: Color32, radius: u8) -> Vec<Shape> {
     let p = theme::palette(ctx);
-    let mut shapes = vec![Shape::rect_filled(rect, CornerRadius::same(radius), fill), edge(rect, radius, true, p.pad_lo)];
+    let mut shapes = vec![
+        Shape::rect_filled(rect, CornerRadius::same(radius), fill),
+        edge(rect, radius, true, p.pad_lo),
+    ];
     shapes.extend(theme::sunk_lip(ctx.theme()).map(|lip| edge(rect, radius, false, lip)));
     shapes
 }
@@ -59,7 +65,11 @@ fn edge(rect: Rect, radius: u8, top: bool, color: Color32) -> Shape {
 }
 
 /// Draws a sunk well behind contents laid out by `add_contents`, sized to them.
-fn in_well<R>(ui: &mut Ui, margin: egui::Margin, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+fn in_well<R>(
+    ui: &mut Ui,
+    margin: egui::Margin,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
     let p = theme::palette(ui.ctx());
     let slot = ui.painter().add(Shape::Noop);
     let inner = egui::Frame::new().inner_margin(margin).show(ui, add_contents);
@@ -71,13 +81,25 @@ fn in_well<R>(ui: &mut Ui, margin: egui::Margin, add_contents: impl FnOnce(&mut 
 fn focus_ring(ui: &Ui, rect: Rect, radius: u8, offset: f32) {
     let focus = theme::palette(ui.ctx()).focus;
     let ring = rect.expand(offset + 1.0);
-    ui.painter().rect_stroke(ring, CornerRadius::same(radius.saturating_add(offset as u8)), Stroke::new(2.0_f32, focus), StrokeKind::Middle);
+    ui.painter().rect_stroke(
+        ring,
+        CornerRadius::same(radius.saturating_add(offset as u8)),
+        Stroke::new(2.0_f32, focus),
+        StrokeKind::Middle,
+    );
 }
 
 /// A plate: a raised panel with a heading, an engraved tag on the right and a rule under them.
-pub fn plate<R>(ui: &mut Ui, heading: &str, tag: &str, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn plate<R>(
+    ui: &mut Ui,
+    heading: &str,
+    tag: &str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let p = theme::palette(ui.ctx());
-    let frame = egui::Frame::new().fill(p.panel).corner_radius(CornerRadius::same(theme::R_L))
+    let frame = egui::Frame::new()
+        .fill(p.panel)
+        .corner_radius(CornerRadius::same(theme::R_L))
         .inner_margin(egui::Margin::same(theme::PLATE_PADDING as i8));
     let inner = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -85,7 +107,9 @@ pub fn plate<R>(ui: &mut Ui, heading: &str, tag: &str, add_contents: impl FnOnce
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| {
             text(ui, heading, Type::Heading, p.ink);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| engraved(ui, tag));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                engraved(ui, tag)
+            });
         });
         ui.add_space(theme::HEADER_GAP);
         let rule = ui.available_rect_before_wrap();
@@ -152,15 +176,22 @@ pub fn button(ui: &mut Ui, label: &str, kind: Button, enabled: bool) -> Response
 pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str]) -> Response {
     let p = theme::palette(ui.ctx());
     let inset = 3.0;
-    let galleys: Vec<_> = options.iter().map(|option| ui.painter().layout_job(job(option, Type::Chip, p.ink))).collect();
+    let galleys: Vec<_> = options
+        .iter()
+        .map(|option| ui.painter().layout_job(job(option, Type::Chip, p.ink)))
+        .collect();
     let widths: Vec<f32> = galleys.iter().map(|galley| galley.size().x + 2.0 * 11.0).collect();
     let height = theme::CONTROL_HEIGHT - 2.0;
-    let size = egui::vec2(widths.iter().sum::<f32>() + inset * (options.len() as f32 + 1.0), height);
+    let size =
+        egui::vec2(widths.iter().sum::<f32>() + inset * (options.len() as f32 + 1.0), height);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().extend(sunk(ui.ctx(), rect, p.well, theme::R_S));
     let mut x = rect.left() + inset;
     for (index, (galley, width)) in galleys.into_iter().zip(widths).enumerate() {
-        let segment = Rect::from_min_size(Pos2::new(x, rect.top() + inset), egui::vec2(width, height - 2.0 * inset));
+        let segment = Rect::from_min_size(
+            Pos2::new(x, rect.top() + inset),
+            egui::vec2(width, height - 2.0 * inset),
+        );
         let id = response.id.with(index);
         let option = ui.interact(segment, id, Sense::click());
         if option.clicked() && *selected != index {
@@ -174,7 +205,11 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str]) -> Respons
         // Laid out before the click is read, so the colour is set here; a galley's own colour
         // would win over the painter's fallback.
         let ink = if pressed { p.ink } else { p.muted };
-        ui.painter().galley_with_override_text_color(segment.center() - galley.size() / 2.0, galley, ink);
+        ui.painter().galley_with_override_text_color(
+            segment.center() - galley.size() / 2.0,
+            galley,
+            ink,
+        );
         if option.has_focus() {
             focus_ring(ui, segment, theme::SEGMENT_RADIUS, 2.0);
         }
@@ -185,21 +220,37 @@ pub fn segmented(ui: &mut Ui, selected: &mut usize, options: &[&str]) -> Respons
 
 /// A labelled path or filter field. With an error the well gets a `--g-lost` edge and the error
 /// replaces the hint, in `--g-lost`.
-pub fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, error: Option<&str>) -> Response {
+pub fn field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    error: Option<&str>,
+) -> Response {
     let p = theme::palette(ui.ctx());
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
         engraved(ui, label);
         let width = ui.available_width();
-        let edit = egui::TextEdit::singleline(value).font(Type::Input.font()).text_color(p.ink).frame(false)
-            .margin(egui::Margin::symmetric(10, 0)).vertical_align(egui::Align::Center)
-            .min_size(egui::vec2(width, theme::CONTROL_HEIGHT)).desired_width(width);
+        let edit = egui::TextEdit::singleline(value)
+            .font(Type::Input.font())
+            .text_color(p.ink)
+            .frame(false)
+            .margin(egui::Margin::symmetric(10, 0))
+            .vertical_align(egui::Align::Center)
+            .min_size(egui::vec2(width, theme::CONTROL_HEIGHT))
+            .desired_width(width);
         let slot = ui.painter().add(Shape::Noop);
         let response = ui.add(edit);
         let well = response.rect;
         let mut shapes = sunk(ui.ctx(), well, p.well, theme::R_S);
         if error.is_some() {
-            shapes.push(Shape::rect_stroke(well, CornerRadius::same(theme::R_S), Stroke::new(1.5_f32, p.g_lost), StrokeKind::Inside));
+            shapes.push(Shape::rect_stroke(
+                well,
+                CornerRadius::same(theme::R_S),
+                Stroke::new(1.5_f32, p.g_lost),
+                StrokeKind::Inside,
+            ));
         }
         ui.painter().set(slot, Shape::Vec(shapes));
         if response.has_focus() {
@@ -252,13 +303,14 @@ pub fn coverage_cell(ui: &mut Ui, cell: &Cell) -> Response {
         Cell::Sampled => (Lamp::Sampled, "sampled", p.ink),
         Cell::NotRun { .. } => (Lamp::NotRun, "not run", p.muted),
     };
-    let response = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
-        paint_lamp(ui, rect.center(), lamp);
-        text(ui, label, Type::Cell, color);
-    })
-    .response;
+    let response = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), Sense::hover());
+            paint_lamp(ui, rect.center(), lamp);
+            text(ui, label, Type::Cell, color);
+        })
+        .response;
     match cell {
         Cell::NotRun { reason } => response.on_hover_text(reason.as_str()),
         _ => response,
@@ -318,7 +370,10 @@ pub fn grade_chip(ui: &mut Ui, grade: Grade) -> Response {
         } else {
             ui.painter().extend(sunk(ui.ctx(), rect, fill, theme::CHIP_RADIUS));
         }
-        let glyph = Rect::from_min_size(Pos2::new(rect.left() + 7.0, rect.center().y - 8.0), egui::vec2(16.0, 16.0));
+        let glyph = Rect::from_min_size(
+            Pos2::new(rect.left() + 7.0, rect.center().y - 8.0),
+            egui::vec2(16.0, 16.0),
+        );
         paint_glyph(ui, glyph, grade, ink);
         let text_pos = Pos2::new(glyph.right() + 7.0, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(text_pos, galley, ink);
@@ -358,14 +413,22 @@ pub fn led_meter(ui: &mut Ui, label: &str, leds: &[Led]) -> Response {
         let cell = (width - 2.0 * padding - (per_row as f32 - 1.0) * gap) / per_row as f32;
         for (index, led) in leds.iter().enumerate() {
             let (row, column) = (index / per_row, index % per_row);
-            let min = rect.min + egui::vec2(padding + column as f32 * (cell + gap), padding + row as f32 * (12.0 + gap));
+            let min = rect.min
+                + egui::vec2(
+                    padding + column as f32 * (cell + gap),
+                    padding + row as f32 * (12.0 + gap),
+                );
             let color = match led {
                 Led::Queued => p.lamp_off,
                 Led::Running => p.accent,
                 Led::Passed => p.g_healed,
                 Led::Failed => p.g_lost,
             };
-            ui.painter().rect_filled(Rect::from_min_size(min, egui::vec2(cell, 12.0)), CornerRadius::same(theme::LED_RADIUS), color);
+            ui.painter().rect_filled(
+                Rect::from_min_size(min, egui::vec2(cell, 12.0)),
+                CornerRadius::same(theme::LED_RADIUS),
+                color,
+            );
         }
         response
     })
@@ -430,57 +493,81 @@ pub fn table(
     let fixed: f32 = columns.iter().map(|column| column.width).sum();
     let rest = (ui.available_width() - fixed).max(FLEX_MIN_WIDTH);
     let width = fixed + rest;
-    let widths: Vec<f32> = columns.iter().map(|column| if column.width == 0.0 { rest } else { column.width }).collect();
+    let widths: Vec<f32> = columns
+        .iter()
+        .map(|column| if column.width == 0.0 { rest } else { column.width })
+        .collect();
     let mut clicked = None;
     // `.scroll`: a table wider than its column scrolls sideways, as the page's does.
     let salt = ui.next_auto_id();
-    egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let head = 2.0 * HEAD_PADDING + Type::Label.font().size;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, head), Sense::hover());
-        let mut x = rect.left();
-        for (column, column_width) in columns.iter().zip(&widths) {
-            let cell_rect = Rect::from_min_size(egui::pos2(x + CELL_PADDING, rect.top()), egui::vec2((column_width - 2.0 * CELL_PADDING).max(0.0), head));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            engraved(&mut child, column.heading);
-            x += column_width;
-        }
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, hairline(p.line));
-        for row in 0..rows {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, theme::ROW_HEIGHT), Sense::hover());
-            // Only the rows on screen are drawn, so a report of thousands of rows stays quick.
-            if !ui.is_rect_visible(rect) {
-                continue;
-            }
-            let background = ui.painter().add(Shape::Noop);
+    egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let head = 2.0 * HEAD_PADDING + Type::Label.font().size;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, head), Sense::hover());
             let mut x = rect.left();
-            for (column, column_width) in widths.iter().enumerate() {
-                let cell_rect = Rect::from_min_size(egui::pos2(x + CELL_PADDING, rect.top()), egui::vec2((column_width - 2.0 * CELL_PADDING).max(0.0), rect.height()));
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                child.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
-                cell(&mut child, row, column);
+            for (column, column_width) in columns.iter().zip(&widths) {
+                let cell_rect = Rect::from_min_size(
+                    egui::pos2(x + CELL_PADDING, rect.top()),
+                    egui::vec2((column_width - 2.0 * CELL_PADDING).max(0.0), head),
+                );
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(cell_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                engraved(&mut child, column.heading);
                 x += column_width;
             }
-            if pick {
-                // Made after the cells, so the row, not a cell, takes the pointer.
-                let response = ui.interact(rect, ui.id().with(("row", row)), Sense::click());
-                let mut shapes = Vec::new();
-                if selected == Some(row) {
-                    shapes.push(Shape::rect_filled(rect, CornerRadius::ZERO, p.well));
-                    shapes.push(Shape::rect_filled(Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), CornerRadius::ZERO, p.accent));
-                } else if response.hovered() {
-                    shapes.push(Shape::rect_filled(rect, CornerRadius::ZERO, p.pad));
+            ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, hairline(p.line));
+            for row in 0..rows {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, theme::ROW_HEIGHT), Sense::hover());
+                // Only the rows on screen are drawn, so a report of thousands of rows stays quick.
+                if !ui.is_rect_visible(rect) {
+                    continue;
                 }
-                ui.painter().set(background, Shape::Vec(shapes));
-                if response.clicked() {
-                    clicked = Some(row);
+                let background = ui.painter().add(Shape::Noop);
+                let mut x = rect.left();
+                for (column, column_width) in widths.iter().enumerate() {
+                    let cell_rect = Rect::from_min_size(
+                        egui::pos2(x + CELL_PADDING, rect.top()),
+                        egui::vec2((column_width - 2.0 * CELL_PADDING).max(0.0), rect.height()),
+                    );
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(cell_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    child.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
+                    cell(&mut child, row, column);
+                    x += column_width;
+                }
+                if pick {
+                    // Made after the cells, so the row, not a cell, takes the pointer.
+                    let response = ui.interact(rect, ui.id().with(("row", row)), Sense::click());
+                    let mut shapes = Vec::new();
+                    if selected == Some(row) {
+                        shapes.push(Shape::rect_filled(rect, CornerRadius::ZERO, p.well));
+                        shapes.push(Shape::rect_filled(
+                            Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
+                            CornerRadius::ZERO,
+                            p.accent,
+                        ));
+                    } else if response.hovered() {
+                        shapes.push(Shape::rect_filled(rect, CornerRadius::ZERO, p.pad));
+                    }
+                    ui.painter().set(background, Shape::Vec(shapes));
+                    if response.clicked() {
+                        clicked = Some(row);
+                    }
+                }
+                if row + 1 < rows {
+                    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, hairline(p.line));
                 }
             }
-            if row + 1 < rows {
-                ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, hairline(p.line));
-            }
-        }
-    }));
+        })
+    });
     clicked
 }
 
@@ -522,32 +609,36 @@ impl ScreenLine {
 /// The step screen: a fixed dark CRT in both themes, one row per line.
 pub fn screen(ui: &mut Ui, lines: &[ScreenLine]) -> Response {
     let p = theme::palette(ui.ctx());
-    let frame = egui::Frame::new().fill(p.crt_bg).corner_radius(CornerRadius::same(theme::R_S))
-        .inner_margin(egui::Margin::symmetric(14, 12)).stroke(Stroke::new(3.0_f32, p.pad_lo));
-    frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 12.0 * 0.6;
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            for line in lines {
-                let mut row = LayoutJob::default();
-                for (ink, text) in &line.0 {
-                    let color = match ink {
-                        Ink::Plain => p.crt_ink,
-                        Ink::Dim => p.crt_dim,
-                        Ink::Red => p.crt_red,
-                        Ink::Amber => p.crt_amber,
-                    };
-                    row.append(text, 0.0, Type::Screen.format(color));
+    let frame = egui::Frame::new()
+        .fill(p.crt_bg)
+        .corner_radius(CornerRadius::same(theme::R_S))
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .stroke(Stroke::new(3.0_f32, p.pad_lo));
+    frame
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 12.0 * 0.6;
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                for line in lines {
+                    let mut row = LayoutJob::default();
+                    for (ink, text) in &line.0 {
+                        let color = match ink {
+                            Ink::Plain => p.crt_ink,
+                            Ink::Dim => p.crt_dim,
+                            Ink::Red => p.crt_red,
+                            Ink::Amber => p.crt_amber,
+                        };
+                        row.append(text, 0.0, Type::Screen.format(color));
+                    }
+                    if row.is_empty() {
+                        // A blank line keeps its height, as the page's `white-space: pre` does.
+                        row.append("", 0.0, Type::Screen.format(p.crt_ink));
+                    }
+                    ui.add(egui::Label::new(row).extend());
                 }
-                if row.is_empty() {
-                    // A blank line keeps its height, as the page's `white-space: pre` does.
-                    row.append("", 0.0, Type::Screen.format(p.crt_ink));
-                }
-                ui.add(egui::Label::new(row).extend());
-            }
-        });
-    })
-    .response
+            });
+        })
+        .response
 }
 
 /// The run's tally: one line per grade, its glyph, name and count.
@@ -566,7 +657,12 @@ fn tally_line(ui: &mut Ui, grade: Grade, count: usize) -> Response {
     let p: &Palette = theme::palette(ui.ctx());
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 16.0), Sense::hover());
-        paint_glyph(ui, Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)), grade, p.ink);
+        paint_glyph(
+            ui,
+            Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
+            grade,
+            p.ink,
+        );
         text(ui, grades::name(grade), Type::Tally, p.ink);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             text(ui, &count.to_string(), Type::TallyCount, p.ink);

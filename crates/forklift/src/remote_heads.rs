@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use crate::output;
 use forklift_core::error;
 use forklift_core::util::held_heads;
 use forklift_core::util::office_utils::TrustReadMode;
 use forklift_core::util::remote_utils::{self, RemoteClient};
-use crate::output;
+use std::collections::HashSet;
 
 /// What the configured remote holds, for a command that frees what its history reaches.
 pub(crate) struct RemoteHeld {
@@ -41,13 +41,16 @@ pub(crate) struct RemoteHeld {
 ///   origin, it cannot be reached, its trust state is refused, or the held-heads record does not
 ///   parse; the message ends with `note`.
 pub(crate) async fn held_by_remote(note: &str) -> Result<RemoteHeld, String> {
-    let client = RemoteClient::for_warehouse().map_err(|e| error::append_to_message(e.into(), note))?;
+    let client =
+        RemoteClient::for_warehouse().map_err(|e| error::append_to_message(e.into(), note))?;
     let info = client.fetch_info().await.map_err(|e| error::append_to_message(e, note))?;
-    remote_utils::check_remote_trust(&client, &info, None, TrustReadMode::Checked).map_err(|e| error::append_to_message(e, note))?;
+    remote_utils::check_remote_trust(&client, &info, None, TrustReadMode::Checked)
+        .map_err(|e| error::append_to_message(e, note))?;
 
     // A deleted pallet's tombstone keeps its history on the remote as a live ref would.
     let held = info.held_pallet_heads();
-    let confirmation = held_heads::confirmed_heads(&client, &held).await
+    let confirmation = held_heads::confirmed_heads(&client, &held)
+        .await
         .map_err(|e| error::append_to_message(e, note))?;
     for (pallet, why) in &confirmation.unanswered {
         output::warn_holds_unanswered(pallet, why);

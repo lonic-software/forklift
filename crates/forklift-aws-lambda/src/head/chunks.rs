@@ -49,15 +49,18 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use forklift_core::util::haul_utils::{self, HAUL_PALLET_NAME};
-use forklift_core::util::pallet_utils::PalletNamespace;
 use forklift_core::util::object_utils;
+use forklift_core::util::pallet_utils::PalletNamespace;
 use forklift_core::util::withholding as withholding_utils;
 
-use super::redaction::{epoch_seconds, late_sweep_due, Budget, INVOCATION_CEILING, LATE_SWEEP_MARGIN, SWEEP_LEASE_MARGIN};
-use super::withholding::DigestFill;
 use super::Head;
+use super::redaction::{
+    Budget, INVOCATION_CEILING, LATE_SWEEP_MARGIN, SWEEP_LEASE_MARGIN, epoch_seconds,
+    late_sweep_due,
+};
+use super::withholding::DigestFill;
 use crate::error::{HeadError, HeadResult};
-use crate::scratch::{materialize_state, read_mirrored, Mirror};
+use crate::scratch::{Mirror, materialize_state, read_mirrored};
 use crate::store::{ItemKey, ItemWrite, ObjectStore, RefStore};
 
 /// The version of the fence item this build writes and reads.
@@ -121,12 +124,25 @@ struct Fence {
 impl Fence {
     /// The fence no item stands for.
     fn none() -> Fence {
-        Fence { version: FENCE_VERSION, round: 0, phase: Phase::Down, started: 0, recipes: Vec::new(), lease_until: None }
+        Fence {
+            version: FENCE_VERSION,
+            round: 0,
+            phase: Phase::Down,
+            started: 0,
+            recipes: Vec::new(),
+            lease_until: None,
+        }
     }
 
     /// The same round's fence, lowered.
     fn lowered(&self) -> Fence {
-        Fence { phase: Phase::Down, started: 0, recipes: Vec::new(), lease_until: None, ..self.clone() }
+        Fence {
+            phase: Phase::Down,
+            started: 0,
+            recipes: Vec::new(),
+            lease_until: None,
+            ..self.clone()
+        }
     }
 }
 
@@ -239,7 +255,11 @@ fn frozen_name(round: u64) -> String {
 /// # Returns
 /// * `Err(String)` - It is of a version this build does not read, or does not parse: never read as
 ///                   no round, or nothing owed.
-fn decode<T: for<'de> Deserialize<'de>>(what: &str, stored: &str, version: u64) -> Result<T, String> {
+fn decode<T: for<'de> Deserialize<'de>>(
+    what: &str,
+    stored: &str,
+    version: u64,
+) -> Result<T, String> {
     let found = serde_json::from_str::<serde_json::Value>(stored)
         .ok()
         .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
@@ -253,11 +273,13 @@ fn decode<T: for<'de> Deserialize<'de>>(what: &str, stored: &str, version: u64) 
         ));
     }
 
-    serde_json::from_str(stored).map_err(|error| format!("The {} item cannot be read: {}", what, error))
+    serde_json::from_str(stored)
+        .map_err(|error| format!("The {} item cannot be read: {}", what, error))
 }
 
 fn encode<T: Serialize>(value: &T) -> Result<String, String> {
-    serde_json::to_string(value).map_err(|error| format!("encoding a chunk deletion item failed: {}", error))
+    serde_json::to_string(value)
+        .map_err(|error| format!("encoding a chunk deletion item failed: {}", error))
 }
 
 /// The fence item's bytes, `None` when there is none, and what they say.
@@ -285,7 +307,13 @@ fn read_ledger<R: RefStore + ?Sized>(refs: &R) -> Result<(Option<String>, Ledger
 /// The ledger item's state holding one entry of each kind, and a fence item's in the middle of a
 /// round, exactly as this build writes them: what the AWS format fixture freezes.
 pub fn fixture_items(recipes: [&str; 3]) -> Result<(String, String), String> {
-    let entry = |state, settled_round| Journal { state, applied_at: 1_780_000_001, next_round_after: 1_780_000_961, settled_round, refusals: 1 };
+    let entry = |state, settled_round| Journal {
+        state,
+        applied_at: 1_780_000_001,
+        next_round_after: 1_780_000_961,
+        settled_round,
+        refusals: 1,
+    };
     let ledger = Ledger {
         version: LEDGER_VERSION,
         recipes: BTreeMap::from([
@@ -314,7 +342,10 @@ pub fn items_read<R: RefStore + ?Sized>(refs: &R) -> Result<(), String> {
 }
 
 /// The chunk list of the recipe `hash`; `None` when the store holds no such object.
-fn recipe_chunks<O: ObjectStore + ?Sized>(objects: &O, hash: &str) -> Result<Option<Arc<Vec<String>>>, String> {
+fn recipe_chunks<O: ObjectStore + ?Sized>(
+    objects: &O,
+    hash: &str,
+) -> Result<Option<Arc<Vec<String>>>, String> {
     let cache = RECIPE_CHUNKS.get_or_init(|| Mutex::new(HashMap::new()));
 
     if let Some(chunks) = cache.lock().map_err(|error| error.to_string())?.get(hash) {
@@ -325,15 +356,23 @@ fn recipe_chunks<O: ObjectStore + ?Sized>(objects: &O, hash: &str) -> Result<Opt
         return Ok(None);
     };
 
-    let chunks: Arc<Vec<String>> =
-        Arc::new(object_utils::parse_recipe_bytes(hash, &bytes)?.chunks.into_iter().map(|chunk| chunk.hash).collect());
+    let chunks: Arc<Vec<String>> = Arc::new(
+        object_utils::parse_recipe_bytes(hash, &bytes)?
+            .chunks
+            .into_iter()
+            .map(|chunk| chunk.hash)
+            .collect(),
+    );
     cache.lock().map_err(|error| error.to_string())?.insert(hash.to_string(), Arc::clone(&chunks));
 
     Ok(Some(chunks))
 }
 
 /// The union of the chunk lists of `recipes`, and the recipes whose object the store lacks.
-fn round_chunks<O: ObjectStore + ?Sized>(objects: &O, recipes: &[String]) -> Result<(HashMap<String, Arc<Vec<String>>>, Vec<String>), String> {
+fn round_chunks<O: ObjectStore + ?Sized>(
+    objects: &O,
+    recipes: &[String],
+) -> Result<(HashMap<String, Arc<Vec<String>>>, Vec<String>), String> {
     let mut lists = HashMap::new();
     let mut lacking = Vec::new();
 
@@ -358,12 +397,20 @@ fn round_chunks<O: ObjectStore + ?Sized>(objects: &O, recipes: &[String]) -> Res
 ///
 /// # Returns
 /// * `Ok((expected, state))` - The ledger's bytes as read, and as they are to be written.
-pub(super) fn journal<R: RefStore + ?Sized>(refs: &R, hash: &str, applied_at: u64) -> Result<(Option<String>, String), String> {
+pub(super) fn journal<R: RefStore + ?Sized>(
+    refs: &R,
+    hash: &str,
+    applied_at: u64,
+) -> Result<(Option<String>, String), String> {
     let (stored, mut ledger) = read_ledger(refs)?;
 
-    ledger.recipes.entry(hash.to_string())
-        .and_modify(|journal| if journal.state == State::RecipeDeleting {
-            journal.next_round_after = journal.next_round_after.saturating_add(1);
+    ledger
+        .recipes
+        .entry(hash.to_string())
+        .and_modify(|journal| {
+            if journal.state == State::RecipeDeleting {
+                journal.next_round_after = journal.next_round_after.saturating_add(1);
+            }
         })
         .or_insert(Journal {
             state: State::Owed,
@@ -390,7 +437,11 @@ pub(super) fn journal<R: RefStore + ?Sized>(refs: &R, hash: &str, applied_at: u6
 ///
 /// `unjournaled` is the answer when the ledger does not hold it: no round will find its chunks
 /// unless a sweep still to run journals it.
-pub(super) fn recipe_may_go<R: RefStore + ?Sized>(refs: &R, hash: &str, unjournaled: bool) -> Result<bool, String> {
+pub(super) fn recipe_may_go<R: RefStore + ?Sized>(
+    refs: &R,
+    hash: &str,
+    unjournaled: bool,
+) -> Result<bool, String> {
     let (_, ledger) = read_ledger(refs)?;
 
     Ok(unjournaled && !ledger.recipes.contains_key(hash))
@@ -401,7 +452,11 @@ pub(super) fn recipe_may_go<R: RefStore + ?Sized>(refs: &R, hash: &str, unjourna
 ///
 /// # Returns
 /// * `Err(String)` - The fence, or a round recipe, could not be read.
-pub fn refuses_promotion<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(objects: &O, refs: &R, hashes: &[String]) -> Result<Option<String>, String> {
+pub fn refuses_promotion<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
+    objects: &O,
+    refs: &R,
+    hashes: &[String],
+) -> Result<Option<String>, String> {
     let (_, fence) = read_fence(refs)?;
 
     if fence.phase == Phase::Down {
@@ -423,7 +478,11 @@ pub fn refuses_promotion<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(objects:
 ///
 /// A recipe whose chunks a round has deleted is served as usual between rounds: a later head may
 /// name its chunks legitimately. Unavailable wins over absent.
-pub fn withheld<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(objects: &O, refs: &R, hashes: &[String]) -> Result<HashMap<String, Withheld>, String> {
+pub fn withheld<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
+    objects: &O,
+    refs: &R,
+    hashes: &[String],
+) -> Result<HashMap<String, Withheld>, String> {
     let (_, ledger) = read_ledger(refs)?;
     let mut answer = HashMap::new();
 
@@ -458,7 +517,9 @@ pub fn withheld<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(objects: &O, refs
 
     // Owed until a round has deleted its chunks: one whose deletes S3 refused stays owed, and its
     // chunks withheld, though that round has settled it.
-    let unsettled = ledger.recipes.iter()
+    let unsettled = ledger
+        .recipes
+        .iter()
         .filter(|(_, journal)| journal.state == State::Owed)
         .map(|(recipe, _)| recipe);
     let withheld: BTreeSet<&String> = unsettled.chain(round.iter()).collect();
@@ -492,10 +553,15 @@ pub fn withheld<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(objects: &O, refs
 /// # Returns
 /// * `Err(String)` - It is missing, of another version, or does not parse: a fence that says
 ///                   deleting is only ever written after it.
-fn read_frozen<O: ObjectStore + ?Sized>(objects: &O, round: u64) -> Result<BTreeSet<String>, String> {
-    let bytes = objects.work_get(&frozen_name(round))?
+fn read_frozen<O: ObjectStore + ?Sized>(
+    objects: &O,
+    round: u64,
+) -> Result<BTreeSet<String>, String> {
+    let bytes = objects
+        .work_get(&frozen_name(round))?
         .ok_or_else(|| format!("The frozen census of chunk round {} is missing.", round))?;
-    let stored = String::from_utf8(bytes).map_err(|_| format!("The frozen census of chunk round {} is not text.", round))?;
+    let stored = String::from_utf8(bytes)
+        .map_err(|_| format!("The frozen census of chunk round {} is not text.", round))?;
 
     Ok(decode::<Frozen>("frozen census", &stored, CENSUS_VERSION)?.unnamed)
 }
@@ -530,11 +596,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Refuse a read of `hash` while it is a chunk an applied recipe names that is withheld
     /// ([`withheld`]): `503` while undecided, after advancing the round, and `404` once absent.
     pub(super) fn refuse_withheld_chunk(&self, hash: &str) -> HeadResult<()> {
-        let withheld = withheld(&self.objects, &self.refs, &[hash.to_string()]).map_err(HeadError::internal)?;
+        let withheld = withheld(&self.objects, &self.refs, &[hash.to_string()])
+            .map_err(HeadError::internal)?;
 
         match withheld.get(hash) {
             None => Ok(()),
-            Some(Withheld::Absent) => Err(HeadError::not_found(format!("No object {} exists.", hash))),
+            Some(Withheld::Absent) => {
+                Err(HeadError::not_found(format!("No object {} exists.", hash)))
+            }
             Some(Withheld::Unavailable) => {
                 self.advance_round_logged();
 
@@ -583,7 +652,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// [`advance_round`](Self::advance_round), as best effort: a failure is logged, never answered.
     pub(super) fn advance_round_logged(&self) {
         if let Err(error) = self.advance_round() {
-            eprintln!("forklift-aws-lambda: advancing the redacted-chunk round failed: {}", error.message);
+            eprintln!(
+                "forklift-aws-lambda: advancing the redacted-chunk round failed: {}",
+                error.message
+            );
         }
     }
 
@@ -602,14 +674,20 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             match fence.phase {
                 Phase::Down => {
-                    let (ledger_stored, ledger) = read_ledger(&self.refs).map_err(HeadError::internal)?;
+                    let (ledger_stored, ledger) =
+                        read_ledger(&self.refs).map_err(HeadError::internal)?;
 
                     if self.finish_recipes(ledger_stored.as_deref(), &ledger, now, &mut budget)? {
                         continue;
                     }
 
-                    let due: Vec<String> = ledger.recipes.iter()
-                        .filter(|(_, journal)| journal.state != State::RecipeDeleting && journal.next_round_after <= now)
+                    let due: Vec<String> = ledger
+                        .recipes
+                        .iter()
+                        .filter(|(_, journal)| {
+                            journal.state != State::RecipeDeleting
+                                && journal.next_round_after <= now
+                        })
                         .map(|(recipe, _)| recipe.clone())
                         .collect();
 
@@ -617,7 +695,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         return Ok(());
                     }
 
-                    let next = Fence { round: fence.round + 1, phase: Phase::Announced, started: now, recipes: due, ..Fence::none() };
+                    let next = Fence {
+                        round: fence.round + 1,
+                        phase: Phase::Announced,
+                        started: now,
+                        recipes: due,
+                        ..Fence::none()
+                    };
                     self.write_fence(&next, stored.as_deref(), &mut budget)?;
                 }
                 Phase::Announced => {
@@ -650,7 +734,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         return Ok(());
                     }
 
-                    let until = budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds) + SWEEP_LEASE_MARGIN;
+                    let until = budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds)
+                        + SWEEP_LEASE_MARGIN;
                     let leased = Fence { lease_until: Some(until), ..fence };
 
                     if !self.write_fence(&leased, stored.as_deref(), &mut budget)? {
@@ -668,7 +753,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     if self.write_fence(&leased.lowered(), Some(&leased_stored), &mut budget)? {
                         for name in [census_name(leased.round), frozen_name(leased.round)] {
                             if let Err(error) = self.objects.work_delete(&name) {
-                                eprintln!("forklift-aws-lambda: a chunk census work object was not deleted: {}", error);
+                                eprintln!(
+                                    "forklift-aws-lambda: a chunk census work object was not deleted: {}",
+                                    error
+                                );
                             }
                         }
                     }
@@ -688,10 +776,16 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Returns
     /// * `Ok(bool)` - Whether it wrote anything: read the ledger again.
-    fn finish_recipes(&self, stored: Option<&str>, ledger: &Ledger, now: u64, budget: &mut Budget) -> HeadResult<bool> {
-        let Some((recipe, journal)) = ledger.recipes.iter()
-            .find(|(_, journal)| journal.state == State::RecipeDeleting && journal.next_round_after <= now)
-        else {
+    fn finish_recipes(
+        &self,
+        stored: Option<&str>,
+        ledger: &Ledger,
+        now: u64,
+        budget: &mut Budget,
+    ) -> HeadResult<bool> {
+        let Some((recipe, journal)) = ledger.recipes.iter().find(|(_, journal)| {
+            journal.state == State::RecipeDeleting && journal.next_round_after <= now
+        }) else {
             return Ok(false);
         };
 
@@ -700,19 +794,33 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // A withheld recipe's digest is recorded before its last copy goes, so a later chunk-list
         // redaction can still judge the file it names; a fill that lost its write reads again.
         let deleted = match self.fill_withheld_digest(recipe, budget) {
-            Ok(DigestFill::MayGo { withheld, digest }) => self.objects.delete_staged(recipe)
+            Ok(DigestFill::MayGo { withheld, digest }) => self
+                .objects
+                .delete_staged(recipe)
                 .and_then(|()| self.objects.delete_canonical(recipe))
                 .map(|()| (withheld, digest)),
             Ok(DigestFill::Lost) => return Ok(true),
             Err(error) => Err(error.message),
         };
         match deleted {
-            Ok((withheld, digest)) => self.record_recipe_deleted(recipe, journal, withheld, digest.as_deref(), budget)?,
+            Ok((withheld, digest)) => {
+                self.record_recipe_deleted(recipe, journal, withheld, digest.as_deref(), budget)?
+            }
             Err(error) => {
-                eprintln!("forklift-aws-lambda: redacted or withheld recipe {} was not deleted: {}", recipe, error);
+                eprintln!(
+                    "forklift-aws-lambda: redacted or withheld recipe {} was not deleted: {}",
+                    recipe, error
+                );
 
                 let refusals = journal.refusals.saturating_add(1);
-                next.recipes.insert(recipe.clone(), Journal { refusals, next_round_after: now + backoff(refusals), ..journal.clone() });
+                next.recipes.insert(
+                    recipe.clone(),
+                    Journal {
+                        refusals,
+                        next_round_after: now + backoff(refusals),
+                        ..journal.clone()
+                    },
+                );
                 self.write_ledger(&next, stored, budget)?;
             }
         }
@@ -759,8 +867,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             let withheld_item = self.withheld_recipe_deleted(recipe, withheld, digest)?;
             withheld |= withheld_item.is_some();
 
-            let mut writes = vec![ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected: stored.as_deref() }];
-            for (key, item) in [(ItemKey::Redaction(recipe), &redaction_item), (ItemKey::Withheld(recipe), &withheld_item)] {
+            let mut writes = vec![ItemWrite {
+                key: ItemKey::ChunkLedger,
+                state: &state,
+                expected: stored.as_deref(),
+            }];
+            for (key, item) in [
+                (ItemKey::Redaction(recipe), &redaction_item),
+                (ItemKey::Withheld(recipe), &withheld_item),
+            ] {
                 if let Some((expected, state)) = item {
                     writes.push(ItemWrite { key, state, expected: Some(expected) });
                 }
@@ -797,12 +912,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Take the census of the round `fence` holds as far as `budget` goes, saving it on the way
     /// out, and freeze it once finished.
     fn run_census(&self, fence: &Fence, budget: &mut Budget) -> HeadResult<CensusRun> {
-        if self.objects.work_get(&frozen_name(fence.round)).map_err(HeadError::internal)?.is_some() {
+        if self.objects.work_get(&frozen_name(fence.round)).map_err(HeadError::internal)?.is_some()
+        {
             return Ok(CensusRun::Frozen);
         }
 
-        let (lists, _) = round_chunks(&self.objects, &fence.recipes).map_err(HeadError::internal)?;
-        let wanted: BTreeSet<String> = lists.values().flat_map(|chunks| chunks.iter().cloned()).collect();
+        let (lists, _) =
+            round_chunks(&self.objects, &fence.recipes).map_err(HeadError::internal)?;
+        let wanted: BTreeSet<String> =
+            lists.values().flat_map(|chunks| chunks.iter().cloned()).collect();
         // A recipe redacted or withheld is no root's to keep: neither is ever taken back.
         let applied = withholding_utils::removed_from(
             &self.applied_set().map_err(HeadError::internal)?,
@@ -811,9 +929,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         // A census still running holds no verdict, so one this build cannot read is taken again,
         // never read as some other progress.
-        let saved = self.objects.work_get(&census_name(fence.round)).map_err(HeadError::internal)?
+        let saved = self
+            .objects
+            .work_get(&census_name(fence.round))
+            .map_err(HeadError::internal)?
             .and_then(|bytes| {
-                let read = String::from_utf8(bytes).map_err(|_| "it is not text".to_string())
+                let read = String::from_utf8(bytes)
+                    .map_err(|_| "it is not text".to_string())
                     .and_then(|stored| decode::<Census>("chunk census", &stored, CENSUS_VERSION));
                 read.map_err(|why| eprintln!(
                     "forklift-aws-lambda: the saved census of chunk round {} is taken again: {}",
@@ -824,7 +946,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let mut census = match saved {
             Some(census) => census,
             None => match self.census_roots() {
-                Ok(frontier) => Census { version: CENSUS_VERSION, frontier, visited: BTreeSet::new(), named: BTreeSet::new() },
+                Ok(frontier) => Census {
+                    version: CENSUS_VERSION,
+                    frontier,
+                    visited: BTreeSet::new(),
+                    named: BTreeSet::new(),
+                },
                 Err(why) => return Ok(CensusRun::Failed(why)),
             },
         };
@@ -851,7 +978,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 // is named by nothing that can be read.
                 match node {
                     Node::Parcel(hash) => {
-                        let Some(parcel) = read_mirrored(&self.objects, &hash, object_utils::load_parcel)? else {
+                        let Some(parcel) =
+                            read_mirrored(&self.objects, &hash, object_utils::load_parcel)?
+                        else {
                             continue;
                         };
                         let parcel = parcel?;
@@ -859,20 +988,33 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         census.frontier.extend(parcel.parents.into_iter().map(Node::Parcel));
                     }
                     Node::Tree(hash) => {
-                        let Some(tree) = read_mirrored(&self.objects, &hash, object_utils::load_tree_shared)? else {
+                        let Some(tree) =
+                            read_mirrored(&self.objects, &hash, object_utils::load_tree_shared)?
+                        else {
                             continue;
                         };
                         let tree = tree?;
-                        census.frontier.extend(tree.get_subtrees().map(|(_, subtree)| Node::Tree(subtree.hash.clone())));
-                        census.frontier.extend(tree.get_files()
-                            .filter(|(_, file)| file.item_type.is_chunked() && !applied.contains(&file.hash))
-                            .map(|(_, file)| Node::Recipe(file.hash.clone())));
+                        census.frontier.extend(
+                            tree.get_subtrees()
+                                .map(|(_, subtree)| Node::Tree(subtree.hash.clone())),
+                        );
+                        census.frontier.extend(
+                            tree.get_files()
+                                .filter(|(_, file)| {
+                                    file.item_type.is_chunked() && !applied.contains(&file.hash)
+                                })
+                                .map(|(_, file)| Node::Recipe(file.hash.clone())),
+                        );
                     }
                     Node::Recipe(hash) => {
-                        let Some(chunks) = read_mirrored(&self.objects, &hash, object_utils::recipe_chunk_hashes)? else {
+                        let Some(chunks) =
+                            read_mirrored(&self.objects, &hash, object_utils::recipe_chunk_hashes)?
+                        else {
                             continue;
                         };
-                        census.named.extend(chunks?.into_iter().filter(|chunk| wanted.contains(chunk)));
+                        census
+                            .named
+                            .extend(chunks?.into_iter().filter(|chunk| wanted.contains(chunk)));
                     }
                 }
             }
@@ -887,16 +1029,21 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         if !done {
             let bytes = encode(&census).map_err(HeadError::internal)?;
-            self.objects.work_put(&census_name(fence.round), bytes.as_bytes()).map_err(HeadError::internal)?;
+            self.objects
+                .work_put(&census_name(fence.round), bytes.as_bytes())
+                .map_err(HeadError::internal)?;
 
             return Ok(CensusRun::Stopped);
         }
 
         let unnamed = wanted.difference(&census.named).cloned().collect();
-        let frozen = encode(&Frozen { version: CENSUS_VERSION, unnamed }).map_err(HeadError::internal)?;
+        let frozen =
+            encode(&Frozen { version: CENSUS_VERSION, unnamed }).map_err(HeadError::internal)?;
         // One already there was frozen by another request from the same census: the deleter reads
         // only that one.
-        self.objects.work_create(&frozen_name(fence.round), frozen.as_bytes()).map_err(HeadError::internal)?;
+        self.objects
+            .work_create(&frozen_name(fence.round), frozen.as_bytes())
+            .map_err(HeadError::internal)?;
 
         Ok(CensusRun::Frozen)
     }
@@ -905,7 +1052,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// and the head every haul not yet merged proposes, which no ref may hold.
     fn census_roots(&self) -> Result<Vec<Node>, String> {
         let listing = self.refs.list_refs()?;
-        let mut roots: Vec<Node> = listing.live.iter().chain(listing.tombstones.iter())
+        let mut roots: Vec<Node> = listing
+            .live
+            .iter()
+            .chain(listing.tombstones.iter())
             .map(|(_, head)| Node::Parcel(head.clone()))
             .collect();
 
@@ -929,7 +1079,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(bool)` - Whether the round is settled; `false` when time ran out first.
     fn delete_round(&self, fence: &Fence, now: u64, budget: &mut Budget) -> HeadResult<bool> {
         let unnamed = read_frozen(&self.objects, fence.round).map_err(HeadError::internal)?;
-        let (lists, lacking) = round_chunks(&self.objects, &fence.recipes).map_err(HeadError::internal)?;
+        let (lists, lacking) =
+            round_chunks(&self.objects, &fence.recipes).map_err(HeadError::internal)?;
 
         let mut refused: BTreeMap<String, String> = BTreeMap::new();
         for recipe in lacking {
@@ -946,8 +1097,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 return Ok(false);
             }
 
-            if let Err(error) = self.objects.delete_staged(chunk).and_then(|()| self.objects.delete_canonical(chunk)) {
-                eprintln!("forklift-aws-lambda: redacted chunk {} was not deleted: {}", chunk, error);
+            if let Err(error) = self
+                .objects
+                .delete_staged(chunk)
+                .and_then(|()| self.objects.delete_canonical(chunk))
+            {
+                eprintln!(
+                    "forklift-aws-lambda: redacted chunk {} was not deleted: {}",
+                    chunk, error
+                );
 
                 for (recipe, chunks) in &lists {
                     if chunks.contains(chunk) {
@@ -999,17 +1157,30 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// Write `fence` as the fence item, on condition that it still holds `expected`.
-    fn write_fence(&self, fence: &Fence, expected: Option<&str>, budget: &mut Budget) -> HeadResult<bool> {
+    fn write_fence(
+        &self,
+        fence: &Fence,
+        expected: Option<&str>,
+        budget: &mut Budget,
+    ) -> HeadResult<bool> {
         let state = encode(fence).map_err(HeadError::internal)?;
 
         self.write_items(&[ItemWrite { key: ItemKey::ChunkFence, state: &state, expected }], budget)
     }
 
     /// Write `ledger` as the ledger item, on condition that it still holds `expected`.
-    fn write_ledger(&self, ledger: &Ledger, expected: Option<&str>, budget: &mut Budget) -> HeadResult<bool> {
+    fn write_ledger(
+        &self,
+        ledger: &Ledger,
+        expected: Option<&str>,
+        budget: &mut Budget,
+    ) -> HeadResult<bool> {
         let state = encode(ledger).map_err(HeadError::internal)?;
 
-        self.write_items(&[ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected }], budget)
+        self.write_items(
+            &[ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected }],
+            budget,
+        )
     }
 }
 
@@ -1029,14 +1200,21 @@ mod tests {
     #[test]
     fn an_item_of_another_version_is_refused_never_read_as_nothing_owed() {
         for stored in [r#"{"version":2,"recipes":{}}"#, r#"{"recipes":{}}"#, "not json"] {
-            assert!(decode::<Ledger>("chunk-ledger", stored, LEDGER_VERSION).is_err(), "{} was read", stored);
+            assert!(
+                decode::<Ledger>("chunk-ledger", stored, LEDGER_VERSION).is_err(),
+                "{} was read",
+                stored
+            );
         }
 
         let unknown = r#"{"version":1,"round":0,"phase":"down","started":0,"recipes":[],"lease_until":null,"x":1}"#;
         assert!(decode::<Fence>("chunk-fence", unknown, FENCE_VERSION).is_err());
 
         let current = r#"{"version":1,"round":3,"phase":"census","started":5,"recipes":["r"],"lease_until":null}"#;
-        assert_eq!(decode::<Fence>("chunk-fence", current, FENCE_VERSION).unwrap().phase, Phase::Census);
+        assert_eq!(
+            decode::<Fence>("chunk-fence", current, FENCE_VERSION).unwrap().phase,
+            Phase::Census
+        );
     }
 
     #[test]
