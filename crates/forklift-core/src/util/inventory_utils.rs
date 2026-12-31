@@ -164,6 +164,8 @@ pub async fn add_changes_to_inventory(
     // spelling it is registered by, whatever spelling was typed.
     let opened = check.resolve(path.as_key())?;
 
+    refuse_load_through_link(path.as_key())?;
+
     // A named path never meets the walk's nested-working-tree boundary as an entry of its parent
     // (`load sub` walks from `sub` itself, and `load sub/x` does not walk), so test every
     // directory down to it here.
@@ -210,6 +212,28 @@ pub async fn add_changes_to_inventory(
     // the load landed: the record then only stays larger than it needs to be, which `heal` or a
     // prune shrinks, and a listed hash the store holds is never left out of a checkout.
     let _ = unavailable::drop_present();
+
+    Ok(())
+}
+
+/// Refuse a named path with a symbolic link above it. No walk enters a link, and what is behind one
+/// would be staged under a folder this working tree does not have.
+fn refuse_load_through_link(key: &str) -> Result<(), String> {
+    for (end, _) in key.match_indices(file_utils::PATH_SEPARATOR_CHAR) {
+        let above = &key[..end];
+
+        match std::fs::symlink_metadata(above) {
+            Ok(metadata) if metadata.is_symlink() => {
+                return Err(format!(
+                    "Refusing to load \"{key}\": \"{above}\" is a symbolic link, and Forklift stores \
+                    a link itself, never what is behind it. Load \"{above}\" to stage the link."
+                ));
+            }
+            Ok(_) => {}
+            // Nothing below it can be opened either, which the load reports.
+            Err(_) => return Ok(()),
+        }
+    }
 
     Ok(())
 }
@@ -723,14 +747,9 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
     }
 
     // The walk settles every name below its root; the root's own, and those above it, are here.
-    if result.is_ok() && !path.is_root() {
-        let staged = ShardLedger::read()
-            .and_then(|ledger| stage_removal_of_files_above(&ledger, path.as_key(), &mut writes));
-
-        if let Err(e) = staged {
-            result = Err(Some(e));
-        }
-    }
+    result = result.and_then(|()| {
+        Ok(stage_removal_of_files_above(&ShardLedger::read()?, path.as_key(), &mut writes)?)
+    });
 
     // Phase A ancestor clears, then registration, then phase B shard content — all in
     // `shard_write::publish_shards`. Every directory whose task finished is registered in one
@@ -3420,10 +3439,9 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
         }
     }
 
-    // The incomplete-load marker for `path` rides this shard's own content-write barrier
-    // (below) instead of paying a second, standalone one — this shard write is the first of this
-    // load's durable mutations that stages anything, so folding the marker into it is free. See
-    // `load_guard_utils`'s doc comment (folding section) for the crash-ordering argument.
+    // The incomplete-load marker for `path` rides this publish instead of paying a barrier of its
+    // own: see `ShardPublish::extra`, and `load_guard_utils`'s doc comment (folding section) for
+    // the crash-ordering argument.
     //
     // The parent is registered before its shard is written (see `ShardLedger`). A crash between
     // the two leaves it registered with no shard, which stages nothing.

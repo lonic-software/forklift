@@ -463,6 +463,7 @@ tracked, modified files are re-hashed, deleted files are staged as removals. It
 is incremental — unchanged files are recognized by their stat data and never
 re-read. Loading a file that replaced a folder of the same name also stages the removal of what the
 folder held, and loading a folder, or anything in it, stages the removal of the file it replaced.
+A path behind a symbolic link is refused: Forklift stores the link itself, never what is behind it.
 `load` (like every mutating command) holds the warehouse lock while it
 runs, so two forklift processes never interleave.
 

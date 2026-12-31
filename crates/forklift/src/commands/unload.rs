@@ -83,8 +83,9 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
         None => None,
     };
 
-    // Read once: nothing below writes the metadata before its one write — `update_shard` or
-    // `replace_subtree` through this ledger, or the batch's publish, which reads its own.
+    // Read once. Every batch below publishes through a ledger it reads itself, and one that comes
+    // before `replace_subtree` registers no key: a folder that is registered has its parent
+    // registered too.
     let mut ledger = inventory_utils::ShardLedger::read()?;
 
     // Content left out of a checkout stays left out of the reset (see `unstaged_entry`).

@@ -2,7 +2,7 @@
 //! name. A parcel holds a name once, so what stages or resets one side settles the other.
 
 use std::path::PathBuf;
-use std::process::Output;
+use std::process::{Command, Output};
 
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::globals::StorageRootScope;
@@ -70,14 +70,18 @@ impl Warehouse {
         }
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        forklift_command()
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = forklift_command();
+        command
             .args(args)
             .current_dir(&self.root)
             .env("FORKLIFT_GLOBAL_CONFIG", self.base.join("global-config.toml"))
-            .env("FORKLIFT_KEYS_DIR", self.base.join("keys"))
-            .output()
-            .unwrap()
+            .env("FORKLIFT_KEYS_DIR", self.base.join("keys"));
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     fn run_ok(&self, args: &[&str]) -> Output {
@@ -178,7 +182,65 @@ fn a_name_held_as_a_file_and_a_folder_is_refused_with_a_way_out() {
     assert!(!refused.status.success());
     let said = stderr(&refused);
     assert!(said.contains("holds \"x\" both as a file and as a folder"), "{said}");
-    assert!(said.contains("forklift load x"), "{said}");
-    warehouse.run_ok(&["load", "x"]);
-    warehouse.run_ok(&["stack", "-m", "swapped"]);
+    assert!(said.contains("forklift load x") && said.contains("forklift unload x"), "{said}");
+
+    // With nothing on disk under the name, only the second way is open.
+    file_utils::remove_file(warehouse.root.join("x")).unwrap();
+    warehouse.run_ok(&["unload", "x"]);
+    assert_eq!(warehouse.staged(), Vec::<String>::new());
+}
+
+/// A load that stops between the shards it writes never leaves a parcel to stack that holds only
+/// the removal: either nothing is staged yet, or `stack` refuses until the load is run again.
+#[test]
+fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
+    for (name, stacked, target, whole) in [
+        ("stop-in", Form::File, "x/a", &["added x/a", "removed x"][..]),
+        ("stop-file", Form::Folder, "x", &["added x", "removed x/a", "removed x/s/b"][..]),
+    ] {
+        let mut stopped_between = false;
+
+        for at in 1.. {
+            assert!(at < 60, "load never got past its renames");
+            let warehouse = Warehouse::swapped(name, stacked);
+            let load = warehouse
+                .command(&["load", target])
+                .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+                .output()
+                .unwrap();
+            if load.status.success() {
+                break;
+            }
+
+            let staged = warehouse.staged();
+            let stack = warehouse.run(&["stack", "-m", "half"]);
+            if !staged.is_empty() && staged != whole {
+                stopped_between = true;
+                assert!(!stack.status.success(), "{target}, rename {at}: stacked {staged:?}");
+            }
+            if !stack.status.success() {
+                warehouse.run_ok(&["load", target]);
+                assert_eq!(warehouse.staged(), whole, "{target}, rename {at}");
+            }
+        }
+
+        assert!(stopped_between, "{target}: no stop fell between two shards");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_behind_a_link_is_refused_and_the_link_stays() {
+    let warehouse = Warehouse::swapped("link", Form::File);
+    file_utils::rename(warehouse.root.join("x"), warehouse.root.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", warehouse.root.join("x")).unwrap();
+    warehouse.run_ok(&["load", "."]);
+    warehouse.run_ok(&["stack", "-m", "link"]);
+
+    for behind in ["x/a", "x/s", "x/s/b"] {
+        let refused = warehouse.run(&["load", behind]);
+        assert!(!refused.status.success(), "{behind}");
+        assert!(stderr(&refused).contains("\"x\" is a symbolic link"), "{}", stderr(&refused));
+    }
+    assert_eq!(warehouse.staged(), Vec::<String>::new());
 }

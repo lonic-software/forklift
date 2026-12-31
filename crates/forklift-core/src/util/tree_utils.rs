@@ -413,14 +413,16 @@ fn refuse_file_of_same_name(
     }
 
     let path = join_key(key, name);
-    let argument = remedy_path(&path);
+    let (argument, quoting) = match remedy_path(&path) {
+        Some(argument) => (argument, ""),
+        None => ("-- <path>".to_string(), ", with that path quoted for your shell"),
+    };
     Err(format!(
         "The inventory holds {:?} both as a file and as a folder, and a parcel can hold only one. \
-        From the working tree's root, run \"forklift load {}\"{} to stage the one on disk, then run \
+        From the working tree's root, run \"forklift load {argument}\" to stage the one on disk, or \
+        \"forklift unload {argument}\" to go back to what the pallet head holds{quoting}. Then run \
         this command again.",
-        path,
-        argument.as_deref().unwrap_or("-- <path>"),
-        if argument.is_some() { "" } else { ", with that path quoted for your shell," }
+        path
     ))
 }
 

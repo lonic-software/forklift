@@ -1066,7 +1066,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **A file swapped for a folder of the same name can be loaded and unloaded by name.** `load` staged
   the new one and left the old one staged beside it, and `stack` then refused with advice to run a
   fetch. `load` now stages the old one's removal too, and `unload` resets both. If the staging area
-  holds a name both ways all the same, `stack` and `park` say so and name the `load` that settles it.
+  holds a name both ways all the same, `stack` says so and names the commands that settle it.
+
+- **`load` refuses a path behind a symbolic link.** `load link/file` staged the file under a folder
+  that only exists as a link. It now names the link, which is what Forklift stores.
 
 - **`park pop` and `park apply` no longer overwrite a file changed since the park.** They replaced it
   with the parked version, or deleted it, without a word. They now name such files and apply
