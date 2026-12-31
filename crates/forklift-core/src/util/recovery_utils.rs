@@ -412,14 +412,14 @@ impl HealOutcome {
 ///
 /// # Returns
 /// * `Ok(HealOutcome)` - Nothing was tainted, or the taint is now **fully** cleared (every
-///                       recorded path reached restaged, or vanished-and-unreferenced/a resolved
-///                       shard note). The in-memory gate is cleared too.
+///   recorded path reached restaged, or vanished-and-unreferenced/a resolved
+///   shard note). The in-memory gate is cleared too.
 /// * `Err(RunRefused)` - The run's refusal, with the refs whose unread head left the taint
-///                       standing ([`RunRefused::kept_by_unread_refs`]). A
-///                       [`RefusalCode::DurabilityTaint`] refusal for a reference still dangling
-///                       after the walk rewrites the taint to record exactly the unresolved
-///                       remainder (never the original full set, never nothing) and leaves the gate
-///                       standing; a torn record the rescan could not finish is left as it was.
+///   standing ([`RunRefused::kept_by_unread_refs`]). A
+///   [`RefusalCode::DurabilityTaint`] refusal for a reference still dangling
+///   after the walk rewrites the taint to record exactly the unresolved
+///   remainder (never the original full set, never nothing) and leaves the gate
+///   standing; a torn record the rescan could not finish is left as it was.
 pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefused> {
     let root = forklift_root();
 
@@ -3537,24 +3537,24 @@ impl GcRootSources {
 ///
 /// # Arguments
 /// * `bay_dirs`   - The bay-local state dirs to read, in order — the caller's own
-///                  [`bay_utils::all_bay_state_dirs`] result (a parameter, not an internal
-///                  enumeration, for the same reason [`bay_utils::collect_bay_scoped_parcel_roots`]
-///                  takes one: a caller that needs the same dirs for another per-bay source too
-///                  only lists bays once).
+///   [`bay_utils::all_bay_state_dirs`] result (a parameter, not an internal
+///   enumeration, for the same reason [`bay_utils::collect_bay_scoped_parcel_roots`]
+///   takes one: a caller that needs the same dirs for another per-bay source too
+///   only lists bays once).
 /// * `bay_policy` - What to do with a bay whose state cannot be read.
 /// * `pin_policy` - What to do with an unreadable office record backing the revoked-key
-///                  `distrust_boundary` pins.
+///   `distrust_boundary` pins.
 /// * `noted_in`   - The command a note about a ref that does not read is shown in.
 ///
 /// # Returns
 /// * `Ok(GcRootSources)` - Every pallet head, every haul's proposed head not yet merged, the git
-///                         mirror's roots, the parked parcels, every readable bay's consolidation roots, every trust-pin root this call could establish, and every staged
-///                         shard leaf of every bay.
+///   mirror's roots, the parked parcels, every readable bay's consolidation roots, every trust-pin root this call could establish, and every staged
+///   shard leaf of every bay.
 /// * `Err(String)`        - Under either policy's fail-closed branch, if the trust file itself
-///                         could not be read (always fail-closed regardless of `pin_policy` — see
-///                         [`office_utils::TrustPinReadPolicy`]), if the git mirror's roots record
-///                         could not be read under `bay_policy`'s `FailClosed`, or if a staged shard could not be
-///                         read or parsed (regardless of either policy).
+///   could not be read (always fail-closed regardless of `pin_policy` — see
+///   [`office_utils::TrustPinReadPolicy`]), if the git mirror's roots record
+///   could not be read under `bay_policy`'s `FailClosed`, or if a staged shard could not be
+///   read or parsed (regardless of either policy).
 pub(crate) fn gc_root_sources(
     bay_dirs: &[PathBuf],
     bay_policy: bay_utils::BayReadPolicy,
@@ -4133,13 +4133,13 @@ pub(crate) fn closure_references_any(
 ///
 /// # Returns
 /// * `Ok(ClosureWalkResult)` - Every raw-absent (or corrupt-boundary) hash the walk reached and
-///                            does not hold by hash alone, recorded once each, plus any
-///                            degraded-source notes.
+///   does not hold by hash alone, recorded once each, plus any
+///   degraded-source notes.
 /// * `Err(String)`          - A ref source could not be read, or a *present*, non-corrupt-boundary
-///                            object could not be loaded (corrupt/unreadable) — the walk still
-///                            fails loud on that, exactly as before the carve-out existed (I5: an
-///                            anomalous corruption the caller could not pre-classify, above all
-///                            one discovered only inside a pack).
+///   object could not be loaded (corrupt/unreadable) — the walk still
+///   fails loud on that, exactly as before the carve-out existed (I5: an
+///   anomalous corruption the caller could not pre-classify, above all
+///   one discovered only inside a pack).
 pub(crate) fn enumerate_absent_reachable(
     corrupt: &BTreeSet<String>,
 ) -> Result<ClosureWalkResult, String> {
@@ -4692,7 +4692,7 @@ pub struct StagedLosses {
 /// # Returns
 /// * `Ok(StagedLosses)` - Where they are staged; empty unless all of them are staged content only.
 /// * `Err(String)`      - A source the walk needs could not be read, or the walk or an inventory
-///                        could not be: which losses are staged only is not known.
+///   could not be: which losses are staged only is not known.
 pub fn staged_only_losses(
     lost: &BTreeSet<String>,
     corrupt: &BTreeSet<String>,

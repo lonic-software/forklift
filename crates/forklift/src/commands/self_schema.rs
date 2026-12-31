@@ -120,7 +120,7 @@ const FORKLIFT: Tables = Tables {
 /// # Returns
 /// * `Ok(())`      - The document was emitted.
 /// * `Err(String)` - Some part of the surface cannot be described in Pult's vocabulary
-///                   (named in the message); nothing is emitted.
+///   (named in the message); nothing is emitted.
 pub fn handle_command() -> Result<(), String> {
     // Ordered: Pult binds positional params in the order the document lists them.
     output::emit_ordered(&describe(&Cli::command(), &FORKLIFT)?);
@@ -274,7 +274,7 @@ impl CommandOutput for SelfSchema {
 /// # Returns
 /// * `Ok(SelfSchema)` - The whole surface.
 /// * `Err(String)`    - The first part of the surface, or table entry, that cannot be
-///                      described; nothing partial is returned.
+///   described; nothing partial is returned.
 fn describe(root: &Command, tables: &Tables) -> Result<SelfSchema, String> {
     let description = about(root, &[])?;
     command_settings(&[], root)?;

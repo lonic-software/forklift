@@ -14,7 +14,7 @@ use std::io::Write;
 ///
 /// * `history`            - The history of the current pallet.
 /// * `history <revision>` - The history from the given revision: a pallet name or a
-///                          parcel hash (prefix).
+///   parcel hash (prefix).
 ///
 /// Parcels are ordered by their latest action timestamp; the parents of a consolidation
 /// are interleaved the same way (each parcel is printed once).
@@ -27,11 +27,11 @@ use std::io::Write;
 /// # Arguments
 /// * `revision` - The revision to start from (`None` starts at the current pallet's head).
 /// * `limit`    - When set, stop after this many parcels are shown. Because the walk yields
-///                parcels newest-first, a limit loads only the newest `limit` parcels and
-///                their frontier — not the whole history (git log's default-recency behavior).
+///   parcels newest-first, a limit loads only the newest `limit` parcels and
+///   their frontier — not the whole history (git log's default-recency behavior).
 /// * `after`    - A pagination cursor (the `next` from a previous `--json` page): an opaque
-///                comma-joined list of frontier parcels the walk resumes from. With `-n`,
-///                this lets an agent read history in batches.
+///   comma-joined list of frontier parcels the walk resumes from. With `-n`,
+///   this lets an agent read history in batches.
 ///
 /// # Returns
 /// * `Ok(())`      - If the history was printed.

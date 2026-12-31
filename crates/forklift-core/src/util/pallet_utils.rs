@@ -567,12 +567,12 @@ pub fn pallet_name_problem(name: &str) -> Option<String> {
 /// # Returns
 /// * `Ok(true)`    - If the pallet has a ref file.
 /// * `Ok(false)`   - If `name` is no pallet name, or names a path no file can have (too long, or
-///                   invalid on this host), or nothing, or a folder (the refs of names below it),
-///                   stands at its path.
+///   invalid on this host), or nothing, or a folder (the refs of names below it),
+///   stands at its path.
 /// * `Err(String)` - If a link or anything else that is neither a file nor a folder stands at its
-///                   path, or a link stands at a folder on the way to it, or its state could not
-///                   be read: refused as [`get_pallet_head`] refuses it, never followed and never
-///                   read as absent.
+///   path, or a link stands at a folder on the way to it, or its state could not
+///   be read: refused as [`get_pallet_head`] refuses it, never followed and never
+///   read as absent.
 pub fn does_pallet_exist(name: &str) -> Result<bool, String> {
     // No ref can stand at a name that is not a pallet's: a caller asking of any argument (a
     // revision that may be a hash) is answered, never refused for the name.
@@ -848,9 +848,9 @@ const POSITION_VERSION: u32 = 2;
 /// # Returns
 /// * `Ok(BayPosition)` - Where the bay stands.
 /// * `Err(String)`     - If the position file is missing, unreadable or malformed: a
-///                       `bay_position_damaged` refusal whose next step is `forklift heal`, unless
-///                       a newer version wrote it. There is no default: a prepared bay always has
-///                       one, and guessing a pallet would pair it with no base.
+///   `bay_position_damaged` refusal whose next step is `forklift heal`, unless
+///   a newer version wrote it. There is no default: a prepared bay always has
+///   one, and guessing a pallet would pair it with no base.
 pub fn read_position() -> Result<BayPosition, String> {
     read_position_at(&bay_root(), HEAL)
 }
@@ -1077,9 +1077,9 @@ pub fn create_position_if_not_exists() -> Result<bool, String> {
 /// # Returns
 /// * `Ok(Some(String))` - The hash of the pallet's head parcel.
 /// * `Ok(None)`         - If the pallet is unborn (it has no ref file yet; it will be
-///                        born by the first parcel stacked on it).
+///   born by the first parcel stacked on it).
 /// * `Err(String)`      - If the name is invalid, or the ref file could not be read or
-///                        does not contain a valid hash.
+///   does not contain a valid hash.
 pub fn get_pallet_head(name: &str) -> Result<Option<String>, String> {
     get_pallet_head_in(PalletNamespace::User, name)
 }
@@ -1788,9 +1788,9 @@ pub enum BoundaryScope {
 /// # Returns
 /// * `Ok(())`              - Every precondition holds.
 /// * `Err(RefUpdateError)` - `OfficeMoved`, `AnchorMoved`, then `PalletsMoved` or `WitnessMoved`
-///                           for the first one that does not hold (checked in that order), or
-///                           `Failed` if one could not be read, or for an `Absent` anchor whose
-///                           trust file was lost (a `trust_damaged` refusal).
+///   for the first one that does not hold (checked in that order), or
+///   `Failed` if one could not be read, or for an `Absent` anchor whose
+///   trust file was lost (a `trust_damaged` refusal).
 pub(crate) fn check_preconditions(
     _lock: &crate::util::lock_utils::RefLock,
     preconditions: &RefPreconditions,
@@ -1911,7 +1911,7 @@ impl From<RefUpdateError> for String {
 /// # Returns
 /// * `Ok(())`                - The head was moved.
 /// * `Err(RefUpdateError)`   - The ref or a precondition moved under the caller, or the write
-///                             failed.
+///   failed.
 pub fn update_pallet_head(
     name: &str,
     expected: Option<&str>,
@@ -1933,7 +1933,7 @@ pub fn update_pallet_head(
 /// # Returns
 /// * `Ok(())`                - The head was moved.
 /// * `Err(RefUpdateError)`   - The ref or a precondition moved under the caller, or the write
-///                             failed.
+///   failed.
 pub fn update_meta_pallet_head(
     name: &str,
     expected: Option<&str>,
@@ -2040,17 +2040,17 @@ pub fn adopt_pallet_head(
 /// * `Ok(())`                         - The head was moved.
 /// * `Err(RefUpdateError::Moved)`     - The ref did not hold `expected`; nothing was written.
 /// * `Err(RefUpdateError::OfficeMoved | AnchorMoved | PalletsMoved | WitnessMoved)`
-///                                    - A precondition did not hold; nothing was written.
+///   - A precondition did not hold; nothing was written.
 /// * `Err(RefUpdateError::Incomplete)` - A user pallet's new head does not have its history
-///                                      completely present; nothing was written.
+///   completely present; nothing was written.
 /// * `Err(RefUpdateError::Deleted)`   - The pallet was deleted in this served warehouse; nothing
-///                                      was written.
+///   was written.
 /// * `Err(RefUpdateError::Backward)`  - In this served warehouse, a user pallet would move to a
-///                                      parcel not descending from its head, or a meta pallet to
-///                                      one of its head's ancestors; nothing was written.
+///   parcel not descending from its head, or a meta pallet to
+///   one of its head's ancestors; nothing was written.
 /// * `Err(RefUpdateError::Failed)`    - The name is invalid, `new` is not an object hash, or the
-///                                      ref could not be locked, read or written (the write may
-///                                      still have landed: read the ref back to tell).
+///   ref could not be locked, read or written (the write may
+///   still have landed: read the ref back to tell).
 pub fn update_pallet_head_in(
     namespace: PalletNamespace,
     name: &str,
@@ -2136,7 +2136,7 @@ impl<'a> PutBackBasis<'a> {
     ///
     /// # Returns
     /// * `Err(String)` - The ref holds no head, or it, the fetch scope, the warehouse's mode or a
-    ///                   record could not be read, or the ref lock could not be taken.
+    ///   record could not be read, or the ref lock could not be taken.
     pub(crate) fn read(
         name: &str,
         store_access: &'a crate::util::lock_utils::StoreAccessLock,
@@ -2948,7 +2948,7 @@ fn closure_to_verify(namespace: PalletNamespace, expected: Option<&str>, new: &s
 /// # Returns
 /// * `Ok(None)`            - Everything is present.
 /// * `Ok(Some(tolerated))` - Everything is present or held by `tolerated`, which the walk leaned
-///                           on.
+///   on.
 ///
 /// [`audit_utils::verify_ref_head_closure`]: crate::util::audit_utils::verify_ref_head_closure
 pub(crate) fn verify_new_head(
@@ -3610,13 +3610,13 @@ pub enum CopyMend {
 /// * `Ok(CopyMend::AfterTaint)`        - A taint record stands; nothing was written.
 /// * `Err(CopyMendError::Moved)`       - The ref no longer holds `judged_ref`; nothing was written.
 /// * `Err(CopyMendError::Refused)`     - `name` is not a pallet name, `judged_ref` is not a head,
-///                                       the copy changed since it was judged, a user copy's path
-///                                       was refused, or a read (a link on the way to the ref or
-///                                       the copy included) or the hold failed; the copy was
-///                                       not written (a refusal of a user copy's path may follow
-///                                       its removal of a chain of empty folders there).
+///   the copy changed since it was judged, a user copy's path
+///   was refused, or a read (a link on the way to the ref or
+///   the copy included) or the hold failed; the copy was
+///   not written (a refusal of a user copy's path may follow
+///   its removal of a chain of empty folders there).
 /// * `Err(CopyMendError::WriteFailed)` - The copy's write failed, and may still have landed: read
-///                                       the copy back to tell.
+///   the copy back to tell.
 pub fn mend_ref_copy(
     namespace: PalletNamespace,
     name: &str,
@@ -3752,21 +3752,21 @@ impl std::fmt::Display for CopyMendError {
 /// * `expected`      - The head the ref must hold.
 /// * `preconditions` - What the caller's decision consumed besides the ref.
 /// * `journal`       - The undo entry to append in the hold, for a delete a bay makes. It must
-///                     record exactly this removal (`name` at `expected`): outside a served
-///                     warehouse the entry is what keeps the head rooted while the delete can be
-///                     undone, so a removal it does not record is refused.
+///   record exactly this removal (`name` at `expected`): outside a served
+///   warehouse the entry is what keeps the head rooted while the delete can be
+///   undone, so a removal it does not record is refused.
 ///
 /// # Returns
 /// * `Ok(())`                       - The ref was removed.
 /// * `Err(RefUpdateError::Moved)`   - The ref did not hold `expected`; nothing was written.
 /// * `Err(RefUpdateError::OfficeMoved | AnchorMoved | PalletsMoved | WitnessMoved)`
-///                                  - A precondition did not hold; nothing was written.
+///   - A precondition did not hold; nothing was written.
 /// * `Err(RefUpdateError::Failed)`  - The pallet is a meta pallet, the name is invalid, `journal`
-///                                    does not record this removal, there is no `journal` and the
-///                                    warehouse is not served, a bulk store session is open,
-///                                    something a write refuses stands at the copy's path
-///                                    (nothing was written), or a read or write failed (the
-///                                    removal may still have landed: read the ref back to tell).
+///   does not record this removal, there is no `journal` and the
+///   warehouse is not served, a bulk store session is open,
+///   something a write refuses stands at the copy's path
+///   (nothing was written), or a read or write failed (the
+///   removal may still have landed: read the ref back to tell).
 pub fn remove_pallet_head_in(
     namespace: PalletNamespace,
     name: &str,
@@ -4042,8 +4042,8 @@ pub fn list_meta_pallets() -> Result<Vec<String>, String> {
 /// # Returns
 /// * `Ok(Vec<String>)` - The pallet names.
 /// * `Err(String)`     - If the folder could not be read or judged, or a link stands at the
-///                       namespace folder itself. Nothing there, or something other than a
-///                       folder or a link, lists no refs from it.
+///   namespace folder itself. Nothing there, or something other than a
+///   folder or a link, lists no refs from it.
 pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = Vec::new();
     let folder = get_namespace_folder(namespace);
@@ -4131,9 +4131,9 @@ pub fn all_pallet_refs() -> Result<Vec<(PalletRef, String)>, String> {
 /// # Returns
 /// * `Ok(())`      - If the folder was processed.
 /// * `Err(String)` - If a folder or entry could not be read, or a ref file's name is not a
-///                   valid pallet name.
-/// Files an operating system leaves in any folder a file browser opens. None is a valid pallet
-/// name, so none can be a ref file, and skipping them hides no pallet.
+///   valid pallet name.
+///   Files an operating system leaves in any folder a file browser opens. None is a valid pallet
+///   name, so none can be a ref file, and skipping them hides no pallet.
 pub(crate) const OS_LITTER_FILE_NAMES: [&str; 2] = [".DS_Store", "Thumbs.db"];
 
 fn collect_pallet_names(
@@ -10440,7 +10440,7 @@ pub(crate) mod tests {
 /// # Returns
 /// * `Ok(String)`  - The resolved parcel hash.
 /// * `Err(String)` - If the argument matches nothing (or matches ambiguously), the
-///                   pallet is unborn, or the resolved object is not a parcel.
+///   pallet is unborn, or the resolved object is not a parcel.
 pub fn resolve_revision(arg: &str) -> Result<String, String> {
     // A `@`-qualified reference names a meta pallet (e.g. `@office`) — never a hash.
     if let Some(name) = arg.strip_prefix(META_QUALIFIER) {

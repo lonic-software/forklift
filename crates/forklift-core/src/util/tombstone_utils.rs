@@ -222,8 +222,8 @@ fn read_list() -> Result<Option<Tombstones>, String> {
 /// # Returns
 /// * `Ok((ServedState, Tombstones))` - What they say, and the list (empty unless served).
 /// * `Err(String)`                   - A [`RefusalCode::TombstonesDamaged`] refusal: the mark does
-///                                     not read, the list does not read, a served root has no list,
-///                                     or a list that holds anything has no mark beside it.
+///   not read, the list does not read, a served root has no list,
+///   or a list that holds anything has no mark beside it.
 fn load() -> Result<(ServedState, Tombstones), String> {
     let mark =
         read_record(&served_path(), SERVED_RECORD, SERVED_VERSION).map_err(|e| damaged(&e))?;
@@ -291,9 +291,9 @@ pub(crate) fn served_for_removal() -> Result<bool, String> {
 /// # Returns
 /// * `Ok(true)`    - The root is marked.
 /// * `Ok(false)`   - Not `wait`, the root is unmarked and a bay holds the ref lock; nothing was
-///                   written.
+///   written.
 /// * `Err(String)` - The damage [`load`] refuses, the record of withheld content's
-///                   ([`withholding::read_withheld`]), or a file could not be written.
+///   ([`withholding::read_withheld`]), or a file could not be written.
 pub fn mark_served(wait: bool) -> Result<bool, String> {
     if is_served()? {
         return Ok(true);
@@ -401,7 +401,7 @@ fn rewrite_locks(what: &str) -> Result<(ServeLock, RefLock), String> {
 /// # Returns
 /// * `Ok(String)`  - The head the dropped tombstone held.
 /// * `Err(String)` - The root is being served, no tombstone has that name, or the list could not
-///                   be read or written.
+///   be read or written.
 pub fn drop_tombstone(wire: &str) -> Result<String, String> {
     let (_serve_lock, lock) = rewrite_locks("drop a tombstone")?;
 
@@ -423,7 +423,7 @@ pub fn drop_tombstone(wire: &str) -> Result<String, String> {
 /// # Returns
 /// * `Ok(())`      - The head is no longer kept.
 /// * `Err(String)` - The root is being served, the list keeps no such head, or it could not be
-///                   read or written.
+///   read or written.
 pub fn drop_kept_head(head: &str) -> Result<(), String> {
     let (_serve_lock, lock) = rewrite_locks("drop a kept head")?;
 
@@ -448,7 +448,7 @@ pub fn drop_kept_head(head: &str) -> Result<(), String> {
 /// # Returns
 /// * `Ok(String)`  - The head the pallet is back at.
 /// * `Err(String)` - The refusal or failure; nothing was written, unless the write failed after
-///                   landing and the name reads back at the head.
+///   landing and the name reads back at the head.
 pub fn restore_pallet(wire: &str) -> Result<String, String> {
     use crate::util::journal_utils;
     use crate::util::pallet_utils::{self, RefMoved, RefUpdateError};
@@ -499,7 +499,7 @@ pub fn restore_pallet(wire: &str) -> Result<String, String> {
 /// # Returns
 /// * `Ok(())`      - The name has no tombstone.
 /// * `Err(String)` - The refusal, naming the deleted head and the way out, or why the tombstones
-///                   could not be read.
+///   could not be read.
 pub fn refuse_a_tombstoned_name(wire: &str) -> Result<(), String> {
     // Bound as a ref write is: only a served root's tombstones count.
     if !is_served()? {

@@ -27,7 +27,7 @@ use serde::Serialize;
 /// # Returns
 /// * `Ok(())`      - If the command was handled.
 /// * `Err(String)` - If the trust anchor is lost, the revision is unknown, or an object
-///                   could not be read or signed.
+///   could not be read or signed.
 pub fn handle_command(action: Option<ManifestAction>) -> Result<(), String> {
     match action {
         Some(ManifestAction::Note { revision, message }) => {

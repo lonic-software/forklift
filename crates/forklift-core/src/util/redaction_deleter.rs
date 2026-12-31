@@ -87,7 +87,7 @@ impl ChunksOwed {
 /// # Returns
 /// * `Ok(ChunksOwed)` - The owed chunks.
 /// * `Err(String)`    - The journal exists but cannot be read, is of a version this build does not
-///                      know, or holds an entry that is not a recipe's hash and a chunk's.
+///   know, or holds an entry that is not a recipe's hash and a chunk's.
 pub fn read_chunks_owed() -> Result<ChunksOwed, String> {
     let path = chunks_owed_path();
     let bytes = match std::fs::read(&path) {
@@ -234,8 +234,8 @@ pub enum Removal {
 /// # Returns
 /// * `Ok(BTreeMap<String, Vec<CopyHolder>>)` - The holders of each named target.
 /// * `Err(String)` - If a pallet ref, the trust anchor, a bay's state or a staged shard could not
-///                   be read, or a present parcel or tree could not be loaded: the census is then
-///                   unknown, and nothing may be deleted on it.
+///   be read, or a present parcel or tree could not be loaded: the census is then
+///   unknown, and nothing may be deleted on it.
 pub fn deletion_census(
     targets: &HashSet<String>,
     removal: Removal,
@@ -319,7 +319,7 @@ pub fn deletion_census(
 /// # Returns
 /// * `Ok(HashSet<String>)` - The excluded hashes.
 /// * `Err(String)`         - If the applied record could not be read, or the census could not be
-///                           taken.
+///   taken.
 pub(crate) fn unheld_applied() -> Result<HashSet<String>, String> {
     unheld(&applied_redactions::read_applied()?.hashes().cloned().collect())
 }
@@ -406,7 +406,7 @@ impl AppliedCopies {
 /// # Returns
 /// * `Ok(AppliedCopies)` - The held copies, the count of unheld ones and of owed chunks.
 /// * `Err(String)`       - If the applied or withheld record, the journal or the census could not
-///                         be read, or whether an owed chunk is present could not be told.
+///   be read, or whether an owed chunk is present could not be told.
 pub fn applied_copies() -> Result<AppliedCopies, String> {
     let owed_chunks = present_owed_chunks(&read_chunks_owed()?)?.len();
     let (present, held) = removal_census()?;
@@ -435,7 +435,7 @@ fn present_owed_chunks(owed: &ChunksOwed) -> Result<HashSet<String>, String> {
 /// # Returns
 /// * `Ok(HashSet<String>)` - The recipes that owe a chunk.
 /// * `Err(String)`         - If the journal could not be read, or whether a chunk is present could
-///                           not be told.
+///   not be told.
 pub fn recipes_owing_chunks() -> Result<HashSet<String>, String> {
     let owed = read_chunks_owed()?;
     let present = present_owed_chunks(&owed)?;
@@ -498,8 +498,8 @@ pub fn withheld_among_candidates(
 /// # Returns
 /// * `Ok(HashSet<String>)` - The candidates.
 /// * `Err(String)`         - If the journal could not be read, or a removed object the store holds
-///                           could not be read: its chunks are never served on a guess. One held
-///                           as a tree, a parcel or a chunk names none.
+///   could not be read: its chunks are never served on a guess. One held
+///   as a tree, a parcel or a chunk names none.
 pub fn withheld_candidates(removed: &AppliedSet) -> Result<HashSet<String>, String> {
     let mut candidates = read_chunks_owed()?.chunks();
 
@@ -556,10 +556,10 @@ pub struct Deletion {
 /// # Returns
 /// * `Ok(Deletion)` - What was deleted, and what was kept.
 /// * `Err(String)`  - If the applied or withheld record, the journal, the census, a recipe or the
-///                    packs could not be read (nothing is deleted then), the journal could not
-///                    be written, a repack or a delete failed, or the first pass's repack left a
-///                    copy inside a pack it found damaged (the chunks are then all kept). Running
-///                    it again finishes, as for a run cut short.
+///   packs could not be read (nothing is deleted then), the journal could not
+///   be written, a repack or a delete failed, or the first pass's repack left a
+///   copy inside a pack it found damaged (the chunks are then all kept). Running
+///   it again finishes, as for a run cut short.
 pub fn delete_applied(
     store_lock: &StoreLock,
     serve_lock: &ServeLock,

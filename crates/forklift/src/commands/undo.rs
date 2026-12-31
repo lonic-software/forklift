@@ -36,14 +36,14 @@ use serde::Serialize;
 ///
 /// # Arguments
 /// * `as_name`      - For `undo --as`: the name to bring a deleted pallet back under. Refused
-///                    unless the last entry is a delete.
+///   unless the last entry is a delete.
 /// * `store_access` - The command's shared store-access hold, which the put-back of the refs
-///                    judges an un-restore under (`journal_utils::restore_refs`).
+///   judges an un-restore under (`journal_utils::restore_refs`).
 ///
 /// # Returns
 /// * `Ok(())`      - If an operation was undone.
 /// * `Err(String)` - If there is nothing to undo, the journal cannot be read, the bay has moved
-///                   past the last entry, or the reversal failed.
+///   past the last entry, or the reversal failed.
 pub async fn handle_command(
     as_name: Option<&str>,
     store_access: &StoreAccessLock,

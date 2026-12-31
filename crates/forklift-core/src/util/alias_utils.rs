@@ -425,7 +425,7 @@ impl<'l> AliasCheck<'l> {
     /// * `Ok(Some(String))` - The listed path (`path` itself when every component is listed).
     /// * `Ok(None)`         - If nothing is at the path.
     /// * `Err(String)`      - If a component could not be read, or resolves to an entry no
-    ///                        listed name can be identified as.
+    ///   listed name can be identified as.
     ///
     /// [`occupancy`]: AliasCheck::occupancy
     pub fn resolve(&mut self, path: &str) -> Result<Option<String>, String> {
@@ -572,7 +572,7 @@ impl<'l> AliasCheck<'l> {
     /// # Returns
     /// * `Ok(Option<(String, String)>)` - The shallowest pair, if there is one.
     /// * `Err(String)`                  - If the disk could not be read, or a needed probe could
-    ///                                    not be made.
+    ///   not be made.
     ///
     /// [`one_entry`]: AliasCheck::one_entry
     pub fn first_pair(&mut self, nodes: &Nodes) -> Result<Option<(String, String)>, String> {
@@ -919,7 +919,7 @@ impl<'l> AliasCheck<'l> {
     /// # Returns
     /// * `Ok(Vec<Collision>)` - One `Alias` per confirmed pair (empty when there are none).
     /// * `Err(String)`        - If a probe could not be made, or the disk or the inventory could
-    ///                          not be read.
+    ///   not be read.
     ///
     /// [`judge`]: AliasCheck::judge
     /// [`stays`]: AliasCheck::stays

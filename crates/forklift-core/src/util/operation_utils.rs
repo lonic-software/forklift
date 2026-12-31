@@ -1034,7 +1034,7 @@ fn tree_or_empty(tree: Option<&str>) -> Result<String, String> {
 /// # Returns
 /// * `Ok(Vec<String>)` - The tracked files the working directory does not hold at `tree`'s content.
 /// * `Err(String)`     - If the tree could not be loaded, a file could not be read, or the rewrite
-///                       failed.
+///   failed.
 fn rebuild_staging(tree: Option<&str>, carried: &[CarriedEntry]) -> Result<Vec<String>, String> {
     let tree = match tree {
         Some(tree) => tree.to_string(),

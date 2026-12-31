@@ -48,22 +48,22 @@ use std::collections::BTreeMap;
 /// # Arguments
 /// * `pallet` - The pallet to lower; `None` (or the current pallet) lowers the current pallet.
 /// * `expect` - The genesis the remote's trust anchor must have (an out-of-band pin), checked
-///              against the handshake before anything is fetched.
+///   against the handshake before anything is fetched.
 /// * `keep`   - Conflict resolutions, each `<pallet>:<path>=ours|theirs`.
 /// * `confirm` - Whether a "theirs" resolution may drop the local changes it names. Without it,
-///              one is refused (`confirmation_required`) before the remote is contacted.
+///   one is refused (`confirmation_required`) before the remote is contacted.
 /// * `repair`  - Whether a remote head no client can check out is repaired: a parcel stacked on it
-///              removes every name that opens the metadata folder (see [`repair_pallet`]).
+///   removes every name that opens the metadata folder (see [`repair_pallet`]).
 /// * `store_access` - The command's shared store-access hold, released once the pallet has landed
-///              and a redaction was applied, so that its copies can be deleted ([`settle_redactions`]).
+///   and a redaction was applied, so that its copies can be deleted ([`settle_redactions`]).
 ///
 /// # Returns
 /// * `Ok(())`      - If every pallet is now in sync with the remote (or ahead of it).
 /// * `Err(String)` - If no remote is configured, its trust anchor is not the expected one or
-///                   not the one held, a "theirs" resolution lacks `confirm`, the remote has no
-///                   such pallet, the warehouse is dirty, the
-///                   histories diverged, a meta pallet conflicted or failed to sync, or a transfer
-///                   failed.
+///   not the one held, a "theirs" resolution lacks `confirm`, the remote has no
+///   such pallet, the warehouse is dirty, the
+///   histories diverged, a meta pallet conflicted or failed to sync, or a transfer
+///   failed.
 pub async fn handle_command(
     pallet: Option<String>,
     expect: Option<String>,

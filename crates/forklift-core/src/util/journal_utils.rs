@@ -378,10 +378,10 @@ fn push_capped(entries: &mut Vec<JournalEntry>, entry: JournalEntry) {
 ///
 /// # Returns
 /// * `Ok(Vec<JournalEntry>)` - The entries as read before the append, for [`put_back_in_hold`] if
-///                             the removal does not land.
+///   the removal does not land.
 /// * `Err(String)`           - The journal could not be read or written. A write that failed is
-///                             put back ([`put_back_in_hold`]), since it can land and still fail;
-///                             the message says so when the put-back did not hold.
+///   put back ([`put_back_in_hold`]), since it can land and still fail;
+///   the message says so when the put-back did not hold.
 pub(crate) fn append_in_hold(
     lock: &crate::util::lock_utils::RefLock,
     entry: &JournalEntry,
@@ -549,7 +549,7 @@ pub struct RestoredPallet {
 /// # Returns
 /// * `Ok(RestoredPallet)` - The pallet is back.
 /// * `Err(String)`        - The refusal or failure; nothing was written, unless the write failed
-///                          after landing, which the next undo finds as restored.
+///   after landing, which the next undo finds as restored.
 pub fn restore_deleted(
     entry: &JournalEntry,
     as_name: Option<&str>,
@@ -847,7 +847,7 @@ pub fn pop() -> Result<Option<JournalEntry>, String> {
 /// # Returns
 /// * `Ok(true)`    - The entry was removed.
 /// * `Ok(false)`   - No such entry is the latest, or the journal is empty; a kept entry's undo
-///                   mark may have been cleared.
+///   mark may have been cleared.
 /// * `Err(String)` - If the journal or the bay's state could not be read, or the journal rewritten.
 pub fn pop_if_it_left_in_progress() -> Result<bool, String> {
     pop_latest_left_in_progress_if(|entry| {
@@ -872,7 +872,7 @@ pub fn pop_if_it_left_in_progress() -> Result<bool, String> {
 /// # Returns
 /// * `Ok(true)`    - The entry was removed.
 /// * `Ok(false)`   - No such entry is the latest, or the journal is empty; a kept entry's undo
-///                   mark may have been cleared.
+///   mark may have been cleared.
 /// * `Err(String)` - If the journal or the bay's position could not be read, or the journal rewritten.
 pub fn pop_if_it_left_in_progress_unread() -> Result<bool, String> {
     pop_latest_left_in_progress_if(|entry| {
@@ -960,7 +960,7 @@ pub fn left_in_progress(entry: &JournalEntry) -> bool {
 /// # Returns
 /// * `Ok(())`      - The bay matches; the entry may be reversed.
 /// * `Err(String)` - The refusal, naming what differs or the lost pick source; or the state could
-///                   not be read.
+///   not be read.
 pub fn check_undoable(entry: &JournalEntry) -> Result<(), String> {
     if entry.op == DELETE_OP {
         return Ok(());
@@ -1288,7 +1288,7 @@ fn current_pallet_moved(pallet: &str, op: &str) -> String {
 /// # Arguments
 /// * `entry`        - The entry to reverse.
 /// * `store_access` - The command's shared store-access hold, which an un-restore of the current
-///                    pallet is judged under (see [`un_restore_current`]).
+///   pallet is judged under (see [`un_restore_current`]).
 pub fn restore_refs(entry: &JournalEntry, store_access: &StoreAccessLock) -> Result<(), String> {
     // Read before the mark, so a failed attempt can tell whether it changed anything.
     let unmarked = (!entry.undo_started).then(|| Untouched::read(entry));

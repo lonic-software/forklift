@@ -79,7 +79,7 @@ pub(crate) fn apply_for_test(hashes: &[&str]) -> AppliedSet {
 /// # Returns
 /// * `Ok(AppliedSet)` - The applied hashes.
 /// * `Err(String)`    - The record exists but cannot be read, is of a version this build does not
-///                      know, or holds an entry that is not an object hash.
+///   know, or holds an entry that is not an object hash.
 pub fn read_applied() -> Result<AppliedSet, String> {
     let path = applied_path();
     let bytes = match std::fs::read(&path) {
@@ -153,7 +153,7 @@ pub struct Rebuilt {
 /// * `Ok(Some(Rebuilt))` - The record was damaged, and is rebuilt.
 /// * `Ok(None)`          - There is no record, it reads, or a newer Forklift wrote it.
 /// * `Err(String)`       - The record could not be read or written, or this thread holds the ref
-///                         lock already.
+///   lock already.
 pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     if RefLock::held_by_this_thread() {
         return Err(
@@ -294,8 +294,8 @@ pub fn served_refusal(hash: &str) -> String {
 /// # Returns
 /// * `Ok(AppliedSet)` - The applied hashes now.
 /// * `Err(String)`    - A hash is not an object hash, the record cannot be read, or the write
-///                      failed. A write that failed after its rename has still landed: read the
-///                      record back to learn which.
+///   failed. A write that failed after its rename has still landed: read the
+///   record back to learn which.
 fn add_locked(_lock: &RefLock, hashes: &[String]) -> Result<AppliedSet, String> {
     if let Some(hash) = hashes.iter().find(|hash| !object_utils::is_object_hash(hash)) {
         return Err(format!(
@@ -512,7 +512,7 @@ fn chosen<'a>(read: &'a RedactionsRead, only: Option<&str>) -> Vec<&'a Redaction
 /// # Returns
 /// * `Ok(Vec<RedactionStatus>)` - One per readable redaction, in the order `read` lists them.
 /// * `Err(String)`              - The applied record, the configuration or the warehouse's mode
-///                                cannot be read.
+///   cannot be read.
 pub fn statuses(read: &RedactionsRead) -> Result<Vec<RedactionStatus>, String> {
     let applied = read_applied()?;
     let (remote, partial) = read_judged()?;
@@ -550,10 +550,10 @@ pub fn statuses(read: &RedactionsRead) -> Result<Vec<RedactionStatus>, String> {
 ///
 /// # Returns
 /// * `Ok(Vec<RedactionStatus>)` - One per redaction judged, in the order `read` lists them; each
-///                                that reads as applied is applied on disk.
+///   that reads as applied is applied on disk.
 /// * `Err(String)`              - The applied record, the configuration or the warehouse's mode
-///                                cannot be read, or the bundle could not be withdrawn or the
-///                                record written.
+///   cannot be read, or the bundle could not be withdrawn or the
+///   record written.
 pub fn apply(
     read: &RedactionsRead,
     only: Option<&str>,
@@ -588,10 +588,10 @@ pub fn unapplied_among<'a>(
 ///
 /// # Returns
 /// * `Ok(Vec<RedactionStatus>)` - One per redaction, in the order given; each that reads as
-///                                applied is applied on disk.
+///   applied is applied on disk.
 /// * `Err(String)`              - The applied record, the configuration or the warehouse's mode
-///                                cannot be read, or the bundle could not be withdrawn or the
-///                                record written.
+///   cannot be read, or the bundle could not be withdrawn or the
+///   record written.
 pub fn reapply(
     chosen: &[&Redaction],
     report: Option<&RemoteReport>,

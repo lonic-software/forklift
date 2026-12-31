@@ -25,7 +25,7 @@ use serde::Serialize;
 /// # Returns
 /// * `Ok(())`      - If the pick applied, or left conflicts to resolve.
 /// * `Err(String)` - If there is nothing to pick, the warehouse is dirty, or an operation
-///                   failed.
+///   failed.
 pub async fn handle_command(revision: &str, message: Option<String>) -> Result<(), String> {
     // The cheapest possible pre-check runs first, exactly like `stack_utils::stack_parcel`'s and
     // `park::park_changes`'s identical guard: a pick applies a merge into the working inventory

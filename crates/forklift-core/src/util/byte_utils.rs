@@ -10,8 +10,8 @@ use chrono::{DateTime, Utc};
 ///
 /// # Returns
 /// * `Some((Vec<u8>, usize))` - If a line was successfully read (even if it is empty).
-/// The tuple contains the line (excluding the new line character) and the number of bytes read
-/// (including the new line character).
+///   The tuple contains the line (excluding the new line character) and the number of bytes read
+///   (including the new line character).
 /// * `None`                   - If there were no remaining bytes to read.
 pub fn read_line(offset: usize, content: &[u8]) -> Option<(Vec<u8>, usize)> {
     read_until_byte_value(offset, content, globals::BYTE_NEW_LINE)
@@ -89,12 +89,12 @@ pub fn number_to_vlq_bytes(mut number: u64) -> Vec<u8> {
 /// # Arguments
 /// * `offset`  - The offset to start decoding at.
 /// * `content` - The byte sequence.
-/// There should be a valid VLQ encoded number in the first 10 (or less) bytes.
+///   There should be a valid VLQ encoded number in the first 10 (or less) bytes.
 ///
 /// # Returns
 /// * `Ok(u64)`    - The decoded number.
 /// * `Err(String)`- The error message if the number could not be decoded, or is not in its
-///                  shortest encoding.
+///   shortest encoding.
 pub fn number_from_vlq_bytes(offset: usize, content: &[u8]) -> Result<(u64, usize), String> {
     let mut cursor = 0;
     let mut value: u64 = 0;

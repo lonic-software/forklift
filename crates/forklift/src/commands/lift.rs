@@ -32,12 +32,12 @@ const MAX_AUTO_MERGES: usize = 5;
 ///
 /// # Arguments
 /// * `recreate` - Re-create a pallet the remote deleted, acknowledging its tombstone (refused
-///                unless the local head descends from the tombstone's).
+///   unless the local head descends from the tombstone's).
 ///
 /// # Returns
 /// * `Ok(())`      - If the lift completed (or there was nothing to lift).
 /// * `Err(String)` - If no remote is configured, the remote is ahead, or a transfer
-///                   failed.
+///   failed.
 pub async fn handle_command(recreate: bool) -> Result<(), String> {
     let mut lift = Lift {
         recreate,

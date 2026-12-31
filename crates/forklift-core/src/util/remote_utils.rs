@@ -2948,9 +2948,9 @@ impl RemoteClient {
     /// # Returns
     /// * `Ok(RemoteClient)` - The client.
     /// * `Err(String)`      - No remote is configured, *or* a remote is configured but the
-    ///                        client could not be built from it (its config could not be read,
-    ///                        or its URL is unusable) — [`is_configured`] tells the two apart
-    ///                        for a caller that needs to, without inspecting this message.
+    ///   client could not be built from it (its config could not be read,
+    ///   or its URL is unusable) — [`is_configured`] tells the two apart
+    ///   for a caller that needs to, without inspecting this message.
     pub fn from_config() -> Result<RemoteClient, String> {
         let url = config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?
             .map(|(value, _)| value)
@@ -3936,7 +3936,7 @@ impl RemoteClient {
     /// # Returns
     /// * `Ok(())`      - Every such file is recorded, or there was none.
     /// * `Err(String)` - The store could not be probed, or the record of applied redactions or the
-    ///                   unavailable record could not be read or written.
+    ///   unavailable record could not be read or written.
     fn record_withheld_skips(&self) -> Result<(), String> {
         if self.withheld_unrecorded.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
@@ -6273,7 +6273,7 @@ async fn fetch_tree_closures(
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed, or the record could not be written.
-///                      Whatever transferred stays, and no ref has moved.
+///   Whatever transferred stays, and no ref has moved.
 pub async fn fetch_cache(
     client: &RemoteClient,
     head: &str,
@@ -6435,7 +6435,7 @@ pub async fn fetch_history_scoped(
 /// * `head`   - The parcel hash to fetch from.
 /// * `pallet` - The pallet the head is fetched for, as its wire name.
 /// * `scope`  - The fetch scope to fetch at. A full one in a warehouse whose mode on disk is
-///              cache fetches as [`fetch_cache`] does.
+///   cache fetches as [`fetch_cache`] does.
 ///
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
@@ -7728,9 +7728,9 @@ async fn fetch_missing_signatures(
 /// * `local_head`  - The local head parcel of the pallet.
 /// * `remote_head` - The remote's current head of the pallet (from the handshake).
 /// * `tombstone`   - With no `remote_head`, the head of the remote's tombstone of the pallet, which
-///                   the creation acknowledges (see [`acknowledged_tombstone`]).
+///   the creation acknowledges (see [`acknowledged_tombstone`]).
 /// * `info`        - The handshake: the remote's other heads, which bound the walk, and whether it
-///                   takes chunked files.
+///   takes chunked files.
 /// * `progress`    - Where to report the lift's phases and how many objects have uploaded.
 ///
 /// # Returns
@@ -7758,7 +7758,7 @@ pub async fn lift_pallet(
 /// * `Ok(Some(String))` - The tombstone head the creation acknowledges.
 /// * `Ok(None)`         - The remote lists the pallet, or has no tombstone of it.
 /// * `Err(String)`      - The [`RefusalCode::PalletDeletedOnRemote`] refusal, or why the local
-///                        history could not be read.
+///   history could not be read.
 pub fn acknowledged_tombstone(
     info: &WarehouseInfo,
     pallet: &str,
@@ -9535,7 +9535,7 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
 /// * `info`   - The remote's handshake.
 /// * `expect` - The pinned genesis (`--expect`), if any.
 /// * `mode`   - How the local anchor is read: [`TrustReadMode::Adopt`] for `lower` alone, which
-///              may adopt the remote's anchor over a lost one.
+///   may adopt the remote's anchor over a lost one.
 ///
 /// # Returns
 /// * `Ok(())`      - The remote's trust would be adopted or already matches.
@@ -9554,7 +9554,7 @@ pub fn check_remote_trust(
 ///
 /// # Returns
 /// * `Ok(Some(head))` - The remote holds an anchor this warehouse may adopt or already holds; its
-///                      office head.
+///   office head.
 /// * `Ok(None)`       - The remote holds no anchor (and none is held or pinned here).
 /// * `Err(String)`    - A `trust_changed` refusal, or a remote anchor without its office.
 fn judge_remote_trust<'a>(
@@ -9655,8 +9655,8 @@ pub struct PreparedTrust {
 /// # Returns
 /// * `Ok(PreparedTrust)` - What to adopt; [`PreparedTrust::commit`] writes it.
 /// * `Err(String)`       - A `trust_changed` refusal on an anchor mismatch, a stripped anchor or a
-///                         missed pin, an office chain that does not verify, diverged offices, or a
-///                         failed transfer.
+///   missed pin, an office chain that does not verify, diverged offices, or a
+///   failed transfer.
 pub async fn prepare_remote_trust(
     client: &RemoteClient,
     info: &WarehouseInfo,
@@ -9817,7 +9817,7 @@ impl PreparedTrust {
     ///
     /// # Returns
     /// * `Ok(TrustSyncStats)` - What happened, including the genesis adopted on first contact —
-    ///                          which the caller must surface, since an adoption is never silent.
+    ///   which the caller must surface, since an adoption is never silent.
     /// * `Err(String)`        - If a write failed.
     pub fn commit(self) -> Result<TrustSyncStats, String> {
         let mut stats = TrustSyncStats { fetch: self.fetch, ..TrustSyncStats::default() };
@@ -9947,10 +9947,10 @@ pub enum RegenesisState {
 ///
 /// # Returns
 /// * `Ok(RegenesisState)` - Whether a re-genesis is pending, with the anchors on each side. In sync
-///                          only when the office also verifies against the held anchor.
+///   only when the office also verifies against the held anchor.
 /// * `Err(String)`        - This warehouse or the remote holds no anchor, the handshake failed, or
-///                          the anchors match but the office does not verify against the held one
-///                          ([`office_on_held_anchor`]).
+///   the anchors match but the office does not verify against the held one
+///   ([`office_on_held_anchor`]).
 pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, String> {
     let Some((local, local_bytes)) = office_utils::read_trust_anchor_with_bytes()? else {
         return Err(
@@ -10037,22 +10037,22 @@ fn office_on_held_anchor(
 ///
 /// # Returns
 /// * `Ok(Accepted(RegenesisAccepted))`      - What the acceptance did (`installed` is
-///                                            `AlreadyInPlace` when another bay installed the
-///                                            same anchor first).
+///   `AlreadyInPlace` when another bay installed the
+///   same anchor first).
 /// * `Ok(InSync(TrustCopyLevel))`           - The remote's anchor is already the held one, the
-///                                            office verifies against it, and `confirmed` names
-///                                            it: already accepted. The trust file's copy is
-///                                            written where heal would write it
-///                                            ([`office_utils::level_trust_copy`]), and the level
-///                                            says whether it was.
+///   office verifies against it, and `confirmed` names
+///   it: already accepted. The trust file's copy is
+///   written where heal would write it
+///   ([`office_utils::level_trust_copy`]), and the level
+///   says whether it was.
 /// * `Err(String)`                          - If either side holds no anchor, the anchors match
-///                                            but the office does not verify against the held one
-///                                            ([`office_on_held_anchor`]), the custody chain does
-///                                            not match or `confirmed` is not the remote's genesis
-///                                            now (both `trust_changed` refusals), the office head
-///                                            that would be lost is not the one `drop_office`
-///                                            names (`confirmation_required`), or a transfer
-///                                            failed.
+///   but the office does not verify against the held one
+///   ([`office_on_held_anchor`]), the custody chain does
+///   not match or `confirmed` is not the remote's genesis
+///   now (both `trust_changed` refusals), the office head
+///   that would be lost is not the one `drop_office`
+///   names (`confirmation_required`), or a transfer
+///   failed.
 pub async fn accept_regenesis(
     client: &RemoteClient,
     confirmed: &str,
@@ -10309,10 +10309,10 @@ fn check_drop_office(
 ///
 /// # Returns
 /// * `Ok(Some(TrustLift))` - Trust is established locally; the anchor sent, if any, and the office
-///                          lift's outcome.
+///   lift's outcome.
 /// * `Ok(None)`            - This warehouse has no trust; nothing to push.
 /// * `Err(TrustLiftFailure)` - On anchor mismatch, a remote that is ahead, or a failed transfer,
-///                             beside what landed before it.
+///   beside what landed before it.
 pub async fn push_local_trust(
     client: &RemoteClient,
     info: &WarehouseInfo,

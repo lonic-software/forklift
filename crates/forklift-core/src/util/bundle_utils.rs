@@ -206,8 +206,8 @@ pub fn is_current_bundle_prefix(prefix: &[u8]) -> bool {
 /// # Returns
 /// * `Ok(BuildStats)` - What was packed, and where.
 /// * `Err(String)`    - If an object could not be read or the bundle written, the record of
-///                      applied redactions or of withheld content cannot be read, or a redaction
-///                      was applied or content withheld during the build.
+///   applied redactions or of withheld content cannot be read, or a redaction
+///   was applied or content withheld during the build.
 pub fn build_bundle() -> Result<BuildStats, String> {
     let bundle_path = get_latest_bundle_path();
     let redacted = withholding::removed()?;
@@ -552,7 +552,7 @@ fn remove_stale_staging(parent: &Path) {
 /// # Returns
 /// * `Ok(PartialBundle)` - The bundle, and whether it was cut short.
 /// * `Err(String)`       - If a present object could not be read, or one is above the ceiling, or
-///                         the record of applied redactions or of withheld content cannot be read.
+///   the record of applied redactions or of withheld content cannot be read.
 pub fn build_partial_bundle(hashes: &[String], byte_budget: u64) -> Result<PartialBundle, String> {
     let redacted = withholding::removed()?;
     let mut bundle = BundleWriter::new()?;

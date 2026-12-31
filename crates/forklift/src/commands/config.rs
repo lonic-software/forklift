@@ -87,7 +87,7 @@ impl CommandOutput for ConfigSet {
 /// # Arguments
 /// * `key`   - The configuration key.
 /// * `scope` - The scope to read. For the warehouse scope the *effective* value is
-///             printed (the warehouse value, falling back to the global one).
+///   printed (the warehouse value, falling back to the global one).
 ///
 /// # Returns
 /// * `Ok(())`      - If the value was printed.

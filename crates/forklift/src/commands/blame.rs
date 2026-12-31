@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 /// # Returns
 /// * `Ok(())`      - If the blame was printed.
 /// * `Err(String)` - If the revision cannot be resolved, the path is not a file there, or
-///                   an object could not be read.
+///   an object could not be read.
 pub async fn handle_command(path: &str, revision: Option<String>) -> Result<(), String> {
     // An out-of-scope path is sealed by hash in a scoped bay; blaming it would hit an object
     // read the bay never materialized — refuse cleanly with a stable code instead.

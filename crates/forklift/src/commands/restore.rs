@@ -489,14 +489,14 @@ pub(super) enum Restored {
 /// * `parent_key` - The warehouse path key of the entry's directory.
 /// * `item`       - The inventory entry.
 /// * `fetch`      - Whether to fetch its content, in a cache warehouse, before a rewrite: false
-///                  where the caller's presence phase fetched it already.
+///   where the caller's presence phase fetched it already.
 /// * `discard`    - Whether a file that differs from the entry may be overwritten. The caller
-///                  judged it would not be; without this, one changed since is refused, not lost.
+///   judged it would not be; without this, one changed since is refused, not lost.
 ///
 /// # Returns
 /// * `Ok(Restored)` - What was done.
 /// * `Err(String)`  - If the path was refused, a file changed since the caller judged it, the
-///                    clock probe could not be stamped, or a write failed.
+///   clock probe could not be stamped, or a write failed.
 fn restore_entry(
     parent_key: &str,
     item: &InventoryItem,

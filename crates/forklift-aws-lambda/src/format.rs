@@ -119,12 +119,12 @@ impl fmt::Display for FormatState {
 /// # Returns
 /// * `Ok(FormatFence)` - The warehouse is in [`AWS_FORMAT`], or is new and its first write stamps it.
 /// * `Err(HeadError)`  - A `503` with `Retry-After` while an upgrade [`CHAIN`] does holds the
-///                       warehouse under a live lease. A `409` naming why it is not served for
-///                       every other refusal: an older or newer format, an upgrade whose lease
-///                       has lapsed or that this build's chain does not do, no format recorded over
-///                       stored data, or a state this build cannot read. A `500` when the store
-///                       could not be read. An older format is sent to the upgrade when [`CHAIN`]
-///                       reaches it, and to making the warehouse again when it does not.
+///   warehouse under a live lease. A `409` naming why it is not served for
+///   every other refusal: an older or newer format, an upgrade whose lease
+///   has lapsed or that this build's chain does not do, no format recorded over
+///   stored data, or a state this build cannot read. A `500` when the store
+///   could not be read. An older format is sent to the upgrade when [`CHAIN`]
+///   reaches it, and to making the warehouse again when it does not.
 ///
 /// This is the form for the start of a request, before anything in it has run: each refusal says
 /// that nothing in the warehouse was changed. Inside a route, where the request may already have
@@ -187,8 +187,8 @@ fn in_route(refusal: HeadError) -> HeadError {
 ///
 /// # Returns
 /// * `Ok(())`         - The warehouse is in [`AWS_FORMAT`], or has no format item. A new warehouse
-///                      has none until its first write, which comes after its first uploads; one
-///                      holding data without one is the gate's to refuse.
+///   has none until its first write, which comes after its first uploads; one
+///   holding data without one is the gate's to refuse.
 /// * `Err(HeadError)` - As [`gate`], saying nothing of what the caller changed.
 pub fn refuse_unserved<R: RefStore + ?Sized>(refs: &R) -> HeadResult<()> {
     match refs.read_format().map_err(HeadError::internal)? {
@@ -484,13 +484,13 @@ impl AwsUpgradeReport {
 /// # Returns
 /// * `Ok(AwsUpgradeReport)` - The warehouse is in `chain.reads`.
 /// * `Err(String)`          - Nothing is stored for the warehouse; it records no format over
-///                            stored data; its state cannot be read; it is in a format past
-///                            `chain.reads` or before the chain's floor; another run's mark is on
-///                            record and `takeover` is off; another run took the mark from this
-///                            one; a step failed, leaving the mark on record for a rerun with
-///                            `takeover`; or the store failed. Before each error after this run
-///                            wrote, or tried to write, a mark of its own, it makes the closing
-///                            swaps `stopped` describes, and says whether one was taken.
+///   stored data; its state cannot be read; it is in a format past
+///   `chain.reads` or before the chain's floor; another run's mark is on
+///   record and `takeover` is off; another run took the mark from this
+///   one; a step failed, leaving the mark on record for a rerun with
+///   `takeover`; or the store failed. Before each error after this run
+///   wrote, or tried to write, a mark of its own, it makes the closing
+///   swaps `stopped` describes, and says whether one was taken.
 pub fn upgrade<S: RefStore + FormatStore>(
     store: &S,
     chain: &AwsUpgradeChain,

@@ -1539,7 +1539,7 @@ pub(crate) fn stack_meta_parcel(
 /// * `Ok(Some(hash))` - The new head.
 /// * `Ok(None)`       - The edits changed nothing, so nothing was stacked.
 /// * `Err(String)`    - If the head cannot be read, an edit is refused, the parcel fails
-///                      the content check, or the head or the trust state moved meanwhile.
+///   the content check, or the head or the trust state moved meanwhile.
 pub fn stack_meta_edits(
     pallet: &str,
     rules: &dyn PalletRules,

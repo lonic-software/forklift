@@ -219,9 +219,9 @@ pub(crate) fn refuse_mid_merge(doing: &str) -> Result<(), String> {
 ///
 /// # Returns
 /// * `Ok(String)`  - The head parcel of the pallet shifted to (so callers can report
-///                   it; this function never prints — the caller owns presentation).
+///   it; this function never prints — the caller owns presentation).
 /// * `Err(String)` - If the pallet does not exist, the warehouse is dirty, or an
-///                   operation failed.
+///   operation failed.
 pub async fn shift_to(target: &str, command: &str) -> Result<String, String> {
     pallet_utils::validate_pallet_name(target)?;
 

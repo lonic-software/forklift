@@ -99,8 +99,8 @@ pub enum ForkliftKind {
 /// # Returns
 /// * `Ok(ForkliftKind)` - What the entry is.
 /// * `Err(String)`      - If it is neither a file nor a folder, holds a `redirect` that is not a
-///                        regular file, holds a warehouse marker this build cannot read, or could
-///                        not be read.
+///   regular file, holds a warehouse marker this build cannot read, or could
+///   not be read.
 pub fn classify_forklift(forklift_path: &Path) -> Result<ForkliftKind, String> {
     use std::io::ErrorKind;
 
@@ -287,10 +287,10 @@ pub fn write_bay_redirect(bay_dir: &Path, warehouse_root: &Path, name: &str) -> 
 /// # Returns
 /// * `Ok(())`                    - The directory is no longer a bay, and nothing is left behind.
 /// * `Err(RedirectRemoval::Kept)` - The entry could not be told apart or moved aside: the
-///                                  directory may still be this bay.
+///   directory may still be this bay.
 /// * `Err(RedirectRemoval::Left)` - The directory no longer redirects to this bay, but an entry
-///                                  was left behind (one that is not this bay's, or the renamed
-///                                  one that could not be deleted); the message names it.
+///   was left behind (one that is not this bay's, or the renamed
+///   one that could not be deleted); the message names it.
 ///
 /// # Arguments
 /// * `bay_dir`        - The bay's recorded working directory.
@@ -726,7 +726,7 @@ pub fn all_bay_state_dirs() -> Result<Vec<PathBuf>, String> {
 /// # Returns
 /// * `Ok(Vec<(String, BayPosition)>)` - The checkouts standing on `pallet`, with their positions.
 /// * `Err(String)`                    - If the bays could not be listed, or a position could not be
-///                                      read (that checkout might stand on `pallet`), naming it.
+///   read (that checkout might stand on `pallet`), naming it.
 pub fn bays_on(pallet: &str) -> Result<Vec<(String, pallet_utils::BayPosition)>, String> {
     let checkouts =
         std::iter::once(("the warehouse's own working tree".to_string(), forklift_root())).chain(
@@ -845,18 +845,18 @@ pub struct BayScopeOutcome {
 ///
 /// # Arguments
 /// * `dirs`   - The bay-local state dirs to read, in order — normally the caller's own
-///              [`all_bay_state_dirs`] result, passed straight through so the bays folder is
-///              listed exactly once per caller even when the caller also needs `dirs` for
-///              something else.
+///   [`all_bay_state_dirs`] result, passed straight through so the bays folder is
+///   listed exactly once per caller even when the caller also needs `dirs` for
+///   something else.
 /// * `policy` - What to do with a bay whose state cannot be read — see [`BayReadPolicy`].
 ///
 /// # Returns
 /// * `Ok(BayScopeOutcome)` - Every readable dir's base, the parcels an
-///                           in-progress consolidation or cherry-pick records and the heads its
-///                           journal's deletes removed, in `dirs` order, plus (under `Tolerate`)
-///                           a note for every bay that had to be skipped.
+///   in-progress consolidation or cherry-pick records and the heads its
+///   journal's deletes removed, in `dirs` order, plus (under `Tolerate`)
+///   a note for every bay that had to be skipped.
 /// * `Err(String)`         - Under `FailClosed`, some bay's `position`, `consolidation`
-///                           or journal file could not be read or was malformed — see above.
+///   or journal file could not be read or was malformed — see above.
 pub fn collect_bay_scoped_parcel_roots(
     dirs: &[PathBuf],
     policy: BayReadPolicy,
@@ -916,7 +916,7 @@ pub struct BayStateRoots {
 /// # Returns
 /// * `Ok(BayStateRoots)` - What the bay's state names.
 /// * `Err(String)`       - If the bay's `position`, `consolidation` or cherry-pick
-///                         state could not be read or was malformed.
+///   state could not be read or was malformed.
 pub fn read_bay_state_roots_in(dir: &Path) -> Result<BayStateRoots, String> {
     let base = pallet_utils::read_position_in(dir)?.base;
     let consolidation = merge_utils::read_consolidation_state_in(dir)?

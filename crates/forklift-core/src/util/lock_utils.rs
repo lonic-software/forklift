@@ -60,8 +60,8 @@ impl FormatLease {
     /// # Returns
     /// * `Ok(FormatLease)` - The shared hold (released when dropped).
     /// * `Err(CoreError)`  - A `warehouse_upgrade_running` refusal when an upgrade holds it, a
-    ///                       `warehouse_lease_missing` refusal when it is missing and cannot be
-    ///                       created, or it could not be opened or locked.
+    ///   `warehouse_lease_missing` refusal when it is missing and cannot be
+    ///   created, or it could not be opened or locked.
     pub fn shared(forklift: &Path) -> Result<FormatLease, CoreError> {
         let (file, path) = open_format_sidecar(forklift)?;
 
@@ -85,8 +85,8 @@ impl FormatLease {
     /// # Returns
     /// * `Ok(FormatLease)` - The exclusive hold (released when dropped).
     /// * `Err(CoreError)`  - A `warehouse_in_use` refusal when any other process holds it, a
-    ///                       `warehouse_lease_missing` refusal when it is missing and cannot be
-    ///                       created, or it could not be opened or locked.
+    ///   `warehouse_lease_missing` refusal when it is missing and cannot be
+    ///   created, or it could not be opened or locked.
     pub fn exclusive(forklift: &Path) -> Result<FormatLease, CoreError> {
         let (file, path) = open_format_sidecar(forklift)?;
 
@@ -220,7 +220,7 @@ impl WarehouseLock {
     /// # Returns
     /// * `Ok(WarehouseLock)` - The acquired lock (released when dropped).
     /// * `Err(CoreError)`    - A `warehouse_locked` refusal when another forklift process holds
-    ///                         it, or the sidecar could not be opened or locked.
+    ///   it, or the sidecar could not be opened or locked.
     pub fn acquire() -> Result<WarehouseLock, CoreError> {
         // The lock is bay-local: each bay serializes its own mutations independently. Pallet
         // refs are shared by every bay, so a ref write does not rely on this lock: it is a
@@ -267,7 +267,7 @@ impl StoreLock {
     /// # Returns
     /// * `Ok(StoreLock)`  - The acquired lock (released when dropped).
     /// * `Err(CoreError)` - A `store_locked` refusal when another forklift process holds it, or
-    ///                      the sidecar could not be opened or locked.
+    ///   the sidecar could not be opened or locked.
     pub fn acquire() -> Result<StoreLock, CoreError> {
         // Shared across bays: the store lives at `forklift_root`, not `bay_root`.
         let path = absolute(forklift_root().join(FILE_NAME_STORE_LOCK));
@@ -324,7 +324,7 @@ impl ServeLock {
     /// # Returns
     /// * `Ok(ServeLock)`  - The acquired lock (released when dropped).
     /// * `Err(CoreError)` - A `serve_locked` refusal when another forklift process holds it, or
-    ///                      the sidecar could not be opened or locked.
+    ///   the sidecar could not be opened or locked.
     pub fn acquire() -> Result<ServeLock, CoreError> {
         ServeLock::try_acquire().map_err(CoreError::Other)?
     }
@@ -445,7 +445,7 @@ impl StoreAccessLock {
     /// # Returns
     /// * `Ok(StoreAccessLock)` - The shared hold (released when dropped).
     /// * `Err(String)`         - A deleter is running on this store, or the sidecar could not be
-    ///                           opened or locked.
+    ///   opened or locked.
     pub fn try_shared() -> Result<StoreAccessLock, String> {
         StoreAccessLock::try_shared_or_held()?
     }
@@ -456,7 +456,7 @@ impl StoreAccessLock {
     /// # Returns
     /// * `Ok(Ok(StoreAccessLock))` - The shared hold (released when dropped).
     /// * `Ok(Err(String))`         - A deleter holds the store exclusively: why, naming the
-    ///                               warehouse whose sidecar was tried.
+    ///   warehouse whose sidecar was tried.
     /// * `Err(String)`             - The sidecar could not be opened or locked.
     pub fn try_shared_or_held() -> Result<Result<StoreAccessLock, String>, String> {
         let (file, path) = open_store_access_sidecar()?;
@@ -479,7 +479,7 @@ impl StoreAccessLock {
     /// # Returns
     /// * `Ok(StoreAccessExclusive)` - The exclusive hold (released when dropped).
     /// * `Err(String)`              - Another forklift process is using the store, or the sidecar
-    ///                                could not be opened or locked.
+    ///   could not be opened or locked.
     pub fn try_exclusive() -> Result<StoreAccessExclusive, String> {
         StoreAccessLock::try_exclusive_or_held()?
     }
@@ -491,7 +491,7 @@ impl StoreAccessLock {
     /// # Returns
     /// * `Ok(Ok(StoreAccessExclusive))` - The exclusive hold (released when dropped).
     /// * `Ok(Err(String))`              - Another holder exists: why, naming the warehouse whose
-    ///                                    sidecar was tried.
+    ///   sidecar was tried.
     /// * `Err(String)`                  - The sidecar could not be opened or locked.
     pub fn try_exclusive_or_held() -> Result<Result<StoreAccessExclusive, String>, String> {
         let (file, path) = open_store_access_sidecar()?;
@@ -619,7 +619,7 @@ impl BaseServeLock {
     /// # Returns
     /// * `Ok(BaseServeLock)` - The lock (released when dropped).
     /// * `Err(String)`       - Another server holds it, or the sidecar could not be opened or
-    ///                         locked.
+    ///   locked.
     pub fn try_acquire(base: &Path) -> Result<BaseServeLock, String> {
         let path = absolute(base.join(FILE_NAME_BASE_SERVE_LOCK));
         let file = open_lock_sidecar(&path)?;
@@ -871,7 +871,7 @@ impl ParkedLock {
     /// # Returns
     /// * `Ok(ParkedLock)` - The acquired lock (released when dropped).
     /// * `Err(String)`    - This thread holds it already, or the sidecar could not be opened or
-    ///                      locked.
+    ///   locked.
     pub fn acquire() -> Result<ParkedLock, String> {
         if PARKED_LOCK_HELD.with(|held| held.get()) {
             return Err(

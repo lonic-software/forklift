@@ -19,7 +19,7 @@ static CWD_RELATIVE_TO_ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// # Returns
 /// * `Ok(PathBuf)`  - The path of the warehouse root.
 /// * `Err(String)`  - A framed `not_a_warehouse` refusal if the current directory is not inside a
-///                    working tree, or the current directory could not be read.
+///   working tree, or the current directory could not be read.
 pub fn find_warehouse_root() -> Result<PathBuf, String> {
     enclosing_working_tree_root()?.ok_or_else(|| String::from(CoreError::refusal(
         RefusalCode::NotAWarehouse,
@@ -35,7 +35,7 @@ pub fn find_warehouse_root() -> Result<PathBuf, String> {
 ///
 /// # Returns
 /// * `Ok(Some(PathBuf))` - The nearest directory at or above the current one holding a
-///                         `.forklift` folder.
+///   `.forklift` folder.
 /// * `Ok(None)`          - If there is none.
 /// * `Err(String)`       - If the current directory could not be read.
 fn enclosing_working_tree_root() -> Result<Option<PathBuf>, String> {
@@ -89,7 +89,7 @@ pub fn enter_warehouse_if_inside() -> Result<bool, String> {
 ///
 /// # Returns
 /// * `Ok(bool)`    - Whether `dir` holds a `.forklift` entry (`false` when `dir` does not exist or
-///                   is not a directory).
+///   is not a directory).
 /// * `Err(String)` - If the entry could not be read.
 pub fn is_working_tree_root(dir: &Path) -> Result<bool, String> {
     use std::io::ErrorKind;
@@ -113,8 +113,8 @@ pub fn is_working_tree_root(dir: &Path) -> Result<bool, String> {
 /// # Returns
 /// * `Ok(())`      - If the warehouse was entered successfully.
 /// * `Err(String)` - If no warehouse was found, the root is no warehouse (a framed `not_a_warehouse`
-///                   refusal) or holds a clone that has not finished (a framed
-///                   `clone_incomplete` refusal), or the directory switch failed.
+///   refusal) or holds a clone that has not finished (a framed
+///   `clone_incomplete` refusal), or the directory switch failed.
 pub fn enter_warehouse() -> Result<(), String> {
     let cwd = std::env::current_dir()
         .map_err(|e| format!("Error while getting the current directory: {}", e))?;
@@ -243,7 +243,7 @@ pub struct OpenedWarehouse {
 /// # Returns
 /// * `Ok(FormatLease)` - The warehouse is in the one format this build reads, and stays so.
 /// * `Err(CoreError)`  - A refusal of [`judge_format`] or of [`lock_utils::FormatLease::shared`], or
-///                       the marker could not be read or is gone.
+///   the marker could not be read or is gone.
 ///
 /// A warehouse it opens has its marker pair made whole again: a copy missing, damaged or behind is
 /// rewritten from the marker the pair resolves to (see [`read_marker_pair`]).
@@ -275,7 +275,7 @@ pub fn hold_warehouse_format(
 /// # Returns
 /// * `Ok(())`         - It may.
 /// * `Err(CoreError)` - A `warehouse_upgrade_incomplete`, `warehouse_format_older` or
-///                      `warehouse_format_newer` refusal.
+///   `warehouse_format_newer` refusal.
 fn judge_format(
     marker: &WarehouseMarker,
     root: &Path,
@@ -357,10 +357,10 @@ fn judge_format(
 ///
 /// # Returns
 /// * `Ok(OpenedWarehouse)` - `root`: its `.forklift` holds a warehouse in the one format this build
-///                           reads, and the lease that keeps it there.
+///   reads, and the lease that keeps it there.
 /// * `Err(CoreError)`      - A `not_a_warehouse` refusal naming the absolute root, a
-///                           `clone_incomplete` refusal, the older bay format's refusal, a refusal
-///                           of [`hold_warehouse_format`], or the `.forklift` could not be judged.
+///   `clone_incomplete` refusal, the older bay format's refusal, a refusal
+///   of [`hold_warehouse_format`], or the `.forklift` could not be judged.
 pub fn open_warehouse_root(root: &Path, head: Head) -> Result<OpenedWarehouse, CoreError> {
     let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
 
@@ -505,7 +505,7 @@ fn open_bay_warehouse(
 /// # Returns
 /// * `Ok(())`         - Prepare may run at `root`.
 /// * `Err(CoreError)` - A `clone_incomplete` or `not_a_warehouse` refusal, a refusal of
-///                      [`hold_warehouse_format`], or the `.forklift` could not be judged.
+///   [`hold_warehouse_format`], or the `.forklift` could not be judged.
 pub fn check_preparable(root: &Path, head: Head) -> Result<(), CoreError> {
     franchise_utils::gate(root)?;
 
@@ -1028,7 +1028,7 @@ pub fn has_warehouse_marker(forklift: &Path) -> Result<bool, String> {
 /// * `Ok(Some(mode))` - It holds a marker of this build's format.
 /// * `Ok(None)`       - It holds none.
 /// * `Err(String)`    - The marker cannot be read, is in another format, whose words this build
-///                      does not interpret, or does not name a mode this build knows.
+///   does not interpret, or does not name a mode this build knows.
 pub fn read_warehouse_marker(forklift: &Path) -> Result<Option<WarehouseMode>, String> {
     let Some(marker) = read_marker(forklift)? else {
         return Ok(None);
@@ -1163,9 +1163,9 @@ fn mark_warehouse(forklift: &Path, mode: PrepareMode) -> Result<(), String> {
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` - One note per created piece; empty if the warehouse was already
-///                       fully prepared.
+///   fully prepared.
 /// * `Err(String)`     - If the folder is a bay's, its marker cannot be read, or a folder or file
-///                       could not be created.
+///   could not be created.
 pub fn prepare_warehouse(mode: PrepareMode) -> Result<Vec<String>, String> {
     let forklift = forklift_root();
 
@@ -1436,7 +1436,7 @@ thread_local! {
 /// # Returns
 /// * `Ok(Placement)` - Whether the folder went in place; the staging folder is gone either way.
 /// * `Err(String)`   - The staging folder could not be made, `build` failed, or the rename failed
-///                     for another reason; nothing is in place.
+///   for another reason; nothing is in place.
 pub(crate) fn place_forklift(
     forklift: &Path,
     build: impl FnOnce(&Path) -> Result<(), String>,

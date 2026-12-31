@@ -94,7 +94,7 @@ impl PreviousOrigin {
 ///
 /// # Arguments
 /// * `client`   - The new server's client: not the origin-checked one, which refuses while the move
-///                stands.
+///   stands.
 /// * `info`     - Its handshake.
 /// * `_hold`    - A store-access hold, so nothing is evicted while the absent objects are counted.
 /// * `progress` - Where the fetch reports.
@@ -331,9 +331,9 @@ fn lacks_withheld(hash: &str) -> Result<bool, String> {
 ///
 /// # Arguments
 /// * `withheld` - What the check found withheld ([`Checked::withheld`]); with none, nothing is
-///                dialed.
+///   dialed.
 /// * `previous` - The previous origin as recorded; none when the record was missing or could not
-///                be read.
+///   be read.
 /// * `target`   - The new server's URL.
 /// * `token`    - The bearer token to dial the previous origin with.
 ///

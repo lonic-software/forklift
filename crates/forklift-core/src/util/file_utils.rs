@@ -211,9 +211,9 @@ pub fn is_fan_out_folder_name(name: &str) -> bool {
 /// # Returns
 /// * `Some((String, String))` - The folder and file name the path builder spells.
 /// * `None`                   - The path builder's spelling does not reach this entry, or either
-///                              spelling could not be read: a sweep leaves alone what it cannot
-///                              place. A caller that answers for the whole store reads
-///                              [`judged_loose_entry`] instead.
+///   spelling could not be read: a sweep leaves alone what it cannot
+///   place. A caller that answers for the whole store reads
+///   [`judged_loose_entry`] instead.
 pub fn canonical_loose_entry(folder: &Path, file_name: &str) -> Option<(String, String)> {
     judged_loose_entry(folder, file_name).ok().flatten()
 }
@@ -224,10 +224,10 @@ pub fn canonical_loose_entry(folder: &Path, file_name: &str) -> Option<(String, 
 /// # Returns
 /// * `Ok(Some((String, String)))` - The folder and file name the path builder spells.
 /// * `Ok(None)`                   - The path builder's spelling does not reach this entry: it is
-///                                  absent under one of the two spellings, or both open different
-///                                  entries.
+///   absent under one of the two spellings, or both open different
+///   entries.
 /// * `Err(String)`                - If either spelling could not be read, so whether it is this
-///                                  object is unknown.
+///   object is unknown.
 pub fn judged_loose_entry(
     folder: &Path,
     file_name: &str,
@@ -332,7 +332,7 @@ pub fn get_path_for_object_file(hash: &str) -> Result<PathBuf, String> {
 ///
 /// # Returns
 /// * `Some(String)` - The hash, if `path`'s last two components have the `<2 hex chars>/<rest>`
-///                     fan-out shape [`get_path_for_object`] produces (lowercase hex only).
+///   fan-out shape [`get_path_for_object`] produces (lowercase hex only).
 /// * `None`         - `path` does not have that shape (not an object path, or corrupt).
 pub fn hash_from_object_path(path: &Path) -> Option<String> {
     let file_name = path.file_name()?.to_str()?;
@@ -1855,19 +1855,19 @@ fn first_new<T>(
 ///
 /// # Returns
 /// * `Ok(())`      - The file was written, renamed into place, and its directory entry's own
-///                   durability was proven — including the taint re-check below, if
-///                   `taint_utils::activate` has been called in this process (see
-///                   `sync_dir_or_taint`); an unactivated process sees no change here.
+///   durability was proven — including the taint re-check below, if
+///   `taint_utils::activate` has been called in this process (see
+///   `sync_dir_or_taint`); an unactivated process sees no change here.
 /// * `Err(String)` - Either nothing landed: the temp write failed, the rename failed, or (once
-///                   activated) a taint stood for this root when it was re-checked, after the
-///                   temp's bytes were synced and before the rename, which refuses the write and
-///                   leaves `file_path` exactly as it was. The temp is removed in each case, so
-///                   a write that fails on a full disk does not keep it full.
-///                   Or the write landed and is not proven durable: the rename succeeded but the
-///                   following directory sync failed (recorded as a taint, once activated), or the
-///                   sync held and the re-check after it found a taint recorded while the write
-///                   was in flight, or could not read the taint state. A caller that must know
-///                   which reads `file_path` back.
+///   activated) a taint stood for this root when it was re-checked, after the
+///   temp's bytes were synced and before the rename, which refuses the write and
+///   leaves `file_path` exactly as it was. The temp is removed in each case, so
+///   a write that fails on a full disk does not keep it full.
+///   Or the write landed and is not proven durable: the rename succeeded but the
+///   following directory sync failed (recorded as a taint, once activated), or the
+///   sync held and the re-check after it found a taint recorded while the write
+///   was in flight, or could not read the taint state. A caller that must know
+///   which reads `file_path` back.
 ///
 /// [`write_file_compensating`] runs neither re-check.
 ///
@@ -1993,8 +1993,8 @@ fn write_file_atomically_as(
 /// # Returns
 /// * `Ok(())`      - `file_path` now holds `content`.
 /// * `Err(String)` - The write or the rename failed, and `file_path` still holds whatever it held
-///                   before; or the folder sync after the rename failed, and `file_path` holds
-///                   `content` with the durability of its new name unproven.
+///   before; or the folder sync after the rename failed, and `file_path` holds
+///   `content` with the durability of its new name unproven.
 pub(crate) fn replace_file_atomically(file_path: &Path, content: &[u8]) -> Result<(), String> {
     replace_file_atomically_as(file_path, content, file_path, Access::Kept)
 }
@@ -2064,7 +2064,7 @@ fn replace_file_atomically_as(
 /// # Returns
 /// * `Ok(())`      - `file_path` now holds `content` (not durably).
 /// * `Err(String)` - The write or the rename failed, and `file_path` still holds whatever it held
-///                   before.
+///   before.
 pub(crate) fn replace_file_unsynced(file_path: &Path, content: &[u8]) -> Result<(), String> {
     publish_replacement(file_path, content, false, file_path, Access::Kept)
 }
@@ -2560,8 +2560,8 @@ fn barrier_sync(
 /// # Arguments
 /// * `touched_parents` - Every distinct directory a rename just landed in, synced with each folder above it.
 /// * `flush_via`       - A regular file (a final, already-renamed path) to open write-mode for
-///                       the macOS device flush — a directory cannot be opened write-mode
-///                       (`EISDIR`), so the flush borrows any file guaranteed to already exist.
+///   the macOS device flush — a directory cannot be opened write-mode
+///   (`EISDIR`), so the flush borrows any file guaranteed to already exist.
 ///
 /// Unix only, exactly like [`sync_dir`]: on non-Unix targets there is no directory handle to
 /// fsync at all (NTFS gives the ordering some other way — see `sync_dir`'s doc comment), so the
@@ -3021,43 +3021,43 @@ impl WriteBatch {
     ///
     /// # Returns
     /// * `Ok(())`      - Every staged write is durable and visible at its final path, and (once
-    ///                   [`taint_utils::activate`] has been called in this process) no durability
-    ///                   taint was found standing for this batch's storage root on the re-check
-    ///                   that runs right before this returns — see [`sync_result_or_taint`]. An
-    ///                   unactivated process skips that re-check entirely.
+    ///   [`taint_utils::activate`] has been called in this process) no durability
+    ///   taint was found standing for this batch's storage root on the re-check
+    ///   that runs right before this returns — see [`sync_result_or_taint`]. An
+    ///   unactivated process skips that re-check entirely.
     /// * `Err(String)` - A reserved path was never staged, a taint stood before the first rename,
-    ///                   or a temp-fsync, rename, or
-    ///                   directory-sync step of the barrier failed. Either way the batch is dead:
-    ///                   every remaining staged temp was best-effort removed before returning, so
-    ///                   nothing staged here survives to be published later — but what is already
-    ///                   on disk depends on which step failed. A leaked reservation is caught
-    ///                   before the barrier ever runs, so nothing in this batch was renamed. A
-    ///                   temp-fsync failure, or a taint standing (or unreadable) when the renames
-    ///                   would begin, means the same: no rename has happened yet, so no
-    ///                   final path is visible. A rename failure means every entry renamed before
-    ///                   it is visible, and — when [`fsync_enabled`] (skipped, like every other
-    ///                   sync step, when it is off) — its directory got a best-effort attempt at
-    ///                   being fsynced before this error returned; an attempt, not a proof, since
-    ///                   that attempt can itself also fail (see [`run_write_barrier`]). A failure
-    ///                   in the barrier's own trailing directory sync (every rename already
-    ///                   succeeded) means every entry is visible, but directory durability is only
-    ///                   best-effort attempted, not proven. In every case there is no per-path
-    ///                   record of which case applies — the caller must
-    ///                   treat the whole batch as unpublished. A failed `finish` can also leave
-    ///                   names visible whose directory entries are not proven durable (the
-    ///                   trailing-sync case above, and the rename-failure case's own visible
-    ///                   prefix); a retry that dedupes via [`does_object_exist`] will see such a
-    ///                   name and treat it as already stored. Callers whose retry correctness
-    ///                   depends on visible-implies-durable must not rely on that after a failed
-    ///                   `finish` unless [`taint_utils::activate`] has been called: activated, both
-    ///                   of those directory-sync failures record a durability taint for exactly the
-    ///                   affected final paths (see [`taint_after_sync_failure`]), which
-    ///                   [`does_object_exist`]'s own gate then refuses to answer past rather than
-    ///                   silently trusting. In an activated process a later
-    ///                   [`heal_utils::heal_if_tainted`](crate::util::heal_utils::heal_if_tainted)
-    ///                   call (run automatically at the CLI's storage-scope entry) restages exactly
-    ///                   those paths and clears the taint once every one of them is proven durable
-    ///                   again.
+    ///   or a temp-fsync, rename, or
+    ///   directory-sync step of the barrier failed. Either way the batch is dead:
+    ///   every remaining staged temp was best-effort removed before returning, so
+    ///   nothing staged here survives to be published later — but what is already
+    ///   on disk depends on which step failed. A leaked reservation is caught
+    ///   before the barrier ever runs, so nothing in this batch was renamed. A
+    ///   temp-fsync failure, or a taint standing (or unreadable) when the renames
+    ///   would begin, means the same: no rename has happened yet, so no
+    ///   final path is visible. A rename failure means every entry renamed before
+    ///   it is visible, and — when [`fsync_enabled`] (skipped, like every other
+    ///   sync step, when it is off) — its directory got a best-effort attempt at
+    ///   being fsynced before this error returned; an attempt, not a proof, since
+    ///   that attempt can itself also fail (see [`run_write_barrier`]). A failure
+    ///   in the barrier's own trailing directory sync (every rename already
+    ///   succeeded) means every entry is visible, but directory durability is only
+    ///   best-effort attempted, not proven. In every case there is no per-path
+    ///   record of which case applies — the caller must
+    ///   treat the whole batch as unpublished. A failed `finish` can also leave
+    ///   names visible whose directory entries are not proven durable (the
+    ///   trailing-sync case above, and the rename-failure case's own visible
+    ///   prefix); a retry that dedupes via [`does_object_exist`] will see such a
+    ///   name and treat it as already stored. Callers whose retry correctness
+    ///   depends on visible-implies-durable must not rely on that after a failed
+    ///   `finish` unless [`taint_utils::activate`] has been called: activated, both
+    ///   of those directory-sync failures record a durability taint for exactly the
+    ///   affected final paths (see [`taint_after_sync_failure`]), which
+    ///   [`does_object_exist`]'s own gate then refuses to answer past rather than
+    ///   silently trusting. In an activated process a later
+    ///   [`heal_utils::heal_if_tainted`](crate::util::heal_utils::heal_if_tainted)
+    ///   call (run automatically at the CLI's storage-scope entry) restages exactly
+    ///   those paths and clears the taint once every one of them is proven durable
+    ///   again.
     pub fn finish(&self) -> Result<(), String> {
         let (pending, leaked) = {
             let mut state = self.state.lock().expect("write batch lock poisoned");
@@ -3490,10 +3490,10 @@ pub(crate) enum Unreadable {
 /// # Returns
 /// * `Ok(StoreReadOutcome)` - See [`StoreReadOutcome`].
 /// * `Err(String)`          - The store itself could not be consulted at all (the pack registry
-///                            failed to load, or the loose read hit an I/O error that is neither
-///                            `NotFound` nor content-shaped) — an environment failure, unknown
-///                            rather than decisive: it says nothing about whether a subsequent
-///                            ordinary read would succeed or fail.
+///   failed to load, or the loose read hit an I/O error that is neither
+///   `NotFound` nor content-shaped) — an environment failure, unknown
+///   rather than decisive: it says nothing about whether a subsequent
+///   ordinary read would succeed or fail.
 pub(crate) fn read_object_classified(hash: &str) -> Result<StoreReadOutcome, String> {
     use crate::util::pack_utils::PackRetrieval;
 
@@ -3675,7 +3675,7 @@ fn run_before_loose_read() {
 /// # Returns
 /// * `Ok(Vec<u8>)`  - The object's bytes; they hash to `hash`.
 /// * `Err(String)`  - The bytes do not decompress, or decompress to other content; the message
-///                    names `hash`.
+///   names `hash`.
 pub(crate) fn decode_loose(hash: &str, compressed: &[u8]) -> Result<Vec<u8>, String> {
     // Trusted bytes: a loose file is self-written from hash-verified plaintext, never foreign
     // compressed bytes, and the grandfathered-giant contract requires this read to stay
@@ -3865,7 +3865,7 @@ fn read_absent(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<
 /// # Returns
 /// * `Ok(Ok(()))`          - It does.
 /// * `Ok(Err(String))`     - It does not decompress, or decompresses to other content; the message
-///                           names `hash`, as [`decode_loose`]'s does.
+///   names `hash`, as [`decode_loose`]'s does.
 /// * `Err(std::io::Error)` - `reader` itself failed: nothing is known about the file.
 pub(crate) fn verify_loose(
     hash: &str,
@@ -3986,7 +3986,7 @@ fn read_cache_put(hash: &str, bytes: std::sync::Arc<Vec<u8>>) {
 ///
 /// # Arguments
 /// * `key` - The warehouse path key of the directory to retrieve the inventory for
-///           (see `WarehousePath::as_key`).
+///   (see `WarehousePath::as_key`).
 ///
 /// # Returns
 /// * `Ok(Vec<u8>)` - The bytes of the inventory data file.
@@ -4014,7 +4014,7 @@ pub fn retrieve_inventory_by_key(key: &str) -> Result<(PathBuf, Vec<u8>), String
 /// * `Ok((PathBuf, None))` - If the inventory file was not found:
 ///    * `PathBuf` - The path where the inventory file should have been.
 /// * `Err(String)` - If the inventory file exists but could not be read, or the shard's address is
-/// damaged (see [`judge_shard_address`]).
+///   damaged (see [`judge_shard_address`]).
 pub fn retrieve_inventory_or_none_by_key(key: &str) -> Result<(PathBuf, Option<Vec<u8>>), String> {
     let (file_path, present) = judge_shard_address(key)?;
 
@@ -4050,7 +4050,7 @@ pub fn retrieve_inventory_or_none_by_key(key: &str) -> Result<(PathBuf, Option<V
 /// # Returns
 /// * `Ok((PathBuf, bool))` - The shard's path, and whether a shard file is there.
 /// * `Err(String)`         - If a level of the address is not what Forklift makes there, or could
-///                           not be read.
+///   not be read.
 pub fn judge_shard_address(key: &str) -> Result<(PathBuf, bool), String> {
     let file_path = get_inventory_data_path_for_key(key)?;
     let present = judge_shard_file(key, &file_path)?;
@@ -4455,8 +4455,8 @@ pub fn get_inventory_data_path_for_key(key: &str) -> Result<PathBuf, String> {
 /// * `Ok(true)`    - If the object exists.
 /// * `Ok(false)`   - If the object does not exist.
 /// * `Err(String)` - If an error occurred while checking if the object exists, or (loose-path
-///                   only, and only once activated) a durability taint is standing for this
-///                   root — never a false "does not exist" in that case.
+///   only, and only once activated) a durability taint is standing for this
+///   root — never a false "does not exist" in that case.
 pub fn does_object_exist(hash: &str) -> Result<bool, String> {
     // Cached packs first: a resident-index lookup is syscall-free, so a packed object needs no
     // stat — and, as this function's own doc comment explains, no taint-gate check either.
@@ -4565,7 +4565,7 @@ fn loose_header(hash: &str) -> Option<Vec<u8>> {
 /// * `Ok(true)`    - The object is present.
 /// * `Ok(false)`   - Neither a pack nor the loose store holds it, and no unreadable index might.
 /// * `Err(String)` - The object may be present but cannot be read, so the walk cannot know what
-///                   it references; or the store could not be consulted.
+///   it references; or the store could not be consulted.
 pub(crate) fn is_present_for_sweep(hash: &str) -> Result<bool, String> {
     if does_object_exist(hash)? {
         return Ok(true);
@@ -5383,10 +5383,10 @@ impl IgnoreRules {
     ///
     /// # Arguments
     /// * `parent`    - The context of the directory's parent ([`RuleContext::above_root`] for the
-    ///                 root).
+    ///   root).
     /// * `dir_key`   - The warehouse path key of the directory (`""` for the root).
     /// * `gitignore` - Reads the directory's `.gitignore` (see [`read_gitignore_in`] and
-    ///                 [`read_gitignore_at`]); called only when the file is needed.
+    ///   [`read_gitignore_at`]); called only when the file is needed.
     ///
     /// # Returns
     /// * `Ok(RuleContext)` - The directory's context.
@@ -5468,14 +5468,14 @@ impl IgnoreRules {
     /// # Arguments
     /// * `key`          - The warehouse path key (see `WarehousePath::as_key`).
     /// * `is_directory` - Whether the path is a directory on disk (a symbolic link is not), for
-    ///                    the rules that match only directories.
+    ///   the rules that match only directories.
     /// * `tracked`      - Whether the path is tracked as what it is on disk now: a file with a
-    ///                    live entry in its parent's shard, a directory whose key is registered.
-    ///                    The walks ask through `inventory_utils::rule_verdict`, which also tells
-    ///                    a tracked name of the other type apart; call this directly only with
-    ///                    that answer.
+    ///   live entry in its parent's shard, a directory whose key is registered.
+    ///   The walks ask through `inventory_utils::rule_verdict`, which also tells
+    ///   a tracked name of the other type apart; call this directly only with
+    ///   that answer.
     /// * `parent`       - The context of the path's parent directory (see
-    ///                    [`IgnoreRules::enter`]).
+    ///   [`IgnoreRules::enter`]).
     ///
     /// # Returns
     /// * `true`  - If the path should be skipped.
@@ -5548,9 +5548,9 @@ pub const FILENAME_GITIGNORE: &str = ".gitignore";
 /// # Returns
 /// * Ok(IgnoreRules) - The rules.
 /// * Err(String)     - If the ignore file could not be read, or was refused: a symbolic link or
-///                     folder, a conflict marker, an invisible or control character, or a
-///                     regex line with whitespace around its regex, matching the empty string,
-///                     or not compiling.
+///   folder, a conflict marker, an invisible or control character, or a
+///   regex line with whitespace around its regex, matching the empty string,
+///   or not compiling.
 pub fn get_ignore_rules() -> Result<IgnoreRules, String> {
     ignore_rules_from(read_ignore_file()?.as_deref())
 }
@@ -5669,7 +5669,7 @@ pub fn ignore_file_path() -> PathBuf {
 /// * `Ok(Some(String))` - The file's content.
 /// * `Ok(None)`         - There is no ignore file.
 /// * `Err(IgnoreFileError)` - The file is refused (a symbolic link or not a regular file), or
-///                            could not be read.
+///   could not be read.
 pub fn read_ignore_file() -> Result<Option<String>, IgnoreFileError> {
     let path = ignore_file_path();
     let unreadable = |e: std::io::Error| {
@@ -6232,7 +6232,7 @@ pub fn is_directory(path: &Path) -> Result<bool, String> {
 /// # Returns
 /// * `Ok(&Path)`   - The path of the parent folder.
 /// * `Err(String)` - The error message, if there was an error while retrieving the path of the
-/// parent folder.
+///   parent folder.
 pub fn get_parent_folder_of_file(file_path: &str) -> Result<&Path, String> {
     Path::new(file_path).parent().ok_or("Error while getting parent folder of file.".to_string())
 }

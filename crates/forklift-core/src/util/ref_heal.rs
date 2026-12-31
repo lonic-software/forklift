@@ -1118,8 +1118,8 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
 ///
 /// # Returns
 /// * `Ok(Repair)`  - What it rebuilt and what it refused, where it stopped, and the damaged refs
-///                   it never judged. Over damaged tombstones it writes nothing: every ref it
-///                   would rebuild is refused for them, and it stops, mending no copy.
+///   it never judged. Over damaged tombstones it writes nothing: every ref it
+///   would rebuild is refused for them, and it stops, mending no copy.
 /// * `Err(String)` - If the user refs could not be listed.
 pub fn repair(pass: Pass) -> Result<Repair, String> {
     let mut report = Repair::default();
@@ -1365,7 +1365,7 @@ fn orphans_tombstones_note(error: &str) -> String {
 /// # Returns
 /// * `Ok(kept)`    - The kept refs' paths, by pallet; none where the folder is not there.
 /// * `Err(String)` - The note saying no orphan is judged: a link stands at the folder, or it could
-///                   not be read, so a copy could not be told apart from what a removal left.
+///   not be read, so a copy could not be told apart from what a removal left.
 fn keepsakes() -> Result<BTreeMap<String, Vec<PathBuf>>, String> {
     let folder = crate::globals::forklift_root().join(FOLDER_NAME_REMOVED_REFS);
     let unjudged = |why: String| {
@@ -2715,7 +2715,7 @@ impl DescentWalk {
 ///
 /// # Returns
 /// * `Err((copy_side, error))` - Neither walk settled it and one failed: whether it was the
-///                               copy's walk, and what the failed parcel read tells.
+///   copy's walk, and what the failed parcel read tells.
 fn which_descends(
     copy: &str,
     salvaged: &str,
@@ -2943,11 +2943,11 @@ fn choose_meta(
 ///
 /// # Returns
 /// * `Err((reason, owner))` - Why not, and whose refusal that is: [`Owner::Unrebuildable`] when
-///                            `head` fails verification, [`Owner::OfficeUnborn`] when the office is unborn
-///                            beside an anchor, which refuses before `head` is read, the trust
-///                            read's owner ([`trust_read_owner`]) when the anchor could not be
-///                            read, else as [`verify_meta_against`] says; [`Owner::Unread`] when
-///                            the office could not be read.
+///   `head` fails verification, [`Owner::OfficeUnborn`] when the office is unborn
+///   beside an anchor, which refuses before `head` is read, the trust
+///   read's owner ([`trust_read_owner`]) when the anchor could not be
+///   read, else as [`verify_meta_against`] says; [`Owner::Unread`] when
+///   the office could not be read.
 fn verify_meta_head(
     name: &str,
     head: &str,
@@ -3033,11 +3033,11 @@ fn trust_read_owner(error: &crate::util::office_utils::TrustReadError) -> Owner 
 ///
 /// # Returns
 /// * `Err((reason, owner))` - [`Owner::Unrebuildable`] when the verdict is on `head`'s history (a
-///                            rule it breaks, or a parcel of it the store decided is absent or
-///                            holds damaged); [`Owner::Newer`] when what it needs is in a format this
-///                            build does not know; [`Owner::OfficeUnborn`] or [`Owner::Trust`]
-///                            when the trust state it is checked against refuses, read whole;
-///                            [`Owner::Unread`] when the refusal says nothing of it.
+///   rule it breaks, or a parcel of it the store decided is absent or
+///   holds damaged); [`Owner::Newer`] when what it needs is in a format this
+///   build does not know; [`Owner::OfficeUnborn`] or [`Owner::Trust`]
+///   when the trust state it is checked against refuses, read whole;
+///   [`Owner::Unread`] when the refusal says nothing of it.
 fn verify_meta_against(
     name: &str,
     head: &str,
@@ -3448,9 +3448,9 @@ fn is_redactions(state: &MetaState) -> bool {
 ///
 /// # Returns
 /// * `Ok(MetaRepair)`      - What it rebuilt, and in [`Pass::AfterTaint`] what it refused; and
-///                           what the trust file repair wrote and noted.
+///   what the trust file repair wrote and noted.
 /// * `Err(TrustStopped)`   - The trust file repair's refusal, with the office rebuild that
-///                           landed before it.
+///   landed before it.
 pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
     let mut report = Repair::default();
     let mut tainted = None;
@@ -3569,7 +3569,7 @@ enum RedactionsJudged {
 ///
 /// # Returns
 /// * `Some(RedactionsJudged)` - What was judged of `redactions`, when the office's own judgment
-///                              got that far.
+///   got that far.
 fn rebuild_office(
     state: &MetaState,
     redactions: Option<&MetaState>,

@@ -587,8 +587,8 @@ fn encode_parcel_signature(signature: &ParcelSignature) -> Vec<u8> {
 /// * `Ok(Some(ParcelSignature))` - The stored signature.
 /// * `Ok(None)`                  - If the parcel has no signature.
 /// * `Err(String)`               - A [`RefusalCode::SignatureDamaged`] refusal when the stored
-///                                   signature cannot be read or does not parse, which for a newer
-///                                   format version also says an upgrade may read it.
+///   signature cannot be read or does not parse, which for a newer
+///   format version also says an upgrade may read it.
 pub fn load_parcel_signature(parcel_hash: &str) -> Result<Option<ParcelSignature>, String> {
     load_raw_parcel_signature(parcel_hash)?
         .map(|bytes| decode_stored_parcel_signature(&bytes, parcel_hash))
@@ -708,7 +708,7 @@ fn signature_damaged_saying(why: String, so: &str) -> String {
 /// * `Ok(Some(Vec<u8>))` - The signature bytes.
 /// * `Ok(None)`          - If the parcel has no signature.
 /// * `Err(String)`       - A [`RefusalCode::SignatureDamaged`] refusal when the sidecar could not
-///                         be read, or an unreadable table might hold the signature.
+///   be read, or an unreadable table might hold the signature.
 pub fn load_raw_parcel_signature(parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
     if let pack_utils::TabledSignature::Found(bytes) =
         pack_utils::tabled_signature(parcel_hash, false)?
@@ -834,7 +834,7 @@ impl SignatureBatch {
     /// # Returns
     /// * `Ok(StoredSignatures)` - How many the whole batch stored and skipped.
     /// * `Err(String)`          - If a signature is malformed, conflicts under
-    ///                            [`OnConflict::Refuse`], or a table could not be written.
+    ///   [`OnConflict::Refuse`], or a table could not be written.
     pub(crate) fn finish(mut self) -> Result<StoredSignatures, String> {
         self.publish()?;
         Ok(self.counts)

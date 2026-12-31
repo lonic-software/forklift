@@ -49,20 +49,20 @@ use std::path::{Path, PathBuf};
 /// # Arguments
 /// * `url`       - The remote to clone.
 /// * `directory` - The directory to create the warehouse in (must be empty or absent, or hold an
-///                 unfinished clone of `url`).
+///   unfinished clone of `url`).
 /// * `pallet`    - The pallet to check out (default: the remote's default pallet).
 /// * `token`     - The bearer token, when the remote requires one (also remembered in
-///                 the warehouse configuration).
+///   the warehouse configuration).
 /// * `only`      - When non-empty, clone **sparsely**: fetch the full signed history but
-///                 only the content under these subtree path(s), leaving the rest sealed by
-///                 hash. The remote's whole-store bundle is skipped, and the remote is
-///                 recorded as this sparse warehouse's origin (lift refuses to publish
-///                 elsewhere).
+///   only the content under these subtree path(s), leaving the rest sealed by
+///   hash. The remote's whole-store bundle is skipped, and the remote is
+///   recorded as this sparse warehouse's origin (lift refuses to publish
+///   elsewhere).
 /// * `cache`     - Clone as a **cache**: mark the warehouse as one that may lack content
-///                 its history reaches. Like a sparse clone, it skips the bundle and
-///                 records its origin. Never combined with `only` (the CLI refuses that).
+///   its history reaches. Like a sparse clone, it skips the bundle and
+///   records its origin. Never combined with `only` (the CLI refuses that).
 /// * `expect`    - The genesis the remote's trust anchor must have (an out-of-band pin),
-///                 checked against the handshake before anything is downloaded or created.
+///   checked against the handshake before anything is downloaded or created.
 ///
 /// # Returns
 /// * `Ok(())` - If the clone is ready to work in.

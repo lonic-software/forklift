@@ -26,9 +26,9 @@ use serde::Serialize;
 /// # Arguments
 /// * `url`          - The new server.
 /// * `token`        - The new server's bearer token, set as `remote.token` with the URL; without
-///                    it the current `remote.token` is used.
+///   it the current `remote.token` is used.
 /// * `store_access` - The command's shared store-access hold, so nothing is evicted while the
-///                    absent content is counted.
+///   absent content is counted.
 ///
 /// # Returns
 /// * `Ok(())`      - The origin is the new server.

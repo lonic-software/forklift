@@ -370,7 +370,7 @@ fn status(dir: &Path, record: MergeRecord, digest: Option<&str>) -> Result<Statu
 ///
 /// # Arguments
 /// * `agreement` - The pallet and head heal resolved for the bay, or `None` when it stands on no
-///                 parcel: a state's copy must name them to be written back.
+///   parcel: a state's copy must name them to be written back.
 /// * `notes`     - Where a copy that could not be re-synced is noted.
 ///
 /// # Returns

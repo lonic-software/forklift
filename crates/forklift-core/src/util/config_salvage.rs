@@ -397,7 +397,7 @@ fn line_of(text: &str, at: usize) -> usize {
 /// * `None`             - Nothing: the rest is no header and no entry.
 /// * `Some(Some(key))`  - An entry, whose key (dotted, relative to its section) is `key`.
 /// * `Some(None)`       - A header, or something no reading can tell, since the rest holds
-///                        damage of its own.
+///   damage of its own.
 fn hidden_line(text: &str, after: usize) -> Option<Option<Vec<String>>> {
     let rest = &text[after..];
     let rest = &rest[..rest.find('\n').unwrap_or(rest.len())];

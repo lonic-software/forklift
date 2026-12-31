@@ -688,8 +688,8 @@ impl MemoryRefStore {
     /// # Returns
     /// * `Ok(MemoryRefStore)` - The store.
     /// * `Err(String)`        - An item this build does not keep: an unknown sort key, a pallet with
-    ///                          no name, an attribute its kind of item does not carry, or a sort key
-    ///                          listed twice.
+    ///   no name, an attribute its kind of item does not carry, or a sort key
+    ///   listed twice.
     pub fn from_items(items: &[(String, String, String)]) -> Result<MemoryRefStore, String> {
         let store = MemoryRefStore::new();
         let mut state = store.state.lock().unwrap();

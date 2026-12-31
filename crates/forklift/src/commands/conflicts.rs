@@ -16,7 +16,7 @@ use serde::Serialize;
 ///
 /// # Returns
 /// * `Ok(())`      - Whether or not there are conflicts (an empty list is a valid
-///                   answer — an agent checks the list, not an error).
+///   answer — an agent checks the list, not an error).
 /// * `Err(String)` - If the inventory or a working file could not be read.
 pub fn handle_command() -> Result<(), String> {
     let paths = inventory_utils::list_conflict_paths()?;
