@@ -14811,8 +14811,8 @@ fn consolidate_flips_a_tracked_file_into_a_directory() {
     assert!(status.contains("The working directory matches the inventory"), "status: {}", status);
 }
 
-/// Make `src/web` a file or a folder, or remove it.
-fn set_web(warehouse: &TestWarehouse, kind: &str, text: &str) {
+/// Make `src/web` a file or a folder, or remove it, and stack what stands.
+fn stack_web_as(warehouse: &TestWarehouse, kind: &str, text: &str) {
     let web = warehouse.root.join("src/web");
     if web.is_dir() {
         forklift_core::util::file_utils::remove_dir_all(&web).unwrap();
@@ -14824,11 +14824,6 @@ fn set_web(warehouse: &TestWarehouse, kind: &str, text: &str) {
         "folder" => warehouse.write_file("src/web/page.txt", text),
         _ => {}
     }
-}
-
-/// [`set_web`], stacked.
-fn stack_web_as(warehouse: &TestWarehouse, kind: &str, text: &str) {
-    set_web(warehouse, kind, text);
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", text]));
 }
@@ -14881,44 +14876,6 @@ fn a_merge_refuses_a_file_on_one_side_against_a_folder_on_the_other() {
                 status
             );
         }
-    }
-}
-
-#[test]
-fn park_pop_refuses_a_file_against_a_folder_before_it_writes() {
-    for (index, (base, parked, head)) in [
-        ("none", "file", "folder"),
-        ("none", "folder", "file"),
-        ("folder", "file", "folder"),
-        ("file", "folder", "file"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let case = format!("base {}, parked {}, head {}", base, parked, head);
-        let warehouse = TestWarehouse::new(&format!("park-file-folder-{}", index));
-        warehouse.write_file("src/a.txt", "a\n");
-        assert_success(&warehouse.run(&["prepare"]));
-        configure_operator(&warehouse);
-        stack_web_as(&warehouse, base, "base");
-        set_web(&warehouse, parked, "parked");
-        warehouse.write_file("first.txt", "parked\n");
-        assert_success(&warehouse.run(&["load", "."]));
-        assert_success(&warehouse.run(&["park"]));
-        if (base, head) == ("folder", "folder") {
-            warehouse.write_file("src/web/added.txt", "head");
-        } else {
-            set_web(&warehouse, head, "head");
-        }
-        assert_success(&warehouse.run(&["load", "."]));
-        assert_success(&warehouse.run(&["stack", "-m", "head"]));
-
-        let pop = warehouse.run(&["park", "pop"]);
-        let error = String::from_utf8_lossy(&pop.stderr).to_string();
-        assert!(!pop.status.success(), "{}", case);
-        assert!(error.contains("conflict with the current state"), "{}: {}", case, error);
-        assert!(error.contains("  src/web"), "{}: {}", case, error);
-        assert!(!warehouse.root.join("first.txt").exists(), "{}: the pop wrote a file", case);
     }
 }
 

@@ -1056,7 +1056,6 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **A file on one side of a merge no longer replaces a folder of the same name on the other.** In a
   bay that checks out only some folders, such a merge outside them dropped our side without a
   conflict; in a full bay it could stop halfway. Both are now refused before anything is written.
-  `park pop` and `park apply` refuse such parked work the same way.
 
 - **A remote of another protocol version is refused with the side to update.** The message said
   "Update the older side." without saying which side that was. It now says either to update this
