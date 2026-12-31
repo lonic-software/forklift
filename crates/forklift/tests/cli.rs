@@ -4935,6 +4935,48 @@ fn a_pop_finishes_one_that_stopped_before_it_staged() {
     assert_eq!(status["data"]["unstaged_count"], 0, "{status}");
 }
 
+/// The removed files lie below the symlink the first run wrote, which must not be followed.
+#[cfg(unix)]
+#[test]
+fn a_pop_finishes_one_that_turned_a_folder_into_a_symlink() {
+    let link = |warehouse: &TestWarehouse| {
+        forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("dir")).unwrap();
+        std::os::unix::fs::symlink("other", warehouse.root.join("dir")).unwrap();
+    };
+    let warehouse = with_parked("park-symlink-retry", &["dir/a.txt", "other/a.txt"], link);
+    link(&warehouse);
+
+    assert_success(&warehouse.run(&["park", "pop"]));
+
+    assert!(warehouse.root.join("dir").is_symlink());
+    assert!(warehouse.root.join("other/a.txt").exists());
+    let status = stdout(&warehouse.run(&["--json", "stocktake"]));
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["data"]["staged_count"], 2, "{status}");
+    assert_eq!(status["data"]["unstaged_count"], 0, "{status}");
+}
+
+/// On a volume that ignores case the old name still opens the renamed file, which must survive.
+#[test]
+fn a_pop_finishes_one_that_changed_only_the_case_of_a_name() {
+    for text in ["base\n", "parked\n"] {
+        let rename = |warehouse: &TestWarehouse| {
+            let old = warehouse.root.join("name.txt");
+            forklift_core::util::file_utils::rename(&old, warehouse.root.join("Name.txt")).unwrap();
+            warehouse.write_file("Name.txt", text);
+        };
+        let warehouse = with_parked("park-case-retry", &["name.txt"], rename);
+        rename(&warehouse);
+
+        assert_success(&warehouse.run(&["park", "pop"]));
+
+        assert_eq!(std::fs::read_to_string(warehouse.root.join("Name.txt")).unwrap(), text);
+        let status = stdout(&warehouse.run(&["--json", "stocktake"]));
+        let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+        assert_eq!(status["data"]["unstaged_count"], 0, "{status}");
+    }
+}
+
 /// Matching bytes on disk are not enough: a third version that is staged would be lost.
 #[test]
 fn an_unpark_keeps_a_staged_version_behind_a_matching_file() {

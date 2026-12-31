@@ -525,27 +525,33 @@ async fn plan(
         aliases: Vec::new(),
     };
 
+    let mut check = alias_utils::AliasCheck::new();
+
     for op in ops {
         let (FileOp::Write { path, .. } | FileOp::Remove { path }) = &op;
-        let staged = carried.iter().find(|entry| &entry.path == path);
+        // Carried entries come sorted by path.
+        let staged = carried
+            .binary_search_by(|entry| entry.path.as_str().cmp(path))
+            .ok()
+            .map(|index| &carried[index]);
 
         match staged {
-            Some(staged) if result_stands(&op, staged)? => {
-                let in_head = object_utils::resolve_tree_file(head, path)?;
-                let staged_file = staged
-                    .entry
-                    .as_ref()
-                    .filter(|entry| entry.state == InventoryItemState::Normal)
-                    .map(|entry| (entry.hash.clone(), entry.item_type));
-
+            Some(staged) if result_stands(&mut check, &op, staged)? => {
                 if holds(staged, &op) {
                     plan.edited.remove(path);
-                } else if staged_file == in_head {
+                } else if staged_as_head(staged, head)? {
                     plan.edited.remove(path);
                     plan.stage.push(op);
                 } else {
                     plan.apply.push(op);
                 }
+            }
+            // The file is there under another spelling, as after a change of case alone: removing it
+            // would remove the new name's file.
+            None if matches!(op, FileOp::Remove { .. })
+                && shift_utils::no_working_file_at(&mut check, path)? =>
+            {
+                plan.stage.push(op)
             }
             _ => plan.apply.push(op),
         }
@@ -557,27 +563,42 @@ async fn plan(
         alias_utils::split_collisions(&shift_utils::collect_collisions(&plan.apply, removed_dirs)?);
     plan.aliases = aliases;
 
-    for path in untracked {
-        let written = plan.apply.iter().position(|op| match op {
-            FileOp::Write { path: written, .. } => *written == path,
-            FileOp::Remove { .. } => false,
-        });
-        let stands = match written.map(|index| &plan.apply[index]) {
-            Some(FileOp::Write { hash, item_type, .. }) => {
-                shift_utils::working_file_holds(&path, hash, *item_type)?
-            }
-            _ => false,
-        };
+    let mut untracked: BTreeSet<String> = untracked.into_iter().collect();
+    let mut apply = Vec::new();
 
-        if let (Some(index), true) = (written, stands) {
-            let op = plan.apply.remove(index);
-            plan.stage.push(op);
-        } else if !plan.edited.contains(&path) && !plan.conflicts.contains(&path) {
-            plan.conflicts.push(path);
+    for op in std::mem::take(&mut plan.apply) {
+        match &op {
+            FileOp::Write { path, hash, item_type, .. }
+                if untracked.contains(path)
+                    && shift_utils::working_file_holds(&mut check, path, hash, *item_type)? =>
+            {
+                untracked.remove(path);
+                plan.stage.push(op);
+            }
+            _ => apply.push(op),
         }
     }
+    plan.apply = apply;
+
+    for path in &plan.conflicts {
+        untracked.remove(path);
+    }
+    plan.conflicts.extend(untracked.into_iter().filter(|path| !plan.edited.contains(path)));
 
     Ok(plan)
+}
+
+/// Whether the bay stages at this path exactly what the head holds there.
+fn staged_as_head(staged: &CarriedEntry, head: &str) -> Result<bool, String> {
+    let in_head = object_utils::resolve_tree_file(head, &staged.path)?;
+
+    Ok(match &staged.entry {
+        Some(entry) if entry.state == InventoryItemState::Normal => {
+            in_head == Some((entry.hash.clone(), entry.item_type))
+        }
+        Some(entry) => entry.state == InventoryItemState::Deleted && in_head.is_none(),
+        None => in_head.is_none(),
+    })
 }
 
 /// Whether the staged entry is what `op` stages.
@@ -600,17 +621,21 @@ fn holds(staged: &CarriedEntry, op: &FileOp) -> bool {
 
 /// Whether the working directory already holds what `op` leaves there. A file whose removal is
 /// staged but that stays on disk is untracked, and a file staged as unavailable has none.
-fn result_stands(op: &FileOp, staged: &CarriedEntry) -> Result<bool, String> {
+fn result_stands(
+    check: &mut alias_utils::AliasCheck,
+    op: &FileOp,
+    staged: &CarriedEntry,
+) -> Result<bool, String> {
     let unavailable =
         staged.entry.as_ref().is_some_and(|entry| entry.state == InventoryItemState::Unavailable);
 
     match op {
-        FileOp::Write { path, .. } if unavailable => shift_utils::no_working_file_at(path),
+        FileOp::Write { path, .. } if unavailable => shift_utils::no_working_file_at(check, path),
         FileOp::Write { path, hash, item_type, .. } => {
-            shift_utils::working_file_holds(path, hash, *item_type)
+            shift_utils::working_file_holds(check, path, hash, *item_type)
         }
         FileOp::Remove { .. } if holds(staged, op) => Ok(true),
-        FileOp::Remove { path } => shift_utils::no_working_file_at(path),
+        FileOp::Remove { path } => shift_utils::no_working_file_at(check, path),
     }
 }
 
@@ -1841,6 +1866,26 @@ mod tests {
         assert!(park_utils::read_parked().unwrap().is_empty());
         assert_eq!(staged_paths(&tree), vec!["a/x".to_string(), "b/y".to_string()]);
         assert!(test_support::file_holds(&warehouse.root, "a/x", b"work\n"));
+    }
+
+    /// An entry whose content is unavailable, or one in conflict, is not the head's lack of a file.
+    #[test]
+    fn an_entry_the_head_lacks_is_staged_as_the_head_only_when_absent_or_removed() {
+        let _warehouse = Warehouse::with_working_tree("park-staged-as-head");
+        let head = test_support::store_files(&[("a.txt", b"head\n")]);
+        let judged = |state: Option<InventoryItemState>| {
+            let entry = state.map(|state| shift_utils::CarriedItem {
+                hash: head.clone(),
+                item_type: DirEntryType::Normal,
+                state,
+            });
+            staged_as_head(&CarriedEntry { path: "new.txt".to_string(), entry }, &head).unwrap()
+        };
+
+        assert!(judged(None));
+        assert!(judged(Some(InventoryItemState::Deleted)));
+        assert!(!judged(Some(InventoryItemState::Normal)));
+        assert!(!judged(Some(InventoryItemState::Unavailable)));
     }
 
     /// The paths are taken as keys: one under another goes, and the root parks everything.

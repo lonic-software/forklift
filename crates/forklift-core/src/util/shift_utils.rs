@@ -689,9 +689,8 @@ pub fn collect_collisions(
             alias_utils::Verdict::Proceed => {}
             alias_utils::Verdict::Refuse(collision) => collisions.push(collision),
             alias_utils::Verdict::Exists => {
-                let fs_path = Path::new(path);
-
-                if fs_path.is_dir()
+                // Unfollowed: a symlink to a folder is not one.
+                if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
                     && inventory_utils::directory_is_safe_to_replace(check.ledger()?, path)?
                 {
                     continue;
@@ -1070,28 +1069,27 @@ pub fn write_tracked_file_from(
     write_regular_file(fs_path, path, &content, item_type)
 }
 
-/// Whether no file or link stands at `path`: nothing is there, or a folder is.
-pub fn no_working_file_at(path: &str) -> Result<bool, String> {
-    check_working_path(path)?;
-
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(true)
-        }
-        Err(e) => Err(format!("Error while reading \"{}\": {}", path, e)),
+/// Whether no file or link is listed at `path`: nothing is there, a folder is, or what opens there
+/// is another entry (one listed under another spelling, or below a symlink).
+pub fn no_working_file_at(check: &mut alias_utils::AliasCheck, path: &str) -> Result<bool, String> {
+    if check.resolve(path)?.as_deref() != Some(path) {
+        return Ok(true);
     }
+
+    let metadata = file_utils::get_symlink_metadata_for_path(Path::new(path))?;
+
+    Ok(metadata.is_dir())
 }
 
 /// Whether the file at `path` holds the content `hash` names, as a file of kind `item_type`. Reads
 /// and hashes the file.
-pub fn working_file_holds(path: &str, hash: &str, item_type: DirEntryType) -> Result<bool, String> {
-    if no_working_file_at(path)? {
+pub fn working_file_holds(
+    check: &mut alias_utils::AliasCheck,
+    path: &str,
+    hash: &str,
+    item_type: DirEntryType,
+) -> Result<bool, String> {
+    if no_working_file_at(check, path)? {
         return Ok(false);
     }
 
