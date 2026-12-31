@@ -3,7 +3,7 @@
 //! the umask allows.
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 use forklift_core::util::file_utils::{self, CRASH_POINT_EXIT_CODE};
 
@@ -46,7 +46,7 @@ impl Warehouse {
         warehouse
     }
 
-    fn command(&self, args: &[&str]) -> std::process::Command {
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = forklift_command();
         command
             .args(args)
@@ -64,7 +64,9 @@ impl Warehouse {
 
     fn write_all<'a>(&self, files: impl Iterator<Item = (&'a str, &'a [u8])>) {
         for (file, content) in files {
-            std::fs::write(self.root.join(file), content).unwrap();
+            let path = self.root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
         }
     }
 
@@ -179,7 +181,7 @@ fn permissions_are_the_users_apart_from_the_executable_bit() {
 
     let shift_under_umask_027 = |pallet: &str| {
         let forklift = warehouse.command(&[]);
-        let mut shell = std::process::Command::new("sh");
+        let mut shell = Command::new("sh");
         shell.args(["-c", "umask 027 && exec \"$0\" shift \"$1\""]);
         shell.arg(forklift.get_program()).arg(pallet).current_dir(&warehouse.root);
         for (name, value) in forklift.get_envs() {
@@ -250,4 +252,106 @@ fn a_shift_stopped_at_any_rename_leaves_whole_files_and_heals() {
     assert!(stopped_between_files, "no stop came between the two files' writes");
     let assembly = warehouse.path(".forklift").join("assembly");
     assert_eq!(std::fs::read_dir(assembly).unwrap().count(), 0, "a temporary file was left");
+}
+
+/// A replaced file keeps its group, so the group bits it keeps go on meaning the same people.
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_group() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+
+    let warehouse = Warehouse::with_two_versions("group", &[("app.conf", b"old\n", b"new\n")]);
+    let file = warehouse.path("app.conf");
+    let stat = || std::fs::metadata(&file).unwrap();
+    let first = stat().gid();
+
+    // A user in one group only has no other to give the file to.
+    let groups = Command::new("id").arg("-G").output().unwrap();
+    let groups = String::from_utf8(groups.stdout).unwrap();
+    let Some(group) = groups
+        .split_whitespace()
+        .map(|group| group.parse::<u32>().unwrap())
+        .find(|group| *group != first && chown(&file, None, Some(*group)).is_ok())
+    else {
+        eprintln!("skipping: this user is in one group only");
+        return;
+    };
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    warehouse.run_ok(&["shift", "feature"]);
+
+    assert_eq!(std::fs::read(&file).unwrap(), b"new\n");
+    assert_eq!((stat().gid(), stat().mode() & 0o777), (group, 0o640));
+}
+
+/// A folder the user made read-only takes no renamed file, so a command that would change one in
+/// it refuses before it changes anything, and works once the folder may be written to.
+#[cfg(unix)]
+#[test]
+fn a_change_in_a_read_only_folder_is_refused_before_anything_changes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let warehouse = Warehouse::with_two_versions(
+        "read-only-folder",
+        &[("a.txt", b"old\n", b"new\n"), ("vendor/lib.c", b"old\n", b"new\n")],
+    );
+    let set_mode = |mode: u32| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(warehouse.path("vendor"), permissions).unwrap();
+    };
+
+    set_mode(0o555);
+    let is_root = std::fs::write(warehouse.path("vendor/probe"), "").is_ok();
+    let refused = warehouse.command(&["shift", "feature"]).output().unwrap();
+    set_mode(0o755);
+    if is_root {
+        return;
+    }
+
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(text(&refused).contains("no permission to write to its folder"), "{}", text(&refused));
+    assert_eq!(std::fs::read(warehouse.path("a.txt")).unwrap(), b"old\n");
+    warehouse.assert_clean("after the refusal");
+
+    warehouse.run_ok(&["shift", "feature"]);
+    assert_eq!(std::fs::read(warehouse.path("vendor/lib.c")).unwrap(), b"new\n");
+}
+
+/// A symlink is replaced in one step like a file: a `shift` stopped before any of its renames
+/// leaves the old link or the new one.
+#[cfg(unix)]
+#[test]
+fn a_shift_stopped_at_any_rename_leaves_a_symlink_in_place() {
+    use std::os::unix::fs::symlink;
+
+    let warehouse = Warehouse::with_two_versions("link", &[("a.txt", b"old\n", b"new\n")]);
+    let link = warehouse.path("link");
+    symlink("old-target", &link).unwrap();
+    warehouse.stack("a link");
+    warehouse.run_ok(&["pallet", "create", "moved"]);
+    file_utils::remove_file(&link).unwrap();
+    symlink("new-target", &link).unwrap();
+    warehouse.stack("the link moved");
+    warehouse.run_ok(&["shift", "main"]);
+
+    for at in 1.. {
+        let output = warehouse
+            .command(&["shift", "moved"])
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        let target = std::fs::read_link(&link).unwrap_or_else(|e| panic!("rename {at}: {e}"));
+        assert!(target == Path::new("old-target") || target == Path::new("new-target"));
+
+        if output.status.code() != Some(CRASH_POINT_EXIT_CODE) {
+            assert!(output.status.success(), "rename {at}: {}", text(&output));
+            break;
+        }
+
+        let healed = warehouse.command(&["heal"]).output().unwrap();
+        warehouse.assert_clean(&format!("healed after rename {at}: {}", text(&healed)));
+        warehouse.run_ok(&["shift", "main"]);
+    }
+
+    assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("new-target"));
 }

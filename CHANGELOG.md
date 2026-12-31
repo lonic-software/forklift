@@ -1052,8 +1052,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `restore`, `park pop` and the others opened a permission you had narrowed (`0600` became `0644`)
   and ignored your umask, stopped halfway at a file you had made read-only, and changed any hard
   link to the file outside the warehouse. One that was killed, or that filled the disk, could leave
-  half a file. A file now changes in one step and keeps the permissions you gave it, apart from the
-  tracked executable bit, and a new file gets what your umask allows.
+  half a file. A file now changes in one step and keeps its group and the permissions you gave it,
+  apart from the tracked executable bit, and a new file gets what your umask allows. A change in a
+  folder you may not write to is refused before anything changes.
 
 - **A merge in a bay that checks out only some folders keeps everything the other side added.**
   Where our side had deleted the last file under a folder that leads to the checked-out one, and the

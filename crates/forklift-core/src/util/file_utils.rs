@@ -662,7 +662,7 @@ pub fn remove_file_or_link(path: impl AsRef<Path>) -> std::io::Result<()> {
 
 /// Whether `file_type` is a link Windows removes as a folder: a directory symlink or a junction.
 #[cfg(windows)]
-fn is_folder_link(file_type: std::fs::FileType) -> bool {
+pub(crate) fn is_folder_link(file_type: std::fs::FileType) -> bool {
     std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type)
 }
 
@@ -750,7 +750,8 @@ fn retry_while_held<T>(
 /// macOS, `renameat2` with `RENAME_NOREPLACE` on Linux, `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING` on Windows, where a rename a handle blocks is retried as [`rename`]
 /// retries it). On another Unix, and on a volume that refuses the flag, a check runs just before a
-/// plain rename, so an empty folder created between the two is replaced.
+/// plain rename, so a file or an empty folder created between
+/// the two is replaced.
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     crash_point();
 
@@ -1838,7 +1839,9 @@ pub fn pid_numbered<'a>(
         .map(move |_| name(pid, counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
-fn first_new<T>(
+/// Call `create` on each of `candidates` until one did not exist yet; `create` must refuse one that
+/// does with `AlreadyExists`.
+pub(crate) fn first_new<T>(
     candidates: impl IntoIterator<Item = PathBuf>,
     create: impl Fn(&Path) -> std::io::Result<T>,
 ) -> std::io::Result<(PathBuf, T)> {

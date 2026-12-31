@@ -10,6 +10,8 @@ use crate::util::{
     object_utils, office_utils, path_utils, tree_utils, unavailable, warehouse_utils,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(unix)]
+use std::fs::Metadata;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
@@ -1041,20 +1043,8 @@ pub fn write_tracked_file_from(
             format!("The symlink target stored for \"{}\" is not valid UTF-8.", path)
         })?;
 
-        // A symlink cannot be overwritten in place; remove whatever is at the path first —
-        // unless the path is new, where what resolves there is not ours to remove and
-        // `symlink` refuses it on its own.
-        if !create {
-            match file_utils::remove_file_or_link(fs_path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Error while replacing \"{}\": {}", path, e)),
-            }
-        }
-
         #[cfg(unix)]
-        return std::os::unix::fs::symlink(&target, fs_path)
-            .map_err(|e| creation_error(path, "creating symlink", e));
+        return place_symlink(fs_path, path, &target, create);
 
         #[cfg(windows)]
         return Err(format!(
@@ -1170,14 +1160,15 @@ pub fn check_working_path(path: &str) -> Result<(), String> {
         }
     }
 
-    check_ancestors(path, &components, true, None)
+    check_ancestors(path, &components, true, None).map(|_| ())
 }
 
 /// The part of [`check_working_path`] that holds before an operation applies, for the pass that
 /// runs over every operation's path before the first one does: refuse a path with a component
 /// that opens a metadata folder, or one below the root of another working tree as the working
-/// directory stands now. An ancestor that is not a real directory yet (missing, a file or a
-/// symlink) ends the walk, since an earlier operation may still replace it;
+/// directory stands now, or one in a folder this user cannot write to, where an operation would
+/// stop partway. An ancestor that is not a real directory yet (missing, a file or a symlink) ends
+/// the walk, since an earlier operation may still replace it;
 /// [`check_working_path`] judges it again inside the write.
 ///
 /// Nothing is written while the pass runs, so what it finds for each ancestor directory is
@@ -1191,6 +1182,7 @@ pub fn check_working_path(path: &str) -> Result<(), String> {
 /// * `Err(String)` - The first refusal, naming its path Debug-quoted.
 pub fn check_planned_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let mut walked: HashMap<PathBuf, bool> = HashMap::new();
+    let mut writable: HashSet<PathBuf> = HashSet::new();
 
     for path in paths {
         if let Some((depth, component)) = office_utils::metadata_folder_component(path)? {
@@ -1198,7 +1190,12 @@ pub fn check_planned_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Resu
         }
 
         let components: Vec<&str> = path.split('/').collect();
-        check_ancestors(path, &components, false, Some(&mut walked))?;
+        let folder = check_ancestors(path, &components, false, Some(&mut walked))?;
+
+        if !writable.contains(&folder) {
+            check_folder_is_writable(path, &folder)?;
+            writable.insert(folder);
+        }
     }
 
     Ok(())
@@ -1208,13 +1205,13 @@ pub fn check_planned_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Resu
 /// tree's root, and, if `refuse_symlinks`, one that is a symlink. Without it a symlink ends the
 /// walk like a missing ancestor. `walked`, when given, holds what earlier walks of the same
 /// unchanged working directory found: `true` for a real directory to walk on through, `false` for
-/// one that ends the walk.
+/// one that ends the walk. Returns the last directory walked through, empty for the root.
 fn check_ancestors(
     path: &str,
     components: &[&str],
     refuse_symlinks: bool,
     mut walked: Option<&mut HashMap<PathBuf, bool>>,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let mut ancestor = PathBuf::new();
 
     for component in &components[..components.len().saturating_sub(1)] {
@@ -1224,6 +1221,7 @@ fn check_ancestors(
             if *through {
                 continue;
             }
+            ancestor.pop();
             break;
         }
 
@@ -1270,10 +1268,55 @@ fn check_ancestors(
             walked.insert(ancestor.clone(), through);
         }
         if !through {
+            ancestor.pop();
             break;
         }
     }
 
+    Ok(ancestor)
+}
+
+/// Refuse the change of `path` if this user cannot create and remove entries in `folder` (relative
+/// to the working directory, empty for its root). Any other failure to look is left to the write.
+#[cfg(unix)]
+fn check_folder_is_writable(path: &str, folder: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
+    let Ok(c_folder) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+        return Ok(());
+    };
+
+    // SAFETY: `c_folder` is a valid C string that outlives the call.
+    let answer = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            c_folder.as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    };
+
+    if answer != 0
+        && matches!(
+            std::io::Error::last_os_error().kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+        )
+    {
+        return Err(format!(
+            "Refusing to change {:?}: you have no permission to write to its folder {:?}. Give \
+            yourself that permission, then run the command again.",
+            path,
+            folder.to_string_lossy()
+        ));
+    }
+
+    Ok(())
+}
+
+/// Windows has no such permission on a folder's read-only attribute, and no cheap way to ask.
+#[cfg(not(unix))]
+fn check_folder_is_writable(_path: &str, _folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -1392,11 +1435,12 @@ fn place_file(
     fill: impl FnOnce(std::fs::File) -> Result<(), String>,
 ) -> Result<(), String> {
     let mode = FileMode::for_file_at(fs_path, path, item_type, create)?;
-    let (temp_path, file) = create_assembly_temp(path, mode)?;
+    let (temp_path, file) = create_in_assembly(|candidates| mode.create_first_new(candidates))
+        .map_err(|e| temp_error(path, e))?;
 
     let placed = fill(file).and_then(|()| match rename_into_place(&temp_path, fs_path, create) {
         Ok(()) => Ok(true),
-        // A bay may live on another file system than the metadata folder.
+        // Another volume may be mounted inside the working directory.
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
             copy_into_place(&temp_path, fs_path, path, mode, create).map(|()| false)
         }
@@ -1410,6 +1454,28 @@ fn place_file(
     placed.map(|_| ())
 }
 
+/// Put a symlink to `target` at `fs_path`, in one step as [`place_file`] does.
+#[cfg(unix)]
+fn place_symlink(fs_path: &Path, path: &str, target: &str, create: bool) -> Result<(), String> {
+    let link = |candidates: &mut dyn Iterator<Item = PathBuf>| {
+        file_utils::first_new(candidates, |temp| std::os::unix::fs::symlink(target, temp))
+    };
+    let place = |temp: std::io::Result<(PathBuf, ())>| {
+        let (temp, ()) = temp.map_err(|e| (e.kind(), temp_error(path, e)))?;
+
+        rename_into_place(&temp, fs_path, create).map_err(|e| {
+            let _ = file_utils::remove_file(&temp);
+            (e.kind(), placing_error(path, create, e))
+        })
+    };
+
+    match place(create_in_assembly(link)) {
+        Err((std::io::ErrorKind::CrossesDevices, _)) => place(link(&mut names_beside(fs_path))),
+        placed => placed,
+    }
+    .map_err(|(_, error)| error)
+}
+
 /// Rename a finished temp file to `to`, replacing the file there unless `create`.
 fn rename_into_place(from: &Path, to: &Path, create: bool) -> std::io::Result<()> {
     if create {
@@ -1421,7 +1487,7 @@ fn rename_into_place(from: &Path, to: &Path, create: bool) -> std::io::Result<()
     if let Ok(metadata) = std::fs::symlink_metadata(to) {
         let permissions = metadata.permissions();
 
-        if metadata.file_type().is_symlink() {
+        if file_utils::is_folder_link(metadata.file_type()) {
             file_utils::remove_entry_unfollowed(to, metadata.file_type())?;
         } else if metadata.is_file() && permissions.readonly() {
             let mut writable = permissions.clone();
@@ -1437,6 +1503,11 @@ fn rename_into_place(from: &Path, to: &Path, create: bool) -> std::io::Result<()
     }
 
     file_utils::rename(from, to)
+}
+
+/// The error for a temp file that could not be created for the write of `path`.
+fn temp_error(path: &str, e: std::io::Error) -> String {
+    format!("Error while creating a temp file for \"{}\": {}", path, e)
 }
 
 /// The error for a rename that did not put the file at `path` in place.
@@ -1459,6 +1530,14 @@ struct FileMode {
     /// Whether the bits are those of the file being replaced, to be set exactly.
     #[cfg(unix)]
     kept: bool,
+
+    /// The owner of the file being replaced, if there is one.
+    #[cfg(unix)]
+    owner: Option<u32>,
+
+    /// The group of the file being replaced, or the one a file created in its folder gets.
+    #[cfg(unix)]
+    group: u32,
 }
 
 impl FileMode {
@@ -1471,22 +1550,24 @@ impl FileMode {
         item_type: DirEntryType,
         create: bool,
     ) -> Result<FileMode, String> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let executable = matches!(item_type.on_disk_kind(), DirEntryType::Executable);
-        let fresh = FileMode { bits: if executable { 0o777 } else { 0o666 }, kept: false };
-
-        if create {
-            return Ok(fresh);
-        }
-
         let replaced = match std::fs::symlink_metadata(fs_path) {
-            Ok(metadata) if metadata.is_file() => metadata,
-            Ok(_) => return Ok(fresh),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(fresh),
-            Err(e) => {
-                return Err(format!("Error while reading the permissions of \"{}\": {}", path, e));
-            }
+            _ if create => None,
+            Ok(metadata) => Some(metadata).filter(Metadata::is_file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(permissions_error(path, e)),
+        };
+
+        let Some(replaced) = replaced else {
+            return Ok(FileMode {
+                bits: if executable { 0o777 } else { 0o666 },
+                kept: false,
+                owner: None,
+                group: group_of_new_files_beside(fs_path)
+                    .map_err(|e| permissions_error(path, e))?,
+            });
         };
 
         let bits = replaced.permissions().mode() & 0o777;
@@ -1497,7 +1578,7 @@ impl FileMode {
             _ => bits,
         };
 
-        Ok(FileMode { bits, kept: true })
+        Ok(FileMode { bits, kept: true, owner: Some(replaced.uid()), group: replaced.gid() })
     }
 
     #[cfg(not(unix))]
@@ -1505,87 +1586,128 @@ impl FileMode {
         Ok(FileMode {})
     }
 
-    /// Create the first of `candidates` that does not exist yet, with this mode from the start, so
-    /// the content is never open to anyone the finished file is not. `path` is for errors.
+    /// Create the first of `candidates` that does not exist yet and give it this mode. Until it has
+    /// the group it is to have, its own group may do no more than everyone.
     fn create_first_new(
         self,
-        path: &str,
-        candidates: impl Iterator<Item = PathBuf>,
-    ) -> Result<(PathBuf, std::fs::File), String> {
+        candidates: &mut dyn Iterator<Item = PathBuf>,
+    ) -> std::io::Result<(PathBuf, std::fs::File)> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, self.bits);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, without_group_privilege(self.bits));
 
-        let (temp_path, file) = file_utils::create_first_new_file_with(options, candidates)
-            .map_err(|e| format!("Error while creating a temp file for \"{}\": {}", path, e))?;
+        let (temp_path, file) = file_utils::create_first_new_file_with(options, candidates)?;
 
         #[cfg(unix)]
-        if let Err(e) = self.set_exactly(&file) {
+        if let Err(e) = self.apply_to(&file) {
             let _ = file_utils::remove_file(&temp_path);
-            return Err(format!("Error while setting the permissions of \"{}\": {}", path, e));
+            return Err(e);
         }
 
         Ok((temp_path, file))
     }
 
-    /// Give `file` the bits of a kept mode that the umask took. Not on a volume that keeps no
-    /// executable bit (see [`file_utils::executable_bit_is_observable`]), where a `chmod` may be
-    /// refused.
+    /// Give `file` the group and owner, as far as this user may, and the bits of a kept mode that
+    /// its creation left out. No `chmod` on a volume that keeps no executable bit (see
+    /// [`file_utils::executable_bit_is_observable`]), where one may be refused.
     #[cfg(unix)]
-    fn set_exactly(self, file: &std::fs::File) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
+    fn apply_to(self, file: &std::fs::File) -> std::io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 
-        if !self.kept {
-            return Ok(());
+        let metadata = file.metadata()?;
+        let mut bits = self.bits;
+
+        // Only a member may give a file to a group: another group must not get its bits.
+        if metadata.gid() != self.group && fchown(file, None, Some(self.group)).is_err() {
+            bits = without_group_privilege(bits);
         }
 
-        let metadata = file.metadata().map_err(|e| e.to_string())?;
-
-        if metadata.permissions().mode() & 0o777 == self.bits
-            || !file_utils::executable_bit_is_observable(&metadata)?
+        if self.kept
+            && metadata.permissions().mode() & 0o777 != bits
+            && file_utils::executable_bit_is_observable(&metadata).map_err(std::io::Error::other)?
         {
-            return Ok(());
+            file.set_permissions(std::fs::Permissions::from_mode(bits))?;
         }
 
-        file.set_permissions(std::fs::Permissions::from_mode(self.bits)).map_err(|e| e.to_string())
+        // Only root may, and it replaces files that are another user's.
+        if let Some(owner) = self.owner.filter(|owner| *owner != metadata.uid()) {
+            let _ = fchown(file, Some(owner), None);
+        }
+
+        Ok(())
     }
 }
 
-/// The bay-local folder working files are written in before they are renamed into place. It is in
-/// the metadata folder, not beside the file: the working directory is the user's namespace, so a
+/// `bits` with the group allowed no more than everyone is.
+#[cfg(unix)]
+fn without_group_privilege(bits: u32) -> u32 {
+    bits & (0o707 | (bits & 0o007) << 3)
+}
+
+/// The group a file created beside `fs_path` gets: its folder's, except on Linux, where that is so
+/// only in a folder with the set-group-ID bit.
+#[cfg(unix)]
+fn group_of_new_files_beside(fs_path: &Path) -> std::io::Result<u32> {
+    use std::os::unix::fs::MetadataExt;
+
+    let folder = fs_path.parent().filter(|folder| !folder.as_os_str().is_empty());
+    let folder = std::fs::metadata(folder.unwrap_or(Path::new(".")))?;
+
+    if cfg!(target_os = "linux") && folder.mode() & 0o2000 == 0 {
+        // SAFETY: it only reads this process's group, and cannot fail.
+        return Ok(unsafe { libc::getegid() });
+    }
+
+    Ok(folder.gid())
+}
+
+/// The error for permissions that could not be read before the write of `path`.
+#[cfg(unix)]
+fn permissions_error(path: &str, e: std::io::Error) -> String {
+    format!("Error while reading the permissions of \"{}\": {}", path, e)
+}
+
+/// The folder working files are written in before they are renamed into place, in the working tree's
+/// own `.forklift` ([`working_forklift`](crate::globals::working_forklift)), so that the rename
+/// stays on one volume. Not beside the file: the working directory is the user's namespace, so a
 /// temp file there could collide with a tracked name, push a long name past the file system's
 /// limit, or be left behind for a later `load` to stack.
 const FOLDER_NAME_ASSEMBLY: &str = "assembly";
 
-/// Create a fresh temp file to write a working file into, in [`FOLDER_NAME_ASSEMBLY`]. Its name
-/// is unique to this process and attempt and it is created new, so nothing already there is ever
-/// opened (a symlink would be followed). Leftovers of interrupted processes are not cleared here
-/// but by [`clear_assembly_leftovers`], when the bay's lock is taken.
-fn create_assembly_temp(path: &str, mode: FileMode) -> Result<(PathBuf, std::fs::File), String> {
+/// Call `create` with fresh temp names in [`FOLDER_NAME_ASSEMBLY`], and make that folder if it is
+/// missing. A name is unique to this process and attempt, and `create` must create it new, so
+/// nothing already there is ever opened (a symlink would be followed). Leftovers of interrupted
+/// processes are cleared by [`clear_assembly_leftovers`], when the bay's lock is taken.
+fn create_in_assembly<T>(
+    create: impl Fn(&mut dyn Iterator<Item = PathBuf>) -> std::io::Result<T>,
+) -> std::io::Result<T> {
     static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    const MAX_ATTEMPTS: usize = 64;
 
-    let dir = crate::globals::bay_root().join(FOLDER_NAME_ASSEMBLY);
-    file_utils::create_folder_if_not_exists(&dir)?;
+    let dir = crate::globals::working_forklift().join(FOLDER_NAME_ASSEMBLY);
+    let create = || {
+        create(&mut file_utils::pid_numbered(&ATTEMPT, |pid, n| dir.join(format!("{pid}-{n}.tmp"))))
+    };
 
-    let pid = std::process::id();
-    let candidates = (0..MAX_ATTEMPTS).map(|_| {
-        let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        dir.join(format!("{}-{}.tmp", pid, attempt))
-    });
+    match create() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        created => return created,
+    }
 
-    mode.create_first_new(path, candidates)
+    match std::fs::create_dir(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => create(),
+    }
 }
 
-/// Remove every entry of the active bay's assembly folder. Called by
+/// Remove every entry of the active working tree's assembly folder. Called by
 /// [`WarehouseLock::acquire`](crate::util::lock_utils::WarehouseLock::acquire) once the bay's
 /// lock is held. Every process that writes working files into a bay holds that bay's lock
 /// (`bay add` and `clone` take the lock of the one they create), so anything in the folder then
 /// was left by an interrupted process and is never read. Best effort: a leftover that cannot be
 /// removed only costs space.
 pub(crate) fn clear_assembly_leftovers() {
-    let dir = crate::globals::bay_root().join(FOLDER_NAME_ASSEMBLY);
+    let dir = crate::globals::working_forklift().join(FOLDER_NAME_ASSEMBLY);
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
 
     for entry in entries.flatten() {
@@ -1593,9 +1715,19 @@ pub(crate) fn clear_assembly_leftovers() {
     }
 }
 
+/// Fresh temp names in the folder of `fs_path`, short and not a name a user would choose. Only for
+/// a volume mounted inside the working directory, where a rename from the assembly folder cannot
+/// reach: a process killed before it renames such a file leaves it there.
+fn names_beside(fs_path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    file_utils::pid_numbered(&ATTEMPT, |pid, n| {
+        fs_path.with_file_name(format!(".forklift-place-{pid}-{n}.tmp"))
+    })
+}
+
 /// Place an assembled file across file systems: copy it into a fresh temp file beside `fs_path`
-/// and rename that into place, so the swap is still atomic. The beside-the-file name is short
-/// and created new, as in [`create_assembly_temp`].
+/// ([`names_beside`]) and rename that into place, so the swap is still atomic.
 fn copy_into_place(
     assembled: &Path,
     fs_path: &Path,
@@ -1603,14 +1735,8 @@ fn copy_into_place(
     mode: FileMode,
     create: bool,
 ) -> Result<(), String> {
-    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    let pid = std::process::id();
-    let candidates = (0..64).map(|_| {
-        let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        fs_path.with_file_name(format!(".forklift-place-{}-{}.tmp", pid, attempt))
-    });
-    let (beside, mut file) = mode.create_first_new(path, candidates)?;
+    let (beside, mut file) =
+        mode.create_first_new(&mut names_beside(fs_path)).map_err(|e| temp_error(path, e))?;
 
     let placed = (|| -> Result<(), String> {
         let mut source = std::fs::File::open(assembled)
@@ -2622,7 +2748,7 @@ mod tests {
 
         let fresh = FileMode::for_file_at(&outside, "big.bin", DirEntryType::Normal, true).unwrap();
         let (temp_path, file) = fresh
-            .create_first_new("big.bin", [dir.join("taken"), dir.join("fresh")].into_iter())
+            .create_first_new(&mut [dir.join("taken"), dir.join("fresh")].into_iter())
             .unwrap();
         std::io::Write::write_all(&mut &file, b"assembled").unwrap();
 
@@ -2691,7 +2817,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&standing).unwrap(), "whole\n");
         let names = |folder: &Path| std::fs::read_dir(folder).unwrap().count();
         assert_eq!(names(&dir.join("work")), 1, "the new path must not exist");
-        assert_eq!(names(&crate::globals::bay_root().join(FOLDER_NAME_ASSEMBLY)), 0);
+        assert_eq!(names(&crate::globals::working_forklift().join(FOLDER_NAME_ASSEMBLY)), 0);
         let _ = file_utils::remove_dir_all(&dir);
     }
 }

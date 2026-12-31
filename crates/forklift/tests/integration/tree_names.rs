@@ -457,7 +457,7 @@ fn a_symlink_replaced_by_a_file_is_not_written_through() {
 #[cfg(unix)]
 #[test]
 fn a_symlink_at_the_chunked_assembly_temp_path_is_not_written_through() {
-    // A chunked file is assembled into a temp file beside it and renamed into place. A tree that
+    // A chunked file is assembled into a temp file and renamed into place. A tree that
     // plants a symlink under a temp-like name, sorted before the chunked entry, must not get the
     // assembly written into the symlink's target.
     let warehouse = Warehouse::new("assemble-temp");
@@ -606,7 +606,7 @@ fn a_bay_clears_its_own_assembly_leftovers_and_no_other() {
     let warehouse = Warehouse::new("assemble-sweep-bay");
     let bay = warehouse.base.join("side");
     let main_assembly = warehouse.root.join(".forklift").join("assembly");
-    let bay_assembly = warehouse.root.join(".forklift").join("bays").join("side").join("assembly");
+    let bay_assembly = bay.join(".forklift").join("assembly");
 
     warehouse.run_ok(&["bay", "add", "side", bay.to_str().unwrap()]);
 
