@@ -229,6 +229,7 @@ fn a_name_held_as_a_file_and_a_folder_is_refused_with_a_way_out() {
 fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
     for (name, stacked, target, whole) in [
         ("stop-in", Form::File, "x/a", &["added x/a", "removed x"][..]),
+        ("stop-folder", Form::File, "x", &["added x/a", "added x/s/b", "removed x"][..]),
         ("stop-file", Form::Folder, "x", &["added x", "removed x/a", "removed x/s/b"][..]),
     ] {
         let mut stopped_between = false;
