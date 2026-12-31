@@ -808,10 +808,10 @@ const REMOTE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// paragraph states.
 ///
 /// Calibration evidence, not derivation: `server.rs`'s `get_object` handler documents that it
-/// "buffers the whole object in memory" via `retrieve_object_by_hash`, which content-verifies
-/// before returning and, for a packed/delta object, decompresses and reconstructs it in memory
-/// too — all inside `blocking(...)`, entirely before `bytes.into_response()` writes a single
-/// byte. That is evidence a buffering implementation's worst case at the 64MiB ceiling is well
+/// holds the whole object in memory, read through `retrieve_object_by_hash_shared`, which
+/// content-verifies before returning and, for a packed/delta object, decompresses and reconstructs
+/// it in memory too — all in a blocking task, entirely before the response's first byte is
+/// written. That is evidence a buffering implementation's worst case at the 64MiB ceiling is well
 /// inside 60s, not a computation of it — this client's patience is chosen at 60s for the ceiling
 /// regardless of which head serves it, and 60s is not to feel snappy either way.
 ///
