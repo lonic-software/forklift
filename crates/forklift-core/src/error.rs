@@ -510,11 +510,12 @@ refusal_codes! {
     /// empty.
     SignatureMissing => "signature_missing",
 
-    /// A stack, a park or a move to another pallet or head met an undo that stopped before it
-    /// finished: the bay stands where it stood before the undone operation, but the consolidation
-    /// or pick that operation completed is not in progress again yet, so the stack would record the
-    /// merge's output as an ordinary parcel, the park would take that output away, and the move
-    /// would leave the undo unable to resume. The bay was not moved; the next step is
+    /// A stack, a park, a move to another pallet or head or a scope narrow met an undo that stopped
+    /// before it finished: the bay stands where it stood before the undone operation, but the
+    /// consolidation or pick that operation completed is not in progress again yet, so the stack
+    /// would record the merge's output as an ordinary parcel, the park would take that output away,
+    /// the move would leave the undo unable to resume, and the narrowed scope would not fit the
+    /// merge it puts back. The bay was not moved; the next step is
     /// `forklift undo`, which finishes the stopped undo.
     UndoUnfinished => "undo_unfinished",
 

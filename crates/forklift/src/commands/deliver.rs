@@ -1,5 +1,6 @@
 use crate::output::{self, CommandOutput};
 use forklift_core::util::deliver_utils;
+use forklift_core::util::journal_utils;
 use serde::Serialize;
 
 /// Handle the deliver command (§7.3): squash the current (draft) pallet's checkpoint
@@ -23,7 +24,7 @@ pub fn handle_command(target: &str, message: Option<String>) -> Result<(), Strin
     forklift_core::util::stack_utils::refuse_blank_description(message.as_deref())?;
 
     // Delivering makes the target the current pallet.
-    crate::commands::shift::refuse_mid_merge("delivering")?;
+    journal_utils::refuse_mid_merge("delivering")?;
 
     let outcome = deliver_utils::deliver(target, message)?;
 
