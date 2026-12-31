@@ -54,8 +54,8 @@ pub fn lcs_matches<T: Eq>(a: &[T], b: &[T]) -> Vec<Option<usize>> {
 /// [`lcs_matches`] finds, though where several subsequences are equally long it may pick a
 /// different one.
 ///
-/// Myers' O((n+m)·D) algorithm in linear space (D being the number of elements only one side
-/// holds), so two long, similar inputs cost about their length rather than the product of their
+/// Myers' O((n+m)·D) algorithm in linear space (D being the number of elements left
+/// unmatched), so two long, similar inputs cost about their length rather than the product of their
 /// lengths. The common prefix and suffix are matched first; what remains is split at the middle
 /// snake of a shortest edit script, which halves D, and each half is solved the same way.
 ///
