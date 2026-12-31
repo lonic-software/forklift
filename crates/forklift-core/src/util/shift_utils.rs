@@ -1063,11 +1063,7 @@ pub fn write_tracked_file_from(
         ));
     }
 
-    if create {
-        return create_regular_file(fs_path, path, &content, item_type);
-    }
-
-    write_regular_file(fs_path, path, &content, item_type)
+    write_regular_file(fs_path, path, &content, item_type, create)
 }
 
 /// The error for a failed write of a new path: an occupant names the backstop that caught it.
@@ -1082,26 +1078,6 @@ fn creation_error(path: &str, what: &str, e: std::io::Error) -> String {
     } else {
         format!("Error while {} \"{}\": {}", what, path, e)
     }
-}
-
-/// Create a regular file at a new path exclusively (see [`write_tracked_file`]'s `create`).
-fn create_regular_file(
-    fs_path: &Path,
-    path: &str,
-    content: &[u8],
-    item_type: DirEntryType,
-) -> Result<(), String> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(fs_path)
-        .map_err(|e| creation_error(path, "creating", e))?;
-
-    std::io::Write::write_all(&mut file, content)
-        .map_err(|e| format!("Error while writing \"{}\": {}", path, e))?;
-    drop(file);
-
-    set_file_mode(fs_path, path, item_type)
 }
 
 /// Write `content` to the working directory at `path` as a regular file, creating parent
@@ -1135,32 +1111,21 @@ pub fn write_working_file(
         }
     }
 
-    if create {
-        return create_regular_file(fs_path, path, content, item_type);
-    }
-
-    write_regular_file(fs_path, path, content, item_type)
+    write_regular_file(fs_path, path, content, item_type, create)
 }
 
-/// Write a regular file in place. A symlink already at the path (one this tree turns into a
-/// regular file) is removed first: writing through it would land in whatever it points at.
+/// Write `content` as the regular file at `fs_path` (see [`place_file`]).
 fn write_regular_file(
     fs_path: &Path,
     path: &str,
     content: &[u8],
     item_type: DirEntryType,
+    create: bool,
 ) -> Result<(), String> {
-    if let Some(link) =
-        std::fs::symlink_metadata(fs_path).ok().filter(|metadata| metadata.file_type().is_symlink())
-    {
-        file_utils::remove_entry_unfollowed(fs_path, link.file_type())
-            .map_err(|e| format!("Error while replacing the symlink \"{}\": {}", path, e))?;
-    }
-
-    std::fs::write(fs_path, content)
-        .map_err(|e| format!("Error while writing \"{}\": {}", path, e))?;
-
-    set_file_mode(fs_path, path, item_type)
+    place_file(fs_path, path, item_type, create, |mut file| {
+        std::io::Write::write_all(&mut file, content)
+            .map_err(|e| format!("Error while writing \"{}\": {}", path, e))
+    })
 }
 
 /// Refuse a warehouse path that would put a working-directory write or removal anywhere but the
@@ -1374,9 +1339,8 @@ pub fn windows_component_problem(name: &str) -> Option<&'static str> {
     None
 }
 
-/// Materialize a chunked file by streaming its recipe's chunks to `fs_path` in order, verifying
-/// the assembled content hash as it goes. The file is created/truncated first (bounded memory:
-/// one chunk at a time), then the executable bit is set for an `ExecutableChunked` entry.
+/// Materialize a chunked file by streaming its recipe's chunks to `fs_path` in order (see
+/// [`place_file`]), one chunk in memory at a time, verifying the assembled content hash as it goes.
 ///
 /// # Arguments
 /// * `path`        - The warehouse path (for error messages).
@@ -1394,69 +1358,211 @@ fn write_chunked_file(
     item_type: DirEntryType,
     create: bool,
 ) -> Result<(), String> {
-    // Assembly can fail its integrity check partway; assemble into a temp file and only then
-    // rename it into place (durable-before-destructive). The original at `fs_path` — an existing
-    // file or symlink — survives untouched until the temp is proven good: a failed materialization
-    // (a corrupt/missing chunk) never destroys the working copy or leaves a half-written file. The
-    // atomic rename replaces a regular file or a symlink in one step (it does not follow the
-    // symlink); replacing a directory is the shift command's deletes-before-writes concern, not
-    // this one.
-    let (temp_path, file) = create_assembly_temp(path)?;
-
-    let assemble = || -> Result<(), String> {
+    place_file(fs_path, path, item_type, create, |file| {
         let mut writer = std::io::BufWriter::new(file);
 
         object_utils::assemble_chunked_file(recipe_hash, &mut writer)?;
 
         std::io::Write::flush(&mut writer)
-            .map_err(|e| format!("Error while flushing \"{}\": {}", path, e))?;
-        Ok(())
-    };
-
-    let placed = assemble().and_then(|()| {
-        set_file_mode(&temp_path, path, item_type)?;
-
-        // A new path is claimed exclusively before the rename lands on it: the rename replaces
-        // whatever is at the target, so without the claim an alias would be replaced silently.
-        // On a failure below, the claimed (empty) placeholder is removed again.
-        if create {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(fs_path)
-                .map_err(|e| creation_error(path, "creating", e))?;
-        }
-
-        match file_utils::rename(&temp_path, fs_path) {
-            Ok(()) => Ok(()),
-            // A bay may live on another file system than the metadata folder.
-            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                copy_into_place(&temp_path, fs_path, path, item_type)
-            }
-            Err(e) => Err(format!("Error while finalizing \"{}\": {}", path, e)),
-        }
-        .inspect_err(|_| {
-            if create {
-                let _ = file_utils::remove_file(fs_path);
-            }
-        })
-    });
-
-    let _ = file_utils::remove_file(&temp_path);
-    placed
+            .map_err(|e| format!("Error while flushing \"{}\": {}", path, e))
+    })
 }
 
-/// The bay-local folder chunked files are assembled in. It is in the metadata folder, not beside
-/// the file: the working directory is the user's namespace, so a temp file there could collide
-/// with a tracked name, push a long name past the file system's limit, or be left behind for a
-/// later `load` to stack.
+/// Put a regular file at `fs_path`: `fill` writes the content into a temp file, which is then
+/// renamed into place. Whatever stood there (a file, or a symlink, which is not followed) stays as
+/// it was until the new content is complete, so a failed or stopped write never leaves half a file,
+/// and another name for the old file (a hard link) keeps its content. Replacing a directory is the
+/// caller's concern: it removes before it writes.
+///
+/// # Arguments
+/// * `fs_path`   - The filesystem path of the file.
+/// * `path`      - The warehouse path, for error messages.
+/// * `item_type` - The entry type, for the executable bit.
+/// * `create`    - Whether the path is new: anything already there is then an error, and is kept.
+/// * `fill`      - Writes the content; it takes the file, so that it is closed before the rename.
+///
+/// # Returns
+/// * `Ok(())`      - If the file is in place.
+/// * `Err(String)` - If `fill` or a file system operation failed; the path is as it was.
+fn place_file(
+    fs_path: &Path,
+    path: &str,
+    item_type: DirEntryType,
+    create: bool,
+    fill: impl FnOnce(std::fs::File) -> Result<(), String>,
+) -> Result<(), String> {
+    let mode = FileMode::for_file_at(fs_path, path, item_type, create)?;
+    let (temp_path, file) = create_assembly_temp(path, mode)?;
+
+    let placed = fill(file).and_then(|()| match rename_into_place(&temp_path, fs_path, create) {
+        Ok(()) => Ok(true),
+        // A bay may live on another file system than the metadata folder.
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            copy_into_place(&temp_path, fs_path, path, mode, create).map(|()| false)
+        }
+        Err(e) => Err(placing_error(path, create, e)),
+    });
+
+    if placed != Ok(true) {
+        let _ = file_utils::remove_file(&temp_path);
+    }
+
+    placed.map(|_| ())
+}
+
+/// Rename a finished temp file to `to`, replacing the file there unless `create`.
+fn rename_into_place(from: &Path, to: &Path, create: bool) -> std::io::Result<()> {
+    if create {
+        return file_utils::rename_no_replace(from, to);
+    }
+
+    // Windows refuses to rename over a read-only file or a link to a folder.
+    #[cfg(windows)]
+    if let Ok(metadata) = std::fs::symlink_metadata(to) {
+        let permissions = metadata.permissions();
+
+        if metadata.file_type().is_symlink() {
+            file_utils::remove_entry_unfollowed(to, metadata.file_type())?;
+        } else if metadata.is_file() && permissions.readonly() {
+            let mut writable = permissions.clone();
+            #[allow(clippy::permissions_set_readonly_false)] // here it clears one attribute
+            writable.set_readonly(false);
+            std::fs::set_permissions(to, writable)?;
+
+            // The file at the path is read-only again whether the rename landed or not.
+            let renamed = file_utils::rename(from, to);
+            let restored = std::fs::set_permissions(to, permissions);
+            return renamed.and(restored);
+        }
+    }
+
+    file_utils::rename(from, to)
+}
+
+/// The error for a rename that did not put the file at `path` in place.
+fn placing_error(path: &str, create: bool, e: std::io::Error) -> String {
+    if create {
+        creation_error(path, "creating", e)
+    } else {
+        format!("Error while replacing \"{}\": {}", path, e)
+    }
+}
+
+/// The permissions a working file is written with: the user's own, but for the executable bit,
+/// which follows the entry's type. Nothing off Unix, where the bits do not exist.
+#[derive(Clone, Copy)]
+struct FileMode {
+    /// The permission bits. The umask narrows them unless they are `kept`.
+    #[cfg(unix)]
+    bits: u32,
+
+    /// Whether the bits are those of the file being replaced, to be set exactly.
+    #[cfg(unix)]
+    kept: bool,
+}
+
+impl FileMode {
+    /// The mode for the file to write at `fs_path`: that of the regular file it replaces, or what
+    /// the umask allows where there is none.
+    #[cfg(unix)]
+    fn for_file_at(
+        fs_path: &Path,
+        path: &str,
+        item_type: DirEntryType,
+        create: bool,
+    ) -> Result<FileMode, String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let executable = matches!(item_type.on_disk_kind(), DirEntryType::Executable);
+        let fresh = FileMode { bits: if executable { 0o777 } else { 0o666 }, kept: false };
+
+        if create {
+            return Ok(fresh);
+        }
+
+        let replaced = match std::fs::symlink_metadata(fs_path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Ok(fresh),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(fresh),
+            Err(e) => {
+                return Err(format!("Error while reading the permissions of \"{}\": {}", path, e));
+            }
+        };
+
+        let bits = replaced.permissions().mode() & 0o777;
+        let bits = match (executable, file_utils::is_dir_entry_executable(&replaced)) {
+            // Executable for whoever may read it, and for the owner whatever they may do.
+            (true, false) => bits | 0o100 | ((bits & 0o444) >> 2),
+            (false, true) => bits & !0o111,
+            _ => bits,
+        };
+
+        Ok(FileMode { bits, kept: true })
+    }
+
+    #[cfg(not(unix))]
+    fn for_file_at(_: &Path, _: &str, _: DirEntryType, _: bool) -> Result<FileMode, String> {
+        Ok(FileMode {})
+    }
+
+    /// Create the first of `candidates` that does not exist yet, with this mode from the start, so
+    /// the content is never open to anyone the finished file is not. `path` is for errors.
+    fn create_first_new(
+        self,
+        path: &str,
+        candidates: impl Iterator<Item = PathBuf>,
+    ) -> Result<(PathBuf, std::fs::File), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, self.bits);
+
+        let (temp_path, file) = file_utils::create_first_new_file_with(options, candidates)
+            .map_err(|e| format!("Error while creating a temp file for \"{}\": {}", path, e))?;
+
+        #[cfg(unix)]
+        if let Err(e) = self.set_exactly(&file) {
+            let _ = file_utils::remove_file(&temp_path);
+            return Err(format!("Error while setting the permissions of \"{}\": {}", path, e));
+        }
+
+        Ok((temp_path, file))
+    }
+
+    /// Give `file` the bits of a kept mode that the umask took. Not on a volume that keeps no
+    /// executable bit (see [`file_utils::executable_bit_is_observable`]), where a `chmod` may be
+    /// refused.
+    #[cfg(unix)]
+    fn set_exactly(self, file: &std::fs::File) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        if !self.kept {
+            return Ok(());
+        }
+
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+
+        if metadata.permissions().mode() & 0o777 == self.bits
+            || !file_utils::executable_bit_is_observable(&metadata)?
+        {
+            return Ok(());
+        }
+
+        file.set_permissions(std::fs::Permissions::from_mode(self.bits)).map_err(|e| e.to_string())
+    }
+}
+
+/// The bay-local folder working files are written in before they are renamed into place. It is in
+/// the metadata folder, not beside the file: the working directory is the user's namespace, so a
+/// temp file there could collide with a tracked name, push a long name past the file system's
+/// limit, or be left behind for a later `load` to stack.
 const FOLDER_NAME_ASSEMBLY: &str = "assembly";
 
-/// Create a fresh temp file to assemble a chunked file into, in [`FOLDER_NAME_ASSEMBLY`]. Its name
+/// Create a fresh temp file to write a working file into, in [`FOLDER_NAME_ASSEMBLY`]. Its name
 /// is unique to this process and attempt and it is created new, so nothing already there is ever
 /// opened (a symlink would be followed). Leftovers of interrupted processes are not cleared here
 /// but by [`clear_assembly_leftovers`], when the bay's lock is taken.
-fn create_assembly_temp(path: &str) -> Result<(PathBuf, std::fs::File), String> {
+fn create_assembly_temp(path: &str, mode: FileMode) -> Result<(PathBuf, std::fs::File), String> {
     static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     const MAX_ATTEMPTS: usize = 64;
 
@@ -1469,15 +1575,15 @@ fn create_assembly_temp(path: &str) -> Result<(PathBuf, std::fs::File), String> 
         dir.join(format!("{}-{}.tmp", pid, attempt))
     });
 
-    create_first_new(path, candidates)
+    mode.create_first_new(path, candidates)
 }
 
 /// Remove every entry of the active bay's assembly folder. Called by
 /// [`WarehouseLock::acquire`](crate::util::lock_utils::WarehouseLock::acquire) once the bay's
-/// lock is held. Every process that assembles into a bay holds that bay's lock (`bay add` and
-/// `clone` take the lock of the one they create), so anything in the folder then was left by
-/// an interrupted process and is never read. Best effort: a leftover that cannot be removed only
-/// costs space.
+/// lock is held. Every process that writes working files into a bay holds that bay's lock
+/// (`bay add` and `clone` take the lock of the one they create), so anything in the folder then
+/// was left by an interrupted process and is never read. Best effort: a leftover that cannot be
+/// removed only costs space.
 pub(crate) fn clear_assembly_leftovers() {
     let dir = crate::globals::bay_root().join(FOLDER_NAME_ASSEMBLY);
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
@@ -1494,7 +1600,8 @@ fn copy_into_place(
     assembled: &Path,
     fs_path: &Path,
     path: &str,
-    item_type: DirEntryType,
+    mode: FileMode,
+    create: bool,
 ) -> Result<(), String> {
     static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1503,7 +1610,7 @@ fn copy_into_place(
         let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         fs_path.with_file_name(format!(".forklift-place-{}-{}.tmp", pid, attempt))
     });
-    let (beside, mut file) = create_first_new(path, candidates)?;
+    let (beside, mut file) = mode.create_first_new(path, candidates)?;
 
     let placed = (|| -> Result<(), String> {
         let mut source = std::fs::File::open(assembled)
@@ -1512,55 +1619,13 @@ fn copy_into_place(
             .map_err(|e| format!("Error while copying \"{}\" into place: {}", path, e))?;
         drop(file);
 
-        set_file_mode(&beside, path, item_type)?;
-
-        file_utils::rename(&beside, fs_path)
-            .map_err(|e| format!("Error while finalizing \"{}\": {}", path, e))
+        rename_into_place(&beside, fs_path, create).map_err(|e| placing_error(path, create, e))
     })();
 
     if placed.is_err() {
         let _ = file_utils::remove_file(&beside);
     }
     placed
-}
-
-/// Create the first of `candidates` that does not exist yet (see
-/// [`file_utils::create_first_new_file`]), for the file at `path`.
-fn create_first_new(
-    path: &str,
-    candidates: impl Iterator<Item = PathBuf>,
-) -> Result<(PathBuf, std::fs::File), String> {
-    file_utils::create_first_new_file(candidates)
-        .map_err(|e| format!("Error while creating a temp file for \"{}\": {}", path, e))
-}
-
-/// Set a materialized file's mode: executable (`0o755`) for an executable (chunked or plain)
-/// entry, otherwise `0o644`. A no-op on non-Unix, and on a volume that keeps no executable bit
-/// (see [`file_utils::executable_bit_is_observable`]), where a `chmod` may be refused.
-fn set_file_mode(fs_path: &Path, path: &str, item_type: DirEntryType) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let metadata = std::fs::symlink_metadata(fs_path)
-            .map_err(|e| format!("Error while reading the permissions of \"{}\": {}", path, e))?;
-        if !file_utils::executable_bit_is_observable(&metadata)? {
-            return Ok(());
-        }
-
-        let is_executable = matches!(item_type.on_disk_kind(), DirEntryType::Executable);
-        let mode = if is_executable { 0o755 } else { 0o644 };
-
-        std::fs::set_permissions(fs_path, std::fs::Permissions::from_mode(mode))
-            .map_err(|e| format!("Error while setting the permissions of \"{}\": {}", path, e))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = (fs_path, path, item_type);
-    }
-
-    Ok(())
 }
 
 /// Try to remove the given directories (deepest first). Directories that still contain
@@ -2555,9 +2620,10 @@ mod tests {
         std::fs::write(&outside, "untouched\n").unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("taken")).unwrap();
 
-        let (temp_path, file) =
-            create_first_new("big.bin", [dir.join("taken"), dir.join("fresh")].into_iter())
-                .unwrap();
+        let fresh = FileMode::for_file_at(&outside, "big.bin", DirEntryType::Normal, true).unwrap();
+        let (temp_path, file) = fresh
+            .create_first_new("big.bin", [dir.join("taken"), dir.join("fresh")].into_iter())
+            .unwrap();
         std::io::Write::write_all(&mut &file, b"assembled").unwrap();
 
         assert_eq!(temp_path, dir.join("fresh"));
@@ -2586,7 +2652,9 @@ mod tests {
         let target = dir.join("work").join("big.bin");
         std::os::unix::fs::symlink(&outside, &target).unwrap();
 
-        copy_into_place(&assembled, &target, "big.bin", DirEntryType::NormalChunked).unwrap();
+        let mode =
+            FileMode::for_file_at(&target, "big.bin", DirEntryType::NormalChunked, false).unwrap();
+        copy_into_place(&assembled, &target, "big.bin", mode, false).unwrap();
 
         assert!(!std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "assembled\n");
@@ -2596,6 +2664,34 @@ mod tests {
             1,
             "a temp file was left beside it"
         );
+        let _ = file_utils::remove_dir_all(&dir);
+    }
+
+    /// A write that fails partway (a full disk, a damaged chunk) leaves the file it was to replace,
+    /// or the path it was to create, as it was.
+    #[test]
+    fn a_write_that_fails_partway_leaves_the_path_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("forklift-place-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let _scope = crate::globals::StorageRootScope::enter(&dir);
+        let standing = dir.join("work").join("standing.txt");
+        std::fs::write(&standing, "whole\n").unwrap();
+
+        for (name, create) in [("standing.txt", false), ("new.txt", true)] {
+            let target = dir.join("work").join(name);
+            let failed = place_file(&target, name, DirEntryType::Normal, create, |mut file| {
+                std::io::Write::write_all(&mut file, b"ha").unwrap();
+                Err("the disk is full".to_string())
+            });
+            assert_eq!(failed, Err("the disk is full".to_string()), "{}", name);
+        }
+
+        assert_eq!(std::fs::read_to_string(&standing).unwrap(), "whole\n");
+        let names = |folder: &Path| std::fs::read_dir(folder).unwrap().count();
+        assert_eq!(names(&dir.join("work")), 1, "the new path must not exist");
+        assert_eq!(names(&crate::globals::bay_root().join(FOLDER_NAME_ASSEMBLY)), 0);
         let _ = file_utils::remove_dir_all(&dir);
     }
 }

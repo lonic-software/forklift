@@ -787,7 +787,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
 
-    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::ffi::OsStrExt;
 
@@ -801,9 +801,11 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         let renamed =
             unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) };
 
+        // By number: musl, which the release binaries link, has no wrapper for it.
         #[cfg(target_os = "linux")]
         let renamed = unsafe {
-            libc::renameat2(
+            libc::syscall(
+                libc::SYS_renameat2,
                 libc::AT_FDCWD,
                 c_from.as_ptr(),
                 libc::AT_FDCWD,
@@ -1797,9 +1799,18 @@ fn create_fresh_temp(
 pub fn create_first_new_file(
     candidates: impl IntoIterator<Item = PathBuf>,
 ) -> std::io::Result<(PathBuf, std::fs::File)> {
-    first_new(candidates, |path| {
-        std::fs::OpenOptions::new().write(true).create_new(true).open(path)
-    })
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    create_first_new_file_with(options, candidates)
+}
+
+/// [`create_first_new_file`], opened with `options` (a creation mode, say) and always created new.
+pub fn create_first_new_file_with(
+    mut options: std::fs::OpenOptions,
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    options.create_new(true);
+    first_new(candidates, |path| options.open(path))
 }
 
 /// [`create_first_new_file`] for a folder: create a new, empty folder at the first of

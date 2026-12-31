@@ -214,8 +214,8 @@ pub struct WarehouseLock {
 impl WarehouseLock {
     /// Acquire the warehouse lock without waiting. The current directory must be the warehouse
     /// root (see `warehouse_utils::enter_warehouse`). Once it is held, everything in the bay's
-    /// chunked-file assembly folder is removed as a leftover, so a process takes a bay's lock
-    /// before it assembles anything there.
+    /// assembly folder is removed as a leftover, so a process takes a bay's lock before it writes
+    /// a working file.
     ///
     /// # Returns
     /// * `Ok(WarehouseLock)` - The acquired lock (released when dropped).

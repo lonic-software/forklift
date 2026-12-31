@@ -1444,6 +1444,12 @@ pallet's head. With no local changes the files are moved; if they already match 
 the bay's record is updated. With local changes it refuses and names the way through: `park`,
 `shift` again, `park pop`. A catch-up is not journaled, so `undo` never reverses it.
 
+Every command that writes tracked files replaces each one in a single step, so a command that is
+interrupted never leaves half a file, and a hard link to the old file keeps the old content. On Unix
+the new file keeps the permission bits of the one it replaces, apart from the executable bits, which
+follow what is tracked; a file that was not there before gets what your umask allows. A file you made
+read-only is replaced too, and stays read-only.
+
 On a case-insensitive file system (the default on macOS and Windows), two names
 that differ only in case, such as `README` and `readme`, are one file. Every
 command that writes the working directory (`shift`, `consolidate`, `pick`,
