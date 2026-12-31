@@ -106,8 +106,8 @@ Notes:
   and Clippy, which fails on any warning (Linux runs it with every feature on too);
   the formatting check runs on Linux and the split-debuginfo guard on
   macOS. The `ci passed` check is green only when the generated-docs check, the
-  comment-length check and every share passed, or the run was docs-only and the first two passed; gate a merge on it, not
-  on the individual shares. To rerun a failed share, say
+  comment-length check and every share passed; a docs-only run needs only the
+  first two. Gate a merge on it, not on the individual shares. To rerun a failed share, say
   `test (windows-latest, 3/4)`, run its failing tests by name, or on Windows the
   whole share: `cargo nextest run --workspace --profile ci --partition count:3/4`.
   The share holds every fourth test of each test binary, so on another OS a test
