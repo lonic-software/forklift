@@ -174,6 +174,17 @@ pub async fn add_changes_to_inventory(
         for end in ends {
             let key = &full[..end];
 
+            if end < full.len()
+                && metadata_if_present(key)?.is_some_and(|metadata| metadata.is_symlink())
+            {
+                return Err(format!(
+                    "Refusing to load \"{}\": \"{}\" is a symbolic link, and a load never follows \
+                    one. Name a path that does not pass through it.",
+                    path.as_key(),
+                    key
+                ));
+            }
+
             if warehouse_utils::is_working_tree_root(Path::new(key))? {
                 // As the walk judges it (see `rule_verdict`): tracked until every file below it
                 // is staged for removal.
@@ -337,26 +348,8 @@ pub enum TrackedKind {
 /// * `Ok(TrackedKind)` - What to treat the path as.
 /// * `Err(String)`     - If the path or the parent's shard could not be read.
 pub fn tracked_kind(ledger: &ShardLedger, path: &WarehousePath) -> Result<TrackedKind, String> {
-    let is_directory_on_disk = match std::fs::symlink_metadata(path.to_fs_path()) {
-        Ok(metadata) => metadata.is_dir(),
-        // A file where a component of the path should be: nothing is at the path itself, and
-        // whatever writes it refuses on the file.
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            false
-        }
-        Err(e) => {
-            return Err(format!(
-                "Error while getting metadata for path \"{}\": {}",
-                path.as_key(),
-                e
-            ));
-        }
-    };
+    let is_directory_on_disk =
+        metadata_if_present(path.as_key())?.is_some_and(|metadata| metadata.is_dir());
 
     let (parent, file_name) = path.split_parent()?;
     // Read through the ledger, as the writer this picks does: an unregistered parent lists nothing.
@@ -372,6 +365,19 @@ pub fn tracked_kind(ledger: &ShardLedger, path: &WarehousePath) -> Result<Tracke
         (false, true, false) => TrackedKind::Directory,
         (false, false, false) => TrackedKind::File,
     })
+}
+
+/// The metadata of what stands at the warehouse path `key`, links not followed, or `None` when
+/// nothing does, which includes a file standing where a folder of the path should be. Any other
+/// failure, such as a folder that cannot be searched, is an error: it does not say the file is gone.
+fn metadata_if_present(key: &str) -> Result<Option<std::fs::Metadata>, String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+
+    match std::fs::symlink_metadata(key) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(e) => Err(format!("Error while getting metadata for path \"{}\": {}", key, e)),
+    }
 }
 
 /// Whether a shard holds a live (not `Deleted`) entry with the given name.
@@ -1738,6 +1744,8 @@ fn decide_tracked_refresh(
 
     let names: Vec<String> = inventory.get_items().map(|(name, _)| name.clone()).collect();
     let mut changed = false;
+    // A link at the folder's path leads to files that are not the folder's, so none is read.
+    let folder_replaced = non_directory_stands_over(key);
 
     for name in names {
         let item = inventory.get_item_by_name(&name).unwrap();
@@ -1755,15 +1763,16 @@ fn decide_tracked_refresh(
 
         let file_path = std::path::PathBuf::from(&entry_key);
 
-        let Ok(metadata) = file_utils::get_symlink_metadata_for_path(&file_path) else {
-            // An entry not checked out stays so: no load turns it into a removal.
-            if item.state == InventoryItemState::Unavailable {
-                continue;
-            }
+        let on_disk = if folder_replaced { None } else { metadata_if_present(&entry_key)? };
+        let folder_in_place = on_disk.as_ref().is_some_and(|metadata| metadata.is_dir());
 
-            // The file is gone from disk: its removal becomes staged.
-            inventory.mark_item_deleted(&name);
-            changed = true;
+        let Some(metadata) = on_disk.filter(|metadata| !metadata.is_dir()) else {
+            // As in `carry_over_missing_entries_as_deleted`, an entry not checked out is a removal
+            // only where something else stands in its place.
+            if item.state != InventoryItemState::Unavailable || folder_replaced || folder_in_place {
+                inventory.mark_item_deleted(&name);
+                changed = true;
+            }
             continue;
         };
 

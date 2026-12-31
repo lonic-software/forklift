@@ -509,6 +509,9 @@ A folder below the warehouse root that holds its own `.forklift` (say you ran `p
 files on disk, then `stack` (re-run the `load` first if a `load` was what refused). Or move the
 inner `.forklift` out of the folder.
 
+`load` never follows a symbolic link. A link is staged as a link, and a path that passes through one
+(`load link/file`) refuses.
+
 A path you name must be spelled the way its folder lists it, as it would on a case-sensitive file
 system. On a case-insensitive one (the default on macOS and Windows), or one that ignores Unicode
 normalization, `load readme` would otherwise open a file listed as `README` and stage a second

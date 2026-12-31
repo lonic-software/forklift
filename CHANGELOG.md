@@ -1048,6 +1048,15 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`load` and `park` no longer take in files from outside the working directory.** When a folder was
+  a symbolic link, `load` of a path through it staged the file the link led to, and `park` did the
+  same after a tracked folder had been replaced by a link. `load` now refuses such a path, and
+  `park` treats the folder's files as removed.
+
+- **`park` no longer takes a file it cannot look at for a deleted one.** A folder without search
+  permission, for example, left removals of its files staged. `park` now stops and names the file. A
+  tracked file replaced by a folder counts as removed, where it used to fail with "Is a directory".
+
 - **A merge in a bay that checks out only some folders keeps everything the other side added.**
   Where our side had deleted the last file under a folder that leads to the checked-out one, and the
   other side added files beside it, the merge succeeded but the merged parcel lacked those files.
