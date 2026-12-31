@@ -21,6 +21,45 @@
 
 use toml_edit::{Item, Table, Value};
 
+/// Whether `text` could be this writer's output, judged from its characters alone. `false` means it
+/// is not; `true` leaves the question open, so a decoder still compares its bytes with what this
+/// writer writes for them.
+///
+/// It is asked before a TOML parser sees the text, because the spellings this writer never uses are
+/// the ones that cost a parser most: a dotted key (`a.a.a = 0`) builds one table per two bytes, a
+/// run of table headers one per line, and leaving out the spaces (`{a=0},{a=0}`) packs more values
+/// into the same length. A cell has one header, its `[value]`.
+pub(crate) fn may_be_written(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let next_is = |at: usize, wanted: &[u8]| bytes.get(at + 1).is_some_and(|b| wanted.contains(b));
+    let mut in_string = false;
+    let mut headers = 0;
+    let mut at = 0;
+
+    while at < bytes.len() {
+        let fits = match bytes[at] {
+            // The escaped character is skipped with its backslash, so `\"` does not end the string.
+            b'\\' if in_string => { at += 1; true }
+            b'"' => { in_string = !in_string; true }
+            _ if in_string => true,
+            b',' => next_is(at, b" "),
+            b'=' => at > 0 && bytes[at - 1] == b' ' && next_is(at, b" "),
+            b'{' => next_is(at, b" }"),
+            b'[' if at == 0 || bytes[at - 1] == b'\n' => { headers += 1; headers == 1 }
+            b'[' | b']' | b'}' | b' ' | b'\n' | b'_' | b'-' => true,
+            other => other.is_ascii_alphanumeric(),
+        };
+
+        if !fits {
+            return false;
+        }
+
+        at += 1;
+    }
+
+    true
+}
+
 /// Append `key` in its one spelling.
 pub(crate) fn write_key(out: &mut String, key: &str) {
     if !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
@@ -220,6 +259,28 @@ mod tests {
         assert_eq!(key, "bare_KEY-9 \"a b\" \"\" \"ü\" ");
     }
 
+    /// Text the writer could not have written is known by its characters, and nothing inside a
+    /// string counts.
+    #[test]
+    fn what_the_writer_never_writes_is_seen_before_parsing() {
+        let written = [
+            "", "[value]\n", "a = 1\n[value]\nb = [[1, -2], []]\nc = { d = {}, e = true }\n",
+            "s = \"a.b#'\\t+{=,\"\n", "s = \"q\\\"a.b\"\n", "s = \"\\\\\"\n", "\"a.b\" = \"[x]\\n[y]\"\n",
+        ];
+        for text in written {
+            assert!(may_be_written(text), "{:?}", text);
+        }
+
+        let foreign = [
+            "a.b = 1\n", "a = 1.0\n", "a = 1 # note\n", "a = 'x'\n", "a = +1\n", "a\t= 1\n", "a = 1\r\n",
+            "a=1\n", "a =1\n", "a= 1\n", "a = [1,2]\n", "a = {b = 1}\n", "[a]\n[b]\n", "[[a]]\n[[a]]\n",
+            "s = \"\\\\\"a.b\n",
+        ];
+        for text in foreign {
+            assert!(!may_be_written(text), "{:?}", text);
+        }
+    }
+
     /// Whatever this writer emits parses back to the same data.
     #[test]
     fn written_entries_parse_back() {
@@ -233,6 +294,7 @@ mod tests {
         let mut twice = String::new();
         write_sorted_entries(&mut twice, &again).unwrap();
         assert_eq!(twice, out);
+        assert!(may_be_written(&out));
 
         let floats = "f = 1.0\n".parse::<toml_edit::DocumentMut>().unwrap().as_table().clone();
         assert_eq!(write_sorted_entries(&mut String::new(), &floats), Err(("f".to_string(), "a float")));

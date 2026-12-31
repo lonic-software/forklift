@@ -68,6 +68,9 @@ operator identifier — plus `schema` and `[value]`, and no timestamp. A writer 
 therefore always produces the same bytes, and two writers of the same value produce different
 cells. A cell with both stamps, or neither, is malformed.
 
+A cell takes at most 512 KiB (524288 bytes), its stamp and schema included. No writer stores a
+larger one, and a reader treats one as malformed without parsing it.
+
 ### One spelling per record
 A cell is content named by its hash and signed through its parcel, and an office record is
 signed through its office parcel. A second byte spelling of one record would be a second

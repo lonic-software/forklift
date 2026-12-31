@@ -147,6 +147,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Changed
 
+- **One metadata entry takes at most 512 KiB.** A haul's description, comment or review, a manifest
+  note and every other entry on a metadata pallet had no limit of their own, and reading one could
+  take hundreds of times its size in memory, so a hostile remote or client could exhaust it with a
+  single entry. A longer entry is now refused when it is written, and one that arrives from
+  elsewhere is reported as malformed without being parsed. Entries spelled in ways Forklift never
+  writes are refused before parsing too.
 - **A file Forklift writes with the remote token in it is readable by its owner alone (Unix).** A
   configuration write that leaves `remote.token` in the file clears its group and other permission
   bits, and a new file holding one is created `0600`, whatever the umask. A file that already holds

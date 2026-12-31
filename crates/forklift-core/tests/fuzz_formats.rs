@@ -40,7 +40,7 @@ use forklift_core::model::chunk::Chunk;
 use forklift_core::model::recipe::{Recipe, RecipeChunk};
 use forklift_core::util::byte_utils::{number_from_vlq_bytes, number_to_vlq_bytes};
 use forklift_core::util::chunk_utils::MAX_CHUNK_BYTES;
-use forklift_core::util::meta_tree::{encode_cell, parse_cell, Stamp};
+use forklift_core::util::meta_tree::{encode_cell, parse_cell, Stamp, MAX_CELL_BYTES};
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::util::query_utils::{
     parse_where, MAX_GLOB_CHARS, MAX_IN_VALUES, MAX_PREDICATE_DEPTH, MAX_PREDICATE_LEAVES, MAX_WHERE_BYTES,
@@ -399,9 +399,9 @@ fn parsers_never_panic_on_mutated_or_random_input() {
 /// * a loose object: a blob holds about its bytes once, a tree about 7.4 times (each parsed entry
 ///   owns its name twice, as the entry's and as its map key, and its hash as 64 hex characters);
 /// * an inventory: about 2.2 times;
-/// * a meta cell: about 55 times on a large cell, since every value becomes a `serde_json::Value`
-///   whose nodes outweigh the bytes that spell them. A cell's size is capped only by the blob
-///   ceiling, so this factor is the one a hostile cell can multiply.
+/// * a meta cell: about 55 times on the cells generated here, since every value becomes a TOML
+///   value that outweighs the bytes that spell it. A cell built to be costly reaches several times
+///   that; `a_costly_cell_stays_within_its_bound` holds those.
 const ENTRY_POINT_BOUNDS: [(&str, usize, usize); 3] = [
     ("loose_object", 10, 16 * 1024),
     ("inventory", 3, 16 * 1024),
@@ -1243,4 +1243,39 @@ fn predicate_text_never_panics_the_decoder() {
     let deep = format!("{}{}", "[".repeat(30_000), "]".repeat(30_000));
     assert!(deep.len() <= MAX_WHERE_BYTES);
     assert_eq!(decode_predicate(&deep), Ok(false));
+}
+
+/// The costliest cells known, at the size limit. Each either stays under 512 times its size, which
+/// makes 256 MiB the most one cell can take, or is refused before a TOML parser sees it. The shapes
+/// are found by measurement, not derived, so this is no proof that none costs more.
+#[test]
+fn a_costly_cell_stays_within_its_bound() {
+    let head = format!("signer = \"{}\"\nschema = \"fuzz.shape 1\"\n[value]\n", "a".repeat(64));
+    let filled = |unit: &str| unit.repeat((MAX_CELL_BYTES - head.len() - 200) / unit.len());
+    let array = |element: &str| format!("{head}a = [{}{element}]\n", filled(&format!("{element}, ")));
+    let nested = |depth: usize, open: &str, close: &str| format!("{}0{}", open.repeat(depth), close.repeat(depth));
+
+    let accepted = [
+        ("arrays of one", array("[0]")),
+        ("deep arrays", array(&nested(70, "[", "]"))),
+        ("deep tables", array(&nested(20, "{ a = ", " }"))),
+    ];
+    for (shape, cell) in &accepted {
+        let (parsed, peak) = peak_alloc::measure(|| parse_cell(cell.as_bytes()).map(drop));
+        assert_eq!(parsed, Ok(()), "{shape}");
+        peak_alloc::assert_within("meta_cell", shape, cell.len(), peak, 512, 64 * 1024);
+    }
+
+    let refused = [
+        ("dotted keys", array(&format!("{{ {}a = 0 }}", "a.".repeat(69)))),
+        ("table headers", format!("{head}{}", filled("[a]\n"))),
+        ("packed tables", array("{a={a=0}}")),
+        ("packed arrays", format!("{head}a = [{}[0]]\n", filled("[0],"))),
+        ("over the limit", format!("{head}a = \"{}\"\n", "x".repeat(MAX_CELL_BYTES))),
+    ];
+    for (shape, cell) in &refused {
+        let (parsed, peak) = peak_alloc::measure(|| parse_cell(cell.as_bytes()).map(drop));
+        assert!(parsed.is_err(), "{shape}");
+        peak_alloc::assert_within("meta_cell", shape, cell.len(), peak, 0, 1024);
+    }
 }

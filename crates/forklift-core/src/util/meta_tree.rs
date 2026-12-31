@@ -240,6 +240,12 @@ impl Stamp {
     }
 }
 
+/// The most bytes one cell may take, its stamp and schema included: refused where a cell is written
+/// and, before it is parsed, where one is read. It is part of the format, since every reader has to
+/// accept what any writer may write. It leaves room for the longest `kv.text 1` value
+/// ([`crate::util::kv_utils::MAX_VALUE_BYTES`]) with every character escaped, six bytes for one.
+pub const MAX_CELL_BYTES: usize = 512 * 1024;
+
 /// A parsed cell envelope.
 #[derive(Clone, Debug)]
 pub struct CellEnvelope {
@@ -260,7 +266,22 @@ pub struct CellEnvelope {
 ///
 /// A value holding a float or a date-time is refused: each has more than one spelling of one
 /// value (`1.0` and `1e0`, `Z` and `+00:00`), and a time is written as integer seconds instead.
+/// So is a cell over [`MAX_CELL_BYTES`], which no reader would accept.
 pub fn encode_cell(stamp: &Stamp, schema: &str, value: &Table) -> Result<Vec<u8>, String> {
+    let cell = spell_cell(stamp, schema, value)?;
+
+    if cell.len() > MAX_CELL_BYTES {
+        return Err(format!(
+            "This metadata entry takes {} bytes to store; one entry may take at most {} bytes.",
+            cell.len(), MAX_CELL_BYTES
+        ));
+    }
+
+    Ok(cell)
+}
+
+/// [`encode_cell`] without the size limit.
+fn spell_cell(stamp: &Stamp, schema: &str, value: &Table) -> Result<Vec<u8>, String> {
     let mut out = String::new();
 
     match stamp {
@@ -280,9 +301,26 @@ pub fn encode_cell(stamp: &Stamp, schema: &str, value: &Table) -> Result<Vec<u8>
 /// `operator` — a non-empty schema string and a `[value]` table, no other field, and spelled
 /// exactly as [`encode_cell`] writes it. A cell is content named by its hash, so any second
 /// spelling of one envelope would be a second cell with the first one's meaning.
+///
+/// The bytes may come from anyone's remote, and parsed TOML outweighs its text many times over, so
+/// a cell over [`MAX_CELL_BYTES`], and one [`toml_spelling::may_be_written`] can already tell is
+/// spelled another way, are refused before they are parsed.
 pub fn parse_cell(bytes: &[u8]) -> Result<CellEnvelope, String> {
+    const ANOTHER_SPELLING: &str = "the cell is not spelled the one way Forklift writes it (its keys \
+        sorted, its strings and numbers in their plain form, nothing else on any line)";
+
+    if bytes.len() > MAX_CELL_BYTES {
+        return Err(format!(
+            "the cell is {} bytes long; a cell may be at most {} bytes", bytes.len(), MAX_CELL_BYTES
+        ));
+    }
+
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "the cell is not valid UTF-8".to_string())?;
+
+    if !toml_spelling::may_be_written(text) {
+        return Err(ANOTHER_SPELLING.to_string());
+    }
 
     let document: DocumentMut = text.parse()
         .map_err(|error: toml_edit::TomlError| format!("the cell is not valid TOML ({})", error.message()))?;
@@ -332,9 +370,8 @@ pub fn parse_cell(bytes: &[u8]) -> Result<CellEnvelope, String> {
 
     let envelope = CellEnvelope { stamp, schema: schema.to_string(), value };
 
-    if encode_cell(&envelope.stamp, &envelope.schema, &envelope.value)? != bytes {
-        return Err("the cell is not spelled the one way Forklift writes it (its keys sorted, its \
-            strings and numbers in their plain form, nothing else on any line)".to_string());
+    if spell_cell(&envelope.stamp, &envelope.schema, &envelope.value)? != bytes {
+        return Err(ANOTHER_SPELLING.to_string());
     }
 
     Ok(envelope)
@@ -2382,9 +2419,16 @@ pub fn restamp_for_replay(changes: &[CellChange],
             }
         }
 
+        // A signer stamp can be longer than the operator stamp it replaces.
+        let restamped = encode_cell(&own, &envelope.schema, &envelope.value).map_err(|why| format!(
+            "The cell {} cannot be re-signed under your key. {} Keep theirs at this path to discard \
+            the local change.",
+            change.path, why
+        ))?;
+
         edits.push(CellEdit::Set {
             path: change.path.clone(),
-            blob: store_blob(&encode_cell(&own, &envelope.schema, &envelope.value)?)?,
+            blob: store_blob(&restamped)?,
         });
     }
 
@@ -3176,6 +3220,36 @@ mod tests {
         for (name, bytes) in bad {
             assert!(parse_cell(bytes.as_bytes()).is_err(), "{} should not parse", name);
         }
+    }
+
+    #[test]
+    fn a_cell_over_the_size_limit_is_neither_written_nor_read() {
+        // The format's number: a reader with a lower one would refuse what another wrote.
+        assert_eq!(MAX_CELL_BYTES, 524_288);
+
+        let stamp = key_stamp(&"a".repeat(64));
+        let overhead = encode_cell(&stamp, TEXT, &text("")).unwrap().len();
+
+        let largest = encode_cell(&stamp, TEXT, &text(&"x".repeat(524_288 - overhead))).unwrap();
+        assert_eq!(largest.len(), 524_288);
+        assert!(parse_cell(&largest).is_ok());
+
+        let why = encode_cell(&stamp, TEXT, &text(&"x".repeat(524_289 - overhead))).unwrap_err();
+        assert_eq!(why, "This metadata entry takes 524289 bytes to store; one entry may take at most 524288 bytes.");
+
+        let over = String::from_utf8(largest).unwrap().replacen("\"x", "\"xx", 1);
+        let why = parse_cell(over.as_bytes()).unwrap_err();
+        assert_eq!(why, "the cell is 524289 bytes long; a cell may be at most 524288 bytes");
+
+        // The longest custom value fits when its every character is escaped.
+        let escaped = text(&"\u{1}".repeat(crate::util::kv_utils::MAX_VALUE_BYTES));
+        let bytes = encode_cell(&stamp, TEXT, &escaped).unwrap();
+        assert_eq!(parse_cell(&bytes).unwrap().value.to_string(), escaped.to_string());
+
+        // Within the limit as sent, over it as Forklift would write it: its spelling is what is wrong.
+        let raw = format!("signer = \"{}\"\nschema = \"{}\"\n[value]\ntext = \"{}\"\n",
+            "a".repeat(64), TEXT, "\t".repeat(300_000));
+        assert!(parse_cell(raw.as_bytes()).unwrap_err().contains("not spelled the one way"));
     }
 
     #[test]
@@ -4035,6 +4109,22 @@ mod tests {
         let unsigned = [CellChange { path: "x".to_string(), before: None, after: Some(declared_cell("alice", "mine")) }];
         let why = restamp_for_replay(&unsigned, &signed_writer(&office, &stale), &actor("alice")).unwrap_err();
         assert!(why.contains("is not tracked in the office"), "{}", why);
+    }
+
+    #[test]
+    fn a_cell_that_outgrows_the_limit_when_re_signed_is_refused_with_its_way_out() {
+        let _scratch = Scratch::new("replay-outgrown");
+        let alice = Key::new("alice", 1);
+        let office = office(&[&alice.record]);
+
+        // At the limit under the short operator stamp, over it under a key's.
+        let overhead = encode_cell(&Stamp::Operator("alice".to_string()), TEXT, &text("")).unwrap().len();
+        let full = declared_cell("alice", &"x".repeat(MAX_CELL_BYTES - overhead));
+
+        let changes = [CellChange { path: "x".to_string(), before: None, after: Some(full) }];
+        let why = restamp_for_replay(&changes, &signed_writer(&office, &alice), &actor("alice")).unwrap_err();
+        assert!(why.starts_with("The cell x cannot be re-signed under your key. This metadata entry takes "), "{}", why);
+        assert!(why.ends_with("Keep theirs at this path to discard the local change."), "{}", why);
     }
 
     #[test]

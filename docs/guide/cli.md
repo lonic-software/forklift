@@ -1244,6 +1244,8 @@ lifts/lowers/clones with your warehouse, and a diverged `@haul` replays your cha
 the remote's like the other meta pallets. Because every cell is signed, authorship —
 **including who approved** — is forge-proof and carries the reviewer's identity class, so a
 human's approval is distinguishable from an agent's (`haul show` tags automated reviewers).
+Each entry (a description, a comment, a review) can take at most 512 KiB as stored; a longer one
+is refused and leaves the haul as it was.
 Only the haul's opener runs `haul update`; a rewound or rebased source moves the haul with it. A
 review records the head it reviewed: after `haul update` moves the haul to new work, an
 earlier approval is still shown, marked with the head it was of, but no longer counts. A merged
