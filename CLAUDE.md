@@ -60,6 +60,8 @@ of the file alone.
   no long paths inside functions.
 - **S14. A test's name says what must hold.** `a_link_to_a_missing_page_is_broken`, not
   `test_links_2`.
+- **S15. No warnings.** CI fails on any compiler or Clippy warning, so one you see is yours: fix
+  the cause, do not silence it or call it older than your change.
 
 Before opening a pull request, run `bin/comment-report` and shorten the comments it lists, unless
 they earn their length.
