@@ -18,7 +18,7 @@
 //! - an array as `[a, b]`, an inline table as `{ k = v, k2 = v2 }`, empty ones as `[]` and `{}`.
 //!
 //! This module writes keys, strings and the lines both records use. A cell's value, with its nested
-//! arrays and tables, is written and read by `cell_value`.
+//! arrays and tables, is written and read by `cell_value`, whose reader the office records use too.
 
 /// Append `key` in its one spelling.
 pub(crate) fn write_key(out: &mut String, key: &str) {
