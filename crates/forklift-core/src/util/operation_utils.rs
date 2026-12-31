@@ -1039,7 +1039,7 @@ impl FoundFiles {
         // At both trees' content, the two differ in kind alone, such as the executable bit.
         Ok(left_out
             || self.off_to.contains(path)
-            || file_utils::get_type_of_dir_entry(&standing)? != item_type.to_unchunked())
+            || file_utils::get_type_of_dir_entry(&standing)? != item_type.on_disk_kind())
     }
 }
 
