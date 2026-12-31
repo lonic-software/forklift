@@ -6771,14 +6771,77 @@ async fn fetch_recipe_chunks(client: &RemoteClient, recipe_hashes: &[String]) ->
     fetch_loose_objects(client, &missing).await
 }
 
+/// Runs a transfer task's blocking work, a store read or write or a hash, without holding the
+/// runtime's worker.
+///
+/// A request's silence budget, for its headers and between the pieces of its body, is a timer that
+/// is judged before the response is looked at, so a task left unpolled past its budget can report a
+/// timeout even when its bytes have arrived. Blocking work on every worker does that to each other
+/// transfer in flight.
+///
+/// [`tokio::task::block_in_place`] and not `spawn_blocking`: the work then adds no await to its
+/// task, so [`join_all`] cannot cancel a task and leave its store running behind it.
+///
+/// Made by the caller, before it spawns: the storage-root scope is thread-local, and a spawned task
+/// runs on a worker that does not have it.
+#[derive(Clone)]
+struct OffWorker {
+    scope_root: Option<std::path::PathBuf>,
+    #[cfg(test)]
+    step: Option<OffWorkerStep>,
+}
+
+impl OffWorker {
+    fn of_caller() -> OffWorker {
+        OffWorker {
+            scope_root: globals::current_scope_root(),
+            #[cfg(test)]
+            step: TEST_OFF_WORKER_STEP.with(|cell| cell.borrow().clone()),
+        }
+    }
+
+    /// Run `work` on this thread, under the caller's scope. A current-thread runtime has no other
+    /// thread to hand its tasks to (and `block_in_place` panics there), so the work simply runs.
+    fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+        let scoped = || {
+            let _scope = self.scope_root.as_deref().map(StorageRootScope::enter);
+
+            #[cfg(test)]
+            if let Some(step) = &self.step {
+                step();
+            }
+
+            work()
+        };
+
+        match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+            Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(scoped),
+            _ => scoped(),
+        }
+    }
+}
+
+#[cfg(test)]
+type OffWorkerStep = Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: what [`OffWorker::run`] does just before its work. Thread-local, so one test's
+    /// step is invisible to the others, and read on the caller's thread by [`OffWorker::of_caller`].
+    static TEST_OFF_WORKER_STEP: std::cell::RefCell<Option<OffWorkerStep>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Fetch (concurrently) the given objects one GET each. All of them are assumed
 /// missing locally.
 async fn fetch_loose_objects(client: &RemoteClient, missing: &[String]) -> Result<usize, String> {
+    let off_worker = OffWorker::of_caller();
     let semaphore = Arc::new(Semaphore::new(CONCURRENT_TRANSFERS));
     let mut tasks: JoinSet<Result<(), String>> = JoinSet::new();
 
     for hash in missing {
         let client = client.clone();
+        let off_worker = off_worker.clone();
         let hash = hash.clone();
         let semaphore = Arc::clone(&semaphore);
 
@@ -6788,7 +6851,7 @@ async fn fetch_loose_objects(client: &RemoteClient, missing: &[String]) -> Resul
 
             let bytes = client.fetch_object(&hash).await?;
 
-            object_utils::store_object_bytes(&hash, &bytes)?;
+            off_worker.run(|| object_utils::store_object_bytes(&hash, &bytes))?;
 
             Ok(())
         });
@@ -6807,11 +6870,13 @@ async fn fetch_loose_objects(client: &RemoteClient, missing: &[String]) -> Resul
 /// * `Err(String)`                - If a transfer failed or the remote answered with other bytes.
 pub async fn read_objects_verified(client: &RemoteClient,
                                    hashes: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let off_worker = OffWorker::of_caller();
     let semaphore = Arc::new(Semaphore::new(CONCURRENT_TRANSFERS));
     let mut tasks: JoinSet<Result<(String, Vec<u8>), String>> = JoinSet::new();
 
     for hash in hashes {
         let client = client.clone();
+        let off_worker = off_worker.clone();
         let hash = hash.clone();
         let semaphore = Arc::clone(&semaphore);
 
@@ -6819,7 +6884,7 @@ pub async fn read_objects_verified(client: &RemoteClient,
             let _permit = semaphore.acquire().await
                 .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
 
-            let bytes = read_object_verified(&client, &hash).await?;
+            let bytes = read_object_verified_off(&client, &hash, &off_worker).await?;
 
             Ok((hash, bytes))
         });
@@ -6834,9 +6899,14 @@ pub async fn read_objects_verified(client: &RemoteClient,
 /// * `Ok(Vec<u8>)`  - The object's bytes.
 /// * `Err(String)`  - If the transfer failed or the remote answered with other bytes.
 pub async fn read_object_verified(client: &RemoteClient, hash: &str) -> Result<Vec<u8>, String> {
+    read_object_verified_off(client, hash, &OffWorker::of_caller()).await
+}
+
+/// [`read_object_verified`] for a spawned task, with the [`OffWorker`] its caller made.
+async fn read_object_verified_off(client: &RemoteClient, hash: &str, off_worker: &OffWorker) -> Result<Vec<u8>, String> {
     let bytes = client.fetch_object(hash).await
         .map_err(|e| crate::error::prefix_message(&format!("Object {} could not be read from the remote", hash), e))?;
-    object_utils::verify_object_bytes(hash, &bytes)
+    off_worker.run(|| object_utils::verify_object_bytes(hash, &bytes))
         .map_err(|_| format!("The remote answered object {} with other bytes.", hash))?;
 
     Ok(bytes)
@@ -6934,30 +7004,33 @@ pub(crate) async fn fetch_corrupt_replacements(
     client: &RemoteClient,
     flagged: &[String],
 ) -> (usize, BTreeMap<String, String>) {
+    let off_worker = OffWorker::of_caller();
     let semaphore = Arc::new(Semaphore::new(CONCURRENT_TRANSFERS));
     let mut tasks: JoinSet<Result<(), String>> = JoinSet::new();
 
     for hash in flagged {
         let client = client.clone();
+        let off_worker = off_worker.clone();
         let hash = hash.clone();
         let semaphore = Arc::clone(&semaphore);
 
         tasks.spawn(async move {
             async {
+                // Held for the pack check too: it also bounds how many tasks block at once.
+                let _permit = semaphore.acquire().await
+                    .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
+
                 // Pack-only guard (see this function's own doc comment): a hash already good in a
                 // pack needs no re-fetch, regardless of what's wrong with its loose copy. A check
                 // error falls through to the ordinary fetch, so a broken presence check can never
                 // suppress a genuine recovery.
-                if pack_utils::is_in_packs(&hash).unwrap_or(false) {
+                if off_worker.run(|| pack_utils::is_in_packs(&hash)).unwrap_or(false) {
                     return Ok(());
                 }
 
-                let _permit = semaphore.acquire().await
-                    .map_err(|_| "The transfer pool was closed unexpectedly.".to_string())?;
-
                 let bytes = client.fetch_object(&hash).await?;
 
-                object_utils::force_store_object_bytes(&hash, &bytes)?;
+                off_worker.run(|| object_utils::force_store_object_bytes(&hash, &bytes))?;
 
                 Ok(())
             }.await.map_err(|e: String| format!("{}{}{}", hash, HASH_ERROR_DELIMITER, e))
@@ -7588,12 +7661,14 @@ async fn send_withheld_recipes(client: &RemoteClient, intake: WithheldIntake, un
 
     // Each task reads its recipe once it holds a connection, so only as many are in memory as are
     // in flight, and answers for its own recipe; one that fails as a task is mapped back by its id.
+    let off_worker = OffWorker::of_caller();
     let semaphore = Arc::new(Semaphore::new(CONCURRENT_TRANSFERS));
     let mut tasks: JoinSet<Option<String>> = JoinSet::new();
     let mut recipe_of = HashMap::new();
 
     for hash in owed {
         let client = client.clone();
+        let off_worker = off_worker.clone();
         let semaphore = Arc::clone(&semaphore);
         let recipe = hash.clone();
 
@@ -7602,7 +7677,7 @@ async fn send_withheld_recipes(client: &RemoteClient, intake: WithheldIntake, un
                 return Some(format!("The withheld recipe {} was not sent: the transfer pool was closed unexpectedly.", recipe));
             };
 
-            match held_recipe(&recipe) {
+            match off_worker.run(|| held_recipe(&recipe)) {
                 Ok(Some(bytes)) => client.put_withheld_recipe(intake, &recipe, bytes).await.err(),
                 Ok(None) => None,
                 Err(why) => Some(format!("The withheld recipe {} could not be read here: {}", recipe, why)),
@@ -14299,6 +14374,80 @@ mod tests {
         assert_eq!(throttle_wait(None, backoff), backoff);
         assert_eq!(throttle_wait(Some(std::time::Duration::ZERO), backoff), backoff);
         assert_eq!(throttle_wait(Some(std::time::Duration::from_secs(2)), backoff), std::time::Duration::from_secs(2));
+    }
+
+    /// While a transfer task does blocking work, a runtime with one worker still runs its other
+    /// tasks: just before each piece of work, a task spawned on the same runtime must get its turn.
+    /// Each pool that blocks is driven for real, and its effect is checked under the caller's root,
+    /// which the worker thread does not have on its own.
+    ///
+    /// Revert: run the work inline → the spawned task never runs while it lasts. Leave the caller's
+    /// scope out → the stored object is not in the caller's store.
+    #[test]
+    fn blocking_work_in_a_transfer_task_leaves_the_worker_free() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct ClearStep;
+        impl Drop for ClearStep {
+            fn drop(&mut self) {
+                TEST_OFF_WORKER_STEP.with(|cell| cell.borrow_mut().take());
+            }
+        }
+
+        // The pieces of blocking work each pool does for one object.
+        for (pool, pieces) in [("loose", 1), ("read", 1), ("corrupt", 2), ("recipe", 1)] {
+            let _scratch = Scratch::new(&format!("off-worker-{}", pool));
+            let content = crate::util::object_utils::blob_bytes(pool.as_bytes());
+            let hash = blake3::hash(&content).to_hex().to_string();
+            let hashes = [hash.clone()];
+            let (recipe, _) = store_recipe(&["off-worker"]);
+
+            let remote = FakeOffloadingRemote::start(303, Vec::new(), HashMap::from([(hash.clone(), content.clone())]));
+            let client = RemoteClient::new(&remote.url, None).unwrap();
+            let intake = LateWithholdingRemote::start(HashSet::from([recipe.clone()]));
+            let intake_client = RemoteClient::new(&intake.url, None).unwrap();
+
+            let (done, ran_beside) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let step: OffWorkerStep = {
+                let (done, ran_beside) = (Arc::clone(&done), Arc::clone(&ran_beside));
+                Arc::new(move || {
+                    let (turn, turns) = std::sync::mpsc::channel();
+                    tokio::spawn(async move { let _ = turn.send(()); });
+                    if turns.recv_timeout(std::time::Duration::from_secs(10)).is_ok() {
+                        ran_beside.fetch_add(1, Ordering::SeqCst);
+                    }
+                    done.fetch_add(1, Ordering::SeqCst);
+                })
+            };
+            TEST_OFF_WORKER_STEP.with(|cell| *cell.borrow_mut() = Some(step));
+            let _clear = ClearStep;
+
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            runtime.block_on(async {
+                match pool {
+                    "loose" => assert_eq!(fetch_loose_objects(&client, &hashes).await, Ok(1)),
+                    "read" => assert_eq!(
+                        read_objects_verified(&client, &hashes).await, Ok(vec![(hash.clone(), content.clone())]),
+                    ),
+                    "corrupt" => assert_eq!(
+                        fetch_corrupt_replacements(&client, &hashes).await, (1, BTreeMap::new()),
+                    ),
+                    _ => send_withheld_recipes(
+                        &intake_client, WithheldIntake::Direct, &BTreeSet::from([recipe.clone()]), &Progress::NONE,
+                    ).await,
+                }
+            });
+
+            assert_eq!(done.load(Ordering::SeqCst), pieces, "{}: the pieces of blocking work", pool);
+            assert_eq!(ran_beside.load(Ordering::SeqCst), pieces, "{}: another task ran beside each piece", pool);
+
+            let stores = matches!(pool, "loose" | "corrupt");
+            assert_eq!(file_utils::does_object_exist(&hash), Ok(stores), "{}: in the caller's store", pool);
+
+            let sent = intake.intake.lock().unwrap().iter().map(|(sent, _)| sent.clone()).collect::<Vec<_>>();
+            let owed = if pool == "recipe" { vec![recipe] } else { Vec::new() };
+            assert_eq!(sent, owed, "{}: read from the caller's store and sent", pool);
+        }
     }
 
     /// FORK-45 finding #3: `fetch_corrupt_replacements` deliberately drops every presence check —
