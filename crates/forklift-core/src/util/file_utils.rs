@@ -756,14 +756,10 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-        let wide = |path: &Path| {
-            path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>()
-        };
-        let (w_from, w_to) = (wide(from), wide(to));
+        let (w_from, w_to) = (crate::globals::wide_path(from)?, crate::globals::wide_path(to)?);
 
         let moved = retry_while_held(
             || match unsafe { MoveFileExW(w_from.as_ptr(), w_to.as_ptr(), 0) } {
@@ -6694,6 +6690,26 @@ pub(crate) mod tests {
         rename_no_replace(&from, &to).unwrap();
         releaser.join().unwrap();
 
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        let _ = remove_dir_all(&dir);
+    }
+
+    /// A path past Windows' plain limit of 260 units is renamed like any other, and still never
+    /// over a file that is there.
+    #[test]
+    fn a_no_replace_rename_takes_a_long_path() {
+        let dir = std::env::temp_dir().join(format!("forklift-long-rename-{}", std::process::id()));
+        let _ = remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("new"), dir.join("n".repeat(250)));
+        std::fs::write(&from, b"new").unwrap();
+
+        rename_no_replace(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+
+        std::fs::write(&from, b"newer").unwrap();
+        let refused = rename_no_replace(&from, &to).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&to).unwrap(), b"new");
         let _ = remove_dir_all(&dir);
     }
