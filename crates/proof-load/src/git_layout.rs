@@ -236,7 +236,7 @@ pub const CENSUS_ROLES: &[(&str, Role)] = &[
     ("{bay}operation", Role::Metadata),
     ("{bay}journal.json", Role::Log),
     ("{bay}lock", Role::Lock),
-    ("{bay}assembly/**", Role::NoCounterpart),
+    ("assembly/**", Role::NoCounterpart),
     ("redirect", Role::NoCounterpart),
     ("clock", Role::NoCounterpart),
     ("exec-probe-<pid>-<n>", Role::NoCounterpart),

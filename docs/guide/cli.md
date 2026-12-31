@@ -1451,6 +1451,16 @@ pallet's head. With no local changes the files are moved; if they already match 
 the bay's record is updated. With local changes it refuses and names the way through: `park`,
 `shift` again, `park pop`. A catch-up is not journaled, so `undo` never reverses it.
 
+Every command that writes tracked files replaces each one in a single step, so a command that is
+interrupted never leaves half a file, and a hard link to the old file keeps the old content. On Unix
+the new file keeps the permission bits of the one it replaces, apart from the executable bits, which
+follow what is tracked, and its group; if you are not a member of that group, the file gets another
+one, which may then do no more than everyone may. Access control lists and extended attributes are
+not carried over, and a file that was another user's becomes yours. A file that was not there before
+gets what your umask allows. A file you made read-only is replaced too, and stays read-only. In a
+folder you may not write to, nothing can be replaced: `shift`, `consolidate`, a folder's `restore`
+and the others that change many files refuse before they change anything.
+
 On a case-insensitive file system (the default on macOS and Windows), two names
 that differ only in case, such as `README` and `readme`, are one file. Every
 command that writes the working directory (`shift`, `consolidate`, `pick`,
@@ -1795,8 +1805,7 @@ subcommand is written `./list`. `park apply` and `park pop` re-apply a park's ch
 — it must be applied onto the head it was parked on, or it reports a conflict. A file you changed
 again since the park, staged or not, is never overwritten: the command names it and applies nothing.
 Stack that change and `forklift pick <parcel>` (in a full bay) merges the parked work into it. What
-an earlier run already applied is skipped, so an un-park that was interrupted can be run again; a
-file it left half written counts as changed, so restore it first, or delete it if it is new. If
+an earlier run already applied is skipped, so an un-park that was interrupted can be run again. If
 staging the re-applied changes fails, the parcel stays parked, and the error says that the
 working directory already holds the changes. Without a name, `show`, `apply`, `pop` and `drop`
 take the newest park. `drop` leaves the working files alone; until gc frees the parked parcel,

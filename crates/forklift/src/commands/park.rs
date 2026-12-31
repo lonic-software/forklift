@@ -848,8 +848,7 @@ async fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
             return Err(format!(
                 "{}\nThe parked changes applied before this error are in the working directory and \
                 staged. The parcel is still parked, so once the cause is fixed, un-parking it again \
-                applies the rest. If a file was left partly written, first put it back with \
-                \"forklift restore --confirm <path>\", or delete it if it is new.",
+                applies the rest.",
                 e
             ));
         }

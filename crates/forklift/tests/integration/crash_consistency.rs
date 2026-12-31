@@ -28,7 +28,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use forklift_core::util::file_utils::CRASH_POINT_EXIT_CODE;
+use forklift_core::util::file_utils::{self, CRASH_POINT_EXIT_CODE};
+use forklift_core::util::object_utils;
 
 const FORKLIFT: &str = env!("CARGO_BIN_EXE_forklift");
 
@@ -1010,35 +1011,28 @@ fn park_pop_whose_staging_fails_keeps_the_parcel_parked() {
 }
 
 /// A `consolidate` one of whose actions fails stages none of the actions applied before it, and
-/// records nothing as in progress. The failure is a removal in a read-only directory; the
-/// removals in the directories before it already happened on disk.
-#[cfg(unix)]
+/// records nothing as in progress. The failure is a write whose content is damaged in the store;
+/// the changes in the directories before it already happened on disk.
 #[test]
 fn consolidate_whose_action_fails_stages_nothing() {
-    use std::os::unix::fs::PermissionsExt;
-
     let area = Area::new("consolidate-action-fails");
     let warehouse = area.warehouse();
     diverged_merge_fixture(&area, 1, false);
 
-    let locked = warehouse.join("dir4");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
-
-    // Root removes from a read-only folder, so the failure cannot be staged; nothing to test.
-    if std::fs::write(locked.join("probe"), "").is_ok() {
-        forklift_core::util::file_utils::remove_file(locked.join("probe")).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        return;
-    }
+    let content = object_utils::hash_object_bytes(&object_utils::blob_bytes(b"theirs 4 0\n"));
+    let (folder, file) = file_utils::get_path_for_object(&content).unwrap();
+    let object = warehouse.join(folder).join(file);
+    assert!(object.is_file(), "no object at {}", object.display());
+    file_utils::remove_file(&object).unwrap();
+    std::fs::write(&object, "damaged").unwrap();
 
     let output = area.command(&["consolidate", "feature"]).output().unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "consolidate must fail when an action fails");
     assert!(
-        stderr.contains("dir4/gone0.txt"),
-        "the failure names the action that failed: {stderr}"
+        stderr.contains(&content),
+        "the failure names the content that could not be read: {stderr}"
     );
     assert!(
         stderr.contains(

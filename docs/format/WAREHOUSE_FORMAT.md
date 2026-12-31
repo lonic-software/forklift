@@ -384,7 +384,7 @@ name in a row is a constant, and every path in every fixture matches a row.
 | `{bay}operation` | rewritable | `operation_utils::FILE_NAME_OPERATION` |
 | `{bay}journal.json` | rewritable | `journal_utils::FILE_NAME_JOURNAL` |
 | `{bay}lock` | lock | `lock_utils::FILE_NAME_LOCK`, `franchise_utils::FILE_NAME_LOCK` |
-| `{bay}assembly/**` | transient | `shift_utils::FOLDER_NAME_ASSEMBLY` |
+| `assembly/**`, in the working tree's own `.forklift` | transient | `shift_utils::FOLDER_NAME_ASSEMBLY` |
 | `redirect`, in a bay's own `.forklift` | rewritable | `bay_utils::FILE_NAME_BAY_REDIRECT` |
 | `clock`, `exec-probe-<pid>-<n>` | probe | `file_utils::FILE_NAME_CLOCK_PROBE`, `file_utils::FILE_NAME_PREFIX_EXECUTABLE_BIT_PROBE` |
 | `**/<name>.tmp~<pid>-<n>`, `**/<name>.tmp~<pid>-<n>/**` | transient | `warehouse_utils::FILE_NAME_STAGING_LOCK` |

@@ -304,7 +304,8 @@ fn skipped_by_directory_restore(
 
 /// The files under the directory at `key` whose changes restoring it would discard, refusing a
 /// file the restore could not write: one aliased by another spelling, one under a non-directory,
-/// or one replaced by a folder. Nothing is written, not even fresh stat data.
+/// one replaced by a folder, or one to rewrite in a folder this user cannot write to. Nothing is
+/// written, not even fresh stat data.
 ///
 /// # Arguments
 /// * `ledger` - The registered set.
@@ -331,6 +332,8 @@ fn plan_directory(
         }
 
         let Some(inventory) = ledger.inventory(shard_key)? else { continue };
+        // Whether this folder takes a write is one answer for all its files, whatever their names.
+        let mut takes_writes = None;
 
         for (_, item) in inventory.get_items() {
             if skipped_by_directory_restore(item, not_checked_out)? {
@@ -339,6 +342,16 @@ fn plan_directory(
 
             let file_path = tracked_path(shard_key, &item.name);
             ensure_restorable(&file_path)?;
+
+            let takes_writes = *takes_writes.get_or_insert_with(|| {
+                shift_utils::check_planned_paths([file_path.as_str()]).is_ok()
+            });
+            if !takes_writes
+                && (item.state != InventoryItemState::Normal
+                    || matching_content(&file_path, item, anchor).is_none())
+            {
+                shift_utils::check_planned_paths([file_path.as_str()])?;
+            }
 
             if confirm {
                 refuse_folder(&file_path)?;

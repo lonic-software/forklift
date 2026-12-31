@@ -1226,6 +1226,45 @@ impl Drop for ExfatVolume {
     }
 }
 
+/// A bay on another volume than its warehouse writes its files in its own `.forklift`, so a `shift`
+/// stopped at any rename leaves nothing in the user's folders for a later `load` to stack.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_shift_stopped_in_a_bay_on_another_volume_leaves_no_stray_file() {
+    let Some(volume) = ExfatVolume::attach("exfat-bay") else {
+        return;
+    };
+    let warehouse = warehouse_with_a_diverged_pallet("exfat-bay-warehouse");
+    let root = volume.mount.join("bay");
+    assert_success(&warehouse.run(&["bay", "add", "far", root.to_str().unwrap()]));
+    let bay = TestWarehouse { root: root.clone(), home: warehouse.home.clone() };
+    let pallet = stdout(&bay.run(&["stocktake"]));
+
+    let mut stops = 0;
+    for at in 1.. {
+        let output = bay.run_with_env(
+            &["shift", "feature"],
+            &[("FORKLIFT_DEBUG_CRASH_AT_RENAME", &at.to_string())],
+        );
+        let names: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".forklift-"))
+            .collect();
+        assert!(names.is_empty(), "rename {at} left {names:?}");
+        if output.status.code() != Some(forklift_core::util::file_utils::CRASH_POINT_EXIT_CODE) {
+            assert_success(&output);
+            break;
+        }
+        stops += 1;
+        let _ = bay.run(&["heal"]);
+        assert_success(&bay.run(&["shift", "far"]));
+    }
+
+    assert!(stops > 1, "no stop came during the shift: {pallet}");
+    assert_eq!(std::fs::read_dir(root.join(".forklift/assembly")).unwrap().count(), 0);
+}
+
 /// On a volume without an executable bit (exFAT, where every file reads `0700` and a chmod is
 /// ignored), what a stat says about the bit is no change. A warehouse copied onto one reads clean
 /// and shifts back and forth; a tracked executable keeps its bit through load and stack, a new
