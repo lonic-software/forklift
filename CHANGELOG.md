@@ -1057,6 +1057,19 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   merge or a folder's `restore` that would change something in a folder you may not write to
   refuses before it starts.
 
+- **`load` and `park` no longer take in files from outside the working directory.** When a folder was
+  a symbolic link, `load` of a path through it staged the file the link led to, and `park` did the
+  same after a tracked folder had been replaced by a link. `load` now refuses such a path, and
+  `park` treats the folder's files as removed.
+
+- **`park` no longer takes a file it cannot look at for a deleted one.** A folder without search
+  permission, for example, left removals of its files staged. `park` now stops and names the file. A
+  tracked file replaced by a folder counts as removed, where it used to fail with "Is a directory".
+
+- **A `park` that refuses leaves what is staged as it was.** It staged every change to a tracked file
+  before it checked whether it could reset them, so after a refusal the next `stack` could record a
+  deletion or an edit you had not loaded.
+
 - **An interrupted `unload <folder>` can no longer turn into a deletion.** Killed at the wrong moment,
   it left the folder's files unstaged, and the next `stack` recorded them as deleted. `stack`,
   `park`, `consolidate`, `pick` and `lower` now refuse until the `unload` or a `load` of the folder
