@@ -42,6 +42,7 @@ fn claude_md_and_the_guide_list_the_same_rules() {
 #[cfg(unix)]
 #[test]
 fn the_comment_limit_fails_only_what_a_change_makes_too_long() {
+    use std::ops::Range;
     use std::process::{Command, Output};
 
     let area = std::env::temp_dir().join(format!("forklift-comment-limit-{}", std::process::id()));
@@ -50,17 +51,27 @@ fn the_comment_limit_fails_only_what_a_change_makes_too_long() {
     std::fs::copy(repository_root().join("bin/comment-report"), area.join("bin/comment-report"))
         .unwrap();
 
+    // Without this machine's git settings, which may sign commits or run hooks.
     let run = |program: &str, args: &[&str]| -> Output {
-        Command::new(program).args(args).current_dir(&area).output().unwrap()
+        Command::new(program)
+            .args(args)
+            .current_dir(&area)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .unwrap()
     };
     let git = |args: &[&str]| {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
         let output = run("git", &[&identity, args].concat());
         assert!(output.status.success(), "git {:?}: {:?}", args, output);
     };
-    // A comment of `kept` old lines and `new` new ones above a function.
-    let commit = |kept: usize, new: usize| {
-        let old = (0..kept).map(|n| format!("/// old {}\n", n));
+    // A comment of the `kept` old lines and `new` new ones above a function.
+    let commit = |kept: Range<usize>, new: usize| {
+        let old = kept.map(|n| format!("/// old {}\n", n));
         let text: String = old.chain((0..new).map(|n| format!("/// new {}\n", n))).collect();
         std::fs::write(area.join("a.rs"), text + "fn a() {}\n").unwrap();
         git(&["add", "."]);
@@ -70,22 +81,24 @@ fn the_comment_limit_fails_only_what_a_change_makes_too_long() {
 
     // Lines before, lines kept, new lines, whether it passes.
     let cases = [
-        (0, 0, 20, true),
-        (0, 0, 21, false),
-        (15, 15, 5, true),
-        (15, 15, 14, false),
-        (25, 24, 1, true),
-        (22, 20, 2, true),
-        (30, 20, 5, true),
+        (0, 0..0, 20, true),
+        (0, 0..0, 21, false),
+        (15, 0..15, 5, true),
+        (15, 0..15, 14, false),
+        (25, 0..24, 1, true),
+        (25, 0..0, 25, false),
+        (22, 0..20, 2, true),
+        (22, 3..22, 2, true),
+        (30, 0..20, 5, true),
     ];
     for (before, kept, new, passes) in cases {
-        commit(before, 0);
-        commit(kept, new);
+        commit(0..before, 0);
+        commit(kept.clone(), new);
         let output = run("bash", &["bin/comment-report", "--check", "HEAD^"]);
         assert_eq!(
             output.status.code(),
             Some(if passes { 0 } else { 1 }),
-            "{} lines, then {} of them and {} new: {:?}",
+            "{} lines, then {:?} of them and {} new: {:?}",
             before,
             kept,
             new,
