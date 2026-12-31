@@ -13,8 +13,8 @@ case "$*" in
 esac
 
 # The files come from git, not from cargo, which would leave out the desktop app's workspace and a
-# file no crate uses yet; it also lists a file deleted since the last commit, which is left out. The
-# named config keeps one in a subfolder from switching the check off.
+# file no crate uses yet. Git also lists files deleted since the last commit; the loop drops them.
+# The named config keeps one in a subfolder from switching the check off.
 git ls-files -z --cached --others --exclude-standard -- '*.rs' |
     while IFS= read -r -d '' file; do [ ! -e "$file" ] || printf '%s\0' "$file"; done |
     xargs -0 rustfmt --config-path rustfmt.toml ${1:+"$1"} || {

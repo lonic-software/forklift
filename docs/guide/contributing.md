@@ -464,9 +464,10 @@ before you commit. It covers every Rust file, while `cargo fmt` alone leaves out
 when a file is not formatted.
 
 `rustfmt` does not wrap comments, long strings, or some code inside macro calls.
-Wrap those by hand at 100 columns. A string that is too long also makes it skip the
-whole statement or `match` around it, and the check does not report that: break the
-string with `\` at the line's end, and the code gets formatted again.
+Wrap those by hand at 100 columns. An expression that it cannot format, it leaves as
+written, and the check does not report it. The causes seen here are a string or a macro
+call too long for the line, and a comment in an unusual place. Break the string with `\`
+at the line's end, move a part of the macro call into a variable, or move the comment.
 
 Editors should format through `rustfmt`: RustRover's own formatter, its default,
 does not read `rustfmt.toml`.
