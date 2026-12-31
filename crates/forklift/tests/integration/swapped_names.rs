@@ -227,11 +227,15 @@ fn a_name_held_as_a_file_and_a_folder_is_refused_with_a_way_out() {
 /// undone.
 #[test]
 fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
-    for (name, stacked, target, whole) in [
+    let swaps = [
         ("stop-in", Form::File, "x/a", &["added x/a", "removed x"][..]),
         ("stop-folder", Form::File, "x", &["added x/a", "added x/s/b", "removed x"][..]),
         ("stop-file", Form::Folder, "x", &["added x", "removed x/a", "removed x/s/b"][..]),
-    ] {
+    ];
+
+    for ((name, stacked, target, whole), undo_first) in
+        swaps.into_iter().flat_map(|swap| [(swap, false), (swap, true)])
+    {
         let mut stopped_between = false;
 
         for at in 1.. {
@@ -256,7 +260,8 @@ fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
                 continue;
             }
 
-            for (way_out, expected) in [("load", whole), ("unload", &[]), ("load", whole)] {
+            let ways_out = [("load", whole), ("unload", &[]), ("load", whole)];
+            for (way_out, expected) in ways_out.into_iter().skip(usize::from(undo_first)) {
                 warehouse.run_ok(&[way_out, target]);
                 assert_eq!(warehouse.staged(), expected, "{way_out} {target}, rename {at}");
 
