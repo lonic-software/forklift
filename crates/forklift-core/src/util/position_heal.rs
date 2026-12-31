@@ -72,12 +72,12 @@ impl PositionRebuilt {
 ///
 /// # Returns
 /// * `Ok(None)`                  - The position reads (its copy rewritten to match, if it did not),
-///                                 or a newer version wrote it.
+///   or a newer version wrote it.
 /// * `Ok(Some(PositionRebuilt))` - What was written.
 /// * `Err(String)`               - A `bay_position_damaged` refusal when there is no exact evidence
-///                                 and nothing was chosen; a refusal of `--position` on a position
-///                                 that reads, or of a pallet it cannot stand on; or a failed
-///                                 read or write. Nothing was changed but what a write says.
+///   and nothing was chosen; a refusal of `--position` on a position
+///   that reads, or of a pallet it cannot stand on; or a failed
+///   read or write. Nothing was changed but what a write says.
 pub fn repair(
     chosen: Option<&str>,
     notes: &mut Vec<String>,

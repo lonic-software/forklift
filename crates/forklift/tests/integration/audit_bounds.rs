@@ -1114,7 +1114,7 @@ fn a_full_repack_prunes_the_unavailable_record_and_never_fails_over_it() {
     let kept = warehouse.scoped(|| unavailable::read_unavailable().unwrap());
     assert_eq!(
         kept.entries().map(|(hash, _)| hash.clone()).collect::<Vec<_>>(),
-        [film.clone()],
+        std::slice::from_ref(&film),
         "only the absent file a head names stays"
     );
 
@@ -1597,7 +1597,7 @@ fn a_refusing_heal_still_reports_the_rebuild() {
     let relative = format!("objects/{}/{}", &c[..2], &c[2..]);
     std::fs::write(
         taint.join("taint-1-0"),
-        forklift_core::util::taint_utils::taint_file_bytes(&[&relative]),
+        forklift_core::util::taint_utils::taint_file_bytes([&relative]),
     )
     .unwrap();
 
@@ -1910,21 +1910,23 @@ fn a_withheld_but_present_blob_at_a_chunked_entry_is_refused() {
             audit_utils::verify_parcel_closure_with(
                 &head,
                 None,
-                probe,
-                &|chunks: &[String]| {
-                    Ok(ChunkProbe {
-                        missing: chunks
-                            .iter()
-                            .filter(|chunk| !file_utils::does_object_exist(chunk).unwrap())
-                            .cloned()
-                            .collect(),
-                        mis_kinded: Vec::new(),
-                    })
+                audit_utils::ClosureReads {
+                    probe,
+                    chunks_probe: &|chunks: &[String]| {
+                        Ok(ChunkProbe {
+                            missing: chunks
+                                .iter()
+                                .filter(|chunk| !file_utils::does_object_exist(chunk).unwrap())
+                                .cloned()
+                                .collect(),
+                            mis_kinded: Vec::new(),
+                        })
+                    },
+                    load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes(hash),
+                    load_base_tree: &|hash| object_utils::load_tree(hash),
+                    load_parcel: &|hash| object_utils::load_parcel(hash),
                 },
-                &|hash| object_utils::recipe_chunk_hashes(hash),
-                &|hash| object_utils::load_tree(hash),
                 &removed,
-                &|hash| object_utils::load_parcel(hash),
             )
         };
 
@@ -1967,12 +1969,14 @@ fn a_mis_kind_past_a_tolerated_absence_is_refused_as_a_mis_kind() {
         let refusal = audit_utils::verify_parcel_closure_with(
             &head,
             None,
-            &|hash| file_utils::object_type_of(hash).map(ObjectProbe::kind),
-            &|_: &[String]| Ok(ChunkProbe::default()),
-            &|hash| object_utils::recipe_chunk_hashes(hash),
-            &|hash| object_utils::load_tree(hash),
+            audit_utils::ClosureReads {
+                probe: &|hash| file_utils::object_type_of(hash).map(ObjectProbe::kind),
+                chunks_probe: &|_: &[String]| Ok(ChunkProbe::default()),
+                load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes(hash),
+                load_base_tree: &|hash| object_utils::load_tree(hash),
+                load_parcel: &|hash| object_utils::load_parcel(hash),
+            },
             &removed,
-            &|hash| object_utils::load_parcel(hash),
         )
         .expect_err("a mis-kind");
 

@@ -290,7 +290,7 @@ fn load_signing_key(key_id: &str) -> Result<SigningKey, String> {
         decrypt_seed(trimmed, &passphrase)?
     } else {
         // Plaintext (bare hex seed) — the historical, unprotected form.
-        let bytes = from_hex_any_case(trimmed).map_err(|_| {
+        let bytes = from_hex_any_case(trimmed).ok_or_else(|| {
             format!("The private key file \"{}\" is not valid hex.", path.to_string_lossy())
         })?;
 
@@ -418,7 +418,7 @@ fn decrypt_seed(content: &str, passphrase: &str) -> Result<[u8; 32], String> {
 
     let field = |name: &str| fields.get(name).copied().ok_or_else(corrupt);
     let number = |name: &str| field(name).and_then(|v| v.parse::<u32>().map_err(|_| corrupt()));
-    let bytes = |name: &str| field(name).and_then(|v| from_hex_any_case(v).map_err(|_| corrupt()));
+    let bytes = |name: &str| field(name).and_then(|v| from_hex_any_case(v).ok_or_else(corrupt));
 
     let key = derive_key(
         passphrase,
@@ -496,7 +496,7 @@ pub fn verify_message(
     signature: &[u8],
 ) -> Result<bool, String> {
     let key_bytes: [u8; 32] = from_hex(public_key_hex)
-        .map_err(|_| "The public key is not lower-case hex.".to_string())?
+        .ok_or_else(|| "The public key is not lower-case hex.".to_string())?
         .try_into()
         .map_err(|_| "The public key is not 32 bytes.".to_string())?;
 
@@ -532,7 +532,7 @@ pub fn verify_parcel_signature(
 pub(crate) fn get_signature_path(parcel_hash: &str) -> Result<PathBuf, String> {
     let (folder, filename) = file_utils::get_path_for_object(parcel_hash)?;
 
-    Ok(PathBuf::from(folder).join(format!("{}{}", filename, FILE_SUFFIX_SIGNATURE)))
+    Ok(folder.join(format!("{}{}", filename, FILE_SUFFIX_SIGNATURE)))
 }
 
 /// Write a parcel's signature sidecar (atomically). The signature lives *next to* the
@@ -587,8 +587,8 @@ fn encode_parcel_signature(signature: &ParcelSignature) -> Vec<u8> {
 /// * `Ok(Some(ParcelSignature))` - The stored signature.
 /// * `Ok(None)`                  - If the parcel has no signature.
 /// * `Err(String)`               - A [`RefusalCode::SignatureDamaged`] refusal when the stored
-///                                   signature cannot be read or does not parse, which for a newer
-///                                   format version also says an upgrade may read it.
+///   signature cannot be read or does not parse, which for a newer
+///   format version also says an upgrade may read it.
 pub fn load_parcel_signature(parcel_hash: &str) -> Result<Option<ParcelSignature>, String> {
     load_raw_parcel_signature(parcel_hash)?
         .map(|bytes| decode_stored_parcel_signature(&bytes, parcel_hash))
@@ -708,7 +708,7 @@ fn signature_damaged_saying(why: String, so: &str) -> String {
 /// * `Ok(Some(Vec<u8>))` - The signature bytes.
 /// * `Ok(None)`          - If the parcel has no signature.
 /// * `Err(String)`       - A [`RefusalCode::SignatureDamaged`] refusal when the sidecar could not
-///                         be read, or an unreadable table might hold the signature.
+///   be read, or an unreadable table might hold the signature.
 pub fn load_raw_parcel_signature(parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
     if let pack_utils::TabledSignature::Found(bytes) =
         pack_utils::tabled_signature(parcel_hash, false)?
@@ -834,7 +834,7 @@ impl SignatureBatch {
     /// # Returns
     /// * `Ok(StoredSignatures)` - How many the whole batch stored and skipped.
     /// * `Err(String)`          - If a signature is malformed, conflicts under
-    ///                            [`OnConflict::Refuse`], or a table could not be written.
+    ///   [`OnConflict::Refuse`], or a table could not be written.
     pub(crate) fn finish(mut self) -> Result<StoredSignatures, String> {
         self.publish()?;
         Ok(self.counts)
@@ -941,7 +941,7 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
     let mut cursor = 0usize;
 
     let (version, read) =
-        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, bytes).map_err(|_| malformed())?;
     cursor += read;
 
     if version != 1 {
@@ -952,7 +952,7 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
     }
 
     let (key_id_length, read) =
-        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, bytes).map_err(|_| malformed())?;
     cursor += read;
 
     let key_id_end = cursor + key_id_length as usize;
@@ -965,7 +965,7 @@ fn parse_parcel_signature(bytes: &[u8], parcel_hash: &str) -> Result<ParcelSigna
     cursor = key_id_end;
 
     let (signature_length, read) =
-        crate::util::byte_utils::number_from_vlq_bytes(cursor, &bytes).map_err(|_| malformed())?;
+        crate::util::byte_utils::number_from_vlq_bytes(cursor, bytes).map_err(|_| malformed())?;
     cursor += read;
 
     let signature_end = cursor + signature_length as usize;
@@ -994,21 +994,22 @@ pub fn to_hex(bytes: &[u8]) -> String {
 
 /// Decode hex in either case, for local input that no signature covers: a key file under
 /// `~/.forklift-keys`. Anything read from a signed record goes through [`from_hex`].
-pub fn from_hex_any_case(hex: &str) -> Result<Vec<u8>, ()> {
+pub fn from_hex_any_case(hex: &str) -> Option<Vec<u8>> {
     from_hex(&hex.to_ascii_lowercase())
 }
 
-/// Decode a lower-case hex string, the one spelling [`to_hex`] writes, into bytes. Upper-case
-/// is refused: a signed record holding a key or a signature in hex would otherwise have a
+/// Decode a lower-case hex string, the one spelling [`to_hex`] writes, into bytes; `None` for
+/// anything else. Upper-case is refused: a signed record holding a key or a signature in hex would otherwise have a
 /// second spelling, with another hash, that decodes and verifies the same.
-pub fn from_hex(hex: &str) -> Result<Vec<u8>, ()> {
-    if hex.len() % 2 != 0 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(());
+pub fn from_hex(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
     }
 
     (0..hex.len())
         .step_by(2)
-        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).map_err(|_| ()))
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).ok())
         .collect()
 }
 
@@ -1021,9 +1022,9 @@ mod tests {
         let bytes = vec![0u8, 1, 15, 16, 255];
 
         assert_eq!(from_hex(&to_hex(&bytes)).unwrap(), bytes);
-        assert!(from_hex("0g").is_err());
-        assert!(from_hex("abc").is_err());
-        assert!(from_hex("0A").is_err(), "upper-case hex is a second spelling of the same bytes");
+        assert!(from_hex("0g").is_none());
+        assert!(from_hex("abc").is_none());
+        assert!(from_hex("0A").is_none(), "upper-case hex is a second spelling of the same bytes");
         assert_eq!(
             from_hex_any_case("0A").unwrap(),
             vec![10],

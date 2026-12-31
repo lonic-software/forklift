@@ -358,7 +358,7 @@ impl Operation {
                 ) {
                     (Some(hex), _) => AnchorPrecondition::Bytes(
                         crate::util::sign_utils::from_hex(hex)
-                            .map_err(|_| "is malformed.".to_string())?,
+                            .ok_or_else(|| "is malformed.".to_string())?,
                     ),
                     (_, Some(codes)) => match codes.as_slice() {
                         [trust, copy] => AnchorPrecondition::Files {
@@ -432,7 +432,7 @@ fn parse_trust_entry_code(code: &str) -> Result<TrustEntryState, String> {
         ("absent", _) => Ok(TrustEntryState::Absent),
         ("not-a-file", _) => Ok(TrustEntryState::NotAFile),
         (_, Some(hex)) => Ok(TrustEntryState::Bytes(
-            crate::util::sign_utils::from_hex(hex).map_err(|_| "is malformed.".to_string())?,
+            crate::util::sign_utils::from_hex(hex).ok_or_else(|| "is malformed.".to_string())?,
         )),
         _ => Err("is malformed.".to_string()),
     }
@@ -1034,7 +1034,7 @@ fn tree_or_empty(tree: Option<&str>) -> Result<String, String> {
 /// # Returns
 /// * `Ok(Vec<String>)` - The tracked files the working directory does not hold at `tree`'s content.
 /// * `Err(String)`     - If the tree could not be loaded, a file could not be read, or the rewrite
-///                       failed.
+///   failed.
 fn rebuild_staging(tree: Option<&str>, carried: &[CarriedEntry]) -> Result<Vec<String>, String> {
     let tree = match tree {
         Some(tree) => tree.to_string(),

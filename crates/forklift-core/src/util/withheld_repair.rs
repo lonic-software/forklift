@@ -172,10 +172,10 @@ impl Repaired {
 /// # Returns
 /// * `Ok(Repaired)` - What was repaired.
 /// * `Err(String)`  - The record reads and leaves nothing unaccounted, or is absent from a root
-///                    never served, so there is nothing to repair; it matches its digest and its header names a newer version, which
-///                    a newer Forklift repairs; the root is being served; the history could not be
-///                    walked; or a file could not be read or written. The damaged record is left in
-///                    place until the repaired one replaces it, so a rerun finds it as it was.
+///   never served, so there is nothing to repair; it matches its digest and its header names a newer version, which
+///   a newer Forklift repairs; the root is being served; the history could not be
+///   walked; or a file could not be read or written. The damaged record is left in
+///   place until the repaired one replaces it, so a rerun finds it as it was.
 ///
 /// A header damaged into a newer version's no longer matches the digest, so it is repaired as
 /// damage: only a record whose digest verifies is taken as a newer version's.

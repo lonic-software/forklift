@@ -201,8 +201,7 @@ impl From<StoreStatus> for StoreReport {
 impl CommandOutput for StoreReport {
     fn render_human(&self) {
         let total_objects = self.loose_objects + self.packed_objects;
-        let percent_packed =
-            if total_objects == 0 { 100 } else { self.packed_objects * 100 / total_objects };
+        let percent_packed = (self.packed_objects * 100).checked_div(total_objects).unwrap_or(100);
 
         println!("Object store");
         println!(

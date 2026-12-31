@@ -52,13 +52,13 @@ use std::sync::Arc;
 /// * `prepared`            - The already-parsed shard snapshot.
 /// * `batch`                - Where every built tree object's write is staged.
 /// * `track_tree_hashes`    - Whether the caller will actually consult the returned tree-hash
-///                            map — see [`TreeBuilderContext::track_tree_hashes`]. `stack` passes
-///                            `true` (it stamps shards' rollups from the map afterward); `park`
-///                            passes `false` (DESIGN.html §5.0 D item 10, finding #8) — it
-///                            overwrites every shard from head right after this returns
-///                            (`inventory_utils::replace_all_inventories`), so the map would be
-///                            discarded unread, and every one of the build's per-directory tasks
-///                            would otherwise pay a needless `Mutex` acquisition to populate it.
+///   map — see [`TreeBuilderContext::track_tree_hashes`]. `stack` passes
+///   `true` (it stamps shards' rollups from the map afterward); `park`
+///   passes `false` (DESIGN.html §5.0 D item 10, finding #8) — it
+///   overwrites every shard from head right after this returns
+///   (`inventory_utils::replace_all_inventories`), so the map would be
+///   discarded unread, and every one of the build's per-directory tasks
+///   would otherwise pay a needless `Mutex` acquisition to populate it.
 ///
 /// # Returns
 /// * `Ok((Some(TreeItem), BTreeMap<String, String>))` - The root tree, and every freshly built
@@ -127,14 +127,14 @@ pub async fn build_tree_from_inventory_deferred(
         context.send_task(Box::pin(build_tree_for_inventory_key(
             Arc::clone(&context),
             leaf,
-            Arc::clone(&children),
+            Arc::clone(children),
         )))?;
     }
 
     let root_task: Task<(), String> = Box::pin(build_tree_for_inventory_key(
         Arc::clone(&context),
         first_leaf,
-        Arc::clone(&children),
+        Arc::clone(children),
     ));
 
     executor.execute(root_task).await.map_err(|e| {
@@ -169,7 +169,7 @@ pub async fn build_tree_from_inventory_deferred(
 /// # Returns
 /// * `Ok(())`      - If no two node paths are one entry.
 /// * `Err(String)` - The refusal, naming the shallowest pair and the way to clear it, or a disk
-///                   read or probe failure.
+///   read or probe failure.
 fn refuse_alias_pairs(prepared: &inventory_utils::PreparedInventory) -> Result<(), String> {
     let skip = &prepared.skip;
     let live = || {
@@ -292,6 +292,10 @@ where
 /// # Returns
 /// * `Ok(())`      - If the directory's tree was built and stored.
 /// * `Err(String)` - If a shard could not be read or an object could not be stored.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "spawned from its own body: only the written-out `Send` lets the compiler accept that"
+)]
 fn build_tree_for_inventory_key(
     context: Arc<TreeBuilderContext>,
     key: String,
@@ -423,13 +427,13 @@ const PARALLEL_PROBE_THRESHOLD: usize = 256;
 ///
 /// # Arguments
 /// * `root`           - The built root, as [`build_tree_from_inventory_deferred`] returned it
-///                      (before any scoped splice).
+///   (before any scoped splice).
 /// * `head_tree_hash` - The root tree of the parcel the new one stacks on, if any.
 ///
 /// # Returns
 /// * `Ok(())`         - Every changed entry's content is present.
 /// * `Err(CoreError)` - A `staged_content_missing` refusal naming each path that lost content; or
-///                      a head tree or recipe could not be read, or the store not consulted.
+///   a head tree or recipe could not be read, or the store not consulted.
 pub fn require_staged_content_present(
     root: &TreeItem,
     head_tree_hash: Option<&str>,
@@ -706,18 +710,18 @@ pub(crate) fn remedy_word_when(word: &str, windows: bool) -> Option<String> {
 /// # Arguments
 /// * `head_root_hash` - The current head parcel's root tree hash (`None` for an unborn pallet).
 /// * `partial_root`   - The freshly built (sparse) root from [`build_tree_from_inventory_deferred`]:
-///                      its in-scope subtree objects are already stored with correct hashes.
+///   its in-scope subtree objects are already stored with correct hashes.
 /// * `scope`          - The bay's checkout scope (the caller gates on it not being full).
 /// * `overrides`      - The out-of-scope skeleton for a completing merge (empty for a plain stack).
 /// * `batch`          - Where every new spine tree object built here is staged. `stack`/`park`
-///                      pass the same batch their tree build used, so these writes join the same
-///                      single durability barrier.
+///   pass the same batch their tree build used, so these writes join the same
+///   single durability barrier.
 ///
 /// # Returns
 /// * `Ok(TreeItem)` - The spliced root tree (its hash set, every new spine tree object staged
-///                    into `batch`).
+///   into `batch`).
 /// * `Err(String)`  - On a spine-path type flip (`scope_path_type_changed`), or a failed load
-///                    or store.
+///   or store.
 pub fn build_scoped_root_tree(
     head_root_hash: Option<&str>,
     partial_root: &TreeItem,
@@ -930,7 +934,7 @@ fn splice_spine_level(
 /// # Returns
 /// * `Ok(String)`  - The hash of the spliced root tree.
 /// * `Err(String)` - If a tree could not be loaded or staged, or a path's ancestor is a file in one
-///                   tree and a directory in the other.
+///   tree and a directory in the other.
 pub fn splice_paths(
     base: &str,
     source: &str,

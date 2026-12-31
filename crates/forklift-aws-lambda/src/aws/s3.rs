@@ -494,7 +494,7 @@ impl S3ObjectStore {
     ///
     /// # Errors
     /// * `Err(String)` - `warehouse` is not a valid warehouse id, which could put its keys under
-    ///                   another warehouse's.
+    ///   another warehouse's.
     pub fn new(
         client: S3Ops,
         bucket: String,

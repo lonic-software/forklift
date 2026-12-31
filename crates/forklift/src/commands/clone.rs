@@ -26,6 +26,34 @@ use forklift_core::util::{
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+/// What `clone`'s flags ask for.
+pub struct CloneOptions {
+    /// The pallet to check out (default: the remote's default pallet).
+    pub pallet: Option<String>,
+
+    /// The bearer token, when the remote requires one (also remembered in the warehouse
+    /// configuration).
+    pub token: Option<String>,
+
+    /// When non-empty, clone **sparsely**: fetch the full signed history but only the content
+    /// under these subtree path(s), leaving the rest sealed by hash. The remote's whole-store
+    /// bundle is skipped, and the remote is recorded as this sparse warehouse's origin (lift
+    /// refuses to publish elsewhere).
+    pub only: Vec<String>,
+
+    /// Clone as a **cache**: mark the warehouse as one that may lack content its history reaches.
+    /// Like a sparse clone, it skips the bundle and records its origin. Never combined with `only`
+    /// (the CLI refuses that).
+    pub cache: bool,
+
+    /// The genesis the remote's trust anchor must have (an out-of-band pin), checked against the
+    /// handshake before anything is downloaded or created.
+    pub expect: Option<String>,
+
+    /// Check out a repair of a remote head no client can check out.
+    pub repair: bool,
+}
+
 /// Handle the clone command: open a local clone of a remote
 /// warehouse — prepare a fresh warehouse in the target directory, remember the remote,
 /// adopt its trust anchor, download the history (the remote's bundle first, when it has
@@ -49,20 +77,7 @@ use std::path::{Path, PathBuf};
 /// # Arguments
 /// * `url`       - The remote to clone.
 /// * `directory` - The directory to create the warehouse in (must be empty or absent, or hold an
-///                 unfinished clone of `url`).
-/// * `pallet`    - The pallet to check out (default: the remote's default pallet).
-/// * `token`     - The bearer token, when the remote requires one (also remembered in
-///                 the warehouse configuration).
-/// * `only`      - When non-empty, clone **sparsely**: fetch the full signed history but
-///                 only the content under these subtree path(s), leaving the rest sealed by
-///                 hash. The remote's whole-store bundle is skipped, and the remote is
-///                 recorded as this sparse warehouse's origin (lift refuses to publish
-///                 elsewhere).
-/// * `cache`     - Clone as a **cache**: mark the warehouse as one that may lack content
-///                 its history reaches. Like a sparse clone, it skips the bundle and
-///                 records its origin. Never combined with `only` (the CLI refuses that).
-/// * `expect`    - The genesis the remote's trust anchor must have (an out-of-band pin),
-///                 checked against the handshake before anything is downloaded or created.
+///   unfinished clone of `url`).
 ///
 /// # Returns
 /// * `Ok(())` - If the clone is ready to work in.
@@ -73,13 +88,10 @@ use std::path::{Path, PathBuf};
 pub async fn handle_command(
     url: &str,
     directory: &str,
-    pallet: Option<String>,
-    token: Option<String>,
-    only: Vec<String>,
-    cache: bool,
-    expect: Option<String>,
-    repair: bool,
+    options: CloneOptions,
 ) -> Result<(), String> {
+    let CloneOptions { pallet, token, only, cache, expect, repair } = options;
+
     // Normalize the sparse scope up front (before any warehouse is created), so a malformed
     // --only refuses cleanly. An empty list is a full (ordinary) clone.
     let fetch_scope = resolve_fetch_scope(&only)?;
@@ -113,7 +125,7 @@ pub async fn handle_command(
 
     let resumed = match &admission {
         Admission::Fresh => None,
-        Admission::Resume(record) => Some(record.clone()),
+        Admission::Resume(record) => Some(record.as_deref().cloned()),
     };
     let recorded = resumed.clone().flatten();
 
@@ -539,7 +551,7 @@ fn readmit(
         (Admission::Resume(Some(record)), Expected::Record(genesis))
             if origin_utils::same_remote(&record.url, url) && &record.genesis == genesis =>
         {
-            Ok(Some(record))
+            Ok(Some(*record))
         }
         (Admission::Resume(None), Expected::Debris) => Ok(None),
         _ => Err(changed()),
@@ -568,13 +580,13 @@ fn start_attempt(
     // clone passes no open gate, so nothing else takes the lease here.
     lock_utils::FormatLease::shared(&attempt.forklift).map_err(String::from)?.hold_until_exit();
 
-    let kept = franchise_utils::prepare_resume(absolute_target, previous, keep).map_err(|e| {
-        // Clearing stopped partway: the bundle counts as kept only if what it needs still is.
-        let held = franchise_utils::held_bundle(&attempt.forklift, keep);
-        attempt.record.bundle = held.clone();
-        attempt.bundle_at_start = held;
-        e
-    })?;
+    let kept =
+        franchise_utils::prepare_resume(absolute_target, previous, keep).inspect_err(|_e| {
+            // Clearing stopped partway: the bundle counts as kept only if what it needs still is.
+            let held = franchise_utils::held_bundle(&attempt.forklift, keep);
+            attempt.record.bundle = held.clone();
+            attempt.bundle_at_start = held;
+        })?;
 
     attempt.record.bundle = kept.clone();
     attempt.bundle_at_start = kept;

@@ -2307,7 +2307,7 @@ pub(crate) struct PackHealthSnapshot {
 /// # Returns
 /// * `Ok(PackHealthSnapshot)` - The quarantined and unenumerable lists as of this call.
 /// * `Err(String)`            - The pack folder itself could not be enumerated (an environment
-///                              failure — see [`load_packs_from_disk`]).
+///   failure — see [`load_packs_from_disk`]).
 pub(crate) fn pack_health_snapshot() -> Result<PackHealthSnapshot, String> {
     let folder = pack_folder();
     let PackSet { quarantined, unenumerable, damaged, stamp, .. } =
@@ -2487,11 +2487,15 @@ fn listing_went_stale(set: &PackSet) -> bool {
         || set.unenumerable.iter().any(|pack| pair_vanished(&pack.index_path))
 }
 
+/// A step for a test to run between a listing and its opens, and the one check it is for, if any.
+#[cfg(test)]
+type ArmedListingStep = (Option<IndexCheck>, Box<dyn FnOnce()>);
+
 #[cfg(test)]
 thread_local! {
     /// A step [`load_listed_packs`] runs once on this thread, between its listing and its opens:
     /// where a test puts another process's compaction, which can land between the two.
-    static BETWEEN_LISTING_AND_OPENS: std::cell::RefCell<Option<(Option<IndexCheck>, Box<dyn FnOnce()>)>> = const { std::cell::RefCell::new(None) };
+    static BETWEEN_LISTING_AND_OPENS: std::cell::RefCell<Option<ArmedListingStep>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Run `step` once on this thread, in the next pack-set load, after it lists the pack folder and
@@ -2626,7 +2630,7 @@ fn load_listed_packs(pack_folder: &Path, check: IndexCheck) -> Result<PackSet, S
         if path.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_SIGNATURE_TABLE) {
             match open_signature_table(&path, check) {
                 Ok(table) => signature_tables.push(table),
-                Err(table) => unreadable_signature_tables.push(table),
+                Err(table) => unreadable_signature_tables.push(*table),
             }
             continue;
         }
@@ -2683,15 +2687,17 @@ fn is_pack_file_name(path: &Path) -> bool {
 fn open_signature_table(
     path: &Path,
     check: IndexCheck,
-) -> Result<LoadedSignatureTable, UnreadableSignatureTable> {
+) -> Result<LoadedSignatureTable, Box<UnreadableSignatureTable>> {
     let stamp = pair_stamp(path);
     let attempted_at = Instant::now();
-    let unreadable = |message: String, failure: FailureKind| UnreadableSignatureTable {
-        path: path.to_path_buf(),
-        message,
-        stamp: stamp.clone(),
-        failure,
-        attempted_at,
+    let unreadable = |message: String, failure: FailureKind| {
+        Box::new(UnreadableSignatureTable {
+            path: path.to_path_buf(),
+            message,
+            stamp: stamp.clone(),
+            failure,
+            attempted_at,
+        })
     };
     let io_message = |error: &dyn std::fmt::Display| signature_table::io_message(path, error);
 
@@ -3098,22 +3104,22 @@ struct StagedTransportPack {
 ///
 /// # Returns
 /// * `Ok((TransportImportStats, T))` - `admit_rest`'s value, and every renamed pack pair's
-///                                       directory entries are durable and,
-///                                       once [`taint_utils::activate`](crate::util::taint_utils::activate)
-///                                       has been called in this process, no durability taint was found
-///                                       standing for this root on the re-check that runs right before
-///                                       this returns (see `file_utils::sync_dir_or_taint`). An
-///                                       unactivated process skips that re-check entirely.
+///   directory entries are durable and,
+///   once [`taint_utils::activate`](crate::util::taint_utils::activate)
+///   has been called in this process, no durability taint was found
+///   standing for this root on the re-check that runs right before
+///   this returns (see `file_utils::sync_dir_or_taint`). An
+///   unactivated process skips that re-check entirely.
 /// * `Err(String)`                     - A section, a pack, `admit_rest`, a sync, or the trailing
-///                                       directory sync failed, or a taint stood (or could not be
-///                                       read) before the first pack was published, which leaves
-///                                       the store as it was. On the trailing directory-sync failure specifically,
-///                                       every pack pair actually renamed *this run* (never a pair kept
-///                                       because an identical layout was already published) is visible
-///                                       but its directory entries are not proven durable — once
-///                                       activated, that is recorded as a taint over exactly those paths.
-///                                       A later `heal_utils::heal_if_tainted` call restages exactly
-///                                       those paths and clears the taint once they are durable again.
+///   directory sync failed, or a taint stood (or could not be
+///   read) before the first pack was published, which leaves
+///   the store as it was. On the trailing directory-sync failure specifically,
+///   every pack pair actually renamed *this run* (never a pair kept
+///   because an identical layout was already published) is visible
+///   but its directory entries are not proven durable — once
+///   activated, that is recorded as a taint over exactly those paths.
+///   A later `heal_utils::heal_if_tainted` call restages exactly
+///   those paths and clears the taint once they are durable again.
 pub(crate) fn import_transport_packs<R: Read, T>(
     reader: &mut R,
     sections: &[(u64, u64)],
@@ -4046,7 +4052,7 @@ fn unverified_base_cache() -> &'static super::two_gen_cache::TwoGenCache<Vec<u8>
 /// # Returns
 /// * `Ok(Vec<String>)` - The full hex hashes of packed objects matching the prefix.
 /// * `Err(String)`     - If the packs could not be loaded, or an index bucket the prefix falls in
-///                       is corrupt, so its matches cannot be listed.
+///   is corrupt, so its matches cannot be listed.
 pub fn find_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
     let cached = loaded_packs()?;
     let packs = reloaded_if_stale(&cached)?.unwrap_or(cached);
@@ -4457,19 +4463,19 @@ struct WindowEntry {
 ///
 /// # Returns
 /// * `Ok(CompactStats)` - What was packed and removed. Every new pack's directory entries are
-///                        durable and, once [`taint_utils::activate`](crate::util::taint_utils::activate)
-///                        has been called in this process, no durability taint was found standing
-///                        for this root on the re-check that runs right before the destructive
-///                        sweep below is allowed to proceed (see `file_utils::sync_dir_or_taint`).
-///                        An unactivated process skips that re-check entirely.
+///   durable and, once [`taint_utils::activate`](crate::util::taint_utils::activate)
+///   has been called in this process, no durability taint was found standing
+///   for this root on the re-check that runs right before the destructive
+///   sweep below is allowed to proceed (see `file_utils::sync_dir_or_taint`).
+///   An unactivated process skips that re-check entirely.
 /// * `Err(String)`      - If enumeration, writing, or deletion failed. A new-pack directory-sync
-///                        failure specifically leaves every pack finalized this run
-///                        (`new_pack_files`) visible but not proven durable, and — once activated
-///                        — records that as a taint; either that or a standing taint found on the
-///                        re-check both abort before the loose-source/old-pack removal sweep below
-///                        ever runs. A later `heal_utils::heal_if_tainted` call restages exactly
-///                        the affected paths and clears the taint once they are durable again —
-///                        `compact`'s own destructive sweep stays refused until then either way.
+///   failure specifically leaves every pack finalized this run
+///   (`new_pack_files`) visible but not proven durable, and — once activated
+///   — records that as a taint; either that or a standing taint found on the
+///   re-check both abort before the loose-source/old-pack removal sweep below
+///   ever runs. A later `heal_utils::heal_if_tainted` call restages exactly
+///   the affected paths and clears the taint once they are durable again —
+///   `compact`'s own destructive sweep stays refused until then either way.
 pub fn compact(
     all: bool,
     redelta: bool,
@@ -5309,7 +5315,7 @@ enum Presence {
 
 fn parcel_presence(set: &PackSet, hash: &str, hash_bytes: &[u8; HASH_LEN]) -> Presence {
     let loose = file_utils::get_path_for_object_file(hash);
-    match loose.map(|path| std::fs::symlink_metadata(path)) {
+    match loose.map(std::fs::symlink_metadata) {
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
         _ => return Presence::Loose,
     }
@@ -5920,7 +5926,7 @@ fn salvage_damaged_packs(
         .packs
         .iter()
         .filter(|pack| pack.validate_full().is_err())
-        .map(|pack| PackSalvage::walk(pack))
+        .map(PackSalvage::walk)
         .collect();
 
     // A delta can only decode once its base is readable, and its base may be a later record of
@@ -6176,7 +6182,7 @@ pub(crate) struct IndexRebuild {
 /// # Returns
 /// * `Ok(IndexRebuild)` - What was rebuilt, what could not be and why, or why nothing ran.
 /// * `Err(String)`      - The pack folder could not be listed, or the object-store lock file could
-///                        not be opened or locked.
+///   not be opened or locked.
 pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
     let folder = pack_folder();
     // A listing that fails before the lock is taken is not yet a failure: a compaction rewriting
@@ -7752,7 +7758,7 @@ impl PackWriter {
         }
 
         // The index is sorted by hash for binary-search lookups.
-        self.records.sort_by(|a, b| a.0.cmp(&b.0));
+        self.records.sort_by_key(|a| a.0);
 
         let pack_id = compute_pack_id(&self.records);
         let index_bytes = build_index_bytes(&self.records);
@@ -8154,20 +8160,20 @@ impl StoreIngest {
     ///
     /// # Returns
     /// * `Ok(IngestStats)` - Every finalized pack's directory entries are durable and, once
-    ///                       [`taint_utils::activate`](crate::util::taint_utils::activate) has
-    ///                       been called in this process, no durability taint was found standing
-    ///                       for this root on the re-check that runs right before this returns
-    ///                       (see `sync_dir_or_taint`). An unactivated process skips that
-    ///                       re-check entirely.
+    ///   [`taint_utils::activate`](crate::util::taint_utils::activate) has
+    ///   been called in this process, no durability taint was found standing
+    ///   for this root on the re-check that runs right before this returns
+    ///   (see `sync_dir_or_taint`). An unactivated process skips that
+    ///   re-check entirely.
     /// * `Err(String)`     - A pack write, `finalize`, or the trailing directory sync failed. A
-    ///                       taint standing when the ingest's first pack would be published
-    ///                       refuses it there, with nothing published; one found by the re-check
-    ///                       after the sync refuses an ingest whose packs are durable. On
-    ///                       the directory-sync failure specifically, every pack finalized during
-    ///                       this ingest (`finalized_files`, data + index paths, across every
-    ///                       rollover) is visible but its directory entries are not proven
-    ///                       durable — once activated, that is recorded as a taint over exactly
-    ///                       those paths (see `taint_after_sync_failure`).
+    ///   taint standing when the ingest's first pack would be published
+    ///   refuses it there, with nothing published; one found by the re-check
+    ///   after the sync refuses an ingest whose packs are durable. On
+    ///   the directory-sync failure specifically, every pack finalized during
+    ///   this ingest (`finalized_files`, data + index paths, across every
+    ///   rollover) is visible but its directory entries are not proven
+    ///   durable — once activated, that is recorded as a taint over exactly
+    ///   those paths (see `taint_after_sync_failure`).
     pub fn finish(mut self) -> Result<IngestStats, String> {
         self.finish_current()?;
 
@@ -8566,7 +8572,7 @@ pub(crate) mod tests {
             let mut ranges: Vec<(u64, u64)> = (0..count)
                 .map(|_| {
                     let start = lcg(&mut seed) % (1 << 41);
-                    let start = if start % 7 == 0 { 4096 } else { start };
+                    let start = if start.is_multiple_of(7) { 4096 } else { start };
                     (start, lcg(&mut seed))
                 })
                 .collect();
@@ -11127,7 +11133,7 @@ pub(crate) mod tests {
             ));
             data.extend_from_slice(record);
         }
-        index_records.sort_by(|a, b| a.0.cmp(&b.0));
+        index_records.sort_by_key(|a| a.0);
         std::fs::create_dir_all(pack_folder).unwrap();
         std::fs::write(pack_folder.join(format!("{}.pack", stem)), &data).unwrap();
         std::fs::write(
@@ -11693,7 +11699,7 @@ pub(crate) mod tests {
 
         // Index: every record sorted by hash (the index format requires it).
         let mut sorted = records.clone();
-        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        sorted.sort_by_key(|a| a.0);
         let index = build_index_bytes(&sorted);
 
         let data_path = pack_folder.join("chain.pack");
@@ -11786,7 +11792,7 @@ pub(crate) mod tests {
         );
 
         let content = b"content to compact".to_vec();
-        store_loose(&blake3::hash(&content).to_hex().to_string(), &content);
+        store_loose(blake3::hash(&content).to_hex().as_ref(), &content);
 
         let held = lock_utils::StoreLock::acquire().expect("hold the store lock");
         assert!(
@@ -11828,11 +11834,11 @@ pub(crate) mod tests {
 
         // Two separate incremental packs, so the repack has more than one old pack to supersede.
         let content_a = b"first pack content".to_vec();
-        store_loose(&blake3::hash(&content_a).to_hex().to_string(), &content_a);
+        store_loose(blake3::hash(&content_a).to_hex().as_ref(), &content_a);
         compact(false, false, false, &Progress::NONE).unwrap();
 
         let content_b = b"second pack content".to_vec();
-        store_loose(&blake3::hash(&content_b).to_hex().to_string(), &content_b);
+        store_loose(blake3::hash(&content_b).to_hex().as_ref(), &content_b);
         compact(false, false, false, &Progress::NONE).unwrap();
 
         let pack_paths_before: Vec<PathBuf> = std::fs::read_dir(pack_folder())
@@ -11867,8 +11873,8 @@ pub(crate) mod tests {
         }
 
         // And the content is genuinely gone — not just re-pointed at.
-        assert!(!is_in_packs(&blake3::hash(&content_a).to_hex().to_string()).unwrap());
-        assert!(!is_in_packs(&blake3::hash(&content_b).to_hex().to_string()).unwrap());
+        assert!(!is_in_packs(blake3::hash(&content_a).to_hex().as_ref()).unwrap());
+        assert!(!is_in_packs(blake3::hash(&content_b).to_hex().as_ref()).unwrap());
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13983,7 +13989,7 @@ pub(crate) mod tests {
         crate::util::park_utils::create_if_not_exists(&crate::globals::forklift_root()).unwrap();
 
         let content = b"content packed beside a live server".to_vec();
-        store_loose(&blake3::hash(&content).to_hex().to_string(), &content);
+        store_loose(blake3::hash(&content).to_hex().as_ref(), &content);
 
         let served =
             lock_utils::ServeLock::acquire().expect("hold the serve lock, as a live server does");
@@ -14456,7 +14462,7 @@ pub(crate) mod tests {
                 let mut builder = TransportPackBuilder::new(&pack_folder()).unwrap();
                 builder.append_full(&step_hash, step_content.as_slice()).unwrap();
                 builder
-                    .append_full(&blake3::hash(&filler).to_hex().to_string(), filler.as_slice())
+                    .append_full(blake3::hash(&filler).to_hex().as_ref(), filler.as_slice())
                     .unwrap();
                 builder.finish().unwrap();
                 let removed = match gone {

@@ -227,6 +227,10 @@ fn rollup_skip_matches(key: &str, head_subtree_hash: &str) -> Result<bool, Strin
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.
 /// * `Err(String)` - If a shard or tree object could not be read.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "spawned from its own body: only the written-out `Send` lets the compiler accept that"
+)]
 fn walk_directory_staged(
     context: Arc<ChangeWalkContext>,
     key: String,
@@ -289,7 +293,7 @@ fn walk_directory_staged(
         // (they will not be part of the next parcel) — but only for in-scope files. An
         // out-of-scope head file at a spine level was never materialized: it is sealed by
         // hash, not removed, so it must not be reported as `Removed`.
-        for (name, _) in head_files.iter() {
+        for name in head_files.keys() {
             if inventory.get_item_by_name(name).is_none()
                 && (scope_is_full || scope.classify(&join_key(&key, name)) == ScopeClass::InScope)
             {
@@ -570,11 +574,15 @@ fn untracked_directory_has_content(
 /// * `keys`          - All inventoried directory keys.
 /// * `ignore_rules`  - The ignore rules.
 /// * `parent_context` - The rule context of the directory's parent (see
-///                   `file_utils::IgnoreRules::enter`).
+///   `file_utils::IgnoreRules::enter`).
 ///
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.
 /// * `Err(String)` - If the directory or a shard could not be read.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "spawned from its own body: only the written-out `Send` lets the compiler accept that"
+)]
 fn walk_directory_unstaged(
     context: Arc<ChangeWalkContext>,
     key: String,

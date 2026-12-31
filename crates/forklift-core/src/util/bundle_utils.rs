@@ -206,8 +206,8 @@ pub fn is_current_bundle_prefix(prefix: &[u8]) -> bool {
 /// # Returns
 /// * `Ok(BuildStats)` - What was packed, and where.
 /// * `Err(String)`    - If an object could not be read or the bundle written, the record of
-///                      applied redactions or of withheld content cannot be read, or a redaction
-///                      was applied or content withheld during the build.
+///   applied redactions or of withheld content cannot be read, or a redaction
+///   was applied or content withheld during the build.
 pub fn build_bundle() -> Result<BuildStats, String> {
     let bundle_path = get_latest_bundle_path();
     let redacted = withholding::removed()?;
@@ -552,7 +552,7 @@ fn remove_stale_staging(parent: &Path) {
 /// # Returns
 /// * `Ok(PartialBundle)` - The bundle, and whether it was cut short.
 /// * `Err(String)`       - If a present object could not be read, or one is above the ceiling, or
-///                         the record of applied redactions or of withheld content cannot be read.
+///   the record of applied redactions or of withheld content cannot be read.
 pub fn build_partial_bundle(hashes: &[String], byte_budget: u64) -> Result<PartialBundle, String> {
     let redacted = withholding::removed()?;
     let mut bundle = BundleWriter::new()?;
@@ -1962,7 +1962,7 @@ mod tests {
     /// lands.
     #[test]
     fn a_streamed_signature_or_delta_record_is_refused() {
-        for kind in [b'S', b'D'] {
+        for kind in *b"SD" {
             let _scratch = Scratch::new("streamed-retired-kind");
 
             let parcel_content: &[u8] = &object_utils::blob_bytes(b"a stand-in parcel object");
@@ -2641,8 +2641,7 @@ mod tests {
 
         let _destination = Scratch::new("bundle-corrupt-dst");
         let error = import_bundle_bytes(&bundle_bytes)
-            .err()
-            .expect("a changed native record must fail verification");
+            .expect_err("a changed native record must fail verification");
         assert!(error.contains("unknown record kind"), "{}", error);
 
         let status = pack_utils::store_status().unwrap();
@@ -2722,9 +2721,8 @@ mod tests {
         previous.extend(body);
 
         let _destination = Scratch::new("bundle-previous-version-dst");
-        let error = import_bundle_bytes(&previous)
-            .err()
-            .expect("a previous-version bundle must be refused");
+        let error =
+            import_bundle_bytes(&previous).expect_err("a previous-version bundle must be refused");
         assert!(is_unsupported_bundle_error(&error), "{}", error);
         assert!(!is_bundle_digest_error(&error), "{}", error);
         assert!(!Path::new(&file_utils::get_path_objects_root()).exists(), "nothing is written");
@@ -2970,7 +2968,8 @@ mod tests {
         let parcel = store_head_parcel(&root, &[]);
 
         PLAN_WALK_READS.with(|reads| reads.set(0));
-        let plan = plan_emission(&[parcel.clone()], CAP, &AppliedSet::default()).unwrap();
+        let plan =
+            plan_emission(std::slice::from_ref(&parcel), CAP, &AppliedSet::default()).unwrap();
         assert!(
             PLAN_WALK_READS.with(|reads| reads.get()) > 0,
             "the walk read the trees past the cap"
@@ -3340,7 +3339,7 @@ mod tests {
         let hostile = record_with_declared_len(b'O', &hash, u64::MAX, b"only a few real bytes");
 
         let outcome = import_batch_bytes(&raw_bundle(BUNDLE_HEADER_V3, &hostile), &[&hash]);
-        let error = outcome.err().expect("a record of declared length u64::MAX must be refused");
+        let error = outcome.expect_err("a record of declared length u64::MAX must be refused");
         assert!(
             error.contains("declares 18446744073709551615 bytes"),
             "the record is refused on its declared length before any of it is read: {}",

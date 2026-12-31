@@ -3,13 +3,12 @@
 //! working directory and check that `shift` refuses them before writing anything, so no name can
 //! reach outside the working directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::globals::StorageRootScope;
-use forklift_core::model::blob::Blob;
 use forklift_core::model::object::loose_object::LooseObject;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::tree_item::TreeItem;
@@ -136,8 +135,11 @@ fn file(name: &str, blob: &str) -> TreeItem {
 }
 
 /// A symlink entry named `name` pointing at `target`.
+#[cfg(unix)]
 fn symlink(name: &str, target: &str) -> TreeItem {
-    let hash = store(LooseObjectBuilder::build_blob(&Blob { content: target.as_bytes().to_vec() }));
+    let hash = store(LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob {
+        content: target.as_bytes().to_vec(),
+    }));
 
     TreeItem::new(name.to_string(), hash, DirEntryType::SymbolicLink)
 }
@@ -152,7 +154,7 @@ fn subtree(name: &str, blob: &str) -> TreeItem {
 }
 
 /// `shift evil` must fail, write nothing at `escape`, and name the offending entry.
-fn assert_refused(warehouse: &Warehouse, escape: &PathBuf, quoted: &str) {
+fn assert_refused(warehouse: &Warehouse, escape: &Path, quoted: &str) {
     let output = warehouse.run(&["shift", "evil"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -400,6 +402,7 @@ fn a_bay_refuses_entries_that_name_its_own_metadata_folder() {
 }
 
 /// Whether the warehouse's file system treats names differently by case.
+#[cfg(unix)]
 fn is_case_insensitive(warehouse: &Warehouse) -> bool {
     warehouse.root.join("APP.TXT").exists()
 }

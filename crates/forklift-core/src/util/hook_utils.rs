@@ -37,8 +37,8 @@ pub fn sign_hook_request(secret: &str, timestamp: i64, body: &[u8]) -> String {
 ///
 /// # Returns
 /// * `Err(String)` - If the timestamp is outside the skew window or the MAC does not
-///                   match (the two cases are deliberately not distinguished for the
-///                   caller beyond the message).
+///   match (the two cases are deliberately not distinguished for the
+///   caller beyond the message).
 pub fn verify_hook_request(
     secret: &str,
     timestamp: i64,

@@ -1755,7 +1755,7 @@ mod tests {
         // A map whose keys are not strings cannot be a JSON object: a failure, not `ok: true`.
         let unserializable: std::collections::HashMap<(u8, u8), u8> =
             [((1, 2), 3)].into_iter().collect();
-        let error = data_value(&unserializable).err().expect("a non-string key cannot serialize");
+        let error = data_value(&unserializable).expect_err("a non-string key cannot serialize");
         assert_eq!(error.code.as_str(), "error");
         assert_eq!(error.code.exit_code(), 1);
     }

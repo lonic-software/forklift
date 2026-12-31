@@ -219,9 +219,9 @@ pub(crate) fn refuse_mid_merge(doing: &str) -> Result<(), String> {
 ///
 /// # Returns
 /// * `Ok(String)`  - The head parcel of the pallet shifted to (so callers can report
-///                   it; this function never prints — the caller owns presentation).
+///   it; this function never prints — the caller owns presentation).
 /// * `Err(String)` - If the pallet does not exist, the warehouse is dirty, or an
-///                   operation failed.
+///   operation failed.
 pub async fn shift_to(target: &str, command: &str) -> Result<String, String> {
     pallet_utils::validate_pallet_name(target)?;
 
@@ -345,11 +345,13 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 
 #[cfg(test)]
 mod tests {
+    /// A step a test arms, whose error stands for a crash.
+    type CrashSeam = std::cell::Cell<Option<Box<dyn FnOnce() -> Result<(), String>>>>;
+
     thread_local! {
         /// Runs once after a shift rewrote staging, before it records its position: an error
         /// stands for a crash there.
-        pub(crate) static BEFORE_SHIFT_POSITION_WRITE: std::cell::Cell<Option<Box<dyn FnOnce() -> Result<(), String>>>> =
-            std::cell::Cell::new(None);
+        pub(crate) static BEFORE_SHIFT_POSITION_WRITE: CrashSeam = CrashSeam::new(None);
     }
 
     use super::*;

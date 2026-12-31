@@ -215,7 +215,7 @@ pub fn admit(
     // Typed input: either case is accepted here, and the record stores the one spelling.
     let public_key = public_key.to_lowercase();
     let key_bytes = sign_utils::from_hex(&public_key)
-        .map_err(|_| "The public key is not valid hex.".to_string())?;
+        .ok_or_else(|| "The public key is not valid hex.".to_string())?;
 
     if key_bytes.len() != 32 {
         return Err("The public key must be 32 bytes (64 hex characters).".to_string());
@@ -314,7 +314,7 @@ pub fn link(public_key: &str, pop: &str) -> Result<(), String> {
     // Typed input: either case is accepted here, and the record stores the one spelling.
     let public_key = public_key.to_lowercase();
     let key_bytes = sign_utils::from_hex(&public_key)
-        .map_err(|_| "The public key is not valid hex.".to_string())?;
+        .ok_or_else(|| "The public key is not valid hex.".to_string())?;
 
     if key_bytes.len() != 32 {
         return Err("The public key must be 32 bytes (64 hex characters).".to_string());
@@ -386,7 +386,7 @@ pub fn authorize(operator_id: &str, public_key: &str, pop: &str) -> Result<(), S
     // Typed input: either case is accepted here, and the record stores the one spelling.
     let public_key = public_key.to_lowercase();
     let key_bytes = sign_utils::from_hex(&public_key)
-        .map_err(|_| "The public key is not valid hex.".to_string())?;
+        .ok_or_else(|| "The public key is not valid hex.".to_string())?;
 
     if key_bytes.len() != 32 {
         return Err("The public key must be 32 bytes (64 hex characters).".to_string());
@@ -651,7 +651,7 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
 /// * `why`          - The failure of the handshake.
 /// * `needed`       - Why the command asks the remote.
 /// * `offline_when` - When to pass `--offline` to this command, or what it costs, as the clause that
-///                    ends the sentence naming it.
+///   ends the sentence naming it.
 fn boundary_handshake_failed(why: String, needed: &str, offline_when: &str) -> String {
     let advice = format!(
         "{} Run this again once this failure is resolved, or pass --offline{}.",
@@ -1326,6 +1326,15 @@ fn require_admin(state: &OfficeState, actor_id: &str) -> Result<(), String> {
     }
 }
 
+/// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
+#[cfg(feature = "docgen")]
+pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
+    vec![
+        crate::docgen::OutputSchema::of::<OfficeListing>(),
+        crate::docgen::OutputSchema::of::<RegenesisAcceptance>(),
+    ]
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1555,13 +1564,4 @@ pub(crate) mod tests {
         regenesis(true).expect("a re-run reads the moved head into its boundary");
         assert_ne!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), office_before);
     }
-}
-
-/// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
-#[cfg(feature = "docgen")]
-pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<OfficeListing>(),
-        crate::docgen::OutputSchema::of::<RegenesisAcceptance>(),
-    ]
 }

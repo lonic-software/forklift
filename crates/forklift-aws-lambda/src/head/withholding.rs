@@ -292,11 +292,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Returns
     /// * `Ok(Withholding)` - Every item, settled, but for one whose object's header cannot be
-    ///                       read: that one stays unsettled and applies, refusing only its own
-    ///                       hash, and journals no recipe.
+    ///   read: that one stays unsettled and applies, refusing only its own
+    ///   hash, and journals no recipe.
     /// * `Err(HeadError)`  - The items could not be listed (`500`), or one does not read or is lost
-    ///                       (a `withheld_damaged` refusal, answered `503`), or one was not settled
-    ///                       within this request (`503`, with `Retry-After`).
+    ///   (a `withheld_damaged` refusal, answered `503`), or one was not settled
+    ///   within this request (`503`, with `Retry-After`).
     pub(super) fn withholding(&self) -> HeadResult<Withholding> {
         let mut budget = self.scan_budget();
         let mut withholding = self.settled_withholding(&mut budget)?;
@@ -739,7 +739,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// # Returns
     /// * `Ok(Some(digest))` - It is a recipe.
     /// * `Ok(None)`         - It is absent, or of another type, or its header cannot be read
-    ///                        (logged).
+    ///   (logged).
     /// * `Err(HeadError)`   - It could not be read.
     fn canonical_recipe(&self, hash: &str) -> HeadResult<Option<Option<String>>> {
         Ok(match self.landed_copy(hash)? {
@@ -759,12 +759,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Returns
     /// * `Ok(DigestFill::MayGo)` - There is no withheld item of the recipe (its digest is returned,
-    ///                             for one added meanwhile), or it is owed no digest,
-    ///                             or it records the digest now, or no copy is at hand to take one
-    ///                             from (the digest stays not known).
+    ///   for one added meanwhile), or it is owed no digest,
+    ///   or it records the digest now, or no copy is at hand to take one
+    ///   from (the digest stays not known).
     /// * `Ok(DigestFill::Lost)`  - The write lost to another: read the ledger again.
     /// * `Err(HeadError)`        - The item or the copy could not be read, the item was lost, or
-    ///                             neither it nor a redaction item is there: back off, delete nothing.
+    ///   neither it nor a redaction item is there: back off, delete nothing.
     pub(super) fn fill_withheld_digest(
         &self,
         hash: &str,
@@ -915,8 +915,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// # Returns
     /// * `Ok(())`         - The update newly names no such content.
     /// * `Err(HeadError)` - It does (`451`, with the host's statement), or the items or an object
-    ///                      could not be read (`500`; a withheld item that does not read is
-    ///                      `withheld_damaged`, answered `503`).
+    ///   could not be read (`500`; a withheld item that does not read is
+    ///   `withheld_damaged`, answered `503`).
     pub(super) fn refuse_meta_naming_withheld(
         &self,
         new_head: &str,
@@ -1006,7 +1006,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// # Errors
     /// * `422` - No copy was sent, it is larger than an object may be, or it is not the recipe.
     /// * `503` - Every write lost a race with another request, or the withheld item or its witness is
-    ///           lost or damaged (`withheld_damaged`).
+    ///   lost or damaged (`withheld_damaged`).
     pub fn withheld_intake(&self, caller: &Principal, hash: &str) -> HeadResult<()> {
         self.require_uploader(caller)?;
         require_object_hash(hash)?;
@@ -1083,7 +1083,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Returns
     /// * `Ok(Option<(stored, state)>)` - `None` when there is no withheld item of `hash`, and this
-    ///                                   request found none.
+    ///   request found none.
     /// * `Err(HeadError)`              - The item could not be read, or was lost or is damaged.
     pub(super) fn withheld_recipe_deleted(
         &self,

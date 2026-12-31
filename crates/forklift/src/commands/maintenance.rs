@@ -98,10 +98,10 @@ pub fn run_if_due() {
 ///
 /// # Returns
 /// * `Some(gate_message)` - `result` failed and a taint is genuinely standing for this root
-///                          (`taint_utils::gate_check`'s own refusal string) — the caller must
-///                          surface it.
+///   (`taint_utils::gate_check`'s own refusal string) — the caller must
+///   surface it.
 /// * `None`               - `result` succeeded, or it failed but left no taint standing (the
-///                          quiet, best-effort case).
+///   quiet, best-effort case).
 fn report_maintenance_outcome(result: Result<(), String>, root: &Path) -> Option<String> {
     if result.is_err() {
         if let Err(gate_message) = taint_utils::gate_check(root) {

@@ -91,10 +91,10 @@ impl Drop for Unfetched {
 /// # Returns
 /// * `Ok(true)`    - It was fetched and stored: read it again.
 /// * `Ok(false)`   - It is not this module's to fetch: the read is in an [`Unfetched`] scope, the
-///                   warehouse is not a cache, or `hash` is not recorded. The read reports the
-///                   absence as it always has.
+///   warehouse is not a cache, or `hash` is not recorded. The read reports the
+///   absence as it always has.
 /// * `Err(String)` - Why it was not fetched. A [`RefusalCode::CacheMiss`] refusal when the origin
-///                   could not be reached.
+///   could not be reached.
 pub(crate) fn refill_recorded(hash: &str) -> Result<bool, String> {
     if UNFETCHED.with(|depth| depth.get() > 0) {
         return Ok(false);
@@ -111,8 +111,8 @@ pub(crate) fn refill_recorded(hash: &str) -> Result<bool, String> {
 /// # Returns
 /// * `Ok(())`      - None of `hashes` is absent and recorded.
 /// * `Err(String)` - Why some were not fetched: a [`RefusalCode::CacheMiss`] refusal, the whole
-///                   message, when the origin could not be reached. Whatever arrived before the
-///                   failure is stored.
+///   message, when the origin could not be reached. Whatever arrived before the
+///   failure is stored.
 pub fn ensure_present<'a>(hashes: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     ensure_with(HOOK.get(), hashes)
 }
@@ -857,7 +857,7 @@ mod tests {
         use crate::util::scope_utils::PathScope;
         use crate::util::{merge_utils, shift_utils};
 
-        let fixture = fixture("precedence");
+        let _fixture = fixture("precedence");
         let meta = tree(&[("m", &blob("m"), DirEntryType::Normal)]);
         let root = tree(&[(crate::globals::FOLDER_NAME_FORKLIFT_ROOT, &meta, DirEntryType::Tree)]);
         sealed_utils::append(&[(SealOp::Record, &meta)]).unwrap();

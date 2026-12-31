@@ -18,12 +18,12 @@ use serde::Serialize;
 /// # Arguments
 /// * `name`     - The name of the new pallet.
 /// * `revision` - Where the new pallet starts: a pallet name or a parcel hash (prefix).
-///                `None` means the current pallet's head.
+///   `None` means the current pallet's head.
 ///
 /// # Returns
 /// * `Ok(())`      - If the pallet was created.
 /// * `Err(String)` - If the name is invalid, the pallet already exists, or the revision
-///                   could not be resolved (or materialized).
+///   could not be resolved (or materialized).
 pub async fn create_pallet(name: &str, revision: Option<&str>) -> Result<(), String> {
     pallet_utils::validate_pallet_name(name)?;
 
@@ -887,7 +887,7 @@ impl CommandOutput for PalletList {
 /// # Returns
 /// * `Ok(())`      - If the pallets were listed.
 /// * `Err(String)` - If no remote is configured, the handshake failed, or a local ref or parcel
-///                   could not be read.
+///   could not be read.
 pub async fn list_remote_pallets(all: bool) -> Result<(), String> {
     let client = RemoteClient::for_warehouse()?;
     let info = client.fetch_info().await?;

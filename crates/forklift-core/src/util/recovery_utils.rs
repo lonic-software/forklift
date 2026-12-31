@@ -356,14 +356,14 @@ pub struct RunRefused {
     pub notes: Vec<String>,
 }
 
-impl From<CoreError> for RunRefused {
-    fn from(error: CoreError) -> RunRefused {
-        RunRefused { error, kept_by_unread_refs: Vec::new(), notes: Vec::new() }
+impl From<CoreError> for Box<RunRefused> {
+    fn from(error: CoreError) -> Box<RunRefused> {
+        Box::new(RunRefused { error, kept_by_unread_refs: Vec::new(), notes: Vec::new() })
     }
 }
 
-impl From<RunRefused> for CoreError {
-    fn from(refused: RunRefused) -> CoreError {
+impl From<Box<RunRefused>> for CoreError {
+    fn from(refused: Box<RunRefused>) -> CoreError {
         refused.error
     }
 }
@@ -412,15 +412,15 @@ impl HealOutcome {
 ///
 /// # Returns
 /// * `Ok(HealOutcome)` - Nothing was tainted, or the taint is now **fully** cleared (every
-///                       recorded path reached restaged, or vanished-and-unreferenced/a resolved
-///                       shard note). The in-memory gate is cleared too.
+///   recorded path reached restaged, or vanished-and-unreferenced/a resolved
+///   shard note). The in-memory gate is cleared too.
 /// * `Err(RunRefused)` - The run's refusal, with the refs whose unread head left the taint
-///                       standing ([`RunRefused::kept_by_unread_refs`]). A
-///                       [`RefusalCode::DurabilityTaint`] refusal for a reference still dangling
-///                       after the walk rewrites the taint to record exactly the unresolved
-///                       remainder (never the original full set, never nothing) and leaves the gate
-///                       standing; a torn record the rescan could not finish is left as it was.
-pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefused> {
+///   standing ([`RunRefused::kept_by_unread_refs`]). A
+///   [`RefusalCode::DurabilityTaint`] refusal for a reference still dangling
+///   after the walk rewrites the taint to record exactly the unresolved
+///   remainder (never the original full set, never nothing) and leaves the gate
+///   standing; a torn record the rescan could not finish is left as it was.
+pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, Box<RunRefused>> {
     let root = forklift_root();
 
     // Computed once, here, ahead of everything else — see this function's own doc comment. An
@@ -459,7 +459,11 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
             Ok(outcome)
         }
         Err(refused) => {
-            Err(RunRefused { error: with_pack_warnings(refused.error, &pack_warnings), ..refused })
+            let refused = *refused;
+            Err(Box::new(RunRefused {
+                error: with_pack_warnings(refused.error, &pack_warnings),
+                ..refused
+            }))
         }
     }
 }
@@ -470,7 +474,10 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
 /// callees) uniformly, without threading an extra parameter through `resolve_the_rest`,
 /// `rescan_torn_taint`, and every refusal constructor they call — a change to this function's own
 /// control flow can never accidentally create a return path pack-health warnings fail to reach.
-async fn run_pass(root: &Path, progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefused> {
+async fn run_pass(
+    root: &Path,
+    progress: Option<&dyn Fn(&str)>,
+) -> Result<HealOutcome, Box<RunRefused>> {
     let state = taint_utils::read_taints(root).map_err(|e| read_failure_refusal(root, &e))?;
 
     // §8.3 (I5): a torn taint's own recorded set is an untrusted lower bound, so it is never
@@ -698,7 +705,7 @@ async fn resolve_the_rest(
     recorded: &BTreeSet<PathBuf>,
     attempt: &heal_utils::RestageAttempt,
     taint_files: &[PathBuf],
-) -> Result<HealOutcome, RunRefused> {
+) -> Result<HealOutcome, Box<RunRefused>> {
     let mut remainder: BTreeSet<PathBuf> = BTreeSet::new();
     let mut dangling_lines: Vec<String> = Vec::new();
     // A dangling record's own way out, once per distinct step in the order first met, and how many
@@ -1483,11 +1490,11 @@ async fn resolve_the_rest(
     // A failure here can come after the rewrite removed the records the notes speak of, so that
     // refusal carries them too.
     if let Err(error) = taint_utils::resolve_taints(root, &remainder, taint_files) {
-        return Err(RunRefused {
+        return Err(Box::new(RunRefused {
             error: sync_failure_refusal(root, &error),
             kept_by_unread_refs: Vec::new(),
             notes,
-        });
+        }));
     }
 
     if remainder.is_empty() {
@@ -1501,11 +1508,11 @@ async fn resolve_the_rest(
     } else {
         let kept_by_unread_refs =
             if kept_for_an_incomplete_walk { walk.unread_refs } else { Vec::new() };
-        Err(RunRefused {
+        Err(Box::new(RunRefused {
             error: dangling_refusal(root, &dangling_lines, &incomplete_reasons, &ways_out, covered),
             kept_by_unread_refs,
             notes,
-        })
+        }))
     }
 }
 
@@ -1619,7 +1626,7 @@ fn rescan_torn_taint(
     recorded: &BTreeSet<PathBuf>,
     old_files: &[PathBuf],
     progress: Option<&dyn Fn(&str)>,
-) -> Result<HealOutcome, RunRefused> {
+) -> Result<HealOutcome, Box<RunRefused>> {
     let report = |line: String| {
         if let Some(f) = progress {
             f(&line);
@@ -1803,12 +1810,12 @@ fn rescan_torn_taint(
                 .to_string(),
         );
         // A ref whose head cannot be read refuses every rescan on its own, whatever else is named.
-        return Err(RunRefused {
+        return Err(Box::new(RunRefused {
             error: torn_rescan_degraded_refusal(root, restaged.len(), &incomplete_reasons),
             kept_by_unread_refs: walk.unread_refs,
             // The torn record stands as it was: nothing this run settled has left it.
             notes: Vec::new(),
-        });
+        }));
     }
 
     // A corrupt object the walk reached is recorded as a boundary; step 1 already listed it.
@@ -1848,11 +1855,11 @@ fn rescan_torn_taint(
         walk_notes.push(unavailable_absent_note(walk.unavailable_absent));
     }
     if let Err(error) = taint_utils::resolve_taints(root, &remainder, old_files) {
-        return Err(RunRefused {
+        return Err(Box::new(RunRefused {
             error: sync_failure_refusal(root, &error),
             kept_by_unread_refs: Vec::new(),
             notes: walk_notes,
-        });
+        }));
     }
 
     if remainder.is_empty() {
@@ -1891,11 +1898,11 @@ fn rescan_torn_taint(
             "torn durability taint: rescan complete — {} reference(s) remain dangling.",
             dangling_lines.len()
         ));
-        Err(RunRefused {
+        Err(Box::new(RunRefused {
             error: torn_rescan_dangling_refusal(root, &dangling_lines),
             kept_by_unread_refs: Vec::new(),
             notes: walk_notes,
-        })
+        }))
     }
 }
 
@@ -1950,7 +1957,7 @@ fn rescan_walks_cover(relative: &Path, listed: &BTreeSet<PathBuf>) -> bool {
 /// panicking, matching this module's fail-loud-not-fail-hard discipline elsewhere).
 fn loose_remainder_path(root: &Path, hash: &str) -> Result<PathBuf, String> {
     let (folder, file_name) = file_utils::get_path_for_object(hash)?;
-    let absolute = PathBuf::from(folder).join(file_name);
+    let absolute = folder.join(file_name);
     absolute
         .strip_prefix(root)
         .map(Path::to_path_buf)
@@ -3537,24 +3544,24 @@ impl GcRootSources {
 ///
 /// # Arguments
 /// * `bay_dirs`   - The bay-local state dirs to read, in order — the caller's own
-///                  [`bay_utils::all_bay_state_dirs`] result (a parameter, not an internal
-///                  enumeration, for the same reason [`bay_utils::collect_bay_scoped_parcel_roots`]
-///                  takes one: a caller that needs the same dirs for another per-bay source too
-///                  only lists bays once).
+///   [`bay_utils::all_bay_state_dirs`] result (a parameter, not an internal
+///   enumeration, for the same reason [`bay_utils::collect_bay_scoped_parcel_roots`]
+///   takes one: a caller that needs the same dirs for another per-bay source too
+///   only lists bays once).
 /// * `bay_policy` - What to do with a bay whose state cannot be read.
 /// * `pin_policy` - What to do with an unreadable office record backing the revoked-key
-///                  `distrust_boundary` pins.
+///   `distrust_boundary` pins.
 /// * `noted_in`   - The command a note about a ref that does not read is shown in.
 ///
 /// # Returns
 /// * `Ok(GcRootSources)` - Every pallet head, every haul's proposed head not yet merged, the git
-///                         mirror's roots, the parked parcels, every readable bay's consolidation roots, every trust-pin root this call could establish, and every staged
-///                         shard leaf of every bay.
+///   mirror's roots, the parked parcels, every readable bay's consolidation roots, every trust-pin root this call could establish, and every staged
+///   shard leaf of every bay.
 /// * `Err(String)`        - Under either policy's fail-closed branch, if the trust file itself
-///                         could not be read (always fail-closed regardless of `pin_policy` — see
-///                         [`office_utils::TrustPinReadPolicy`]), if the git mirror's roots record
-///                         could not be read under `bay_policy`'s `FailClosed`, or if a staged shard could not be
-///                         read or parsed (regardless of either policy).
+///   could not be read (always fail-closed regardless of `pin_policy` — see
+///   [`office_utils::TrustPinReadPolicy`]), if the git mirror's roots record
+///   could not be read under `bay_policy`'s `FailClosed`, or if a staged shard could not be
+///   read or parsed (regardless of either policy).
 pub(crate) fn gc_root_sources(
     bay_dirs: &[PathBuf],
     bay_policy: bay_utils::BayReadPolicy,
@@ -3804,13 +3811,16 @@ enum ShardOwner {
     Unknown,
 }
 
+/// An inventory root's registered keys, by their shard's address.
+type RegisteredShards = HashMap<(String, String), String>;
+
 /// Finds the key whose shard a data file is. Shard paths are hashes, so the key is recovered by
 /// hashing each registered key of the inventory root that holds the shard and matching the
 /// address; each root's registered addresses are hashed once, however many shards are asked about.
 #[derive(Default)]
 struct ShardOwners {
     /// Inventory root → shard address → registered key; `None` when its metadata could not be read.
-    roots: HashMap<PathBuf, Option<HashMap<(String, String), String>>>,
+    roots: HashMap<PathBuf, Option<RegisteredShards>>,
 }
 
 impl ShardOwners {
@@ -4133,13 +4143,13 @@ pub(crate) fn closure_references_any(
 ///
 /// # Returns
 /// * `Ok(ClosureWalkResult)` - Every raw-absent (or corrupt-boundary) hash the walk reached and
-///                            does not hold by hash alone, recorded once each, plus any
-///                            degraded-source notes.
+///   does not hold by hash alone, recorded once each, plus any
+///   degraded-source notes.
 /// * `Err(String)`          - A ref source could not be read, or a *present*, non-corrupt-boundary
-///                            object could not be loaded (corrupt/unreadable) — the walk still
-///                            fails loud on that, exactly as before the carve-out existed (I5: an
-///                            anomalous corruption the caller could not pre-classify, above all
-///                            one discovered only inside a pack).
+///   object could not be loaded (corrupt/unreadable) — the walk still
+///   fails loud on that, exactly as before the carve-out existed (I5: an
+///   anomalous corruption the caller could not pre-classify, above all
+///   one discovered only inside a pack).
 pub(crate) fn enumerate_absent_reachable(
     corrupt: &BTreeSet<String>,
 ) -> Result<ClosureWalkResult, String> {
@@ -4692,7 +4702,7 @@ pub struct StagedLosses {
 /// # Returns
 /// * `Ok(StagedLosses)` - Where they are staged; empty unless all of them are staged content only.
 /// * `Err(String)`      - A source the walk needs could not be read, or the walk or an inventory
-///                        could not be: which losses are staged only is not known.
+///   could not be: which losses are staged only is not known.
 pub fn staged_only_losses(
     lost: &BTreeSet<String>,
     corrupt: &BTreeSet<String>,
@@ -4908,12 +4918,8 @@ fn walk_closure_for(
         }
 
         check_leaf(
-            hash,
-            *item_type,
-            true,
-            targets,
-            corrupt,
-            None,
+            Leaf { hash, item_type: *item_type, user: true },
+            LeafBounds { targets, corrupt, sealed: None },
             &mut referenced,
             &mut unwalked,
             reborrow_sink(&mut sink),
@@ -5325,12 +5331,12 @@ fn walk_tree(
         for (_, file) in tree.get_files() {
             if in_scope(&file.name).is_some() {
                 check_leaf(
-                    &file.hash,
-                    file.item_type,
-                    class == WalkClass::User,
-                    targets,
-                    corrupt,
-                    sealed,
+                    Leaf {
+                        hash: &file.hash,
+                        item_type: file.item_type,
+                        user: class == WalkClass::User,
+                    },
+                    LeafBounds { targets, corrupt, sealed },
                     referenced,
                     unwalked,
                     reborrow_sink(&mut sink),
@@ -5443,6 +5449,28 @@ impl TreeVisits {
     }
 }
 
+/// A tree's file entry or a staged shard's item, for [`check_leaf`].
+struct Leaf<'a> {
+    hash: &'a str,
+    item_type: DirEntryType,
+
+    /// Whether it is user file content (staged, or in a tree user history reaches), which the sink
+    /// is told beside each absence.
+    user: bool,
+}
+
+/// What [`check_leaf`] judges a leaf against.
+struct LeafBounds<'a> {
+    /// The hashes the walk looks for.
+    targets: &'a BTreeSet<String>,
+
+    /// The objects known corrupt, which are never loaded.
+    corrupt: &'a BTreeSet<String>,
+
+    /// What accounts for an absence, if anything does.
+    sealed: Option<&'a Tolerated>,
+}
+
 /// Check one leaf entry (a tree's file entry, or a staged shard's item): if its own hash is a
 /// target, record it; otherwise, for a chunked file, descend into its recipe's chunk list looking
 /// for a target chunk hash (a chunk is reachable only *through* its recipe, never directly).
@@ -5461,20 +5489,16 @@ impl TreeVisits {
 /// `raw_object_present` syscall itself is skipped) for the targeted walk
 /// ([`closure_references_any`], `sink: None`), and only actually runs for the enumerator
 /// ([`enumerate_absent_reachable`], `sink: Some(_)`) — see the module doc comment.
-///
-/// `user` says whether the leaf is user file content (staged, or in a tree user history reaches),
-/// which the sink is told beside each absence.
 fn check_leaf(
-    hash: &str,
-    item_type: DirEntryType,
-    user: bool,
-    targets: &BTreeSet<String>,
-    corrupt: &BTreeSet<String>,
-    sealed: Option<&Tolerated>,
+    leaf: Leaf<'_>,
+    bounds: LeafBounds<'_>,
     referenced: &mut BTreeSet<String>,
     unwalked: &mut BTreeMap<String, String>,
     mut sink: Option<&mut AbsenceSink<'_>>,
 ) -> Result<(), String> {
+    let Leaf { hash, item_type, user } = leaf;
+    let LeafBounds { targets, corrupt, sealed } = bounds;
+
     if targets.contains(hash) {
         referenced.insert(hash.to_string());
         return Ok(());
@@ -5737,7 +5761,7 @@ async fn attempt_heal_driven_refetch(
     // `SelfTripExemptionGuard`'s own doc comment for why this must be process-global and the
     // precondition it depends on). A zero-sized RAII guard held across `.await` points is fine
     // here — it is not a lock, so it does not threaten the future's `Send`-ness.
-    let _self_trip_exemption = file_utils::SelfTripExemptionGuard::new();
+    let _self_trip_exemption = file_utils::SelfTripExemptionGuard::arm();
 
     let mut clean = true;
     let mut scope_failure: Option<String> = None;
@@ -6525,7 +6549,7 @@ mod tests {
 
         let lost = find_lost_objects();
         assert_eq!(steps.get(), 8, "sanity: the snapshot's eight listings each met a compaction");
-        let error = lost.err().expect("a pack folder that cannot be told must fail the walk");
+        let error = lost.expect_err("a pack folder that cannot be told must fail the walk");
         assert!(error.contains("kept changing while it was read"), "{}", error);
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -9240,7 +9264,7 @@ mod tests {
                 plant_complete_taint(&forklift, &[relative]);
             }
 
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !durable {
@@ -9442,7 +9466,7 @@ mod tests {
                     std::fs::create_dir_all(bay_utils::bay_state_dir("B")).unwrap();
                 }
                 _ => {
-                    let _ = crate::util::file_utils::remove_file(&forklift.join(&relative));
+                    let _ = crate::util::file_utils::remove_file(forklift.join(&relative));
                 }
             }
             assert!(!forklift.join(&relative).exists(), "sanity: the recorded path is gone");
@@ -9465,7 +9489,7 @@ mod tests {
             });
             let resolved: Vec<String> =
                 outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
-            assert_eq!(resolved, [relative.clone()], "{:?}", outcome);
+            assert_eq!(resolved, std::slice::from_ref(&relative), "{:?}", outcome);
             let state = std::path::absolute(&folder).unwrap();
             let note = note.replace("{state}", &state.to_string_lossy());
             assert!(outcome.notes.contains(&note), "{}: {:?}", relative, outcome.notes);
@@ -9621,7 +9645,7 @@ mod tests {
             } else {
                 plant_complete_taint(&forklift, &[relative]);
             }
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !*durable {
@@ -9756,7 +9780,7 @@ mod tests {
             } else {
                 plant_complete_taint(&forklift, &[relative]);
             }
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !*durable {
@@ -9859,7 +9883,7 @@ mod tests {
                 [PathBuf::from(relative)].into_iter().collect(),
                 "the record alone is recorded"
             );
-            let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
+            let _ = crate::util::file_utils::remove_file(forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             if !*durable {
@@ -10201,7 +10225,7 @@ mod tests {
                 relative
             );
 
-            crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+            crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
 
             if !durable {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
@@ -10360,13 +10384,13 @@ mod tests {
                         false => PathScope::from_prefixes(prefixes.iter().copied()),
                     };
                     scope_utils::write_checkout_scope(&checkout, &scope).unwrap();
-                    crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+                    crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
                 }
                 Beside::Damaged => std::fs::write(&scope_file, b"").unwrap(),
                 Beside::Newer => {
                     scope_utils::write_checkout_scope(&checkout, &PathScope::from_prefixes(["a"]))
                         .unwrap();
-                    crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+                    crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
                     let text = String::from_utf8(std::fs::read(&scope_file).unwrap()).unwrap();
                     // The record's own kind, read from the header it was written with, at a version past this build's.
                     let header = text.lines().next().unwrap();
@@ -10528,7 +10552,7 @@ mod tests {
                 relative
             );
 
-            crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
+            crate::util::file_utils::remove_file(forklift.join(relative)).unwrap();
 
             if !durable {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
@@ -10838,7 +10862,8 @@ mod tests {
 
         // (keepsake, the pallet's ref and what stands there, the pallet the note names; None:
         // heal refuses)
-        let cases: &[(&str, Option<(&str, Stands)>, Option<&str>)] = &[
+        type Case<'a> = (&'a str, Option<(&'a str, Stands)>, Option<&'a str>);
+        let cases: &[Case] = &[
             ("removed-refs/side", Some(("side", File)), Some("side")),
             ("removed-refs/side+1", Some(("side", File)), Some("side")),
             ("removed-refs/side+12", Some(("side", File)), Some("side")),
@@ -11392,7 +11417,7 @@ mod tests {
         // X: the tree p's head names, gone from the store.
         let x = object_utils::load_parcel(&p).unwrap().tree_hash;
         let (folder, file) = file_utils::get_path_for_object(&x).unwrap();
-        file_utils::remove_file(&root.join(folder).join(file)).unwrap();
+        file_utils::remove_file(root.join(folder).join(file)).unwrap();
 
         // q: a user ref that does not parse; @tags: a meta ref that does not parse; @kv: a meta ref
         // lost beside its copy; @haul: unborn.
@@ -13981,7 +14006,7 @@ mod tests {
         // primitive any real pallet-advancing command uses, made under the exemption (see this
         // test's own doc comment) so it lands and reports Ok.
         {
-            let _exempt = crate::util::file_utils::SelfTripExemptionGuard::new();
+            let _exempt = crate::util::file_utils::SelfTripExemptionGuard::arm();
             pallet_utils::update_pallet_head(
                 "main",
                 pallet_utils::get_pallet_head("main").unwrap().as_deref(),

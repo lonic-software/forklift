@@ -141,9 +141,8 @@ mod tests {
 
         let wrong_base = b"a completely different base of a similar-ish size\n".repeat(50);
 
-        match decompress_delta(&wrong_base, &delta, target.len()) {
-            Ok(bytes) => assert_ne!(bytes, target),
-            Err(_) => {}
+        if let Ok(bytes) = decompress_delta(&wrong_base, &delta, target.len()) {
+            assert_ne!(bytes, target)
         }
     }
 

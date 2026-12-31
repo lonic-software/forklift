@@ -57,8 +57,8 @@ pub struct GcStats {
 /// # Returns
 /// * `Ok(GcStats)` - What happened.
 /// * `Err(String)` - If another forklift process is using the store, the live set could
-///                   not be computed (nothing is deleted then), a deletion failed, or a pack
-///                   could not be read to say which deltas stand on what the sweep would delete.
+///   not be computed (nothing is deleted then), a deletion failed, or a pack
+///   could not be read to say which deltas stand on what the sweep would delete.
 pub fn collect_garbage(grace_seconds: u64) -> Result<GcStats, String> {
     // Exclusive store access from before the live set is computed until the sweep ends
     // (FORK-150): the grace period protects only objects *written* recently, and a writer that
@@ -417,7 +417,7 @@ fn walk_live_set(excluded: &HashSet<String>) -> Result<LiveWalk, String> {
 /// # Returns
 /// * `Ok(())`      - The chunks were marked (or the recipe was absent and tolerated).
 /// * `Err(String)` - If a present recipe could not be loaded (corrupt/unreadable), or the
-///                   recipe may be present but cannot be read.
+///   recipe may be present but cannot be read.
 fn mark_recipe_chunks_live(recipe_hash: &str, live: &mut HashSet<String>) -> Result<(), String> {
     if !file_utils::is_present_for_sweep(recipe_hash)? {
         return Ok(());
@@ -443,7 +443,7 @@ fn mark_recipe_chunks_live(recipe_hash: &str, live: &mut HashSet<String>) -> Res
 /// # Returns
 /// * `Ok(HashSet<String>)` - The reachable parcels this store holds.
 /// * `Err(String)`         - A present parcel could not be read, or a parcel may be present but
-///                           cannot be read.
+///   cannot be read.
 pub(crate) fn collect_reachable_for_sweep(heads: &[String]) -> Result<HashSet<String>, String> {
     let (reachable, _gaps) =
         audit_utils::collect_reachable_noting_gaps(heads, file_utils::is_present_for_sweep)?;
@@ -1680,7 +1680,7 @@ pub(crate) mod tests {
             pinned_hash
         );
 
-        let user_blob = store_blob(&malformed_user_toml);
+        let user_blob = store_blob(malformed_user_toml);
         let key_blob = store_blob(&valid_key_toml);
 
         let mut users_tree = TreeItem::new("users".to_string(), String::new(), DirEntryType::Tree);

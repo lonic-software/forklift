@@ -27,7 +27,7 @@ pub fn install_provider() {
 /// # Returns
 /// * `Ok(String)`  - The chosen passphrase.
 /// * `Err(String)` - If the terminal is unavailable, the passphrase is empty, or the
-///                   two entries do not match.
+///   two entries do not match.
 pub fn prompt_new() -> Result<String, String> {
     if let Ok(passphrase) = std::env::var(sign_utils::ENV_KEY_PASSPHRASE) {
         if !passphrase.is_empty() {

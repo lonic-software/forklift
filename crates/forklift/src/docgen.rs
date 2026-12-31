@@ -17,8 +17,8 @@ use clap::CommandFactory;
 /// # Returns
 /// * `Ok(String)`  - The rendered markdown.
 /// * `Err(String)` - A code's description cites a reference only the project's own trackers
-///                   can resolve (see [`check_no_internal_refs`], which runs here rather than
-///                   in a test for the reason [`GENERIC_OR_NO_DATA`] gives).
+///   can resolve (see [`check_no_internal_refs`], which runs here rather than
+///   in a test for the reason [`GENERIC_OR_NO_DATA`] gives).
 pub fn render_errors() -> Result<String, String> {
     let mut out = String::new();
     out.push_str(GENERATED_BANNER);
@@ -54,8 +54,8 @@ pub fn render_errors() -> Result<String, String> {
 /// # Returns
 /// * `Ok(String)`  - The rendered markdown.
 /// * `Err(String)` - A listed command's one-line description is empty or spans several lines
-///                   (either would break its row), or a description cites a reference only the project's own trackers can
-///                   resolve (see [`check_no_internal_refs`]).
+///   (either would break its row), or a description cites a reference only the project's own trackers can
+///   resolve (see [`check_no_internal_refs`]).
 pub fn render_commands() -> Result<String, String> {
     let mut out = String::new();
     out.push_str(GENERATED_BANNER);
@@ -135,9 +135,9 @@ fn render_command_rows(
 /// # Returns
 /// * `Ok(String)`  - The rendered markdown.
 /// * `Err(String)` - The tree has no tool shape (the server would refuse `tools/list` too), a
-///                   tool's command has no one-line description, or a description cites a
-///                   reference only the project's own trackers can resolve (see
-///                   [`check_no_internal_refs`]).
+///   tool's command has no one-line description, or a description cites a
+///   reference only the project's own trackers can resolve (see
+///   [`check_no_internal_refs`]).
 pub fn render_mcp_tools() -> Result<String, String> {
     use crate::commands::mcp;
 
@@ -248,9 +248,9 @@ const GENERIC_OR_NO_DATA: &[(&str, &str)] = &[
 /// # Returns
 /// * `Ok(String)`  - The rendered markdown.
 /// * `Err(String)` - A CLI command is neither in the schema registry nor on
-///                   [`GENERIC_OR_NO_DATA`] (or a stale allow-list entry names no real command),
-///                   or [`OutputSchema`] no longer describes the serialized shape —
-///                   `bin/gen-docs` propagates this as a failing exit code.
+///   [`GENERIC_OR_NO_DATA`] (or a stale allow-list entry names no real command),
+///   or [`OutputSchema`] no longer describes the serialized shape —
+///   `bin/gen-docs` propagates this as a failing exit code.
 pub fn render_json_schemas() -> Result<String, String> {
     check_output_contract()?;
 

@@ -12,6 +12,7 @@ on:
       - "crates/proof-load/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "docs/proof-load-design-system.html"
       - "bin/check-no-aws-lc"
       - ".github/workflows/proof-load-desktop.yml"
@@ -54,8 +55,8 @@ jobs:
           sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev
           libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:

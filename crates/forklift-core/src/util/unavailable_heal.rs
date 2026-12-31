@@ -49,7 +49,7 @@ impl Answered {
 /// * `Ok(Some(Answered))` - The remote answered, and its trust holds.
 /// * `Ok(None)`           - No remote is configured.
 /// * `Err(RemoteError)`   - The remote sent no response, or the client, the handshake or the
-///                          remote's trust refused.
+///   remote's trust refused.
 pub async fn handshake() -> Result<Option<Answered>, RemoteError> {
     if !RemoteClient::is_configured() {
         return Ok(None);
@@ -80,8 +80,8 @@ pub async fn handshake() -> Result<Option<Answered>, RemoteError> {
 /// # Returns
 /// * `Ok(Vec<String>)`   - The hashes recorded, sorted, possibly none.
 /// * `Err(RemoteError)`  - The record of applied redactions, the store or the unavailable record
-///                         could not be read, or the record could not be written. Nothing was
-///                         recorded, unless a write failed after its rename.
+///   could not be read, or the record could not be written. Nothing was
+///   recorded, unless a write failed after its rename.
 pub fn record_withheld_lost(
     lost: &BTreeSet<String>,
     remote: &Answered,

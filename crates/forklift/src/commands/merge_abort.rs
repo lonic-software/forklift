@@ -43,12 +43,12 @@ impl MergeKind {
 /// # Arguments
 /// * `confirm`    - Whether to discard the changes made since the merge to the files it touched.
 /// * `keep_files` - Whether to abandon the merge without reading its record or putting anything
-///                  back (see [`abandon`]).
+///   back (see [`abandon`]).
 ///
 /// # Returns
 /// * `Ok(())`      - If the merge was aborted.
 /// * `Err(String)` - If no merge is in progress, the abort would discard changes made since the
-///                   merge and `confirm` is not set, or the abort failed.
+///   merge and `confirm` is not set, or the abort failed.
 pub async fn handle_command(confirm: bool, keep_files: bool) -> Result<(), String> {
     if keep_files {
         let abandoned = abandon()?;
@@ -97,7 +97,7 @@ pub async fn handle_command(confirm: bool, keep_files: bool) -> Result<(), Strin
 /// # Returns
 /// * `Ok(Aborted)` - What was aborted.
 /// * `Err(String)` - If none of that kind is in progress, the bay is not where the merge left it,
-///                   the abort would discard changes and `confirm` is not set, or it failed.
+///   the abort would discard changes and `confirm` is not set, or it failed.
 pub(crate) async fn abort(
     kind: MergeKind,
     confirm: bool,
@@ -142,7 +142,7 @@ pub(crate) async fn abort(
     }
 
     let our_tree = object_utils::load_parcel(&recorded.our_head)?.tree_hash;
-    let (written, unknown, their_tree) = merge_output(&recorded, &our_tree).map_err(|e| format!(
+    let MergeOutput { written, unknown, their_tree } = merge_output(&recorded, &our_tree).map_err(|e| format!(
         "Cannot abort the {}: what it wrote cannot be worked out ({}). Nothing was aborted. To abandon it \
         and leave every file as it is, {}.",
         kind.noun(), e, merge_utils::abandon_hint()
@@ -320,13 +320,22 @@ struct Written {
     entry: Option<(String, DirEntryType)>,
 }
 
+/// What a merge wrote.
+struct MergeOutput {
+    /// What it wrote at each in-scope path it touched.
+    written: BTreeMap<String, Written>,
+
+    /// The paths whose output needs content this warehouse now leaves out.
+    unknown: Vec<String>,
+
+    /// The tree of the other side.
+    their_tree: String,
+}
+
 /// Recompute the merge `recorded` describes on `our_tree`, as `consolidate` and `pick` built it,
 /// and return what it wrote at each in-scope path it touched, beside the paths whose output needs
 /// content this warehouse now leaves out (each still touched, its output unknown).
-fn merge_output(
-    recorded: &Recorded,
-    our_tree: &str,
-) -> Result<(BTreeMap<String, Written>, Vec<String>, String), String> {
+fn merge_output(recorded: &Recorded, our_tree: &str) -> Result<MergeOutput, String> {
     let (base_tree, their_tree, label, scope) = match &recorded.source {
         Source::Pallet(their_head) => {
             let their_tree = object_utils::load_parcel(their_head)?.tree_hash;
@@ -374,7 +383,7 @@ fn merge_output(
         |content: &[u8]| LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() }).hash;
     let written = actions.into_iter().filter_map(|action| written_by(action, blob_hash)).collect();
 
-    Ok((written, unknown, their_tree))
+    Ok(MergeOutput { written, unknown, their_tree })
 }
 
 /// What `action` wrote at its path; `None` for an action that touches no in-scope path. A file left
@@ -526,7 +535,7 @@ fn emptied_directories(removed: &[String], our_tree: &str) -> Result<Vec<String>
 /// # Returns
 /// * `Ok(Abandoned)` - The records removed.
 /// * `Err(String)`   - If no merge is recorded in this bay, the inventory cannot be read, or a
-///                     file could not be removed.
+///   file could not be removed.
 fn abandon() -> Result<Abandoned, String> {
     let consolidation = merge_utils::state_present();
     let pick = cherry_pick_utils::state_present();

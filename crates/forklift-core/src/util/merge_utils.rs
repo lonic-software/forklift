@@ -172,9 +172,9 @@ pub(crate) const SKELETON_EFFECT: &str =
 /// * `Ok(Some(bytes))` - The file's bytes.
 /// * `Ok(None)`        - Nothing is at `path`.
 /// * `Err(Ok(String))`  - Something other than a file is there: why, as a phrase that follows
-///                       "The <file> ", for the caller to refuse as damage.
+///   "The <file> ", for the caller to refuse as damage.
 /// * `Err(Err(String))` - The file could not be read. That says nothing about its bytes, which may
-///                       be whole, so it is no damage and names no way out that drops the record.
+///   be whole, so it is no damage and names no way out that drops the record.
 pub(crate) fn read_record_bytes(path: &Path) -> Result<Option<Vec<u8>>, Result<String, String>> {
     let unreadable = |e: std::io::Error| {
         Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e))
@@ -220,7 +220,7 @@ fn get_consolidation_state_path() -> PathBuf {
 ///
 /// # Arguments
 /// * `dir` - The bay-local state dir to read: the main tree's own `forklift_root()`, or a named
-///           bay's `bay_utils::bay_state_dir`.
+///   bay's `bay_utils::bay_state_dir`.
 ///
 /// # Returns
 /// * `Ok(Some(ConsolidationState))` - The state of the consolidation in progress.
@@ -235,7 +235,7 @@ pub fn read_consolidation_state_in(dir: &Path) -> Result<Option<ConsolidationSta
         merge_state_heal::damaged_in(dir, &found(&reason), MergeRecord::State, None)
     };
 
-    let Some(bytes) = read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, &damaged))? else {
+    let Some(bytes) = read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, damaged))? else {
         return Ok(None);
     };
 

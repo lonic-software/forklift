@@ -766,8 +766,8 @@ const FILE_NAME_WAREHOUSE_CONFIG_DAMAGED: &str = "warehouse.toml.damaged";
 /// * `Ok(Some(ConfigRepaired))` - The file was damaged and is rewritten.
 /// * `Ok(None)`                 - The file is not damaged; nothing was changed.
 /// * `Err(String)`              - The file is damaged and its repair would drop entries the
-///                                operator has not accepted, or an earlier damaged copy stands;
-///                                nothing was changed.
+///   operator has not accepted, or an earlier damaged copy stands;
+///   nothing was changed.
 pub fn repair_warehouse_config(accept_loss: bool) -> Result<Option<ConfigRepaired>, String> {
     let path = get_config_path(ConfigScope::Warehouse)?;
 
@@ -1077,7 +1077,7 @@ pub fn create_warehouse_config_if_not_exists() -> Result<bool, String> {
 /// * `Ok(Some(String))` - The value of the key.
 /// * `Ok(None)`         - If the key is not set (or the configuration file does not exist).
 /// * `Err(String)`      - If the key is unknown, or the file could not be read or does not
-///                        parse completely.
+///   parse completely.
 pub fn get_scoped_value(key: &str, scope: ConfigScope) -> Result<Option<String>, String> {
     require_known_key(key)?;
 
@@ -1111,7 +1111,7 @@ pub fn get_scoped_value(key: &str, scope: ConfigScope) -> Result<Option<String>,
 /// * `Ok(Some((String, ConfigScope)))` - The value and the scope it came from.
 /// * `Ok(None)`                        - If the key is not set in either scope.
 /// * `Err(String)`                     - If the key is unknown, or a file that had to be
-///                                       consulted could not be read or does not parse.
+///   consulted could not be read or does not parse.
 pub fn get_effective_value(key: &str) -> Result<Option<(String, ConfigScope)>, String> {
     require_known_key(key)?;
 
@@ -1134,9 +1134,9 @@ pub fn get_effective_value(key: &str) -> Result<Option<(String, ConfigScope)>, S
 /// * `Ok(Some(String))` - The token.
 /// * `Ok(None)`         - Neither the variable nor the key is set.
 /// * `Err(String)`      - The variable is set but empty, holds a control character, or is not
-///                        valid Unicode (refused rather than read as unset, so a missing CI
-///                        secret is not silently replaced by a token from a configuration file),
-///                        or a configuration file could not be read.
+///   valid Unicode (refused rather than read as unset, so a missing CI
+///   secret is not silently replaced by a token from a configuration file),
+///   or a configuration file could not be read.
 pub fn remote_token() -> Result<Option<String>, String> {
     match environment_token(std::env::var_os(ENV_REMOTE_TOKEN))? {
         Some(token) => Ok(Some(token)),
@@ -1150,7 +1150,7 @@ pub fn remote_token() -> Result<Option<String>, String> {
 /// * `Ok(Some(String))` - The variable holds a token.
 /// * `Ok(None)`         - The variable is unset.
 /// * `Err(String)`      - The variable is set but blank ([`is_blank`]), holds a control character
-///                        (a newline from a secret file), or is not valid Unicode.
+///   (a newline from a secret file), or is not valid Unicode.
 pub fn environment_token(value: Option<std::ffi::OsString>) -> Result<Option<String>, String> {
     let Some(value) = value else {
         return Ok(None);
@@ -1188,14 +1188,14 @@ pub fn environment_token(value: Option<std::ffi::OsString>) -> Result<Option<Str
 ///
 /// # Returns
 /// * `Ok(String)`  - The spelling actually written, which is not always `value`: a fixed-value
-///                   key is stored normalized (see [`storable_value`]). It is returned rather
-///                   than left for the caller to re-derive because a caller that echoes the
-///                   value it passed in reports something the file does not contain — which is
-///                   exactly what `forklift config set --json remote.tor "  ON  "` did, answering
-///                   `"  ON  "` while the file held `on`. A consumer caching that echo
-///                   disagreed with the next read.
+///   key is stored normalized (see [`storable_value`]). It is returned rather
+///   than left for the caller to re-derive because a caller that echoes the
+///   value it passed in reports something the file does not contain — which is
+///   exactly what `forklift config set --json remote.tor "  ON  "` did, answering
+///   `"  ON  "` while the file held `on`. A consumer caching that echo
+///   disagreed with the next read.
 /// * `Err(String)` - If the key is unknown, or the file could not be read, parsed
-///                   or written.
+///   or written.
 pub fn set_value(key: &str, value: &str, scope: ConfigScope) -> Result<String, String> {
     let (section, field) = split_key(key)?;
 
@@ -1232,7 +1232,7 @@ pub fn set_value(key: &str, value: &str, scope: ConfigScope) -> Result<String, S
 /// # Returns
 /// * `Ok(())`      - If the key was removed.
 /// * `Err(String)` - If the key is unknown, was not set in that scope, or the file
-///                   could not be read, parsed or written.
+///   could not be read, parsed or written.
 pub fn unset_value(key: &str, scope: ConfigScope) -> Result<(), String> {
     let (section, field) = split_key(key)?;
     let path = get_config_path(scope)?;
@@ -1265,7 +1265,7 @@ pub fn unset_value(key: &str, scope: ConfigScope) -> Result<(), String> {
 /// # Returns
 /// * `Ok(Operator)` - The resolved operator.
 /// * `Err(String)`  - If a configuration file could not be read or written, or the
-///                    selected profile does not exist.
+///   selected profile does not exist.
 pub fn get_operator() -> Result<Operator, String> {
     resolve_operator().map(|(operator, _)| operator)
 }
@@ -1314,7 +1314,7 @@ pub fn resolve_operator() -> Result<(Operator, OperatorSource), String> {
 /// # Returns
 /// * `Ok(Operator)` - The profile's identity.
 /// * `Err(String)`  - If the profile does not exist (naming `forklift profile create`), or the
-///                    global configuration could not be read or written.
+///   global configuration could not be read or written.
 pub fn get_profile_operator(profile: &str) -> Result<Operator, String> {
     profile_identity(profile)?.ok_or_else(|| {
         format!(
@@ -1375,7 +1375,7 @@ fn mint_global_identifier() -> Result<String, String> {
 /// # Returns
 /// * `Ok(String)`  - The identifier the profile holds.
 /// * `Err(String)` - The global file could not be read or written, or the profile no longer
-///                   exists (it was removed since the caller read it).
+///   exists (it was removed since the caller read it).
 fn mint_profile_identifier(profile: &str) -> Result<String, String> {
     edit_locked(&get_config_path(ConfigScope::Global)?, |path| {
         let mut document = load_document(path, ConfigScope::Global)?.unwrap_or_default();
@@ -1408,7 +1408,7 @@ fn mint_profile_identifier(profile: &str) -> Result<String, String> {
 ///
 /// # Returns
 /// * `Ok(Some(Operator))` - The profile's identity (fields may be empty strings when
-///                          unset — `get_operator` fills them in).
+///   unset — `get_operator` fills them in).
 /// * `Ok(None)`           - If no such profile exists.
 /// * `Err(String)`        - If the global configuration could not be read.
 pub fn get_profile(profile: &str) -> Result<Option<Operator>, String> {
@@ -1441,8 +1441,8 @@ pub fn list_profiles() -> Result<Vec<(String, Operator)>, String> {
 /// # Returns
 /// * `Ok(())`      - The identifier was set in `document`.
 /// * `Err(String)` - The profile name or the identifier is empty, or `profile` (or the `[profile]`
-///                   section itself) is present but is not a table. The input checks run before
-///                   `document` is touched.
+///   section itself) is present but is not a table. The input checks run before
+///   `document` is touched.
 fn set_profile_identifier_in_document(
     document: &mut DocumentMut,
     path: &Path,
@@ -1530,8 +1530,8 @@ fn set_profile_identifier_in_document(
 /// # Returns
 /// * `Ok(Operator)` - The created identity.
 /// * `Err(String)`  - If an input is empty, the profile already exists, or the write failed.
-///                    The configuration file is not changed in any of these cases (see
-///                    [`edit_locked`] for what may be created beside it).
+///   The configuration file is not changed in any of these cases (see
+///   [`edit_locked`] for what may be created beside it).
 pub fn create_profile(profile: &str, identifier: Option<&str>) -> Result<Operator, String> {
     // This door's own wording, checked before anything is read or written. Nothing exists on
     // disk at this point, so the generic "remove the entry" advice would point at an entry that
@@ -1972,10 +1972,10 @@ fn edit_locked<T>(path: &Path, edit: impl FnOnce(&Path) -> Result<T, String>) ->
 ///
 /// # Returns
 /// * `Ok(PathBuf)` - The real file behind a link, or `path` itself when it is not a link (or
-///                   does not exist yet).
+///   does not exist yet).
 /// * `Err(String)` - `path`, or a folder above it, is a link whose target does not exist: a write
-///                   never creates a file or a folder in the link's place, exactly as a read never
-///                   treats it as absent.
+///   never creates a file or a folder in the link's place, exactly as a read never
+///   treats it as absent.
 fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
     // Checked before anything is created: a dangling link to the configuration *folder* would
     // otherwise surface as the folder creation's bare "File exists", naming neither the link nor
@@ -2019,9 +2019,9 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
 /// # Returns
 /// * `Ok(())`      - If the value was set.
 /// * `Err(String)` - If the section exists but is not a table (e.g. `operator = 1`) — a detail
-///                   for [`not_valid`] to wrap, since this function does not know the file.
-///                   This *is* the text a user sees for that fixture: the edit runs before the
-///                   parse now (see [`write_validated`]), so the mutation is what refuses.
+///   for [`not_valid`] to wrap, since this function does not know the file.
+///   This *is* the text a user sees for that fixture: the edit runs before the
+///   parse now (see [`write_validated`]), so the mutation is what refuses.
 fn set_value_in_document(
     document: &mut DocumentMut,
     section: &str,
@@ -2053,7 +2053,7 @@ fn set_value_in_document(
 /// * `Ok(true)`    - If the field was present and removed.
 /// * `Ok(false)`   - If the section or field was not present.
 /// * `Err(String)` - If the section exists but is not a table — a detail for [`not_valid`] to
-///                   wrap, for the reason given on [`set_value_in_document`].
+///   wrap, for the reason given on [`set_value_in_document`].
 fn remove_value_from_document(
     document: &mut DocumentMut,
     section: &str,

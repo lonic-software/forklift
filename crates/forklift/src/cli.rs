@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 /// The forklift CLI: every command, alias, flag and help text lives here — this is the
 /// single source of truth for the command surface. Handlers in `commands/` receive the
@@ -728,108 +728,7 @@ pub enum Command {
                       unresolved (a partial clone lacks a boundary head or an ancestor of one, so \
                       the question cannot be answered here; never read it as suspect). A \
                       --where leaf on signer.boundary filters on vouched or suspect.")]
-    Query {
-        /// Walk from these revisions (pallet names or parcel hashes; default: the current
-        /// pallet's head)
-        #[arg(value_name = "REVISION")]
-        revisions: Vec<String>,
-
-        /// Exclude this revision and all its ancestors from the walk (git's A..B shape)
-        #[arg(long, value_name = "REVISION")]
-        from: Option<String>,
-
-        /// Verified author identity class: human | agent | bot | service
-        #[arg(long)]
-        class: Option<String>,
-
-        /// Verified author is automated (agent/bot/service) and has no supervisor
-        #[arg(long)]
-        unsupervised: bool,
-
-        /// Verified author is supervised by this operator id
-        #[arg(long, value_name = "OPERATOR")]
-        supervisor: Option<String>,
-
-        /// Verified signing key (id prefix)
-        #[arg(long, value_name = "KEYPREFIX")]
-        signer: Option<String>,
-
-        /// Only parcels authored after this RFC 3339 timestamp
-        #[arg(long, value_name = "TIMESTAMP")]
-        author_after: Option<String>,
-
-        /// Only parcels authored before this RFC 3339 timestamp
-        #[arg(long, value_name = "TIMESTAMP")]
-        author_before: Option<String>,
-
-        /// Only merge parcels (more than one parent)
-        #[arg(long, conflicts_with = "no_merges")]
-        merges: bool,
-
-        /// Only non-merge parcels
-        #[arg(long)]
-        no_merges: bool,
-
-        /// Description matches this glob (*, ?) or contains it as a substring
-        #[arg(long, value_name = "GLOB")]
-        grep: Option<String>,
-
-        /// Recorded machine-authorship model matches this glob (*, ?) or contains it as a
-        /// substring (from a manifest provenance entry; absence of any entry never matches)
-        #[arg(long, value_name = "GLOB")]
-        model: Option<String>,
-
-        /// Recorded machine-authorship tool matches this glob (*, ?) or contains it as a
-        /// substring (from a manifest provenance entry; absence of any entry never matches)
-        #[arg(long, value_name = "GLOB")]
-        tool: Option<String>,
-
-        /// Carries this signed tag (from the @tags meta pallet)
-        #[arg(long, value_name = "NAME")]
-        tag: Option<String>,
-
-        /// Changed this warehouse path (or a path under it) versus the parcel's first
-        /// parent only — a merge whose result at the path already matches its first parent
-        /// (e.g. both sides added identical content) does not match, even if the other
-        /// parent touched it (see "forklift help query")
-        #[arg(long, value_name = "PATH")]
-        touches: Option<String>,
-
-        /// Verify identity answers (the default; the flag exists to say so explicitly)
-        #[arg(long, conflicts_with = "recorded")]
-        verify: bool,
-
-        /// Use the recorded (self-declared, forgeable) identity instead of verifying:
-        /// cheaper, prunes early, and every answer is labeled "recorded"
-        #[arg(long)]
-        recorded: bool,
-
-        /// A JSON predicate tree ("-" reads it from stdin) AND-ed with the flags
-        #[arg(
-            long,
-            value_name = "JSON",
-            long_help = "A JSON predicate tree AND-ed with the flags (\"-\" reads it from stdin). \
-                         A node is {\"all\": [nodes]}, {\"any\": [nodes]}, {\"not\": node} or a \
-                         leaf {\"field\", \"op\", \"value\"}; an unknown field is refused with \
-                         the list of fields. An object that names a key twice is refused, as is \
-                         an empty pattern or path: use \"*\" to match any value, \".\" for the \
-                         current directory."
-        )]
-        r#where: Option<String>,
-
-        /// Show at most this many matches (bounds the output page, never the verification
-        /// work — scope the walk with revisions or --from for that)
-        #[arg(long, short = 'n', value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
-        limit: Option<usize>,
-
-        /// Resume paging from a cursor returned as `next` by a previous `--json` page
-        #[arg(long, value_name = "CURSOR")]
-        after: Option<String>,
-
-        /// One line per match: the abbreviated hash and the description's first line
-        #[arg(long)]
-        oneline: bool,
-    },
+    Query(Box<QueryArgs>),
 
     /// Stage a file or directory for removal
     #[command(
@@ -2475,4 +2374,110 @@ impl Command {
             _ => None,
         }
     }
+}
+
+/// The filters and output options of `query`.
+#[derive(Args)]
+#[group(skip)]
+pub struct QueryArgs {
+    /// Walk from these revisions (pallet names or parcel hashes; default: the current
+    /// pallet's head)
+    #[arg(value_name = "REVISION")]
+    pub revisions: Vec<String>,
+
+    /// Exclude this revision and all its ancestors from the walk (git's A..B shape)
+    #[arg(long, value_name = "REVISION")]
+    pub from: Option<String>,
+
+    /// Verified author identity class: human | agent | bot | service
+    #[arg(long)]
+    pub class: Option<String>,
+
+    /// Verified author is automated (agent/bot/service) and has no supervisor
+    #[arg(long)]
+    pub unsupervised: bool,
+
+    /// Verified author is supervised by this operator id
+    #[arg(long, value_name = "OPERATOR")]
+    pub supervisor: Option<String>,
+
+    /// Verified signing key (id prefix)
+    #[arg(long, value_name = "KEYPREFIX")]
+    pub signer: Option<String>,
+
+    /// Only parcels authored after this RFC 3339 timestamp
+    #[arg(long, value_name = "TIMESTAMP")]
+    pub author_after: Option<String>,
+
+    /// Only parcels authored before this RFC 3339 timestamp
+    #[arg(long, value_name = "TIMESTAMP")]
+    pub author_before: Option<String>,
+
+    /// Only merge parcels (more than one parent)
+    #[arg(long, conflicts_with = "no_merges")]
+    pub merges: bool,
+
+    /// Only non-merge parcels
+    #[arg(long)]
+    pub no_merges: bool,
+
+    /// Description matches this glob (*, ?) or contains it as a substring
+    #[arg(long, value_name = "GLOB")]
+    pub grep: Option<String>,
+
+    /// Recorded machine-authorship model matches this glob (*, ?) or contains it as a
+    /// substring (from a manifest provenance entry; absence of any entry never matches)
+    #[arg(long, value_name = "GLOB")]
+    pub model: Option<String>,
+
+    /// Recorded machine-authorship tool matches this glob (*, ?) or contains it as a
+    /// substring (from a manifest provenance entry; absence of any entry never matches)
+    #[arg(long, value_name = "GLOB")]
+    pub tool: Option<String>,
+
+    /// Carries this signed tag (from the @tags meta pallet)
+    #[arg(long, value_name = "NAME")]
+    pub tag: Option<String>,
+
+    /// Changed this warehouse path (or a path under it) versus the parcel's first
+    /// parent only — a merge whose result at the path already matches its first parent
+    /// (e.g. both sides added identical content) does not match, even if the other
+    /// parent touched it (see "forklift help query")
+    #[arg(long, value_name = "PATH")]
+    pub touches: Option<String>,
+
+    /// Verify identity answers (the default; the flag exists to say so explicitly)
+    #[arg(long, conflicts_with = "recorded")]
+    pub verify: bool,
+
+    /// Use the recorded (self-declared, forgeable) identity instead of verifying:
+    /// cheaper, prunes early, and every answer is labeled "recorded"
+    #[arg(long)]
+    pub recorded: bool,
+
+    /// A JSON predicate tree ("-" reads it from stdin) AND-ed with the flags
+    #[arg(
+        long,
+        value_name = "JSON",
+        long_help = "A JSON predicate tree AND-ed with the flags (\"-\" reads it from stdin). \
+                     A node is {\"all\": [nodes]}, {\"any\": [nodes]}, {\"not\": node} or a \
+                     leaf {\"field\", \"op\", \"value\"}; an unknown field is refused with \
+                     the list of fields. An object that names a key twice is refused, as is \
+                     an empty pattern or path: use \"*\" to match any value, \".\" for the \
+                     current directory."
+    )]
+    pub r#where: Option<String>,
+
+    /// Show at most this many matches (bounds the output page, never the verification
+    /// work — scope the walk with revisions or --from for that)
+    #[arg(long, short = 'n', value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+    pub limit: Option<usize>,
+
+    /// Resume paging from a cursor returned as `next` by a previous `--json` page
+    #[arg(long, value_name = "CURSOR")]
+    pub after: Option<String>,
+
+    /// One line per match: the abbreviated hash and the description's first line
+    #[arg(long)]
+    pub oneline: bool,
 }

@@ -49,7 +49,7 @@ pub enum FileOp {
 ///
 /// # Returns
 /// * `Ok((Vec<FileOp>, Vec<String>))` - The file operations and the removed directories
-///                                      (deepest first).
+///   (deepest first).
 /// * `Err(String)`                    - If a tree object could not be loaded.
 pub fn diff_trees(from: Option<&str>, to: &str) -> Result<(Vec<FileOp>, Vec<String>), String> {
     diff_trees_in(from, to, &scope_utils::current_scope()?)
@@ -309,7 +309,7 @@ fn diff_directory(
         }
     }
 
-    for (name, _) in &from_files {
+    for name in from_files.keys() {
         let child_key = join_key(key, name);
 
         // Out-of-scope files were never materialized, so there is nothing to remove there.
@@ -665,7 +665,7 @@ impl alias_utils::Removals for OpRemovals {
 /// # Returns
 /// * `Ok(Vec<Collision>)` - The collisions (empty when there are none).
 /// * `Err(String)`        - If some operation's path is refused (see [`check_planned_paths`]), or a
-///                          directory or a shard could not be read or parsed.
+///   directory or a shard could not be read or parsed.
 pub fn collect_collisions(
     ops: &[FileOp],
     removed_dirs: &[String],
@@ -735,7 +735,7 @@ pub struct Blocker {
 /// # Returns
 /// * `Ok(Option<Blocker>)` - The first write stopped, and by what (`None` when nothing stops one).
 /// * `Err(String)`         - If some operation's path is refused (see [`check_planned_paths`]), or
-///                           a path's metadata or a directory could not be read.
+///   a path's metadata or a directory could not be read.
 pub fn first_blocked_rewrite(
     ops: &[FileOp],
     removed_dirs: &[String],
@@ -897,7 +897,7 @@ const PREFETCH_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 /// The blob a write loads ahead of time, if any: a chunked entry is streamed at write time
 /// instead, so nothing is loaded for it.
-fn prefetched<'a>(blob: Option<(&'a str, DirEntryType)>) -> Option<&'a str> {
+fn prefetched(blob: Option<(&str, DirEntryType)>) -> Option<&str> {
     blob.filter(|(_, item_type)| !item_type.is_chunked()).map(|(hash, _)| hash)
 }
 
@@ -910,7 +910,7 @@ fn prefetched<'a>(blob: Option<(&'a str, DirEntryType)>) -> Option<&'a str> {
 /// * `items` - The writes, in the order they must land.
 /// * `blob`  - The blob one item writes (its hash and type), or `None` if it writes no stored blob.
 /// * `write` - Applies one item with its prefetched content (`None` if nothing was loaded for it,
-///             e.g. a chunked entry, which streams); the first error stops the run.
+///   e.g. a chunked entry, which streams); the first error stops the run.
 ///
 /// # Returns
 /// * `Ok(())`      - If every write applied.
@@ -993,7 +993,7 @@ pub fn apply_file_op(op: &FileOp) -> Result<(), String> {
 /// # Returns
 /// * `Ok(())`      - If the file was written.
 /// * `Err(String)` - If the blob could not be loaded, something already exists at a `create`
-///                   path, or a file system operation failed.
+///   path, or a file system operation failed.
 pub fn write_tracked_file(
     path: &str,
     hash: &str,
@@ -1113,8 +1113,8 @@ fn create_regular_file(
 /// * `content`   - The bytes to write.
 /// * `item_type` - The entry type, for the executable bit.
 /// * `create`    - Whether the path is new to the working directory: then the file is created
-///                 exclusively, as [`write_tracked_file`] does, and anything already there is an
-///                 error rather than overwritten.
+///   exclusively, as [`write_tracked_file`] does, and anything already there is an
+///   error rather than overwritten.
 ///
 /// # Returns
 /// * `Ok(())`      - If the file was written.
@@ -1723,7 +1723,7 @@ pub struct TreeInventories {
 /// # Returns
 /// * `Ok(TreeInventories)` - The shards, and the files that did not hold their entries.
 /// * `Err(String)`         - If a tree object could not be loaded, the clock probe stamped, or a
-///                           file read or its metadata gathered.
+///   file read or its metadata gathered.
 pub fn build_inventories_for_tree(
     root_tree_hash: &str,
     provenance: TreeProvenance,
@@ -1770,9 +1770,9 @@ pub fn build_inventories_under(
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` - The files under `paths` the working directory does not hold at `tree`'s
-///                       content (see [`TreeInventories::unheld`]).
+///   content (see [`TreeInventories::unheld`]).
 /// * `Err(String)`     - If the tree could not be loaded, a file not stat'ed or read, or a shard
-///                       not read or written.
+///   not read or written.
 pub fn reset_staging_under(
     tree: &str,
     paths: &[String],
@@ -1939,7 +1939,7 @@ fn build_inventories(
                     entry.item_type,
                 )
             };
-            shards.entry(dir.to_string()).or_insert_with(Inventory::new).add_item(item);
+            shards.entry(dir.to_string()).or_default().add_item(item);
         }
 
         for key in
@@ -2123,15 +2123,15 @@ fn join_key(key: &str, name: &str) -> String {
 ///
 /// # Arguments
 /// * `from_tree`  - The tree the working directory currently matches (`None` for an
-///                  empty/unborn state).
+///   empty/unborn state).
 /// * `to_tree`    - The tree to materialize.
 /// * `operation`  - What is running (for the collision error message).
 /// * `anchor`     - Taken before the caller's cleanliness check against `from_tree`, or its
-///                  collection of the local changes it carries (or before this call, where
-///                  nothing was checked) — see [`TreeProvenance::Written`].
+///   collection of the local changes it carries (or before this call, where
+///   nothing was checked) — see [`TreeProvenance::Written`].
 /// * `progress`   - Where to report the file writes and the inventory rebuild.
 /// * `carried`    - The local changes the diff leaves alone, kept in the rebuilt staging (see
-///                  [`build_inventories_carrying`]); empty where the bay had none.
+///   [`build_inventories_carrying`]); empty where the bay had none.
 ///
 /// # Returns
 /// * `Ok(())`      - If the working directory and the inventory now match `to_tree`.
@@ -2193,24 +2193,49 @@ pub fn ensure_tree_present(to_tree: &str, scope: &PathScope) -> Result<(), Strin
     ensure_writes_present(&diff_trees_in(None, to_tree, scope)?.0)
 }
 
-/// Move `pallet` from `expected` (the bay's base) to `new` after `written_tree` (the tree of `new`)
-/// was already materialized, recording `new` as the bay's base once it stands, and putting the working tree and inventory back at `start_tree` (the tree of
-/// `expected`, or the empty tree for an unborn pallet) if the pallet did not end up at `new` (see
-/// [`settle_head_write`], which decides that). The write carries `preconditions`, so a refused one
-/// rolls back too. `carried` is what the materialize carried, which a rollback carries back.
-/// `served`, what the remote served in the same command, makes the write an adoption of it (see
-/// [`adopt_pallet_head`](crate::util::pallet_utils::adopt_pallet_head)).
-pub fn write_head_or_roll_back(
-    pallet: &str,
-    expected: Option<&str>,
-    new: &str,
-    served: Option<crate::util::redaction_utils::Served>,
-    preconditions: &crate::util::pallet_utils::RefPreconditions,
-    written_tree: &str,
-    start_tree: Option<&str>,
-    anchor: file_utils::StatAnchor,
-    carried: &[CarriedEntry],
-) -> Result<(), String> {
+/// A move of `pallet` to a head whose tree the bay already holds, for [`write_head_or_roll_back`].
+pub struct MaterializedMove<'a> {
+    pub pallet: &'a str,
+
+    /// The head the move starts from: the bay's base.
+    pub expected: Option<&'a str>,
+
+    pub new: &'a str,
+
+    /// What the remote served in the same command, which makes the write an adoption of it (see
+    /// [`adopt_pallet_head`](crate::util::pallet_utils::adopt_pallet_head)).
+    pub served: Option<crate::util::redaction_utils::Served<'a>>,
+
+    pub preconditions: &'a crate::util::pallet_utils::RefPreconditions,
+
+    /// The tree of `new`, already materialized.
+    pub written_tree: &'a str,
+
+    /// The tree of `expected`; `None` for an unborn pallet, whose tree is the empty one.
+    pub start_tree: Option<&'a str>,
+
+    pub anchor: file_utils::StatAnchor,
+
+    /// What the materialize carried, which a rollback carries back.
+    pub carried: &'a [CarriedEntry],
+}
+
+/// Move the pallet's head once its tree is materialized, recording it as the bay's base when it
+/// stands. If the pallet did not end up there (see [`settle_head_write`], which decides that), or
+/// a precondition refused the write, the working tree and inventory go back to `start_tree`.
+pub fn write_head_or_roll_back(head_move: MaterializedMove<'_>) -> Result<(), String> {
+    let MaterializedMove {
+        pallet,
+        expected,
+        new,
+        served,
+        preconditions,
+        written_tree,
+        start_tree,
+        anchor,
+        carried,
+    } = head_move;
+
     let written = match served {
         Some(served) => crate::util::pallet_utils::adopt_pallet_head(
             pallet,
@@ -2264,8 +2289,8 @@ pub enum HeadWrite {
 /// # Returns
 /// * `Ok(HeadWrite)` - The bay matches the pallet's head again; see the variant for what happened.
 /// * `Err(String)`   - The pallet could not be read back (the tree is left alone rather than
-///                     guessed at), or the rollback failed; the error says the working tree may
-///                     not match the pallet's head.
+///   guessed at), or the rollback failed; the error says the working tree may
+///   not match the pallet's head.
 pub fn settle_head_write(
     pallet: &str,
     new: &str,
@@ -2415,17 +2440,17 @@ mod tests {
         .unwrap();
 
         // The trees name no stored objects: a rollback would fail loudly, so Ok proves none ran.
-        write_head_or_roll_back(
-            "main",
-            Some(&start),
-            &new,
-            None,
-            &crate::util::pallet_utils::RefPreconditions::NONE,
-            &"c".repeat(64),
-            Some(&"d".repeat(64)),
-            file_utils::StatAnchor::Unproven,
-            &[],
-        )
+        write_head_or_roll_back(MaterializedMove {
+            pallet: "main",
+            expected: Some(&start),
+            new: &new,
+            served: None,
+            preconditions: &crate::util::pallet_utils::RefPreconditions::NONE,
+            written_tree: &"c".repeat(64),
+            start_tree: Some(&"d".repeat(64)),
+            anchor: file_utils::StatAnchor::Unproven,
+            carried: &[],
+        })
         .expect("a move another bay already made must stand");
         assert_eq!(crate::util::pallet_utils::get_pallet_head("main").unwrap(), Some(new));
 

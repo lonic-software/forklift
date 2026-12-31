@@ -75,7 +75,7 @@ impl TableOptions {
 /// # Returns
 /// * `Ok(T)`       - What `command` returned.
 /// * `Err(String)` - The runtime or the client could not be built, `command` failed, or it stopped
-///                   unexpectedly.
+///   unexpectedly.
 pub fn run_on_table<T: Send + 'static>(
     table: Table,
     command: impl FnOnce(DynamoOps, AsyncBridge) -> Result<T, String> + Send + 'static,

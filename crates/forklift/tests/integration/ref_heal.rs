@@ -1080,7 +1080,7 @@ fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves_keeping_its_parc
     area.stack(&bay, "c.txt", "only the bay");
     let parcel = head(&root, "team");
     assert_ne!(parcel, main);
-    forklift_core::util::file_utils::remove_file(&ref_path(&root, "team")).unwrap();
+    forklift_core::util::file_utils::remove_file(ref_path(&root, "team")).unwrap();
     std::fs::create_dir_all(ref_path(&root, "team")).unwrap();
     std::fs::write(ref_path(&root, "team").join("x"), format!("{}\n", main)).unwrap();
 
@@ -1144,7 +1144,7 @@ fn a_damaged_tags_ref_does_not_stop_the_rebuild() {
     std::fs::write(&tags, b"not a hash").unwrap();
     // Without its copy, heal cannot rebuild @tags, so the walk meets it unreadable.
     forklift_core::util::file_utils::remove_file(
-        &root.join(".forklift").join("meta-copy").join("tags"),
+        root.join(".forklift").join("meta-copy").join("tags"),
     )
     .unwrap();
 
@@ -1419,7 +1419,7 @@ fn meta_history_is_refused_however_spelled_and_a_refusal_names_what_the_run_alre
     std::fs::write(&tags, b"not a hash").unwrap();
     // Without its copy, nothing names the head of @tags, so heal leaves it damaged.
     forklift_core::util::file_utils::remove_file(
-        &root.join(".forklift").join("meta-copy").join("tags"),
+        root.join(".forklift").join("meta-copy").join("tags"),
     )
     .unwrap();
     let partial = area.run(
@@ -2037,7 +2037,7 @@ fn a_lost_meta_ref_is_rebuilt_from_its_copy() {
     let area = Area::new("meta-lost");
     let (root, _, second) = tagged(&area);
 
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
     // Strays beside the copies, under a name no pallet may have and under a valid one no meta
     // pallet has, are neither pallets nor a reason to stop. Mutation: list a stray as a copy → the
     // heal refuses it, red.
@@ -2121,7 +2121,7 @@ fn a_lost_meta_ref_is_refused_where_it_is_read_while_its_copy_stands() {
     let head = meta_head(&root, "tags").unwrap();
 
     // The copy parses: the step is heal, and heal rebuilds the ref so the tag reads again.
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
     let refused = ref_damaged(&tag_list(&area, &root));
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(
@@ -2137,7 +2137,7 @@ fn a_lost_meta_ref_is_refused_where_it_is_read_while_its_copy_stands() {
 
     // The copy does not parse: heal has nothing to rebuild from, so the read and heal both name
     // a backup.
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
     std::fs::write(meta_copy_path(&root, "tags"), b"not a hash").unwrap();
     let refused = ref_damaged(&tag_list(&area, &root));
     assert!(
@@ -2154,7 +2154,7 @@ fn a_lost_meta_ref_is_refused_where_it_is_read_while_its_copy_stands() {
 
     // The ref and its copy lost together: nothing is left to tell the pallet was born, so it
     // reads as unborn. That residual is the guide's.
-    forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "tags")).unwrap();
     assert!(tag_names(&tag_list(&area, &root)).is_empty());
 
     // The ref put back by hand reads again.
@@ -2171,7 +2171,7 @@ fn a_damaged_meta_ref_whose_bytes_salvage_names_heal_with_no_copy() {
     area.run_ok(&root, &["tag", "create", "v1"]);
     let head = meta_head(&root, "tags").unwrap();
 
-    forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "tags")).unwrap();
     std::fs::write(meta_path(&root, "tags"), &head.as_bytes()[..12]).unwrap();
 
     let refused = ref_damaged(&tag_list(&area, &root));
@@ -2191,7 +2191,7 @@ fn a_damaged_meta_ref_whose_bytes_salvage_names_heal_with_no_copy() {
 
     // Bytes that name nothing, with no copy, leave heal nothing: the read names the backup heal
     // names. Mutation: have the read name heal whatever heal would name → red.
-    forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "tags")).unwrap();
     std::fs::write(meta_path(&root, "tags"), b"not a hash").unwrap();
     assert_eq!(
         ref_damaged(&tag_list(&area, &root))["error"]["next_step"],
@@ -2217,7 +2217,7 @@ fn a_sweep_after_a_meta_ref_is_lost_refuses_and_keeps_what_it_held() {
     let parcel = root.join(folder).join(file);
     assert!(parcel.is_file(), "the fixture must find the @tags parcel loose");
 
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
 
     let swept = {
         let _scope = forklift_core::globals::StorageRootScope::enter(&root);
@@ -2315,7 +2315,7 @@ fn a_copy_naming_a_parcel_that_fails_verification_is_refused_not_written() {
     let (root, _, _) = tagged(&area);
 
     // A user parcel is no @tags history.
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
     std::fs::write(meta_copy_path(&root, "tags"), format!("{}\n", head(&root, "main"))).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
@@ -2399,7 +2399,7 @@ fn a_meta_ref_whose_bytes_name_a_head_the_store_cannot_give_names_its_way_out() 
             // No copy, and the ref's bytes a prefix of a head whose loose file cannot be read:
             // that says nothing of the object, so the step is to settle the read.
             "untold" => {
-                forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags"))
+                forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "tags"))
                     .unwrap();
                 std::fs::write(meta_path(&root, "tags"), &tags.as_bytes()[..12]).unwrap();
                 #[cfg(unix)]
@@ -2415,7 +2415,7 @@ fn a_meta_ref_whose_bytes_name_a_head_the_store_cannot_give_names_its_way_out() 
             // No copy, and the ref's bytes a prefix of a head whose loose object is corrupt: a
             // verdict of the store, unlike a read it could not make, so the salvage is unknown.
             _ => {
-                forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags"))
+                forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "tags"))
                     .unwrap();
                 std::fs::write(meta_path(&root, "tags"), &tags.as_bytes()[..12]).unwrap();
                 let object = loose_object(&root, &tags);
@@ -2481,7 +2481,7 @@ fn a_meta_head_failing_verification_names_a_backup_only_on_what_the_store_holds(
     for case in ["corrupt", "unreadable"] {
         let area = Area::new(&format!("meta-verify-{}", case));
         let (root, _, second) = tagged(&area);
-        forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+        forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
         let object = loose_object(&root, &second);
         match case {
             "corrupt" => {
@@ -2548,17 +2548,16 @@ fn a_meta_head_in_a_pack_the_store_cannot_read_in_full_is_unread() {
         let saved = area.base.join("saved");
         match case {
             "index lost" => {
-                forklift_core::util::file_utils::rename(&pack.with_extension("idx"), &saved)
-                    .unwrap()
+                forklift_core::util::file_utils::rename(pack.with_extension("idx"), &saved).unwrap()
             }
             "data lost" => {
-                forklift_core::util::file_utils::rename(&pack.with_extension("pack"), &saved)
+                forklift_core::util::file_utils::rename(pack.with_extension("pack"), &saved)
                     .unwrap()
             }
             // An index lost beside a data file heal cannot read: the index cannot be rebuilt, so
             // whether the head is in it stays undecided.
             _ => {
-                forklift_core::util::file_utils::rename(&pack.with_extension("idx"), &saved)
+                forklift_core::util::file_utils::rename(pack.with_extension("idx"), &saved)
                     .unwrap();
                 #[cfg(unix)]
                 {
@@ -2571,27 +2570,21 @@ fn a_meta_head_in_a_pack_the_store_cannot_read_in_full_is_unread() {
                 }
             }
         }
-        forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+        forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
 
         if case != "index lost" {
             // The pack holds the warehouse's history too, so heal refuses on the lost objects
             // first; the ref's refusal stands beside it.
             let output = area.run(&root, &["--json", "heal"]);
-            match case {
-                "data lost" => {
-                    forklift_core::util::file_utils::rename(&saved, &pack.with_extension("pack"))
-                        .unwrap()
-                }
-                _ => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(
-                            pack.with_extension("pack"),
-                            std::fs::Permissions::from_mode(0o644),
-                        )
+            let data = pack.with_extension("pack");
+            if case == "data lost" {
+                forklift_core::util::file_utils::rename(&saved, &data).unwrap();
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o644))
                         .unwrap();
-                    }
                 }
             }
             assert_eq!(
@@ -2637,9 +2630,9 @@ fn a_meta_ref_refused_only_because_the_office_was_names_the_office() {
     area.run_ok(&root, &["office", "enroll"]);
     let tags_copy = std::fs::read(meta_copy_path(&root, "tags")).unwrap();
 
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "office")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "office")).unwrap();
     std::fs::write(meta_copy_path(&root, "office"), b"not a hash").unwrap();
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let message = refused["error"]["message"].as_str().unwrap();
@@ -2656,7 +2649,7 @@ fn a_meta_ref_refused_only_because_the_office_was_names_the_office() {
 
     // The office's ref and copy lost together, it is unborn beside the anchor: @tags waits on the
     // office coming back, and its step is the office's way back.
-    forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "office")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "office")).unwrap();
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let step = refused["error"]["next_step"].as_str().unwrap();
     assert!(
@@ -2723,7 +2716,7 @@ fn a_damaged_signature_beside_a_meta_parcel_is_a_read_and_only_a_forged_one_a_ve
             "short" => std::fs::write(&sidecar, [key, vec![63], vec![7; 63]].concat()).unwrap(),
             _ => std::fs::write(&sidecar, [key, vec![64], vec![0; 64]].concat()).unwrap(),
         }
-        forklift_core::util::file_utils::remove_file(&meta_path(&root, pallet)).unwrap();
+        forklift_core::util::file_utils::remove_file(meta_path(&root, pallet)).unwrap();
 
         let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
         if damage == "forged" {
@@ -2784,7 +2777,7 @@ fn a_meta_ref_beside_a_lost_anchor_names_its_ways_out_and_is_rebuilt_once_the_tr
             forklift_core::util::file_utils::remove_file(&file).unwrap();
         }
     }
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
 
     let step = "Take one of the ways out the trust file's refusal names, then run \"forklift heal\" again.";
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
@@ -2825,7 +2818,7 @@ fn redacted(area: &Area, root: &Path) -> String {
 /// Lose meta pallet `pallet`'s ref, or damage it: its copy stands either way.
 fn break_meta(root: &Path, pallet: &str, lost: bool) {
     match lost {
-        true => forklift_core::util::file_utils::remove_file(&meta_path(root, pallet)).unwrap(),
+        true => forklift_core::util::file_utils::remove_file(meta_path(root, pallet)).unwrap(),
         false => std::fs::write(meta_path(root, pallet), b"not a head\n").unwrap(),
     }
 }
@@ -2846,7 +2839,7 @@ fn a_lost_or_damaged_redactions_ref_is_rebuilt_from_its_copy_ahead_of_the_refs_c
         let (root, _, second) = tagged(&area);
         let redactions = redacted(&area, &root);
         break_meta(&root, "redactions", lost);
-        forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+        forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
 
         let data = healed(&area, &root);
         assert_eq!(
@@ -2928,7 +2921,7 @@ fn a_lost_office_beside_a_redactions_ref_heal_cannot_verify_waits_on_it() {
     // A @tags parcel is no @redactions history.
     std::fs::create_dir_all(meta_copy_path(&root, "redactions").parent().unwrap()).unwrap();
     std::fs::write(meta_copy_path(&root, "redactions"), format!("{}\n", second)).unwrap();
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "office")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "office")).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let message = refused["error"]["message"].as_str().unwrap();
@@ -2941,7 +2934,7 @@ fn a_lost_office_beside_a_redactions_ref_heal_cannot_verify_waits_on_it() {
     );
 
     // Nothing names a @redactions head at all: no head was chosen, so none was verified.
-    forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "redactions")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "redactions")).unwrap();
     std::fs::write(meta_path(&root, "redactions"), b"not a head\n").unwrap();
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let message = refused["error"]["message"].as_str().unwrap();
@@ -2969,7 +2962,7 @@ fn a_meta_ref_beside_a_lost_redactions_ref_is_refused_naming_it() {
     // heal refuses as @redactions history.
     std::fs::create_dir_all(meta_copy_path(&root, "redactions").parent().unwrap()).unwrap();
     std::fs::write(meta_copy_path(&root, "redactions"), format!("{}\n", second)).unwrap();
-    forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
 
     let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
     let message = refused["error"]["message"].as_str().unwrap();
@@ -3006,7 +2999,7 @@ fn a_lost_or_stale_copy_beside_an_intact_ref_is_mended() {
     let (root, first, second) = tagged(&area);
     let bytes = format!("{}\n", second).into_bytes();
 
-    forklift_core::util::file_utils::remove_file(&meta_copy_path(&root, "tags")).unwrap();
+    forklift_core::util::file_utils::remove_file(meta_copy_path(&root, "tags")).unwrap();
     let output = text(&area.run_ok(&root, &["heal"]).stdout);
     assert_eq!(std::fs::read(meta_copy_path(&root, "tags")).unwrap(), bytes, "{}", output);
     assert!(
@@ -3135,7 +3128,7 @@ fn a_redactions_ref_naming_a_head_the_store_decided_is_gone_is_rebuilt_from_its_
         let office = meta_head(&root, "office");
         std::fs::write(meta_path(&root, "redactions"), format!("{}\n", gone_from(&redactions, 63)))
             .unwrap();
-        forklift_core::util::file_utils::remove_file(&meta_path(&root, "tags")).unwrap();
+        forklift_core::util::file_utils::remove_file(meta_path(&root, "tags")).unwrap();
         if office_lost {
             break_meta(&root, "office", true);
         }
@@ -3685,7 +3678,7 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
                 loose_object(&root, &side),
                 std::fs::read(loose_object(&root, &side)).unwrap(),
             ));
-            forklift_core::util::file_utils::remove_file(&loose_object(&root, &side)).unwrap();
+            forklift_core::util::file_utils::remove_file(loose_object(&root, &side)).unwrap();
             tainted.push(side);
         }
 
@@ -3694,8 +3687,7 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
             "lost-deferred" | "torn-lost" => {
                 break_meta(&root, "tags", true);
                 second_object = Some(std::fs::read(loose_object(&root, &second)).unwrap());
-                forklift_core::util::file_utils::remove_file(&loose_object(&root, &second))
-                    .unwrap();
+                forklift_core::util::file_utils::remove_file(loose_object(&root, &second)).unwrap();
             }
             _ => std::fs::write(meta_path(&root, "tags"), &second.as_bytes()[..32]).unwrap(),
         }

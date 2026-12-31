@@ -48,8 +48,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
 

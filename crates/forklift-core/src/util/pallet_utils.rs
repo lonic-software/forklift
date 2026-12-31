@@ -567,12 +567,12 @@ pub fn pallet_name_problem(name: &str) -> Option<String> {
 /// # Returns
 /// * `Ok(true)`    - If the pallet has a ref file.
 /// * `Ok(false)`   - If `name` is no pallet name, or names a path no file can have (too long, or
-///                   invalid on this host), or nothing, or a folder (the refs of names below it),
-///                   stands at its path.
+///   invalid on this host), or nothing, or a folder (the refs of names below it),
+///   stands at its path.
 /// * `Err(String)` - If a link or anything else that is neither a file nor a folder stands at its
-///                   path, or a link stands at a folder on the way to it, or its state could not
-///                   be read: refused as [`get_pallet_head`] refuses it, never followed and never
-///                   read as absent.
+///   path, or a link stands at a folder on the way to it, or its state could not
+///   be read: refused as [`get_pallet_head`] refuses it, never followed and never
+///   read as absent.
 pub fn does_pallet_exist(name: &str) -> Result<bool, String> {
     // No ref can stand at a name that is not a pallet's: a caller asking of any argument (a
     // revision that may be a hash) is answered, never refused for the name.
@@ -848,9 +848,9 @@ const POSITION_VERSION: u32 = 2;
 /// # Returns
 /// * `Ok(BayPosition)` - Where the bay stands.
 /// * `Err(String)`     - If the position file is missing, unreadable or malformed: a
-///                       `bay_position_damaged` refusal whose next step is `forklift heal`, unless
-///                       a newer version wrote it. There is no default: a prepared bay always has
-///                       one, and guessing a pallet would pair it with no base.
+///   `bay_position_damaged` refusal whose next step is `forklift heal`, unless
+///   a newer version wrote it. There is no default: a prepared bay always has
+///   one, and guessing a pallet would pair it with no base.
 pub fn read_position() -> Result<BayPosition, String> {
     read_position_at(&bay_root(), HEAL)
 }
@@ -1077,9 +1077,9 @@ pub fn create_position_if_not_exists() -> Result<bool, String> {
 /// # Returns
 /// * `Ok(Some(String))` - The hash of the pallet's head parcel.
 /// * `Ok(None)`         - If the pallet is unborn (it has no ref file yet; it will be
-///                        born by the first parcel stacked on it).
+///   born by the first parcel stacked on it).
 /// * `Err(String)`      - If the name is invalid, or the ref file could not be read or
-///                        does not contain a valid hash.
+///   does not contain a valid hash.
 pub fn get_pallet_head(name: &str) -> Result<Option<String>, String> {
     get_pallet_head_in(PalletNamespace::User, name)
 }
@@ -1788,9 +1788,9 @@ pub enum BoundaryScope {
 /// # Returns
 /// * `Ok(())`              - Every precondition holds.
 /// * `Err(RefUpdateError)` - `OfficeMoved`, `AnchorMoved`, then `PalletsMoved` or `WitnessMoved`
-///                           for the first one that does not hold (checked in that order), or
-///                           `Failed` if one could not be read, or for an `Absent` anchor whose
-///                           trust file was lost (a `trust_damaged` refusal).
+///   for the first one that does not hold (checked in that order), or
+///   `Failed` if one could not be read, or for an `Absent` anchor whose
+///   trust file was lost (a `trust_damaged` refusal).
 pub(crate) fn check_preconditions(
     _lock: &crate::util::lock_utils::RefLock,
     preconditions: &RefPreconditions,
@@ -1911,7 +1911,7 @@ impl From<RefUpdateError> for String {
 /// # Returns
 /// * `Ok(())`                - The head was moved.
 /// * `Err(RefUpdateError)`   - The ref or a precondition moved under the caller, or the write
-///                             failed.
+///   failed.
 pub fn update_pallet_head(
     name: &str,
     expected: Option<&str>,
@@ -1933,7 +1933,7 @@ pub fn update_pallet_head(
 /// # Returns
 /// * `Ok(())`                - The head was moved.
 /// * `Err(RefUpdateError)`   - The ref or a precondition moved under the caller, or the write
-///                             failed.
+///   failed.
 pub fn update_meta_pallet_head(
     name: &str,
     expected: Option<&str>,
@@ -1957,20 +1957,10 @@ pub fn update_meta_pallet_head_served(
 ) -> Result<(), RefUpdateError> {
     let served = crate::util::redaction_utils::Served::chain(served);
 
-    update_pallet_head_checked(
-        PalletNamespace::Meta,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        Some(served),
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        served: Some(served),
+        ..HeadWrite::new(PalletNamespace::Meta, name, expected, new, preconditions)
+    })
 }
 
 /// [`update_pallet_head`] for a client adopting `served`, what the remote served for this user
@@ -1987,20 +1977,10 @@ pub fn adopt_pallet_head(
     served: crate::util::redaction_utils::Served,
     preconditions: &RefPreconditions,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        Some(served),
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        served: Some(served),
+        ..HeadWrite::new(PalletNamespace::User, name, expected, new, preconditions)
+    })
 }
 
 /// Move the head of a pallet from `expected` to `new`: a compare-and-set, and the only way a
@@ -2040,17 +2020,17 @@ pub fn adopt_pallet_head(
 /// * `Ok(())`                         - The head was moved.
 /// * `Err(RefUpdateError::Moved)`     - The ref did not hold `expected`; nothing was written.
 /// * `Err(RefUpdateError::OfficeMoved | AnchorMoved | PalletsMoved | WitnessMoved)`
-///                                    - A precondition did not hold; nothing was written.
+///   A precondition did not hold; nothing was written.
 /// * `Err(RefUpdateError::Incomplete)` - A user pallet's new head does not have its history
-///                                      completely present; nothing was written.
+///   completely present; nothing was written.
 /// * `Err(RefUpdateError::Deleted)`   - The pallet was deleted in this served warehouse; nothing
-///                                      was written.
+///   was written.
 /// * `Err(RefUpdateError::Backward)`  - In this served warehouse, a user pallet would move to a
-///                                      parcel not descending from its head, or a meta pallet to
-///                                      one of its head's ancestors; nothing was written.
+///   parcel not descending from its head, or a meta pallet to
+///   one of its head's ancestors; nothing was written.
 /// * `Err(RefUpdateError::Failed)`    - The name is invalid, `new` is not an object hash, or the
-///                                      ref could not be locked, read or written (the write may
-///                                      still have landed: read the ref back to tell).
+///   ref could not be locked, read or written (the write may
+///   still have landed: read the ref back to tell).
 pub fn update_pallet_head_in(
     namespace: PalletNamespace,
     name: &str,
@@ -2058,20 +2038,7 @@ pub fn update_pallet_head_in(
     new: &str,
     preconditions: &RefPreconditions,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        namespace,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite::new(namespace, name, expected, new, preconditions))
 }
 
 /// [`update_pallet_head_in`] for undo's put-back, which moves a ref back from the head its
@@ -2083,20 +2050,10 @@ pub(crate) fn put_back_pallet_head_in(
     expected: &str,
     new: &str,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        namespace,
-        name,
-        Some(expected),
-        new,
-        &RefPreconditions::NONE,
-        ClosureSource::Verify,
-        None,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Backward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        order: WriteOrder::Backward,
+        ..HeadWrite::new(namespace, name, Some(expected), new, &RefPreconditions::NONE)
+    })
 }
 
 /// What a compensating write of user pallet `name` back to the head it holds now is judged
@@ -2136,7 +2093,7 @@ impl<'a> PutBackBasis<'a> {
     ///
     /// # Returns
     /// * `Err(String)` - The ref holds no head, or it, the fetch scope, the warehouse's mode or a
-    ///                   record could not be read, or the ref lock could not be taken.
+    ///   record could not be read, or the ref lock could not be taken.
     pub(crate) fn read(
         name: &str,
         store_access: &'a crate::util::lock_utils::StoreAccessLock,
@@ -2194,20 +2151,10 @@ pub(crate) fn compensating_head_write(
     // Undo's put-back moved the ref back to `expected`; this write moves it on to `new`, the head
     // the operation left, so it takes the forward order: the copy is written first, as a
     // compensating write too, and never left behind the ref (see `write_head_locked`).
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        Some(expected),
-        new,
-        &RefPreconditions::NONE,
+    update_pallet_head_checked(HeadWrite {
         source,
-        None,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+        ..HeadWrite::new(PalletNamespace::User, name, Some(expected), new, &RefPreconditions::NONE)
+    })
 }
 
 /// Where a head write's judgement of the new head's closure comes from.
@@ -2240,20 +2187,10 @@ pub fn recreate_pallet_head(
     preconditions: &RefPreconditions,
     tombstone: &str,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        None,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        Some(tombstone),
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        acknowledged: Some(tombstone),
+        ..HeadWrite::new(PalletNamespace::User, name, None, new, preconditions)
+    })
 }
 
 /// [`update_pallet_head_in`] for a caller that has just verified `new`'s closure itself (a
@@ -2270,20 +2207,11 @@ pub fn update_pallet_head_verified(
     verified: &VerifiedClosure,
     tombstone: Option<&str>,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        namespace,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verified(verified),
-        tombstone,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        source: ClosureSource::Verified(verified),
+        acknowledged: tombstone,
+        ..HeadWrite::new(namespace, name, expected, new, preconditions)
+    })
 }
 
 /// How a pallet's ref is damaged, as the repairs expect to find it.
@@ -2319,20 +2247,11 @@ pub fn repair_pallet_head(
     new: &str,
     preconditions: &RefPreconditions,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        None,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        None,
-        Some(damage),
+    update_pallet_head_checked(HeadWrite {
+        damaged: Some(damage),
         copy,
-        None,
-        WriteOrder::Forward,
-    )
+        ..HeadWrite::new(PalletNamespace::User, name, None, new, preconditions)
+    })
 }
 
 /// Set damaged meta pallet `name` to `new`: heal's rebuild of a meta ref that is missing or does
@@ -2360,20 +2279,12 @@ pub fn repair_meta_pallet_head(
     preconditions: &RefPreconditions,
     judged: Option<&crate::util::redaction_utils::JudgedRedactions>,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::Meta,
-        name,
-        None,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        None,
-        Some(damage),
-        Some(copy),
+    update_pallet_head_checked(HeadWrite {
+        damaged: Some(damage),
+        copy: Some(copy),
         judged,
-        WriteOrder::Forward,
-    )
+        ..HeadWrite::new(PalletNamespace::Meta, name, None, new, preconditions)
+    })
 }
 
 /// Whether the ref of meta pallet `name` is still damaged as `damage` says and its copy still
@@ -2615,6 +2526,63 @@ impl VerifiedClosure {
     }
 }
 
+/// A ref's move from `expected` to `new`, for [`update_pallet_head_checked`].
+struct HeadWrite<'a> {
+    namespace: PalletNamespace,
+    name: &'a str,
+
+    /// The head the ref must hold; `None` for a creation or a repair.
+    expected: Option<&'a str>,
+
+    new: &'a str,
+    preconditions: &'a RefPreconditions,
+    source: ClosureSource<'a>,
+
+    /// The tombstone head a re-creation acknowledges.
+    acknowledged: Option<&'a str>,
+
+    /// What the remote served in the same command, when the write adopts it.
+    served: Option<crate::util::redaction_utils::Served<'a>>,
+
+    /// The damage a repair expects to find the ref in.
+    damaged: Option<&'a RefDamage>,
+
+    /// The copy of the ref a meta repair expects to find.
+    copy: Option<&'a MetaCopyState>,
+
+    /// The `@redactions` head a meta repair is judged against.
+    judged: Option<&'a crate::util::redaction_utils::JudgedRedactions>,
+
+    order: WriteOrder,
+}
+
+impl<'a> HeadWrite<'a> {
+    /// A forward move that verifies `new`'s closure, with nothing acknowledged, adopted or
+    /// repaired.
+    fn new(
+        namespace: PalletNamespace,
+        name: &'a str,
+        expected: Option<&'a str>,
+        new: &'a str,
+        preconditions: &'a RefPreconditions,
+    ) -> HeadWrite<'a> {
+        HeadWrite {
+            namespace,
+            name,
+            expected,
+            new,
+            preconditions,
+            source: ClosureSource::Verify,
+            acknowledged: None,
+            served: None,
+            damaged: None,
+            copy: None,
+            judged: None,
+            order: WriteOrder::Forward,
+        }
+    }
+}
+
 /// The compare-and-set behind [`update_pallet_head_in`] and [`update_pallet_head_verified`].
 ///
 /// A user-pallet ref moving to a new parcel first has that parcel's closure verified (see
@@ -2640,20 +2608,22 @@ impl VerifiedClosure {
 /// head is walked before the lock, and the hold re-reads the tombstone, starting over when it
 /// changed meanwhile. So does a served warehouse's refusal of a move off a head `new` does not
 /// descend from: the hold re-reads the served mark.
-fn update_pallet_head_checked(
-    namespace: PalletNamespace,
-    name: &str,
-    expected: Option<&str>,
-    new: &str,
-    preconditions: &RefPreconditions,
-    source: ClosureSource,
-    acknowledged: Option<&str>,
-    served: Option<crate::util::redaction_utils::Served>,
-    damaged: Option<&RefDamage>,
-    copy: Option<&MetaCopyState>,
-    judged: Option<&crate::util::redaction_utils::JudgedRedactions>,
-    order: WriteOrder,
-) -> Result<(), RefUpdateError> {
+fn update_pallet_head_checked(write: HeadWrite<'_>) -> Result<(), RefUpdateError> {
+    let HeadWrite {
+        namespace,
+        name,
+        expected,
+        new,
+        preconditions,
+        mut source,
+        acknowledged,
+        served,
+        damaged,
+        copy,
+        judged,
+        order,
+    } = write;
+
     // A repair judges the write as a creation: nothing it replaces is a head.
     debug_assert!(damaged.is_none() || expected.is_none(), "a repair expects no head");
     debug_assert!(copy.is_none() || damaged.is_some(), "only a repair expects a copy");
@@ -2666,7 +2636,6 @@ fn update_pallet_head_checked(
             || (namespace == PalletNamespace::User && expected.is_some()),
         "only a user ref's put-back over a head is judged against a basis"
     );
-    let mut source = source;
 
     // Checked before the lock too, so an invalid write never waits for it.
     validate_head_write(name, new)?;
@@ -2948,7 +2917,7 @@ fn closure_to_verify(namespace: PalletNamespace, expected: Option<&str>, new: &s
 /// # Returns
 /// * `Ok(None)`            - Everything is present.
 /// * `Ok(Some(tolerated))` - Everything is present or held by `tolerated`, which the walk leaned
-///                           on.
+///   on.
 ///
 /// [`audit_utils::verify_ref_head_closure`]: crate::util::audit_utils::verify_ref_head_closure
 pub(crate) fn verify_new_head(
@@ -3610,13 +3579,13 @@ pub enum CopyMend {
 /// * `Ok(CopyMend::AfterTaint)`        - A taint record stands; nothing was written.
 /// * `Err(CopyMendError::Moved)`       - The ref no longer holds `judged_ref`; nothing was written.
 /// * `Err(CopyMendError::Refused)`     - `name` is not a pallet name, `judged_ref` is not a head,
-///                                       the copy changed since it was judged, a user copy's path
-///                                       was refused, or a read (a link on the way to the ref or
-///                                       the copy included) or the hold failed; the copy was
-///                                       not written (a refusal of a user copy's path may follow
-///                                       its removal of a chain of empty folders there).
+///   the copy changed since it was judged, a user copy's path
+///   was refused, or a read (a link on the way to the ref or
+///   the copy included) or the hold failed; the copy was
+///   not written (a refusal of a user copy's path may follow
+///   its removal of a chain of empty folders there).
 /// * `Err(CopyMendError::WriteFailed)` - The copy's write failed, and may still have landed: read
-///                                       the copy back to tell.
+///   the copy back to tell.
 pub fn mend_ref_copy(
     namespace: PalletNamespace,
     name: &str,
@@ -3752,21 +3721,21 @@ impl std::fmt::Display for CopyMendError {
 /// * `expected`      - The head the ref must hold.
 /// * `preconditions` - What the caller's decision consumed besides the ref.
 /// * `journal`       - The undo entry to append in the hold, for a delete a bay makes. It must
-///                     record exactly this removal (`name` at `expected`): outside a served
-///                     warehouse the entry is what keeps the head rooted while the delete can be
-///                     undone, so a removal it does not record is refused.
+///   record exactly this removal (`name` at `expected`): outside a served
+///   warehouse the entry is what keeps the head rooted while the delete can be
+///   undone, so a removal it does not record is refused.
 ///
 /// # Returns
 /// * `Ok(())`                       - The ref was removed.
 /// * `Err(RefUpdateError::Moved)`   - The ref did not hold `expected`; nothing was written.
 /// * `Err(RefUpdateError::OfficeMoved | AnchorMoved | PalletsMoved | WitnessMoved)`
-///                                  - A precondition did not hold; nothing was written.
+///   A precondition did not hold; nothing was written.
 /// * `Err(RefUpdateError::Failed)`  - The pallet is a meta pallet, the name is invalid, `journal`
-///                                    does not record this removal, there is no `journal` and the
-///                                    warehouse is not served, a bulk store session is open,
-///                                    something a write refuses stands at the copy's path
-///                                    (nothing was written), or a read or write failed (the
-///                                    removal may still have landed: read the ref back to tell).
+///   does not record this removal, there is no `journal` and the
+///   warehouse is not served, a bulk store session is open,
+///   something a write refuses stands at the copy's path
+///   (nothing was written), or a read or write failed (the
+///   removal may still have landed: read the ref back to tell).
 pub fn remove_pallet_head_in(
     namespace: PalletNamespace,
     name: &str,
@@ -4042,8 +4011,8 @@ pub fn list_meta_pallets() -> Result<Vec<String>, String> {
 /// # Returns
 /// * `Ok(Vec<String>)` - The pallet names.
 /// * `Err(String)`     - If the folder could not be read or judged, or a link stands at the
-///                       namespace folder itself. Nothing there, or something other than a
-///                       folder or a link, lists no refs from it.
+///   namespace folder itself. Nothing there, or something other than a
+///   folder or a link, lists no refs from it.
 pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = Vec::new();
     let folder = get_namespace_folder(namespace);
@@ -4131,9 +4100,9 @@ pub fn all_pallet_refs() -> Result<Vec<(PalletRef, String)>, String> {
 /// # Returns
 /// * `Ok(())`      - If the folder was processed.
 /// * `Err(String)` - If a folder or entry could not be read, or a ref file's name is not a
-///                   valid pallet name.
-/// Files an operating system leaves in any folder a file browser opens. None is a valid pallet
-/// name, so none can be a ref file, and skipping them hides no pallet.
+///   valid pallet name.
+///   Files an operating system leaves in any folder a file browser opens. None is a valid pallet
+///   name, so none can be a ref file, and skipping them hides no pallet.
 pub(crate) const OS_LITTER_FILE_NAMES: [&str; 2] = [".DS_Store", "Thumbs.db"];
 
 fn collect_pallet_names(
@@ -4375,6 +4344,153 @@ fn walk_user_copies(
         }
     }
 }
+
+/// Resolve a revision argument to a parcel hash: the name of an existing pallet (its
+/// head), a full parcel hash, or a unique parcel-hash prefix of at least 4 characters.
+/// A pallet name always wins over a hash-looking string.
+///
+/// # Arguments
+/// * `arg` - The revision argument.
+///
+/// # Returns
+/// * `Ok(String)`  - The resolved parcel hash.
+/// * `Err(String)` - If the argument matches nothing (or matches ambiguously), the
+///   pallet is unborn, or the resolved object is not a parcel.
+pub fn resolve_revision(arg: &str) -> Result<String, String> {
+    // A `@`-qualified reference names a meta pallet (e.g. `@office`) — never a hash.
+    if let Some(name) = arg.strip_prefix(META_QUALIFIER) {
+        return get_meta_pallet_head(name)?
+            .ok_or(format!("Meta pallet \"{}\" has nothing stacked yet.", arg));
+    }
+
+    if does_pallet_exist(arg)? {
+        return get_pallet_head(arg)?.ok_or(format!("Pallet \"{}\" has nothing stacked yet.", arg));
+    }
+
+    let looks_like_hash = arg.len() >= 4 && arg.bytes().all(|b| b.is_ascii_hexdigit());
+
+    if !looks_like_hash {
+        return Err(format!(
+            "\"{}\" is neither a pallet nor a parcel hash (hash prefixes need at least \
+            4 characters).",
+            arg
+        ));
+    }
+
+    let hash = resolve_object_hash_prefix(arg)?;
+
+    // The resolved object must actually be a parcel; `load_parcel` reports the actual
+    // type when it is not.
+    crate::util::object_utils::load_parcel(&hash)?;
+
+    Ok(hash)
+}
+
+/// Resolve a (possibly partial) object hash to the full hash of a stored object.
+///
+/// # Arguments
+/// * `prefix` - The full hash or a prefix of at least 4 hex characters.
+///
+/// # Returns
+/// * `Ok(String)`  - The full hash of the single matching object.
+/// * `Err(String)` - If no object matches, or more than one does.
+fn resolve_object_hash_prefix(prefix: &str) -> Result<String, String> {
+    // Hashes are stored and compared in lowercase. On a case-insensitive filesystem an uppercase
+    // prefix still finds the fan-out folder, and the user's casing would end up in the result.
+    let prefix = prefix.to_ascii_lowercase();
+    let prefix = prefix.as_str();
+    let matches = object_hashes_with_prefix(prefix)?;
+
+    match matches.as_slice() {
+        [] => Err(format!("No object with hash \"{}\" exists.", prefix)),
+        [hash] => Ok(hash.clone()),
+        _ => Err(format!(
+            "The hash prefix \"{}\" is ambiguous ({} objects match); use more characters.",
+            prefix,
+            matches.len()
+        )),
+    }
+}
+
+/// The hashes of every stored object, loose or packed, that start with `prefix`: lowercase hex of
+/// at least 2 characters. Sorted, each once.
+///
+/// An absent fan-out folder holds nothing, and so does a file in its place, which every sweep
+/// skips. A folder that is there but cannot be listed is an error, never an empty answer: a
+/// caller that enumerates the whole store would otherwise miss what sits in it without being told.
+/// So is an entry spelled other than in lowercase whose spellings cannot be read.
+pub(crate) fn object_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
+    let mut matches: Vec<String> = Vec::new();
+
+    // Loose objects: scan the fan-out folder for matching file names.
+    let folder = Path::new(&file_utils::get_path_objects_root()).join(&prefix[0..2]);
+    let rest = &prefix[2..];
+    let unlisted = |error: std::io::Error| {
+        format!("The object store folder {} could not be listed: {}", folder.display(), error)
+    };
+
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => Some(entries),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(unlisted(error)),
+    };
+
+    if let Some(entries) = entries {
+        for entry in entries {
+            let entry = entry.map_err(unlisted)?;
+            let Ok(file_name) = entry.file_name().into_string() else {
+                continue;
+            };
+
+            // Sidecar files (parcel signatures) carry a dotted suffix and are not objects.
+            if file_name.contains('.') {
+                continue;
+            }
+
+            // Only a name that may spell a match is judged, so one that cannot read beside it
+            // never fails this prefix's answer.
+            if !file_name.to_ascii_lowercase().starts_with(rest) {
+                continue;
+            }
+
+            // A name spelled other than in lowercase is matched under the spelling a read opens
+            // it by, or not at all, so a match is always a hash the store answers for. One whose
+            // spellings cannot be read may be a match, so the answer is an error, not a list
+            // without it.
+            let Some((folder_name, file_name)) =
+                file_utils::judged_loose_entry(&folder, &file_name)?
+            else {
+                continue;
+            };
+
+            if file_name.starts_with(rest) {
+                matches.push(format!("{}{}", folder_name, file_name));
+            }
+        }
+    }
+
+    // Packed objects: an object referenced by hash must still resolve after `compact` moved
+    // it out of the loose store.
+    matches.extend(crate::util::pack_utils::find_hashes_with_prefix(prefix)?);
+
+    // An object can momentarily be both loose and packed; count it once.
+    matches.sort();
+    matches.dedup();
+
+    Ok(matches)
+}
+
+// A link at a folder on the way to a ref or a ref's copy, from the tree folder down, is never
+// followed: the read, the head read, the existence check, the write's judgment and the listing
+// each refuse it, naming the link, though what it points to holds a file naming a head. Unix
+// only: planted symbolic links (Windows is not exercised).
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -6042,7 +6158,7 @@ pub(crate) mod tests {
             type Plant = Box<dyn Fn(&Path) -> PathBuf>;
             // A label, the pallet born, its copy folder's name, what is planted there (returning
             // the path it names), and the refusal's middle.
-            let mut rows: Vec<(&str, PalletNamespace, &str, &str, Plant, &str)> = vec![
+            let rows: Vec<(&str, PalletNamespace, &str, &str, Plant, &str)> = vec![
                 (
                     "a file below the copy path",
                     PalletNamespace::User,
@@ -6067,22 +6183,22 @@ pub(crate) mod tests {
                     Box::new(meta_file_below),
                     "a folder that holds more than empty folders stands where the copy must go",
                 ),
+                #[cfg(unix)]
+                (
+                    "a link where a folder is needed",
+                    PalletNamespace::User,
+                    "a/b",
+                    "pallets-copy",
+                    Box::new(|copies: &Path| {
+                        let elsewhere = copies.parent().unwrap().join("elsewhere");
+                        std::fs::create_dir_all(&elsewhere).unwrap();
+                        std::fs::create_dir_all(copies).unwrap();
+                        std::os::unix::fs::symlink(&elsewhere, copies.join("a")).unwrap();
+                        copies.join("a")
+                    }),
+                    "a link stands where a folder it needs must be",
+                ),
             ];
-            #[cfg(unix)]
-            rows.push((
-                "a link where a folder is needed",
-                PalletNamespace::User,
-                "a/b",
-                "pallets-copy",
-                Box::new(|copies: &Path| {
-                    let elsewhere = copies.parent().unwrap().join("elsewhere");
-                    std::fs::create_dir_all(&elsewhere).unwrap();
-                    std::fs::create_dir_all(copies).unwrap();
-                    std::os::unix::fs::symlink(&elsewhere, copies.join("a")).unwrap();
-                    copies.join("a")
-                }),
-                "a link stands where a folder it needs must be",
-            ));
 
             for (label, namespace, name, folder, plant, middle) in rows {
                 let (_root, _scope) =
@@ -7101,20 +7217,24 @@ pub(crate) mod tests {
             crate::util::audit_utils::verify_parcel_closure_with(
                 head,
                 base,
-                &|hash| {
-                    file_utils::does_object_exist(hash)
-                        .map(crate::util::audit_utils::ObjectProbe::presence)
+                crate::util::audit_utils::ClosureReads {
+                    probe: &|hash| {
+                        file_utils::does_object_exist(hash)
+                            .map(crate::util::audit_utils::ObjectProbe::presence)
+                    },
+                    chunks_probe: &|_| Ok(Default::default()),
+                    load_recipe_chunks: &|hash| {
+                        crate::util::object_utils::recipe_chunk_hashes(hash)
+                    },
+                    load_base_tree: &|hash| crate::util::object_utils::load_tree(hash),
+                    load_parcel: &|hash| crate::util::object_utils::load_parcel(hash),
                 },
-                &|_| Ok(Default::default()),
-                &|hash| crate::util::object_utils::recipe_chunk_hashes(hash),
-                &|hash| crate::util::object_utils::load_tree(hash),
                 &|| {
                     Ok(crate::util::sealed_utils::Tolerated::removed_only(
                         removed.0.clone(),
                         removed.1.clone(),
                     ))
                 },
-                &|hash| crate::util::object_utils::load_parcel(hash),
             )
         }
 
@@ -10430,152 +10550,6 @@ pub(crate) mod tests {
     }
 }
 
-/// Resolve a revision argument to a parcel hash: the name of an existing pallet (its
-/// head), a full parcel hash, or a unique parcel-hash prefix of at least 4 characters.
-/// A pallet name always wins over a hash-looking string.
-///
-/// # Arguments
-/// * `arg` - The revision argument.
-///
-/// # Returns
-/// * `Ok(String)`  - The resolved parcel hash.
-/// * `Err(String)` - If the argument matches nothing (or matches ambiguously), the
-///                   pallet is unborn, or the resolved object is not a parcel.
-pub fn resolve_revision(arg: &str) -> Result<String, String> {
-    // A `@`-qualified reference names a meta pallet (e.g. `@office`) — never a hash.
-    if let Some(name) = arg.strip_prefix(META_QUALIFIER) {
-        return get_meta_pallet_head(name)?
-            .ok_or(format!("Meta pallet \"{}\" has nothing stacked yet.", arg));
-    }
-
-    if does_pallet_exist(arg)? {
-        return get_pallet_head(arg)?.ok_or(format!("Pallet \"{}\" has nothing stacked yet.", arg));
-    }
-
-    let looks_like_hash = arg.len() >= 4 && arg.bytes().all(|b| b.is_ascii_hexdigit());
-
-    if !looks_like_hash {
-        return Err(format!(
-            "\"{}\" is neither a pallet nor a parcel hash (hash prefixes need at least \
-            4 characters).",
-            arg
-        ));
-    }
-
-    let hash = resolve_object_hash_prefix(arg)?;
-
-    // The resolved object must actually be a parcel; `load_parcel` reports the actual
-    // type when it is not.
-    crate::util::object_utils::load_parcel(&hash)?;
-
-    Ok(hash)
-}
-
-/// Resolve a (possibly partial) object hash to the full hash of a stored object.
-///
-/// # Arguments
-/// * `prefix` - The full hash or a prefix of at least 4 hex characters.
-///
-/// # Returns
-/// * `Ok(String)`  - The full hash of the single matching object.
-/// * `Err(String)` - If no object matches, or more than one does.
-fn resolve_object_hash_prefix(prefix: &str) -> Result<String, String> {
-    // Hashes are stored and compared in lowercase. On a case-insensitive filesystem an uppercase
-    // prefix still finds the fan-out folder, and the user's casing would end up in the result.
-    let prefix = prefix.to_ascii_lowercase();
-    let prefix = prefix.as_str();
-    let matches = object_hashes_with_prefix(prefix)?;
-
-    match matches.as_slice() {
-        [] => Err(format!("No object with hash \"{}\" exists.", prefix)),
-        [hash] => Ok(hash.clone()),
-        _ => Err(format!(
-            "The hash prefix \"{}\" is ambiguous ({} objects match); use more characters.",
-            prefix,
-            matches.len()
-        )),
-    }
-}
-
-/// The hashes of every stored object, loose or packed, that start with `prefix`: lowercase hex of
-/// at least 2 characters. Sorted, each once.
-///
-/// An absent fan-out folder holds nothing, and so does a file in its place, which every sweep
-/// skips. A folder that is there but cannot be listed is an error, never an empty answer: a
-/// caller that enumerates the whole store would otherwise miss what sits in it without being told.
-/// So is an entry spelled other than in lowercase whose spellings cannot be read.
-pub(crate) fn object_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
-    let mut matches: Vec<String> = Vec::new();
-
-    // Loose objects: scan the fan-out folder for matching file names.
-    let folder = Path::new(&file_utils::get_path_objects_root()).join(&prefix[0..2]);
-    let rest = &prefix[2..];
-    let unlisted = |error: std::io::Error| {
-        format!("The object store folder {} could not be listed: {}", folder.display(), error)
-    };
-
-    let entries = match std::fs::read_dir(&folder) {
-        Ok(entries) => Some(entries),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            None
-        }
-        Err(error) => return Err(unlisted(error)),
-    };
-
-    if let Some(entries) = entries {
-        for entry in entries {
-            let entry = entry.map_err(unlisted)?;
-            let Ok(file_name) = entry.file_name().into_string() else {
-                continue;
-            };
-
-            // Sidecar files (parcel signatures) carry a dotted suffix and are not objects.
-            if file_name.contains('.') {
-                continue;
-            }
-
-            // Only a name that may spell a match is judged, so one that cannot read beside it
-            // never fails this prefix's answer.
-            if !file_name.to_ascii_lowercase().starts_with(rest) {
-                continue;
-            }
-
-            // A name spelled other than in lowercase is matched under the spelling a read opens
-            // it by, or not at all, so a match is always a hash the store answers for. One whose
-            // spellings cannot be read may be a match, so the answer is an error, not a list
-            // without it.
-            let Some((folder_name, file_name)) =
-                file_utils::judged_loose_entry(&folder, &file_name)?
-            else {
-                continue;
-            };
-
-            if file_name.starts_with(rest) {
-                matches.push(format!("{}{}", folder_name, file_name));
-            }
-        }
-    }
-
-    // Packed objects: an object referenced by hash must still resolve after `compact` moved
-    // it out of the loose store.
-    matches.extend(crate::util::pack_utils::find_hashes_with_prefix(prefix)?);
-
-    // An object can momentarily be both loose and packed; count it once.
-    matches.sort();
-    matches.dedup();
-
-    Ok(matches)
-}
-
-// A link at a folder on the way to a ref or a ref's copy, from the tree folder down, is never
-// followed: the read, the head read, the existence check, the write's judgment and the listing
-// each refuse it, naming the link, though what it points to holds a file naming a head. Unix
-// only: planted symbolic links (Windows is not exercised).
 #[cfg(all(test, unix))]
 mod links_on_the_way {
     use super::*;

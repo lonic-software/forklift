@@ -330,7 +330,8 @@ fn a_shift_across_a_case_only_directory_rename_keeps_the_directory() {
 /// would land inside it: an untracked file, an ignored one, or an empty untracked directory.
 #[test]
 fn a_case_only_directory_rename_is_refused_while_anything_keeps_the_old_directory() {
-    let keepers: [(&str, fn(&Warehouse)); 3] = [
+    type Keep = fn(&Warehouse);
+    let keepers: [(&str, Keep); 3] = [
         ("untracked", |w| w.write("Docs/extra.txt", "mine\n")),
         ("ignored", |w| {
             w.write(".forkliftignore", "*.log\n");
@@ -973,7 +974,8 @@ fn a_named_load_of_a_case_typo_offers_the_listed_spelling() {
 /// and says that this stages everything else too, which the stocktake after it shows.
 #[test]
 fn a_named_load_under_a_case_renamed_directory_offers_loading_the_root() {
-    let states: [(&str, &[(&str, &str)], &[(&str, &str)], &str, &str, &str); 3] = [
+    type Pairs<'a> = &'a [(&'a str, &'a str)];
+    let states: [(&str, Pairs, Pairs, &str, &str, &str); 3] = [
         (
             "depth-one",
             &[("Docs/a", "a\n")],

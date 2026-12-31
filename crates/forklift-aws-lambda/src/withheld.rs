@@ -351,7 +351,7 @@ fn read_record<'a, T: serde::de::DeserializeOwned>(
 /// # Returns
 /// * `Ok(())`      - It is.
 /// * `Err(String)` - A `withheld_damaged` refusal ([`Damage`]): the record is of a higher version,
-///                   or cannot be read.
+///   or cannot be read.
 fn check_witness(hash: &str, stored: &str) -> Result<(), String> {
     read_record::<Witness>(Row::Witness, hash, stored)
         .map(|_| ())
@@ -363,7 +363,7 @@ fn check_witness(hash: &str, stored: &str) -> Result<(), String> {
 /// # Returns
 /// * `Ok(WithheldItem)` - The record.
 /// * `Err(String)`      - A `withheld_damaged` refusal ([`Damage`]): the record is of a higher
-///                        version, or cannot be read.
+///   version, or cannot be read.
 pub fn decode(hash: &str, stored: &str) -> Result<WithheldItem, String> {
     let item: WithheldItem =
         read_record(Row::Item, hash, stored).map_err(|damage| damage.refusal())?;
@@ -404,8 +404,8 @@ pub fn applies<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<bool, Strin
 /// * `Ok(Some(Listed))` - The item, as stored and decoded.
 /// * `Ok(None)`         - The hash has neither row.
 /// * `Err(String)`      - A `withheld_damaged` refusal ([`Damage`]) when only one of the two rows is
-///                        there, or either carries no state or a record that cannot be read. A
-///                        plain error when the rows could not be read, or kept changing.
+///   there, or either carries no state or a record that cannot be read. A
+///   plain error when the rows could not be read, or kept changing.
 pub fn read<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<Option<Listed>, String> {
     read_with(refs, hash, &|retry| std::thread::sleep(LIST_PAUSE * (1 << retry)))
 }
@@ -475,10 +475,10 @@ pub fn encode(item: &WithheldItem) -> String {
 /// # Returns
 /// * `Ok(Vec<Listed>)` - Each item and its record.
 /// * `Err(String)`     - A `withheld_damaged` refusal ([`Damage`]) when a row about withholding is
-///                       of no kind this build knows, is keyed by no object hash, carries no state
-///                       or a record that cannot be read ([`decode`]), or when a hash has an item
-///                       or a witness and not both. A plain error when the rows could not be read,
-///                       or kept changing. Never a partial listing.
+///   of no kind this build knows, is keyed by no object hash, carries no state
+///   or a record that cannot be read ([`decode`]), or when a hash has an item
+///   or a witness and not both. A plain error when the rows could not be read,
+///   or kept changing. Never a partial listing.
 pub fn list<R: RefStore + ?Sized>(refs: &R) -> Result<Vec<Listed>, String> {
     list_with(refs, &|retry| std::thread::sleep(LIST_PAUSE * (1 << retry)))
 }
@@ -593,7 +593,7 @@ fn read_listing<R: RefStore + ?Sized>(refs: &R) -> Result<Listing, String> {
 /// # Returns
 /// * `Ok(())`      - Every item has its witness.
 /// * `Err(String)` - An item is keyed by no object hash, the upgrade's mark moved, the rows could
-///                   not be read, or the writes kept being refused.
+///   not be read, or the writes kept being refused.
 pub fn write_missing_witnesses(context: &StepContext) -> Result<(), String> {
     write_witnesses(context, &|attempt| std::thread::sleep(TRANSIENT_PAUSE * (1 << attempt)))
 }
@@ -734,12 +734,12 @@ pub struct Addition {
 ///
 /// # Returns
 /// * `Ok(Addition)` - What changed, or that it cannot be told ([`Added::Uncertain`]), and what was
-///                    found lost.
+///   found lost.
 /// * `Err(String)`  - `hash` is not an object hash, `statement` is not one plain line of at most
-///                    [`withholding::STATEMENT_MAX_CHARS`], the warehouse is new or in a format
-///                    this build does not serve, a row held already cannot be read, or the write
-///                    kept losing races or failing. It says what was found lost, and that a write
-///                    may have landed when the fate of one is unknown.
+///   [`withholding::STATEMENT_MAX_CHARS`], the warehouse is new or in a format
+///   this build does not serve, a row held already cannot be read, or the write
+///   kept losing races or failing. It says what was found lost, and that a write
+///   may have landed when the fate of one is unknown.
 pub fn add<R: RefStore + ?Sized>(
     refs: &R,
     hash: &str,

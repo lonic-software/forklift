@@ -646,7 +646,7 @@ pub fn recipe_chunk_hashes(hash: &str) -> Result<Vec<String>, String> {
 ///
 /// # Arguments
 /// * `hash`  - The hash the bytes are addressed by (for the error message; not re-verified here —
-///             the caller reads it from a content-addressed store that already verified it).
+///   the caller reads it from a content-addressed store that already verified it).
 /// * `bytes` - The full (uncompressed) recipe object bytes.
 ///
 /// # Returns
@@ -671,7 +671,7 @@ pub fn parse_recipe_bytes(hash: &str, bytes: &[u8]) -> Result<Recipe, String> {
 ///
 /// # Arguments
 /// * `hash`  - The hash the bytes are addressed by (for the error message; not re-verified here —
-///             the caller reads it from a content-addressed store that already verified it).
+///   the caller reads it from a content-addressed store that already verified it).
 /// * `bytes` - The full (uncompressed) tree object bytes.
 ///
 /// # Returns
@@ -983,7 +983,7 @@ pub fn store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Result<bool, Stri
 /// # Returns
 /// * `Ok(())`      - The object was verified and stored, replacing whatever was there before.
 /// * `Err(String)` - If the hash does not match the bytes, an object/chunk ceiling was exceeded,
-///                   or the write failed.
+///   or the write failed.
 pub(crate) fn force_store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Result<(), String> {
     store_object_bytes_impl(claimed_hash, bytes, false).map(|_| ())
 }
@@ -1127,7 +1127,7 @@ fn unknown_version_error(claimed_hash: &str, version: u64) -> String {
 /// * `Ok((ObjectType, usize))`         - The object type and the header length in bytes.
 /// * `Err(PeekError::UnknownVersion)`  - If the version is one this build does not read.
 /// * `Err(PeekError::Malformed)`       - If the header is malformed, cut short, or declares a
-///                                       content length other than the bytes that follow it.
+///   content length other than the bytes that follow it.
 pub fn peek_object_header(bytes: &[u8]) -> Result<(ObjectType, usize), PeekError> {
     let peeked = peek_object_header_prefix(bytes)?;
 
@@ -1171,11 +1171,11 @@ fn check_declared_length(declared: u64, actual: u64) -> Result<(), PeekError> {
 ///
 /// # Returns
 /// * `Ok(PeekedHeader)`                - The type, the declared content length, and the header
-///                                       length (`None` when the prefix ends right after the
-///                                       content length).
+///   length (`None` when the prefix ends right after the
+///   content length).
 /// * `Err(PeekError::UnknownVersion)` - As soon as the version is whole, however short the prefix.
 /// * `Err(PeekError::Malformed)`      - If the version, type or length is malformed or cut short,
-///                                      or the byte after the length is not a null.
+///   or the byte after the length is not a null.
 fn peek_object_header_prefix(bytes: &[u8]) -> Result<PeekedHeader, PeekError> {
     let (version, version_len) = byte_utils::number_from_vlq_bytes(0, bytes)
         .map_err(|e| PeekError::Malformed(format!("Failed to peek object version: {}", e)))?;
@@ -1245,7 +1245,7 @@ pub fn peek_object_type(prefix: &[u8]) -> Result<ObjectType, String> {
 ///
 /// # Returns
 /// * `Ok(())`      - If the object is well-formed, of a version this build reads, and not an
-///                   over-size chunk.
+///   over-size chunk.
 /// * `Err(String)` - Otherwise.
 fn enforce_header_policy(claimed_hash: &str, bytes: &[u8]) -> Result<(), String> {
     let (object_type, header_len) = match peek_object_header(bytes) {
@@ -1444,7 +1444,7 @@ impl ObjectFormCheck {
     /// # Returns
     /// * `Ok(())`      - Nothing is refused yet.
     /// * `Err(String)` - The object is a chunk past the chunk ceiling: refused at once, so the rest
-    ///                   need not be read.
+    ///   need not be read.
     pub fn update(&mut self, data: &[u8]) -> Result<(), String> {
         self.read_total += data.len() as u64;
 
@@ -1534,9 +1534,9 @@ impl ObjectFormCheck {
     /// # Returns
     /// * `Ok(())`      - If a store may take the object in.
     /// * `Err(String)` - The refusal: an unknown version, a header or blob version that is not in
-    ///                   its one spelling, a declared length other than the bytes that followed, a
-    ///                   tree, parcel or recipe that does not parse to its canonical bytes or is
-    ///                   above the whole-object ceiling.
+    ///   its one spelling, a declared length other than the bytes that followed, a
+    ///   tree, parcel or recipe that does not parse to its canonical bytes or is
+    ///   above the whole-object ceiling.
     pub fn finish(self) -> Result<(), String> {
         let claimed_hash = self.claimed_hash.as_str();
 
@@ -1618,22 +1618,22 @@ impl ObjectFormCheck {
 ///
 /// # Returns
 /// * `Ok(true)`    - The object was verified, stored, and — once
-///                   [`taint_utils::activate`](crate::util::taint_utils::activate) has been
-///                   called in this process — no durability taint was found standing for this
-///                   root on the re-check that runs right before this returns (see
-///                   [`file_utils::sync_dir_or_taint`]). An unactivated process skips that
-///                   re-check entirely.
+///   [`taint_utils::activate`](crate::util::taint_utils::activate) has been
+///   called in this process — no durability taint was found standing for this
+///   root on the re-check that runs right before this returns (see
+///   [`file_utils::sync_dir_or_taint`]). An unactivated process skips that
+///   re-check entirely.
 /// * `Ok(false)`   - The object was already present (temp discarded, nothing written).
 /// * `Err(String)` - On a short/truncated stream, a hash mismatch, an over-ceiling chunk, an
-///                   object that is not well formed (an unknown version, a header or blob version
-///                   in a second spelling, a tree, parcel or recipe that does not parse or is not
-///                   canonical), a tree, parcel or recipe above the whole-object ceiling, or I/O.
-///                   A directory-sync failure specifically leaves the object visible at
-///                   `final_path` with its directory entry not proven durable — once activated,
-///                   that is recorded as a taint over exactly that path (see
-///                   [`file_utils::sync_dir_or_taint`]). A later
-///                   `heal_utils::heal_if_tainted` call restages exactly that path and clears the
-///                   taint once it is durable again.
+///   object that is not well formed (an unknown version, a header or blob version
+///   in a second spelling, a tree, parcel or recipe that does not parse or is not
+///   canonical), a tree, parcel or recipe above the whole-object ceiling, or I/O.
+///   A directory-sync failure specifically leaves the object visible at
+///   `final_path` with its directory entry not proven durable — once activated,
+///   that is recorded as a taint over exactly that path (see
+///   [`file_utils::sync_dir_or_taint`]). A later
+///   `heal_utils::heal_if_tainted` call restages exactly that path and clears the
+///   taint once it is durable again.
 pub fn store_object_stream(
     claimed_hash: &str,
     reader: &mut impl Read,

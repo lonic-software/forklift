@@ -22,8 +22,8 @@ use std::path::Path;
 /// # Returns
 /// * `Ok(())`      - If the scope was narrowed and the dropped subtree(s) de-materialized.
 /// * `Err(String)` - If this checkout is not scoped, a path is not an in-scope prefix, the
-///                   last in-scope path would be dropped, or a dropped subtree still holds
-///                   uncommitted work.
+///   last in-scope path would be dropped, or a dropped subtree still holds
+///   uncommitted work.
 pub async fn handle_command(paths: Vec<String>) -> Result<(), String> {
     let current = scope_utils::current_scope()?;
 

@@ -292,7 +292,12 @@ pub fn write(
 
 /// Makes `file` read `executable` or not, changing its mode only where it reads otherwise; a
 /// volume refusing modes is tolerated only where `refusal_tolerated`.
-fn set_executable(file: &Path, executable: bool, refusal_tolerated: bool) -> std::io::Result<()> {
+fn set_executable(
+    file: &Path,
+    executable: bool,
+    #[cfg_attr(not(unix), expect(unused_variables, reason = "only Unix has a mode to refuse"))]
+    refusal_tolerated: bool,
+) -> std::io::Result<()> {
     let metadata = std::fs::metadata(file)?;
     if crate::oracle::executable_when(true, crate::oracle::mode(&metadata)) == executable {
         return Ok(());

@@ -48,22 +48,22 @@ use std::collections::BTreeMap;
 /// # Arguments
 /// * `pallet` - The pallet to lower; `None` (or the current pallet) lowers the current pallet.
 /// * `expect` - The genesis the remote's trust anchor must have (an out-of-band pin), checked
-///              against the handshake before anything is fetched.
+///   against the handshake before anything is fetched.
 /// * `keep`   - Conflict resolutions, each `<pallet>:<path>=ours|theirs`.
 /// * `confirm` - Whether a "theirs" resolution may drop the local changes it names. Without it,
-///              one is refused (`confirmation_required`) before the remote is contacted.
+///   one is refused (`confirmation_required`) before the remote is contacted.
 /// * `repair`  - Whether a remote head no client can check out is repaired: a parcel stacked on it
-///              removes every name that opens the metadata folder (see [`repair_pallet`]).
+///   removes every name that opens the metadata folder (see [`repair_pallet`]).
 /// * `store_access` - The command's shared store-access hold, released once the pallet has landed
-///              and a redaction was applied, so that its copies can be deleted ([`settle_redactions`]).
+///   and a redaction was applied, so that its copies can be deleted ([`settle_redactions`]).
 ///
 /// # Returns
 /// * `Ok(())`      - If every pallet is now in sync with the remote (or ahead of it).
 /// * `Err(String)` - If no remote is configured, its trust anchor is not the expected one or
-///                   not the one held, a "theirs" resolution lacks `confirm`, the remote has no
-///                   such pallet, the warehouse is dirty, the
-///                   histories diverged, a meta pallet conflicted or failed to sync, or a transfer
-///                   failed.
+///   not the one held, a "theirs" resolution lacks `confirm`, the remote has no
+///   such pallet, the warehouse is dirty, the
+///   histories diverged, a meta pallet conflicted or failed to sync, or a transfer
+///   failed.
 pub async fn handle_command(
     pallet: Option<String>,
     expect: Option<String>,
@@ -229,7 +229,7 @@ async fn lower(
     };
 
     let lowered = match (unapplied, named.is_some(), repair) {
-        (Err(why), _, _) => Err(why.into()),
+        (Err(why), _, _) => Err(why),
         (Ok(()), named, true) => repair_pallet(&client, &info, named, &mut report, &progress).await,
         (Ok(()), true, false) => lower_named_pallet(&client, &info, &mut report, &progress).await,
         (Ok(()), false, false) => {
@@ -436,17 +436,17 @@ async fn lower_working_pallet(
 
     // A compare-and-set against the head this lower started from; the working tree goes back to
     // where it was if the pallet did not move (another bay moved it first, or the write failed).
-    let written = shift_utils::write_head_or_roll_back(
-        &pallet,
-        local_head.as_deref(),
-        remote_head,
-        Some(served),
-        &preconditions,
-        &remote_tree,
-        local_tree.as_deref(),
+    let written = shift_utils::write_head_or_roll_back(shift_utils::MaterializedMove {
+        pallet: &pallet,
+        expected: local_head.as_deref(),
+        new: remote_head,
+        served: Some(served),
+        preconditions: &preconditions,
+        written_tree: &remote_tree,
+        start_tree: local_tree.as_deref(),
         anchor,
-        &carried,
-    );
+        carried: &carried,
+    });
     // A write that reported an error can still have landed; the ref read back decides.
     if written.is_ok()
         || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref()
@@ -697,17 +697,17 @@ async fn repair_pallet(
         &carried,
     )?;
 
-    let written = shift_utils::write_head_or_roll_back(
-        &pallet,
-        ref_head.as_deref(),
-        &repair.parcel,
-        None,
-        &preconditions,
-        &repair.tree,
-        local_tree.as_deref(),
+    let written = shift_utils::write_head_or_roll_back(shift_utils::MaterializedMove {
+        pallet: &pallet,
+        expected: ref_head.as_deref(),
+        new: &repair.parcel,
+        served: None,
+        preconditions: &preconditions,
+        written_tree: &repair.tree,
+        start_tree: local_tree.as_deref(),
         anchor,
-        &carried,
-    );
+        carried: &carried,
+    });
     // The held-heads record keeps H, the head the remote served, which the repair descends from.
     if written.is_ok()
         || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref()
@@ -2090,7 +2090,10 @@ pub(crate) async fn replay(
                 no_key_refusal(why, name, rules, &plan, keep, remote_head.is_some())
             })?;
 
-            MetaWriter::Signed { office, signer: MetaSigner::local(&signing_key_id) }
+            MetaWriter::Signed {
+                office: Box::new(office),
+                signer: MetaSigner::local(&signing_key_id),
+            }
         }
     };
 
@@ -2291,7 +2294,7 @@ pub(crate) fn meta_writer(actor: &Operator) -> Result<MetaWriter<'static>, Strin
 
     let (_, signing_key_id) = office::signing_key_in(&office, actor)?;
 
-    Ok(MetaWriter::Signed { office, signer: MetaSigner::local(&signing_key_id) })
+    Ok(MetaWriter::Signed { office: Box::new(office), signer: MetaSigner::local(&signing_key_id) })
 }
 
 /// [`meta_writer`] for a command only writers and admins may run: under trust, an operator the
@@ -2814,17 +2817,17 @@ mod carry_tests {
         let (anchor, carried) = lower_files(&behind);
         assert_eq!(changes(&behind.remote_tree), before, "the lower itself carries them");
         move_main_elsewhere(&behind);
-        shift_utils::write_head_or_roll_back(
-            "main",
-            Some(&behind.start),
-            &behind.remote,
-            None,
-            &RefPreconditions::NONE,
-            &behind.remote_tree,
-            Some(&behind.start_tree),
+        shift_utils::write_head_or_roll_back(shift_utils::MaterializedMove {
+            pallet: "main",
+            expected: Some(&behind.start),
+            new: &behind.remote,
+            served: None,
+            preconditions: &RefPreconditions::NONE,
+            written_tree: &behind.remote_tree,
+            start_tree: Some(&behind.start_tree),
             anchor,
-            &carried,
-        )
+            carried: &carried,
+        })
         .expect_err("a pallet another bay moved must roll the lower back");
 
         assert!(test_support::file_holds(&warehouse.root, "app.txt", b"app v1\n"));

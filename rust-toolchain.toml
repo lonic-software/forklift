@@ -1,0 +1,7 @@
+# The Rust version every build uses: rustup reads this file, locally and in CI. A newer Rust brings
+# new warnings, and CI fails on any warning, so the version moves only when someone changes this
+# line and fixes what the new one finds, in a pull request of its own.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

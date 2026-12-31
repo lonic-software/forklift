@@ -18,7 +18,9 @@
 # throwaway/local container, to actually start it.
 
 # ── build ─────────────────────────────────────────────────────────────────────
-FROM rust:1-bookworm AS build
+# The version rust-toolchain.toml pins; .dockerignore leaves that file out, so rustup does not
+# download the components a build does not use.
+FROM rust:1.99.1-bookworm AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release -p forklift-server

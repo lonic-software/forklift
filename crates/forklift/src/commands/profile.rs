@@ -145,7 +145,7 @@ pub fn use_profile(profile: &str) -> Result<(), String> {
 ///
 /// # Arguments
 /// * `profile`    - The profile whose operator id the key belongs to, or `None` for the
-///                  identity [`config_utils::resolve_operator`] resolves here.
+///   identity [`config_utils::resolve_operator`] resolves here.
 /// * `passphrase` - Whether to protect the key with a passphrase.
 pub fn keygen(profile: Option<&str>, passphrase: bool) -> Result<(), String> {
     let (operator, identity) = match profile {

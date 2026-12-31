@@ -161,8 +161,8 @@ pub fn record_held_head(pallet: &str, head: &str) -> Result<(), String> {
 /// # Arguments
 /// * `client`         - The remote, already trust-checked by the caller.
 /// * `remote_pallets` - The remote's heads by pallet wire name, from that handshake: each live
-///                      head, else the tombstone's
-///                      ([`crate::model::remote::WarehouseInfo::held_pallet_heads`]).
+///   head, else the tombstone's
+///   ([`crate::model::remote::WarehouseInfo::held_pallet_heads`]).
 pub async fn confirmed_heads(
     client: &RemoteClient,
     remote_pallets: &BTreeMap<String, String>,

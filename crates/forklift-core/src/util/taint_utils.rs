@@ -192,7 +192,7 @@ fn is_activated() -> bool {
 /// # Returns
 /// * `Ok(())`      - Not activated, nothing to resolve, or the taint was durably recorded.
 /// * `Err(String)` - Activated, the root resolved, and the durable write itself failed. The gate
-///                   for this root is set regardless (see the ordering note above).
+///   for this root is set regardless (see the ordering note above).
 ///
 /// An `Err` can also come with the record written, when the folders above it could not be synced
 /// (see the no-re-entry note above).
@@ -1558,9 +1558,9 @@ impl TaintState {
 ///
 /// # Returns
 /// * `Ok(state)`   - Not activated (state is empty), or the directory was read successfully
-///                   (possibly empty).
+///   (possibly empty).
 /// * `Err(String)` - Activated, and the taint directory exists but could not be read (a taint
-///                   file could not be opened, or its bytes could not be read).
+///   file could not be opened, or its bytes could not be read).
 pub fn read_taints(root: &Path) -> Result<TaintState, String> {
     if !is_activated() {
         return Ok(TaintState::default());
@@ -1684,9 +1684,9 @@ fn delete_snapshot_and_sync(root: &Path, files: &[PathBuf]) -> Result<(), String
 ///
 /// # Returns
 /// * `Ok(())`      - Every path in `files` was removed (or already absent — see
-///                   [`delete_snapshot_and_sync`]), and the directory sync succeeded.
+///   [`delete_snapshot_and_sync`]), and the directory sync succeeded.
 /// * `Err(String)` - A file in `files` could not be removed for a reason other than already being
-///                   gone, or the directory fsync failed.
+///   gone, or the directory fsync failed.
 fn remove_taint_files(root: &Path, files: &[PathBuf]) -> Result<(), String> {
     delete_snapshot_and_sync(root, files)
 }
@@ -1761,15 +1761,15 @@ pub(crate) fn test_clear_gate(root: &Path) {
 ///
 /// # Returns
 /// * `Ok(())`      - The taint directory now records exactly `remainder` (or is empty/absent, if
-///                   `remainder` was empty), `old_files` are gone (or were already gone — see
-///                   [`delete_snapshot_and_sync`]), and the in-memory gate for `root` matches what
-///                   is now on disk.
+///   `remainder` was empty), `old_files` are gone (or were already gone — see
+///   [`delete_snapshot_and_sync`]), and the in-memory gate for `root` matches what
+///   is now on disk.
 /// * `Err(String)` - The new file could not be durably written (`old_files` are left completely
-///                   untouched — the original, larger set still stands, never partially deleted
-///                   before a replacement is durable), a file in `old_files` could not be removed
-///                   for a reason other than already being gone, or the post-write directory
-///                   listing that decides the gate failed (the gate is left unchanged in this
-///                   case too — see above).
+///   untouched — the original, larger set still stands, never partially deleted
+///   before a replacement is durable), a file in `old_files` could not be removed
+///   for a reason other than already being gone, or the post-write directory
+///   listing that decides the gate failed (the gate is left unchanged in this
+///   case too — see above).
 ///
 /// The new file can also be written with an `Err`, when the folders above it could not be synced.
 /// It then stands beside the untouched `old_files`, and reads union them: a superset of

@@ -157,7 +157,7 @@ fn long_and_deep_directory_keys_load_and_stack() {
     let cjk_66_bytes = "漢".repeat(22);
     let cjk_21_bytes = "漢".repeat(7);
     let trees = [
-        vec![cjk_66_bytes.as_str(); 5].join("/"),
+        [cjk_66_bytes.as_str(); 5].join("/"),
         vec![cjk_21_bytes.as_str(); 15].join("/"),
         vec!["A"; 30].join("/"),
     ];

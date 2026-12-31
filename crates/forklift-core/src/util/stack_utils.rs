@@ -25,7 +25,7 @@ pub enum StackError {
     /// may still have landed — the pallet then holds `parcel`, and the staged state it consumed is
     /// already cleaned up). Nothing else in the bay was touched: the working tree still holds
     /// `tree`, the stacked parcel's tree.
-    HeadWrite { error: RefUpdateError, pallet: String, parcel: String, tree: String },
+    HeadWrite { error: Box<RefUpdateError>, pallet: String, parcel: String, tree: String },
 
     /// This bay stands on `base`, but another bay or process moved `pallet` to `head` since;
     /// nothing was stacked. A merge or pick in progress needs its own way out, so the caller words
@@ -52,7 +52,7 @@ impl From<crate::error::CoreError> for StackError {
 impl From<StackError> for String {
     fn from(error: StackError) -> Self {
         match error {
-            StackError::HeadWrite { error, .. } => error.into(),
+            StackError::HeadWrite { error, .. } => (*error).into(),
             StackError::Behind { pallet, base, head } => {
                 pallet_utils::behind_refusal(&pallet, base.as_deref(), head.as_deref(), "stacked")
                     .into()
@@ -72,7 +72,7 @@ pub enum Signing {
 
     /// The parcel is signed with `key_id`, the operator's active key in the verified `office`,
     /// verified against `anchor`.
-    Signed { key_id: String, anchor: TrustAnchor, office: VerifiedOffice },
+    Signed { key_id: String, anchor: TrustAnchor, office: Box<VerifiedOffice> },
 }
 
 impl Signing {
@@ -118,7 +118,7 @@ impl Signing {
 /// # Returns
 /// * `Ok(Signing)` - The signing choice.
 /// * `Err(String)` - Trust is established but the office does not verify, or the operator cannot
-///                   sign.
+///   sign.
 pub fn resolve_signing_key(operator: &Operator) -> Result<Signing, String> {
     // A lost trust file refuses here rather than reading as "never enrolled", which would stack
     // unsigned under an office that requires signatures.
@@ -148,7 +148,7 @@ pub fn resolve_signing_key(operator: &Operator) -> Result<Signing, String> {
         ),
     )?;
 
-    Ok(Signing::Signed { key_id, anchor, office })
+    Ok(Signing::Signed { key_id, anchor, office: Box::new(office) })
 }
 
 /// Whether `description` would record a parcel with no description: absent, or nothing but
@@ -530,7 +530,8 @@ pub async fn stack_parcel(
         // that history this warehouse's, so it is judged against the office this stack signs
         // under — whatever began the consolidation.
         if let Signing::Signed { anchor, office, .. } = &signing {
-            let trust = TakeTrust::Held { anchor: anchor.clone(), office: office.clone() };
+            let trust =
+                TakeTrust::Held { anchor: anchor.clone(), office: VerifiedOffice::clone(office) };
 
             take_utils::verify_take(None, &trust, &state.their_head, &pallet, FetchAt::Warehouse)
                 .await
@@ -664,7 +665,7 @@ pub async fn stack_parcel(
             }
 
             return Err(StackError::HeadWrite {
-                error,
+                error: Box::new(error),
                 pallet,
                 parcel: object.hash,
                 tree: root_tree.hash,

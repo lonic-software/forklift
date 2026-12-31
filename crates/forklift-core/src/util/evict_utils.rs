@@ -134,16 +134,16 @@ pub struct EvictStats {
 ///
 /// # Arguments
 /// * `held_heads`    - The heads the origin holds, from a trusted handshake: its live pallet and
-///                     tombstone heads and the recorded heads it confirmed.
+///   tombstone heads and the recorded heads it confirmed.
 /// * `withheld`      - The content the origin's host withholds, from the same handshake, which it
-///                     may not serve again: never evicted.
+///   may not serve again: never evicted.
 /// * `_store_access` - Exclusive store access, held until [`carry_out`] returns.
 ///
 /// # Returns
 /// * `Ok(EvictPlan)` - What would be freed, kept and recorded.
 /// * `Err(String)`   - If an object the origin's history reaches is absent and the record does not
-///                     hold it (damage: `heal` repairs the record first), or a local root, the
-///                     record or the store cannot be read. Nothing is changed.
+///   hold it (damage: `heal` repairs the record first), or a local root, the
+///   record or the store cannot be read. Nothing is changed.
 pub fn plan_evict(
     held_heads: &[String],
     withheld: &HashSet<String>,
@@ -301,7 +301,7 @@ pub fn plan_evict(
 /// # Returns
 /// * `Ok(EvictStats)` - What was evicted, freed, unsealed and dropped from the record.
 /// * `Err(String)`    - If the record could not be written (nothing was freed), or a free, the
-///                      repack or the unseal failed. Either way, running `evict` again finishes.
+///   repack or the unseal failed. Either way, running `evict` again finishes.
 pub fn carry_out(
     plan: &EvictPlan,
     store_lock: &StoreLock,
@@ -765,7 +765,7 @@ mod tests {
         let h = history();
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
 
         let freed: HashSet<&String> = plan.to_free.iter().collect();
         assert_eq!(freed, [&h.held_root, &h.a, &h.dir, &h.shared].into_iter().collect());
@@ -790,7 +790,7 @@ mod tests {
         assert!(present(&h.local_root) && present(&h.b) && present(&h.held) && present(&h.local));
 
         // A second run finds nothing more to do: the evicted tree is a recorded boundary.
-        let again = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let again = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(again.to_free.is_empty() && again.to_record.is_empty());
     }
 
@@ -824,7 +824,7 @@ mod tests {
         let gone = store_blob("gone\n");
         let gone_dir = store_tree(&[("gone.bin", &gone, DirEntryType::Normal)]);
         let (folder, file) = file_utils::get_path_for_object(&gone).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        crate::util::file_utils::remove_file(folder.join(file)).unwrap();
         sealed_utils::append(&[(SealOp::Record, gone.as_str())]).unwrap();
 
         let a = store_blob("a\n");
@@ -842,7 +842,7 @@ mod tests {
         let hold = store_access();
 
         let withheld: HashSet<String> = [film.clone(), recipe.clone(), gone.clone()].into();
-        let plan = plan_evict(&[held.clone()], &withheld, &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&held), &withheld, &hold).unwrap();
 
         let evicted: HashSet<&String> = plan.to_evict.iter().collect();
         assert_eq!(
@@ -879,7 +879,7 @@ mod tests {
         sealed_utils::append(&[(SealOp::Record, h.dir.as_str())]).unwrap();
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
 
         assert_eq!(
             plan.to_free.iter().collect::<HashSet<_>>(),
@@ -967,14 +967,15 @@ mod tests {
         let _scratch = Scratch::new("absence");
         let h = history();
         let (folder, file) = file_utils::get_path_for_object(&h.shared).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        crate::util::file_utils::remove_file(folder.join(file)).unwrap();
         let hold = store_access();
 
-        let error = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).err().unwrap();
+        let error =
+            plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).err().unwrap();
         assert!(error.contains(&h.shared) && error.contains("forklift heal"), "{}", error);
 
         sealed_utils::append(&[(SealOp::Record, h.shared.as_str())]).unwrap();
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(!plan.to_free.contains(&h.shared) && plan.to_free.contains(&h.dir));
     }
 
@@ -999,7 +1000,7 @@ mod tests {
         let _scratch = Scratch::new("record-first");
         let h = history();
         let hold = store_access();
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
 
         let (folder, _) = file_utils::get_path_for_object(&plan.to_free[0]).unwrap();
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -1112,7 +1113,7 @@ mod tests {
         let f = versions();
         let hold = store_access();
 
-        let plan = plan_evict(&[f.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&f.held), &HashSet::new(), &hold).unwrap();
         assert!(
             plan.to_drop.contains(&f.v[0]) && plan.to_drop.contains(&f.v[1]),
             "{:?}",
@@ -1151,7 +1152,7 @@ mod tests {
             read_fresh(&f.roots[kept]).unwrap_or_else(|e| panic!("root {} reads: {}", kept, e));
         }
 
-        let again = plan_evict(&[f.held.clone()], &HashSet::new(), &hold).unwrap();
+        let again = plan_evict(std::slice::from_ref(&f.held), &HashSet::new(), &hold).unwrap();
         assert!(
             again.to_evict.is_empty() && again.to_drop.is_empty(),
             "a second run has nothing to do"
@@ -1177,7 +1178,7 @@ mod tests {
         position(None);
         let hold = store_access();
 
-        let plan = plan_evict(&[held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&held), &HashSet::new(), &hold).unwrap();
         assert!(
             plan.to_drop.is_empty() && plan.to_free.contains(&held_blob),
             "sanity: the base is loose only"
@@ -1203,14 +1204,14 @@ mod tests {
         let _scratch = Scratch::new("loose-and-packed");
         let h = history();
         let (folder, file) = file_utils::get_path_for_object(&h.a).unwrap();
-        let loose = PathBuf::from(folder).join(file);
+        let loose = folder.join(file);
         let bytes = std::fs::read(&loose).unwrap();
         pack_utils::compact(false, false, false, &Progress::NONE).unwrap();
         assert!(!loose.exists(), "sanity: compaction moved it into a pack");
         std::fs::write(&loose, &bytes).unwrap();
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(
             plan.to_free.contains(&h.a) && plan.to_drop.contains(&h.a),
             "both copies are planned"
@@ -1248,7 +1249,7 @@ mod tests {
         position(None);
         let hold = store_access();
 
-        let plan = plan_evict(&[held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&held), &HashSet::new(), &hold).unwrap();
         assert!(
             plan.to_drop.contains(&held_blob) && plan.repack,
             "sanity: the held blob is dropped"
@@ -1343,7 +1344,7 @@ mod tests {
         pack_utils::compact(false, false, false, &Progress::NONE).unwrap();
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(!plan.to_drop.is_empty(), "sanity: the repack runs");
         carry(&plan, &hold).unwrap();
 
@@ -1379,7 +1380,7 @@ mod tests {
         let h = history();
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         let stats = carry(&plan, &hold).unwrap();
 
         assert_eq!((stats.record_dropped, stats.record_bound_skipped.as_deref()), (2, None));
@@ -1402,7 +1403,7 @@ mod tests {
         let _scratch = Scratch::new("bound-fails");
         let h = history();
         let hold = store_access();
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(!plan.repack, "sanity: no repack reads the bays after the plan");
 
         let mut broken = 0;
@@ -1439,7 +1440,8 @@ mod tests {
         let root_bytes = file_utils::retrieve_object_by_hash(&h.held_root).unwrap();
         let hold = store_access();
 
-        carry(&plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap(), &hold).unwrap();
+        carry(&plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap(), &hold)
+            .unwrap();
         assert_record(&[&h.held_root, &h.dir], "sanity: bounded");
 
         sealed_utils::refill_all(&hold, &[(h.held_root.as_str(), root_bytes.as_slice())]).unwrap();
@@ -1459,11 +1461,14 @@ mod tests {
         let h = history();
         // Only local history reaches `b.txt`, so the plan never meets its absence.
         let (folder, file) = file_utils::get_path_for_object(&h.b).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        crate::util::file_utils::remove_file(folder.join(file)).unwrap();
         let hold = store_access();
 
-        let stats =
-            carry(&plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap(), &hold).unwrap();
+        let stats = carry(
+            &plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap(),
+            &hold,
+        )
+        .unwrap();
 
         let skipped = stats.record_bound_skipped.expect("the bound is skipped");
         assert!(skipped.contains(&h.b) && skipped.contains(&h.local_root), "{}", skipped);
@@ -1483,10 +1488,10 @@ mod tests {
         let _scratch = Scratch::new("bound-roots");
         let staged = store_blob("staged\n");
         let (folder, file) = file_utils::get_path_for_object(&staged).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        crate::util::file_utils::remove_file(folder.join(file)).unwrap();
         let kid = store_blob("kid\n");
         let (folder, file) = file_utils::get_path_for_object(&kid).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        crate::util::file_utils::remove_file(folder.join(file)).unwrap();
         let staged_dir = store_tree(&[("kid.txt", &kid, DirEntryType::Normal)]);
         crate::util::gc_utils::tests::plant_staged_shard(
             "b",
@@ -1518,7 +1523,7 @@ mod tests {
     /// Remove `hash`'s object, as the deletion that follows an applied redaction does.
     fn delete_object(hash: &str) {
         let (folder, file) = file_utils::get_path_for_object(hash).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        crate::util::file_utils::remove_file(folder.join(file)).unwrap();
     }
 
     /// An absence an applied redaction names is a boundary the plan passes, not damage, and it is
@@ -1533,7 +1538,7 @@ mod tests {
         delete_object(&h.shared);
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(
             !plan.to_free.contains(&h.shared) && plan.to_free.contains(&h.dir),
             "{:?}",
@@ -1556,7 +1561,7 @@ mod tests {
         crate::util::applied_redactions::apply_for_test(&[&h.shared]);
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(plan.to_evict.contains(&h.shared), "{:?}", plan.to_evict);
         assert!(
             !plan.to_record.contains(&h.shared) && plan.to_record.contains(&h.dir),
@@ -1580,7 +1585,7 @@ mod tests {
         crate::util::applied_redactions::apply_for_test(&[&h.dir]);
         let hold = store_access();
 
-        let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(
             !plan.to_evict.contains(&h.dir) && plan.to_evict.contains(&h.shared),
             "{:?}",

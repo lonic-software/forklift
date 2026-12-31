@@ -25,6 +25,32 @@ const UNREAPPLIED: &str = "No redaction whose content is lost was applied again"
 /// The note of a re-record a check that could not read every source stopped.
 const UNRECORDED_SHORT: &str = "No absent object was recorded unavailable again: the check for lost objects could not read every source.";
 
+/// What `heal`'s flags ask for.
+#[derive(Default)]
+pub struct HealOptions {
+    /// The `--ref PALLET=PARCEL` specs.
+    pub set_ref: Vec<String>,
+
+    /// The `--remove-ref PALLET` specs.
+    pub remove_ref: Vec<String>,
+
+    /// The paths `--fetch-scope` names, if any.
+    pub fetch_scope: Vec<String>,
+
+    /// The paths `--scope` names for the checkout heal runs in, if any.
+    pub scope: Vec<String>,
+
+    /// The pallet `--position` names, if any.
+    pub position: Option<String>,
+
+    /// `--config`: rewrite a damaged configuration file even when the damage costs entries.
+    pub accept_config_loss: bool,
+
+    /// `--inventory`: write the rebuilt inventory even when it leaves staging unmatched or a tree
+    /// unread.
+    pub accept_inventory_loss: bool,
+}
+
 /// Handle the `heal` command: rebuild a damaged sealed-object record from the part before the
 /// damage (`forklift_core::util::sealed_utils::rebuild`), run the durability-taint recovery verb
 /// (`forklift_core::util::recovery_utils::run`), then settle an operation interrupted in this
@@ -78,30 +104,28 @@ const UNRECORDED_SHORT: &str = "No absent object was recorded unavailable again:
 /// # Arguments
 /// * `store_access` - The command's shared store-access hold, which the record's push-down needs.
 ///   `None` under `--fetch-scope`, which takes the exclusive hold first and the shared one after.
-/// * `set_ref`, `remove_ref` - The `--ref PALLET=PARCEL` and `--remove-ref PALLET` specs.
-/// * `fetch_scope`  - The paths `--fetch-scope` names, if any.
-/// * `scope`        - The paths `--scope` names for the checkout heal runs in, if any.
-/// * `position`     - The pallet `--position` names, if any.
-/// * `accept_config_loss`    - `--config`: rewrite a damaged configuration file even when the
-///   damage costs entries.
-/// * `accept_inventory_loss` - `--inventory`: write the rebuilt inventory even when it leaves
-///   staging unmatched or a tree unread.
 ///
 /// # Returns
 /// * `Ok(())`      - Nothing was tainted, or the taint is now fully cleared.
 /// * `Err(String)` - A `durability_taint` refusal (torn, or an unresolved dangling reference), or
-///                   the sealed-object record is damaged and could not be rebuilt, which stops
-///                   the run before anything else.
+///   the sealed-object record is damaged and could not be rebuilt, which stops
+///   the run before anything else.
 pub async fn handle_command(
     store_access: Option<&StoreAccessLock>,
-    set_ref: &[String],
-    remove_ref: &[String],
-    fetch_scope: &[String],
-    scope: &[String],
-    position: Option<&str>,
-    accept_config_loss: bool,
-    accept_inventory_loss: bool,
+    options: HealOptions,
 ) -> Result<(), String> {
+    let HealOptions {
+        set_ref,
+        remove_ref,
+        fetch_scope,
+        scope,
+        position,
+        accept_config_loss,
+        accept_inventory_loss,
+    } = &options;
+    let position = position.as_deref();
+    let (accept_config_loss, accept_inventory_loss) = (*accept_config_loss, *accept_inventory_loss);
+
     // Every spec is read before anything is written, so a malformed one changes nothing.
     let set_ref = set_ref
         .iter()
@@ -146,7 +170,7 @@ pub async fn handle_command(
     // recovery, and the recovery's own. So the standing-taint re-check is exempted for the whole
     // run, which this process runs alone. A taint is cleared only by what the recovery finds on
     // disk, never by a write's Ok.
-    let _heal_writes = file_utils::SelfTripExemptionGuard::new();
+    let _heal_writes = file_utils::SelfTripExemptionGuard::arm();
 
     // Taken before anything is read: the choice may narrow the fetch scope, so no other process may
     // use the store until it is written.

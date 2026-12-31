@@ -44,6 +44,7 @@ mod source_scan;
 mod tag_subject_gc;
 mod take_writers;
 mod tombstone_repair;
+mod toolchain;
 mod tree_names;
 mod trust_reads;
 mod warehouse_format;

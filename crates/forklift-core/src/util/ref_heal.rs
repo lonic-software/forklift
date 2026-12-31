@@ -1118,8 +1118,8 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
 ///
 /// # Returns
 /// * `Ok(Repair)`  - What it rebuilt and what it refused, where it stopped, and the damaged refs
-///                   it never judged. Over damaged tombstones it writes nothing: every ref it
-///                   would rebuild is refused for them, and it stops, mending no copy.
+///   it never judged. Over damaged tombstones it writes nothing: every ref it
+///   would rebuild is refused for them, and it stops, mending no copy.
 /// * `Err(String)` - If the user refs could not be listed.
 pub fn repair(pass: Pass) -> Result<Repair, String> {
     let mut report = Repair::default();
@@ -1365,7 +1365,7 @@ fn orphans_tombstones_note(error: &str) -> String {
 /// # Returns
 /// * `Ok(kept)`    - The kept refs' paths, by pallet; none where the folder is not there.
 /// * `Err(String)` - The note saying no orphan is judged: a link stands at the folder, or it could
-///                   not be read, so a copy could not be told apart from what a removal left.
+///   not be read, so a copy could not be told apart from what a removal left.
 fn keepsakes() -> Result<BTreeMap<String, Vec<PathBuf>>, String> {
     let folder = crate::globals::forklift_root().join(FOLDER_NAME_REMOVED_REFS);
     let unjudged = |why: String| {
@@ -2715,7 +2715,7 @@ impl DescentWalk {
 ///
 /// # Returns
 /// * `Err((copy_side, error))` - Neither walk settled it and one failed: whether it was the
-///                               copy's walk, and what the failed parcel read tells.
+///   copy's walk, and what the failed parcel read tells.
 fn which_descends(
     copy: &str,
     salvaged: &str,
@@ -2943,11 +2943,11 @@ fn choose_meta(
 ///
 /// # Returns
 /// * `Err((reason, owner))` - Why not, and whose refusal that is: [`Owner::Unrebuildable`] when
-///                            `head` fails verification, [`Owner::OfficeUnborn`] when the office is unborn
-///                            beside an anchor, which refuses before `head` is read, the trust
-///                            read's owner ([`trust_read_owner`]) when the anchor could not be
-///                            read, else as [`verify_meta_against`] says; [`Owner::Unread`] when
-///                            the office could not be read.
+///   `head` fails verification, [`Owner::OfficeUnborn`] when the office is unborn
+///   beside an anchor, which refuses before `head` is read, the trust
+///   read's owner ([`trust_read_owner`]) when the anchor could not be
+///   read, else as [`verify_meta_against`] says; [`Owner::Unread`] when
+///   the office could not be read.
 fn verify_meta_head(
     name: &str,
     head: &str,
@@ -3033,11 +3033,11 @@ fn trust_read_owner(error: &crate::util::office_utils::TrustReadError) -> Owner 
 ///
 /// # Returns
 /// * `Err((reason, owner))` - [`Owner::Unrebuildable`] when the verdict is on `head`'s history (a
-///                            rule it breaks, or a parcel of it the store decided is absent or
-///                            holds damaged); [`Owner::Newer`] when what it needs is in a format this
-///                            build does not know; [`Owner::OfficeUnborn`] or [`Owner::Trust`]
-///                            when the trust state it is checked against refuses, read whole;
-///                            [`Owner::Unread`] when the refusal says nothing of it.
+///   rule it breaks, or a parcel of it the store decided is absent or
+///   holds damaged); [`Owner::Newer`] when what it needs is in a format this
+///   build does not know; [`Owner::OfficeUnborn`] or [`Owner::Trust`]
+///   when the trust state it is checked against refuses, read whole;
+///   [`Owner::Unread`] when the refusal says nothing of it.
 fn verify_meta_against(
     name: &str,
     head: &str,
@@ -3110,13 +3110,13 @@ fn trust_step(gap: crate::util::meta_tree::TrustGap) -> String {
 
 thread_local! {
     /// The trust state's remedy while a [`RemedyScope`] stands: `Some(None)` until first read.
-    static TRUST_REMEDY: std::cell::RefCell<Option<Option<(String, std::borrow::Cow<'static, str>)>>> = const { std::cell::RefCell::new(None) };
+    static TRUST_REMEDY: std::cell::RefCell<Option<Option<crate::util::office_utils::TrustRemedy>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// [`office_utils::trust_remedy`](crate::util::office_utils::trust_remedy), which rereads both
 /// trust files and verifies their anchors against the office chain: read once while a
 /// [`RemedyScope`] stands, at the first refusal that needs it, and afresh outside one.
-fn trust_remedy() -> (String, std::borrow::Cow<'static, str>) {
+fn trust_remedy() -> crate::util::office_utils::TrustRemedy {
     if let Some(remedy) = TRUST_REMEDY.with(|cell| cell.borrow().clone().flatten()) {
         return remedy;
     }
@@ -3448,10 +3448,10 @@ fn is_redactions(state: &MetaState) -> bool {
 ///
 /// # Returns
 /// * `Ok(MetaRepair)`      - What it rebuilt, and in [`Pass::AfterTaint`] what it refused; and
-///                           what the trust file repair wrote and noted.
+///   what the trust file repair wrote and noted.
 /// * `Err(TrustStopped)`   - The trust file repair's refusal, with the office rebuild that
-///                           landed before it.
-pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
+///   landed before it.
+pub fn repair_meta(pass: Pass) -> Result<MetaRepair, Box<TrustStopped>> {
     let mut report = Repair::default();
     let mut tainted = None;
 
@@ -3491,7 +3491,7 @@ pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
             }
             // The run ends on the trust refusal, and what landed not durable is said beside it.
             notes.append(&mut report.undurable);
-            Err(TrustStopped {
+            Err(Box::new(TrustStopped {
                 error,
                 rebuilt: std::mem::take(&mut report.rebuilt),
                 deferred: std::mem::take(&mut report.deferred),
@@ -3499,7 +3499,7 @@ pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
                 unjudged: std::mem::take(&mut report.unjudged),
                 held: report.held.take(),
                 notes,
-            })
+            }))
         }
     }
 }
@@ -3569,7 +3569,7 @@ enum RedactionsJudged {
 ///
 /// # Returns
 /// * `Some(RedactionsJudged)` - What was judged of `redactions`, when the office's own judgment
-///                              got that far.
+///   got that far.
 fn rebuild_office(
     state: &MetaState,
     redactions: Option<&MetaState>,
@@ -4925,12 +4925,17 @@ mod tests {
         let _serial = taint_utils::ACTIVATION_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut cases = vec!["held"];
-        #[cfg(unix)]
-        if unsafe { libc::geteuid() } != 0 {
-            cases.push("unreadable");
-        }
+        let cases = [
+            "held",
+            #[cfg(unix)]
+            "unreadable",
+        ];
         for case in cases {
+            // Root reads a file whatever its mode.
+            #[cfg(unix)]
+            if case == "unreadable" && unsafe { libc::geteuid() } == 0 {
+                continue;
+            }
             taint_utils::reset_activation_for_test();
             let (_root, _scope) = scratch(&format!("ref-heal-remove-copy-moved-{}", case));
             let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
@@ -5688,6 +5693,7 @@ mod tests {
     }
 
     /// The absolute spelling of `path`, as a refusal names it.
+    #[cfg(unix)]
     fn absolute(path: &Path) -> String {
         std::path::absolute(path).unwrap().to_string_lossy().into_owned()
     }
@@ -6094,7 +6100,6 @@ mod tests {
         // A file at an object's path that reads as no kind of object: an unknown match.
         let unreadable = format!("ab{}", "c".repeat(HASH_LENGTH - 2));
         let (folder, file) = crate::util::file_utils::get_path_for_object(&unreadable).unwrap();
-        let folder = std::path::PathBuf::from(folder);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(file), b"not an object").unwrap();
         let judged = salvage(&unreadable.as_bytes()[..12], &Tainted::read(&mut Vec::new()));
@@ -6198,14 +6203,15 @@ mod tests {
         };
         let object = |hash: &str| {
             let (folder, file) = crate::util::file_utils::get_path_for_object(hash).unwrap();
-            std::path::PathBuf::from(folder).join(file)
+            folder.join(file)
         };
         let lost = b"not a head\n".to_vec();
 
         // Each row: its state, as the ref's bytes and the copy's (None: no copy), and whose heal
         // judges the refusal (None: not Unrebuildable, so no verdict on the ref).
         type Row = (Vec<u8>, Option<String>, Option<Owner>);
-        let rows: Vec<(&str, Box<dyn Fn() -> Row>)> = vec![
+        type MakeRow<'a> = Box<dyn Fn() -> Row + 'a>;
+        let rows: Vec<(&str, MakeRow<'_>)> = vec![
             ("nothing names a head", Box::new(|| (lost.clone(), None, Some(Owner::Unrebuildable)))),
             (
                 "the copy and the ref's bytes diverge",
@@ -6224,7 +6230,7 @@ mod tests {
                         "test",
                         "child",
                     );
-                    crate::util::file_utils::remove_file(&object(&parent)).unwrap();
+                    crate::util::file_utils::remove_file(object(&parent)).unwrap();
                     std::fs::write(object(&parent), b"no object").unwrap();
                     (salvaged.as_bytes()[..12].to_vec(), Some(child), Some(Owner::Unrebuildable))
                 }),
@@ -6264,7 +6270,7 @@ mod tests {
                 Box::new(|| {
                     let tree = store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
                     let head = parcel(tree.clone(), Vec::new(), "test", "absent");
-                    crate::util::file_utils::remove_file(&object(&tree)).unwrap();
+                    crate::util::file_utils::remove_file(object(&tree)).unwrap();
                     (lost.clone(), Some(head), Some(Owner::Unrebuildable))
                 }),
             ),
@@ -6396,13 +6402,13 @@ mod tests {
         };
         let object = |hash: &str| {
             let (folder, file) = crate::util::file_utils::get_path_for_object(hash).unwrap();
-            std::path::PathBuf::from(folder).join(file)
+            folder.join(file)
         };
         let root = parcel(Vec::new(), "root");
         let middle = parcel(vec![root.clone()], "middle");
         let top = parcel(vec![middle.clone()], "top");
         let elsewhere = parcel(Vec::new(), "elsewhere");
-        crate::util::file_utils::remove_file(&object(&root)).unwrap();
+        crate::util::file_utils::remove_file(object(&root)).unwrap();
         std::fs::write(object(&root), b"no object").unwrap();
 
         assert_eq!(which_descends(&middle, &top).map_err(|(side, _)| side), Ok(Descent::RefAhead));
@@ -7579,7 +7585,7 @@ mod tests {
         std::fs::write(&ref_path, b"not a head\n").unwrap();
 
         let state_named = |notes: &mut Vec<String>| {
-            meta_states(notes).unwrap().into_iter().find(|state| is_redactions(state)).unwrap()
+            meta_states(notes).unwrap().into_iter().find(is_redactions).unwrap()
         };
         let mut notes = Vec::new();
         let judged = judged_redactions(&state_named(&mut notes), chosen.clone());

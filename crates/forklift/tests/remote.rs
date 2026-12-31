@@ -5225,7 +5225,7 @@ fn a_clone_refuses_an_anchor_adopting_anything_but_office_history() {
 #[test]
 fn accepting_a_regenesis_refuses_an_anchor_adopting_anything_but_office_history() {
     let area = TestArea::new("regenesis-accept-adopts-user-head");
-    let server = regenesis_on_remote(&area, |server| {
+    let _server = regenesis_on_remote(&area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
     });
     let main = user_head(&area, "a", "main");
@@ -12561,6 +12561,7 @@ fn recording_a_present_root_records_what_is_absent_beneath_it() {
 }
 
 /// The heads `server-root` holds, as the origin would answer for them: every pallet head.
+#[cfg(unix)]
 fn origin_heads(area: &TestArea) -> Vec<String> {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("server-root"));
     forklift_core::util::pallet_utils::all_pallet_refs()

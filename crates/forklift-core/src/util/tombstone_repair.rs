@@ -147,13 +147,13 @@ impl Repaired {
 /// # Returns
 /// * `Ok(Repaired)` - What was repaired.
 /// * `Err(String)`  - Both files read, so there is nothing to repair; the root is being served; the
-///                    store holds packs whose objects cannot all be listed; or a ref, a pin, the
-///                    list or an object could not be read, or a file could not be written. Nothing
-///                    was changed, unless the list's write failed after the damaged files were
-///                    moved aside: the list is then absent, and a repair run again keeps less by
-///                    name, so the moved-aside copies are named in the error to put back first. A
-///                    failed write of the mark after the list's leaves the repaired list, which a
-///                    rerun finds whole.
+///   store holds packs whose objects cannot all be listed; or a ref, a pin, the
+///   list or an object could not be read, or a file could not be written. Nothing
+///   was changed, unless the list's write failed after the damaged files were
+///   moved aside: the list is then absent, and a repair run again keeps less by
+///   name, so the moved-aside copies are named in the error to put back first. A
+///   failed write of the mark after the list's leaves the repaired list, which a
+///   rerun finds whole.
 ///
 /// A root with neither file reads as never served, and is not refused here: losing both is the
 /// one loss the files cannot show (see [`tombstone_utils::served_state`]), so an operator who knows

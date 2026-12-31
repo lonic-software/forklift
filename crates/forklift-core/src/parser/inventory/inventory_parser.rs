@@ -45,7 +45,7 @@ pub fn parse_inventory(content: &[u8]) -> Result<Inventory, String> {
 /// # Returns
 /// * `Ok(Some(String))` - The shard carries a rollup hash.
 /// * `Ok(None)`         - The shard carries no rollup (including every old-version shard, which
-///                        never has one).
+///   never has one).
 /// * `Err(String)`      - If the header itself could not be parsed.
 pub fn peek_rollup_hash(content: &[u8]) -> Result<Option<String>, String> {
     parse_inventory_header(content).map(|(header, _)| header.rollup_hash)

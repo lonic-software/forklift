@@ -46,6 +46,12 @@ pub struct InventoryBuilderContext {
     pub writes: Arc<Mutex<BTreeMap<String, Inventory>>>,
 }
 
+impl Default for InventoryBuilderContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl InventoryBuilderContext {
     /// Create a new inventory builder context.
     ///

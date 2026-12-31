@@ -1,8 +1,8 @@
 # Forklift CI: build + test on Linux, macOS and Windows, the tests split across several runners per
 # OS; doc-tests, Clippy and the guards once per OS; and a check that docs/generated matches what the
 # code generates. `ci passed` sums them up into one check.
-# Every share installs clippy and rustfmt, though only one per OS runs Clippy and only the Linux one
-# the formatting check; they are small components.
+# Every job installs the Rust that rust-toolchain.toml pins, with clippy and rustfmt, though only one
+# share per OS runs Clippy and only the Linux one the formatting check; they are small components.
 #
 # All dependencies come from crates.io (the private CodeArtifact registry became
 # unnecessary when the CLI moved from `rust-cli-core` to clap), so no credentials or
@@ -98,8 +98,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
 
@@ -145,8 +145,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       # It needs no build, so it runs first, and its answer does not depend on the OS, so one leg
       # runs it.
@@ -195,11 +195,20 @@ jobs:
         run: cargo test --workspace --doc --no-fail-fast
 
       - name: Clippy
-        # Style-level lint debt is tracked separately; deny only warnings that indicate
-        # correctness issues once the doc-comment cleanup lands. For now, report-only.
-        # --all-targets so clippy.toml's bans reach test code too.
+        # Fails on any warning, the compiler's own included (code rule S15). --all-targets so
+        # clippy.toml's bans reach test code too. Each OS runs it, since each compiles code the
+        # others leave out.
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.partition == matrix.partitions }}
+        env:
+          CARGO_BUILD_WARNINGS: deny
         run: cargo clippy --workspace --all-targets
+
+      # The code behind the features no default build turns on: `docgen` and `lambda`.
+      - name: Clippy (all features)
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && steps.build.outcome == 'success' && matrix.partition == matrix.partitions }}
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo clippy --workspace --all-targets --all-features
 
       # CI builds with the config's rustflags switched off (see RUSTFLAGS above), so this checks
       # what developers get on macOS. A throwaway crate is built twice, as a developer would build
@@ -215,6 +224,7 @@ jobs:
         run: |
           probe="$RUNNER_TEMP/split-debuginfo-probe"
           cargo new --quiet --lib "$probe"
+          cp rust-toolchain.toml "$probe/"
           count() {
             (cd "$probe" && env -u RUSTFLAGS -u CARGO_INCREMENTAL cargo build --quiet) || return 1
             find "$probe/target/debug" -name '*.rcgu.o' | wc -l

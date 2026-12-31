@@ -36,6 +36,12 @@ pub struct BaseTaskContext<O, E> {
     pub error_value: Arc<Mutex<Option<E>>>,
 }
 
+impl<O: Send, E: Clone + Send> Default for BaseTaskContext<O, E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<O: Send, E: Clone + Send> BaseTaskContext<O, E> {
     /// Create a new base task context.
     ///

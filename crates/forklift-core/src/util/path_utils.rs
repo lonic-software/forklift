@@ -61,7 +61,7 @@ impl WarehousePath {
     /// # Returns
     /// * `Ok(WarehousePath)` - The normalized path.
     /// * `Err(String)`       - If the path points outside the warehouse, is not valid UTF-8,
-    ///                        or contains an ASCII control character.
+    ///   or contains an ASCII control character.
     pub fn from_user_input(raw: &str) -> Result<WarehousePath, String> {
         // A control character is never legitimate in a warehouse path (defense in depth,
         // §7.6 u7): beyond being nonsensical input, the §7.4 machine-interface envelope and

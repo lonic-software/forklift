@@ -29,9 +29,9 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// # Arguments
 /// * `root` - The warehouse to serve. When set, the server changes into it so every
-///            tool subprocess resolves that warehouse; otherwise the working directory
-///            (discovered upward, as usual) is used — the natural fit when an MCP
-///            client launches the server inside a warehouse.
+///   tool subprocess resolves that warehouse; otherwise the working directory
+///   (discovered upward, as usual) is used — the natural fit when an MCP
+///   client launches the server inside a warehouse.
 ///
 /// # Returns
 /// * `Ok(())`      - When stdin closes, or the client stops reading stdout.
@@ -1370,11 +1370,6 @@ impl Tool {
             "description": description,
             "inputSchema": input,
         })
-    }
-
-    /// The param with this property name, which the caller knows to exist.
-    fn param(&self, key: &str) -> &ToolParam {
-        self.params.iter().find(|param| param.key == key).expect("a property of the tool")
     }
 
     /// Why this tool refuses these arguments, if it does: they are not a JSON object, an

@@ -2948,9 +2948,9 @@ impl RemoteClient {
     /// # Returns
     /// * `Ok(RemoteClient)` - The client.
     /// * `Err(String)`      - No remote is configured, *or* a remote is configured but the
-    ///                        client could not be built from it (its config could not be read,
-    ///                        or its URL is unusable) — [`is_configured`] tells the two apart
-    ///                        for a caller that needs to, without inspecting this message.
+    ///   client could not be built from it (its config could not be read,
+    ///   or its URL is unusable) — [`is_configured`] tells the two apart
+    ///   for a caller that needs to, without inspecting this message.
     pub fn from_config() -> Result<RemoteClient, String> {
         let url = config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?
             .map(|(value, _)| value)
@@ -3936,7 +3936,7 @@ impl RemoteClient {
     /// # Returns
     /// * `Ok(())`      - Every such file is recorded, or there was none.
     /// * `Err(String)` - The store could not be probed, or the record of applied redactions or the
-    ///                   unavailable record could not be read or written.
+    ///   unavailable record could not be read or written.
     fn record_withheld_skips(&self) -> Result<(), String> {
         if self.withheld_unrecorded.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
@@ -4692,7 +4692,7 @@ impl RemoteClient {
 
                 let redirect_posture = Posture::BoundedObjectReads;
                 let own_origin = reqwest::Url::parse(&self.base)
-                    .map_or(false, |base| base.origin() == location.origin());
+                    .is_ok_and(|base| base.origin() == location.origin());
                 let outcome = if own_origin {
                     self.send_on_own_origin(redirect_posture, reqwest::Method::GET, &location).await
                 } else {
@@ -6231,7 +6231,7 @@ async fn fetch_tree_closures(
             for (_, file) in tree.get_files() {
                 // A file the command skips (see `RemoteClient::skip_files`) is never asked for,
                 // nor its recipe descended.
-                if !client.skips_file(&skip, &file.hash) && seen.blobs.insert(file.hash.clone()) {
+                if !client.skips_file(skip, &file.hash) && seen.blobs.insert(file.hash.clone()) {
                     blob_wave.push(file.hash.clone());
 
                     // A chunked file's entry names a recipe: fetch it with the blob wave, then
@@ -6273,7 +6273,7 @@ async fn fetch_tree_closures(
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
 /// * `Err(String)`    - If a transfer or verification failed, or the record could not be written.
-///                      Whatever transferred stays, and no ref has moved.
+///   Whatever transferred stays, and no ref has moved.
 pub async fn fetch_cache(
     client: &RemoteClient,
     head: &str,
@@ -6435,7 +6435,7 @@ pub async fn fetch_history_scoped(
 /// * `head`   - The parcel hash to fetch from.
 /// * `pallet` - The pallet the head is fetched for, as its wire name.
 /// * `scope`  - The fetch scope to fetch at. A full one in a warehouse whose mode on disk is
-///              cache fetches as [`fetch_cache`] does.
+///   cache fetches as [`fetch_cache`] does.
 ///
 /// # Returns
 /// * `Ok(FetchStats)` - What was actually transferred, and how many parcels were walked.
@@ -7694,7 +7694,7 @@ async fn fetch_missing_signatures(
     }
 
     let semaphore = Arc::new(Semaphore::new(CONCURRENT_TRANSFERS));
-    let mut tasks: JoinSet<Result<Option<(String, Vec<u8>)>, String>> = JoinSet::new();
+    let mut tasks = JoinSet::new();
 
     for hash in wanted {
         let client = client.clone();
@@ -7728,9 +7728,9 @@ async fn fetch_missing_signatures(
 /// * `local_head`  - The local head parcel of the pallet.
 /// * `remote_head` - The remote's current head of the pallet (from the handshake).
 /// * `tombstone`   - With no `remote_head`, the head of the remote's tombstone of the pallet, which
-///                   the creation acknowledges (see [`acknowledged_tombstone`]).
+///   the creation acknowledges (see [`acknowledged_tombstone`]).
 /// * `info`        - The handshake: the remote's other heads, which bound the walk, and whether it
-///                   takes chunked files.
+///   takes chunked files.
 /// * `progress`    - Where to report the lift's phases and how many objects have uploaded.
 ///
 /// # Returns
@@ -7745,8 +7745,8 @@ pub async fn lift_pallet(
     info: &WarehouseInfo,
     progress: &Progress,
 ) -> Result<LiftResult, String> {
-    lift_pallet_inner(client, pallet, local_head, remote_head, tombstone, false, info, progress)
-        .await
+    let lift = HeadLift { pallet, local_head, remote_head, tombstone, adopted_reset: false };
+    lift_pallet_inner(client, lift, info, progress).await
 }
 
 /// The tombstone a lift of user pallet `pallet` from `local_head` acknowledges, when the remote
@@ -7758,7 +7758,7 @@ pub async fn lift_pallet(
 /// * `Ok(Some(String))` - The tombstone head the creation acknowledges.
 /// * `Ok(None)`         - The remote lists the pallet, or has no tombstone of it.
 /// * `Err(String)`      - The [`RefusalCode::PalletDeletedOnRemote`] refusal, or why the local
-///                        history could not be read.
+///   history could not be read.
 pub fn acknowledged_tombstone(
     info: &WarehouseInfo,
     pallet: &str,
@@ -7813,20 +7813,32 @@ pub fn acknowledged_tombstone(
     Err(CoreError::refusal(RefusalCode::PalletDeletedOnRemote, message, next_step).into())
 }
 
+/// The head move a lift makes on the remote.
+struct HeadLift<'a> {
+    pallet: &'a str,
+    local_head: &'a str,
+    remote_head: Option<&'a str>,
+
+    /// The deleted head a re-creation acknowledges (see [`acknowledged_tombstone`]).
+    tombstone: Option<&'a str>,
+
+    /// Whether this is the office lift right after a re-genesis, whose new chain does not descend
+    /// from `remote_head`.
+    adopted_reset: bool,
+}
+
 /// `lift_pallet`, allowing one sanctioned non-descendant update: the office lift right
 /// after a re-genesis (§8.7), where the new chain replaces — rather than extends — the
 /// remote's office head that the local anchor adopted. The server enforces the same
 /// exception narrowly on its side.
 async fn lift_pallet_inner(
     client: &RemoteClient,
-    pallet: &str,
-    local_head: &str,
-    remote_head: Option<&str>,
-    tombstone: Option<&str>,
-    adopted_reset: bool,
+    lift: HeadLift<'_>,
     info: &WarehouseInfo,
     progress: &Progress,
 ) -> Result<LiftResult, String> {
+    let HeadLift { pallet, local_head, remote_head, tombstone, adopted_reset } = lift;
+
     if remote_head == Some(local_head) {
         return Ok(LiftResult::UpToDate);
     }
@@ -9535,7 +9547,7 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
 /// * `info`   - The remote's handshake.
 /// * `expect` - The pinned genesis (`--expect`), if any.
 /// * `mode`   - How the local anchor is read: [`TrustReadMode::Adopt`] for `lower` alone, which
-///              may adopt the remote's anchor over a lost one.
+///   may adopt the remote's anchor over a lost one.
 ///
 /// # Returns
 /// * `Ok(())`      - The remote's trust would be adopted or already matches.
@@ -9554,7 +9566,7 @@ pub fn check_remote_trust(
 ///
 /// # Returns
 /// * `Ok(Some(head))` - The remote holds an anchor this warehouse may adopt or already holds; its
-///                      office head.
+///   office head.
 /// * `Ok(None)`       - The remote holds no anchor (and none is held or pinned here).
 /// * `Err(String)`    - A `trust_changed` refusal, or a remote anchor without its office.
 fn judge_remote_trust<'a>(
@@ -9655,8 +9667,8 @@ pub struct PreparedTrust {
 /// # Returns
 /// * `Ok(PreparedTrust)` - What to adopt; [`PreparedTrust::commit`] writes it.
 /// * `Err(String)`       - A `trust_changed` refusal on an anchor mismatch, a stripped anchor or a
-///                         missed pin, an office chain that does not verify, diverged offices, or a
-///                         failed transfer.
+///   missed pin, an office chain that does not verify, diverged offices, or a
+///   failed transfer.
 pub async fn prepare_remote_trust(
     client: &RemoteClient,
     info: &WarehouseInfo,
@@ -9817,7 +9829,7 @@ impl PreparedTrust {
     ///
     /// # Returns
     /// * `Ok(TrustSyncStats)` - What happened, including the genesis adopted on first contact —
-    ///                          which the caller must surface, since an adoption is never silent.
+    ///   which the caller must surface, since an adoption is never silent.
     /// * `Err(String)`        - If a write failed.
     pub fn commit(self) -> Result<TrustSyncStats, String> {
         let mut stats = TrustSyncStats { fetch: self.fetch, ..TrustSyncStats::default() };
@@ -9934,8 +9946,8 @@ pub enum RegenesisState {
     Pending {
         local: office_utils::TrustAnchor,
         local_bytes: Vec<u8>,
-        remote: TrustAnchorDto,
-        info: WarehouseInfo,
+        remote: Box<TrustAnchorDto>,
+        info: Box<WarehouseInfo>,
     },
     /// The remote's anchor is the held one: the held anchor and the trust file's bytes it was read
     /// from.
@@ -9947,10 +9959,10 @@ pub enum RegenesisState {
 ///
 /// # Returns
 /// * `Ok(RegenesisState)` - Whether a re-genesis is pending, with the anchors on each side. In sync
-///                          only when the office also verifies against the held anchor.
+///   only when the office also verifies against the held anchor.
 /// * `Err(String)`        - This warehouse or the remote holds no anchor, the handshake failed, or
-///                          the anchors match but the office does not verify against the held one
-///                          ([`office_on_held_anchor`]).
+///   the anchors match but the office does not verify against the held one
+///   ([`office_on_held_anchor`]).
 pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, String> {
     let Some((local, local_bytes)) = office_utils::read_trust_anchor_with_bytes()? else {
         return Err(
@@ -9977,7 +9989,12 @@ pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, 
         return Ok(RegenesisState::InSync { local, local_bytes });
     }
 
-    Ok(RegenesisState::Pending { local, local_bytes, remote, info })
+    Ok(RegenesisState::Pending {
+        local,
+        local_bytes,
+        remote: Box::new(remote),
+        info: Box::new(info),
+    })
 }
 
 /// What [`pending_regenesis`]'s refusal of an unborn office left as it was.
@@ -10037,22 +10054,22 @@ fn office_on_held_anchor(
 ///
 /// # Returns
 /// * `Ok(Accepted(RegenesisAccepted))`      - What the acceptance did (`installed` is
-///                                            `AlreadyInPlace` when another bay installed the
-///                                            same anchor first).
+///   `AlreadyInPlace` when another bay installed the
+///   same anchor first).
 /// * `Ok(InSync(TrustCopyLevel))`           - The remote's anchor is already the held one, the
-///                                            office verifies against it, and `confirmed` names
-///                                            it: already accepted. The trust file's copy is
-///                                            written where heal would write it
-///                                            ([`office_utils::level_trust_copy`]), and the level
-///                                            says whether it was.
+///   office verifies against it, and `confirmed` names
+///   it: already accepted. The trust file's copy is
+///   written where heal would write it
+///   ([`office_utils::level_trust_copy`]), and the level
+///   says whether it was.
 /// * `Err(String)`                          - If either side holds no anchor, the anchors match
-///                                            but the office does not verify against the held one
-///                                            ([`office_on_held_anchor`]), the custody chain does
-///                                            not match or `confirmed` is not the remote's genesis
-///                                            now (both `trust_changed` refusals), the office head
-///                                            that would be lost is not the one `drop_office`
-///                                            names (`confirmation_required`), or a transfer
-///                                            failed.
+///   but the office does not verify against the held one
+///   ([`office_on_held_anchor`]), the custody chain does
+///   not match or `confirmed` is not the remote's genesis
+///   now (both `trust_changed` refusals), the office head
+///   that would be lost is not the one `drop_office`
+///   names (`confirmation_required`), or a transfer
+///   failed.
 pub async fn accept_regenesis(
     client: &RemoteClient,
     confirmed: &str,
@@ -10166,19 +10183,19 @@ pub async fn accept_regenesis(
         office_utils::TrustInstalled::AlreadyInPlace(_) => None,
     };
 
-    Ok(RegenesisAnswer::Accepted(RegenesisAccepted {
+    Ok(RegenesisAnswer::Accepted(Box::new(RegenesisAccepted {
         replaced: local,
         adopted: new_anchor,
         unvouched: judgement.unvouched,
         installed,
         dropped_office_head,
-    }))
+    })))
 }
 
 /// What [`accept_regenesis`] answered.
 pub enum RegenesisAnswer {
     /// The re-genesis was accepted (or another bay installed it first).
-    Accepted(RegenesisAccepted),
+    Accepted(Box<RegenesisAccepted>),
 
     /// Nothing was pending and the confirmed genesis is the one held: already accepted. Carries
     /// what was done with the trust file's copy.
@@ -10309,10 +10326,10 @@ fn check_drop_office(
 ///
 /// # Returns
 /// * `Ok(Some(TrustLift))` - Trust is established locally; the anchor sent, if any, and the office
-///                          lift's outcome.
+///   lift's outcome.
 /// * `Ok(None)`            - This warehouse has no trust; nothing to push.
 /// * `Err(TrustLiftFailure)` - On anchor mismatch, a remote that is ahead, or a failed transfer,
-///                             beside what landed before it.
+///   beside what landed before it.
 pub async fn push_local_trust(
     client: &RemoteClient,
     info: &WarehouseInfo,
@@ -10421,11 +10438,13 @@ pub async fn push_local_trust(
                 // The remote's office moved, whatever the anchor's own upload does next.
                 if let LiftResult::Lifted(stats) = lift_pallet_inner(
                     client,
-                    &office_key,
-                    adopts,
-                    remote_office_head.as_deref(),
-                    None,
-                    unfinished_reset,
+                    HeadLift {
+                        pallet: &office_key,
+                        local_head: adopts,
+                        remote_head: remote_office_head.as_deref(),
+                        tombstone: None,
+                        adopted_reset: unfinished_reset,
+                    },
                     info,
                     &Progress::NONE,
                 )
@@ -10473,11 +10492,13 @@ pub async fn push_local_trust(
     // history moved; a first anchor's adopted history is uploaded without a ref, so it moves none.
     let mut result = lift_pallet_inner(
         client,
-        &office_key,
-        &office_head,
-        remote_office_head.as_deref(),
-        None,
-        adopted_reset,
+        HeadLift {
+            pallet: &office_key,
+            local_head: &office_head,
+            remote_head: remote_office_head.as_deref(),
+            tombstone: None,
+            adopted_reset,
+        },
         info,
         &Progress::NONE,
     )
@@ -11993,7 +12014,7 @@ mod tests {
         let _scratch = Scratch::new("known-complete-absent");
 
         let phantom_hash = "f".repeat(64);
-        assert!(!is_known_complete(&phantom_hash, &[phantom_hash.clone()]).unwrap());
+        assert!(!is_known_complete(&phantom_hash, std::slice::from_ref(&phantom_hash)).unwrap());
     }
 
     #[test]
@@ -12001,7 +12022,7 @@ mod tests {
         let _scratch = Scratch::new("known-complete-self");
 
         let head = stack(Vec::new(), "head");
-        assert!(is_known_complete(&head, &[head.clone()]).unwrap());
+        assert!(is_known_complete(&head, std::slice::from_ref(&head)).unwrap());
     }
 
     #[test]
@@ -12423,7 +12444,10 @@ mod tests {
         let r = stack(vec![b.clone()], "R another pallet's head");
         let n = stack(vec![r.clone()], "N new");
 
-        assert_eq!(new_parcels_parents_first(&n, None, &[r.clone()]).unwrap(), vec![n.clone()]);
+        assert_eq!(
+            new_parcels_parents_first(&n, None, std::slice::from_ref(&r)).unwrap(),
+            vec![n.clone()]
+        );
         assert_eq!(new_parcels_parents_first(&n, None, &[]).unwrap().len(), 3);
 
         let unreadable = stack(vec!["f".repeat(64)], "U a head over an absent parent");
@@ -12433,7 +12457,7 @@ mod tests {
         let own = stack(vec![], "O the pallet's own remote head");
         let merges_head = stack(vec![own.clone(), n.clone()], "M merges the held head N in");
         assert_eq!(
-            new_parcels_parents_first(&merges_head, Some(&own), &[n.clone()]).unwrap(),
+            new_parcels_parents_first(&merges_head, Some(&own), std::slice::from_ref(&n)).unwrap(),
             vec![merges_head]
         );
         let merges_older = stack(vec![own.clone(), r.clone()], "M merges R, an ancestor of N, in");
@@ -12696,12 +12720,14 @@ mod tests {
             crate::util::audit_utils::verify_parcel_closure_with(
                 &merge,
                 known_complete,
-                &blob_exists,
-                &chunks_missing,
-                &load_recipe_chunks,
-                &load_base_tree,
+                crate::util::audit_utils::ClosureReads {
+                    probe: &blob_exists,
+                    chunks_probe: &chunks_missing,
+                    load_recipe_chunks: &load_recipe_chunks,
+                    load_base_tree: &load_base_tree,
+                    load_parcel: &|hash| object_utils::load_parcel(hash),
+                },
                 &|| Ok(Default::default()),
-                &|hash| object_utils::load_parcel(hash),
             )
             .expect("the fixture is complete, so the audit must pass");
 
@@ -12774,7 +12800,7 @@ mod tests {
         // and confirm the walk still succeeds and never collects it — a load on the "two" path
         // would fail (and the walk would error) because the object is gone.
         let (folder, file_name) = crate::util::file_utils::get_path_for_object(&shared).unwrap();
-        crate::util::file_utils::remove_file(PathBuf::from(folder).join(file_name))
+        crate::util::file_utils::remove_file(folder.join(file_name))
             .expect("the shared tree object must exist to delete");
 
         let mut seen_trees = HashSet::new();
@@ -13756,11 +13782,13 @@ mod tests {
 
         runtime.block_on(lift_pallet_inner(
             &client,
-            "main",
-            &head,
-            None,
-            tombstone,
-            false,
+            HeadLift {
+                pallet: "main",
+                local_head: &head,
+                remote_head: None,
+                tombstone,
+                adopted_reset: false,
+            },
             &info,
             &Progress::NONE,
         ))
@@ -13924,8 +13952,9 @@ mod tests {
         let client = RemoteClient::new("http://127.0.0.1:1", None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
-        let error =
-            runtime.block_on(upload_objects(&client, &[hash.clone()], &mut || {})).unwrap_err();
+        let error = runtime
+            .block_on(upload_objects(&client, std::slice::from_ref(&hash), &mut || {}))
+            .unwrap_err();
         let (code, message, next_step) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");
 
@@ -14408,34 +14437,25 @@ mod tests {
             let storage_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let storage = format!("http://{}", storage_listener.local_addr().unwrap());
             let hits: Arc<Mutex<Vec<(String, String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
-            let bundle = Arc::new(Mutex::new(bundle));
-            let objects = Arc::new(objects);
+            let head = Arc::new(OffloadingHead {
+                redirect_status,
+                cut,
+                storage,
+                bundle: Mutex::new(bundle),
+                objects,
+                hits: Arc::clone(&hits),
+            });
 
             for (listener, at_storage) in [(listener, false), (storage_listener, true)] {
-                let hits = Arc::clone(&hits);
-                let storage = storage.clone();
-                let bundle = Arc::clone(&bundle);
-                let objects = Arc::clone(&objects);
+                let head = Arc::clone(&head);
 
                 std::thread::spawn(move || {
                     for stream in listener.incoming() {
                         let Ok(stream) = stream else { continue };
-                        let hits = Arc::clone(&hits);
-                        let storage = storage.clone();
-                        let bundle = Arc::clone(&bundle);
-                        let objects = Arc::clone(&objects);
+                        let head = Arc::clone(&head);
 
                         std::thread::spawn(move || {
-                            handle_offloading_request(
-                                stream,
-                                redirect_status,
-                                cut,
-                                &storage,
-                                at_storage,
-                                &bundle,
-                                &objects,
-                                &hits,
-                            );
+                            handle_offloading_request(stream, at_storage, &head);
                         });
                     }
                 });
@@ -14501,18 +14521,26 @@ mod tests {
         held.len() > carry
     }
 
+    /// What every connection to a [`FakeOffloadingRemote`] answers from.
+    struct OffloadingHead {
+        redirect_status: u16,
+        cut: Option<FakeCut>,
+        storage: String,
+        bundle: Mutex<Vec<u8>>,
+        objects: HashMap<String, Vec<u8>>,
+        hits: Arc<Mutex<Vec<(String, String, bool)>>>,
+    }
+
     /// Handle exactly one connection/request for [`FakeOffloadingRemote`].
     fn handle_offloading_request(
         mut stream: std::net::TcpStream,
-        redirect_status: u16,
-        cut: Option<FakeCut>,
-        storage: &str,
         at_storage: bool,
-        bundle: &Mutex<Vec<u8>>,
-        objects: &HashMap<String, Vec<u8>>,
-        hits: &Mutex<Vec<(String, String, bool)>>,
+        head: &OffloadingHead,
     ) {
         use std::io::Write;
+
+        let OffloadingHead { storage, bundle, objects, hits, .. } = head;
+        let (redirect_status, cut) = (head.redirect_status, head.cut);
 
         let Some((method, path, had_auth, body)) = read_test_request(&mut stream) else { return };
         hits.lock().unwrap().push((method.clone(), path.clone(), had_auth));
@@ -15653,7 +15681,8 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(outer_ceiling, client.fetch_batch(&[hash.clone()])).await
+            tokio::time::timeout(outer_ceiling, client.fetch_batch(std::slice::from_ref(&hash)))
+                .await
         });
 
         let stats = outcome
@@ -19048,7 +19077,8 @@ mod tests {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime.block_on(async {
-            tokio::time::timeout(outer_ceiling, client.fetch_batch(&[hash.clone()])).await
+            tokio::time::timeout(outer_ceiling, client.fetch_batch(std::slice::from_ref(&hash)))
+                .await
         });
 
         let stats = outcome
@@ -22813,7 +22843,6 @@ mod tests {
     fn start_redirecting_remote(status: u16, location: &str) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let status = status;
         let location = location.to_string();
 
         std::thread::spawn(move || {

@@ -8,14 +8,14 @@ use serde::Serialize;
 ///
 /// # Arguments
 /// * `target` - The `<revision>:<path>` argument, split on the *first* `:` (a revision —
-///              a pallet name, an `@`-qualified meta pallet, or a hash prefix — can never
-///              contain `:`, so the split is unambiguous even when the path itself has one).
+///   a pallet name, an `@`-qualified meta pallet, or a hash prefix — can never
+///   contain `:`, so the split is unambiguous even when the path itself has one).
 ///
 /// # Returns
 /// * `Ok(())`      - If the file was found and its content (or binary/chunked metadata)
-///                   was printed.
+///   was printed.
 /// * `Err(String)` - If the target is malformed, the revision does not resolve, or the
-///                   path does not exist in that revision's tree.
+///   path does not exist in that revision's tree.
 pub fn handle_command(target: &str) -> Result<(), String> {
     let (revision, path) = target.split_once(':').ok_or_else(|| {
         format!(

@@ -452,12 +452,13 @@ impl Served {
     /// releasing its serve lock), then waited on for up to `limit`. One still running then is an
     /// error, and is killed hard only when dropped, as every `Served` is: a server killed hard
     /// leaves its lock behind, so the operator's remedy is never run after one.
-    pub fn stop(mut self, limit: Duration) -> Result<(), String> {
+    pub fn stop(self, limit: Duration) -> Result<(), String> {
         #[cfg(unix)]
         {
-            let pid = libc::pid_t::try_from(self.child.id()).map_err(|_| {
-                format!("the server's process id {} is out of range", self.child.id())
-            })?;
+            let mut served = self;
+            let child = &mut served.child;
+            let pid = libc::pid_t::try_from(child.id())
+                .map_err(|_| format!("the server's process id {} is out of range", child.id()))?;
             // SAFETY: kill takes no pointers; the child is ours and not yet reaped, so its id is its own.
             if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
                 return Err(format!(
@@ -467,7 +468,7 @@ impl Served {
             }
             let deadline = Instant::now() + limit;
             loop {
-                match self.child.try_wait() {
+                match child.try_wait() {
                     Ok(Some(_)) => return Ok(()),
                     Ok(None) if Instant::now() < deadline => {
                         std::thread::sleep(Duration::from_millis(10))

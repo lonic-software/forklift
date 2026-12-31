@@ -134,12 +134,12 @@ pub struct ResumedUpgrade {
 /// # Returns
 /// * `Ok(UpgradeReport)` - The warehouse is in `chain.reads`, and the report says from where.
 /// * `Err(CoreError)`    - A `not_a_warehouse` refusal (or another of [`warehouse_utils::open_warehouse_root`]'s
-///                         refusals for what is no warehouse), a `clone_incomplete` refusal, a
-///                         `warehouse_in_use` refusal, a `warehouse_format_newer` or
-///                         `warehouse_upgrade_incomplete` refusal for a format past `chain.reads`, a
-///                         `warehouse_format_older` refusal for one the chain does not reach, a step's
-///                         error with the upgrade left on record, or the marker could not be read
-///                         or written.
+///   refusals for what is no warehouse), a `clone_incomplete` refusal, a
+///   `warehouse_in_use` refusal, a `warehouse_format_newer` or
+///   `warehouse_upgrade_incomplete` refusal for a format past `chain.reads`, a
+///   `warehouse_format_older` refusal for one the chain does not reach, a step's
+///   error with the upgrade left on record, or the marker could not be read
+///   or written.
 pub fn upgrade_warehouse(
     root: &Path,
     head: Head,

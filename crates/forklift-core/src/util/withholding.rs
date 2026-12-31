@@ -410,9 +410,9 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<WithheldSet, Unparsed> {
 /// # Returns
 /// * `Ok(WithheldSet)` - The withheld hashes and their statements.
 /// * `Err(String)`     - A [`RefusalCode::WithheldDamaged`] refusal: the record cannot be read, is
-///                       of a version this build does not know, holds an entry that is not a hash,
-///                       a digest and a statement, or is missing from a served root; or the
-///                       tombstones' damage, when a missing record makes the served state matter.
+///   of a version this build does not know, holds an entry that is not a hash,
+///   a digest and a statement, or is missing from a served root; or the
+///   tombstones' damage, when a missing record makes the served state matter.
 pub fn read_withheld() -> Result<WithheldSet, String> {
     let bytes = match std::fs::read(withheld_path()) {
         Ok(bytes) => bytes,
@@ -549,8 +549,8 @@ pub fn outstanding_unaccounted<'a>(
 /// # Returns
 /// * `Ok(usize)`   - How many.
 /// * `Err(String)` - The record or the applied redactions cannot be read (the record's damage is a
-///                   [`RefusalCode::WithheldDamaged`] refusal), or whether a hash is in the store
-///                   could not be told.
+///   [`RefusalCode::WithheldDamaged`] refusal), or whether a hash is in the store
+///   could not be told.
 pub fn unaccounted_count() -> Result<usize, String> {
     let set = read_withheld()?;
 
@@ -598,10 +598,10 @@ pub enum Withheld {
 /// # Returns
 /// * `Ok(Withheld)` - What changed.
 /// * `Err(String)`  - `hash` is not an object hash, or the store holds it as other than a file's
-///                    content, `statement` is not one plain line of at most
-///                    [`STATEMENT_MAX_CHARS`], the record cannot be read, or the bundle could not
-///                    be withdrawn or the record written. A write that failed after its rename
-///                    has still landed: read the record back to learn which.
+///   content, `statement` is not one plain line of at most
+///   [`STATEMENT_MAX_CHARS`], the record cannot be read, or the bundle could not
+///   be withdrawn or the record written. A write that failed after its rename
+///   has still landed: read the record back to learn which.
 pub fn withhold(hash: &str, statement: &str) -> Result<Withheld, String> {
     if !object_utils::is_object_hash(hash) {
         return Err(format!("\"{}\" is not an object hash.", hash));
@@ -668,7 +668,7 @@ pub fn withhold(hash: &str, statement: &str) -> Result<Withheld, String> {
 /// # Returns
 /// * `Ok(usize)`   - How many entries took a digest; nothing is written when none did.
 /// * `Err(String)` - A digest is not one, the record cannot be read, or it could not be written.
-///                   A write that failed after its rename has still landed.
+///   A write that failed after its rename has still landed.
 pub fn record_digests_locked(
     lock: &RefLock,
     digests: impl IntoIterator<Item = (String, String)>,

@@ -27,7 +27,7 @@ use serde::Serialize;
 /// * `redact` / `redact list`             - List every redaction and where it stands.
 /// * `redact record <target> -m <reason>` - Record a redaction (admin only), and apply it if it can.
 /// * `redact apply`                       - Apply every redaction that can be now, asking the
-///                                          remote, when one is configured, which it has applied.
+///   remote, when one is configured, which it has applied.
 ///
 /// # Arguments
 /// * `action` - The redact subcommand (`None` lists the redactions).
@@ -198,14 +198,14 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
 ///
 /// # Returns
 /// * `Ok(None)`              - If no applied redaction's object may be present, nor a chunk a
-///                             deletion cut short still owes: nothing to do, and no lock was
-///                             taken.
+///   deletion cut short still owes: nothing to do, and no lock was
+///   taken.
 /// * `Ok(Some(DeletionView))` - What was deleted and kept, or why the deletion is owed (with the
-///                             copies held as the first census found them, or, when it failed,
-///                             none, and its failure added to the reason).
+///   copies held as the first census found them, or, when it failed,
+///   none, and its failure added to the reason).
 /// * `Err(String)`           - If a lock file could not be opened or locked (naming it), or the
-///                             census under the locks or the deletion could not be carried out
-///                             (an unreadable pack, bay state or recipe, or a failed delete).
+///   census under the locks or the deletion could not be carried out
+///   (an unreadable pack, bay state or recipe, or a failed delete).
 pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
     let (held, uncounted) = match redaction_deleter::applied_copies() {
         Ok(copies) if !copies.owes_deletion() => {
@@ -453,7 +453,7 @@ async fn remote_report() -> Result<RemoteReport, String> {
 /// # Returns
 /// * `Ok(Vec<String>)` - The redactions this applied, which were not applied before.
 /// * `Err(String)`     - The redactions, the applied record, the configuration or the warehouse's
-///                       mode could not be read, or the apply could not be written.
+///   mode could not be read, or the apply could not be written.
 pub(crate) fn apply_on_report(report: &RemoteReport) -> Result<Vec<String>, String> {
     let before = applied_redactions::read_applied()?;
     let read = redaction_utils::read_redactions()?;
