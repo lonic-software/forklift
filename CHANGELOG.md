@@ -1048,6 +1048,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`heal` no longer fails on, or loses, files after a stopped command.** After a stopped `shift`,
+  merge or `lower`, it failed on every run if you had put a file where a folder was about to be made,
+  and it removed or wrote over a file you had put where the old version was not checked out because
+  its content is withheld. It also left the executable bit as it was where only that had changed, and
+  removed a file whose name had only changed between upper and lower case. It now leaves your files
+  alone and finishes the rest.
+
 - **Commands that write your files replace them instead of writing into them.** `shift`, a merge,
   `restore`, `park pop` and the others opened a permission you had narrowed (`0600` became `0644`)
   and ignored your umask, stopped halfway at a file you had made read-only, and changed any hard

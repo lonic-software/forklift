@@ -412,3 +412,202 @@ fn a_shift_stopped_at_any_rename_leaves_a_symlink_in_place() {
 
     assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("new-target"));
 }
+
+/// What a pallet holds in the tests of `heal` below: each file, and whether it is executable.
+type Files<'a> = &'a [(&'a str, bool)];
+
+/// Stop a `shift` between two pallets at every rename, each time in a new warehouse, change the
+/// working directory with `meddle`, and check what `heal` makes of it.
+fn heal_after_every_stop(
+    name: &str,
+    main: Files,
+    feature: Files,
+    meddle: impl Fn(&Warehouse),
+    check: impl Fn(&Warehouse, &str),
+) {
+    let lay_out = |warehouse: &Warehouse, files: Files| {
+        for entry in std::fs::read_dir(&warehouse.root).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            match entry.file_type().unwrap().is_dir() {
+                _ if entry.file_name() == ".forklift" => {}
+                true => file_utils::remove_dir_all(&path).unwrap(),
+                false => file_utils::remove_file(&path).unwrap(),
+            }
+        }
+        for (file, executable) in files {
+            warehouse.write_all([(*file, &b"same\n"[..])].into_iter());
+            set_executable(&warehouse.path(file), *executable);
+        }
+    };
+
+    for at in 1.. {
+        let warehouse = Warehouse::with_two_versions(name, &[("m", b"1\n", b"2\n")]);
+        lay_out(&warehouse, main);
+        warehouse.stack("main");
+        warehouse.run_ok(&["pallet", "create", "other"]);
+        lay_out(&warehouse, feature);
+        warehouse.stack("other");
+        warehouse.run_ok(&["shift", "main"]);
+
+        let output = warehouse
+            .command(&["shift", "other"])
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        if output.status.code() != Some(CRASH_POINT_EXIT_CODE) {
+            assert!(output.status.success(), "rename {at}: {}", text(&output));
+            assert!(at > 2, "no stop came inside the shift");
+            return;
+        }
+
+        meddle(&warehouse);
+        let healed = text(&warehouse.command(&["heal"]).output().unwrap());
+        let context = format!("rename {at}: {healed}");
+        check(&warehouse, &context);
+
+        // `load` refuses for as long as the stopped shift is not settled.
+        let load = warehouse.command(&["load", "."]).output().unwrap();
+        assert!(load.status.success(), "{context}{}", text(&load));
+    }
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path, executable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if executable { 0o755 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_executable(_: &Path, _: bool) {}
+
+#[cfg(unix)]
+fn on_other(warehouse: &Warehouse) -> bool {
+    text(&warehouse.run_ok(&["stocktake"])).contains("other")
+}
+
+/// `heal` finishes a `shift` that turns a file into a folder or back, and one that only changes
+/// the case of a name, wherever it stopped.
+#[test]
+fn heal_finishes_a_shift_that_swaps_a_file_for_a_folder() {
+    let clean = |warehouse: &Warehouse, context: &str| warehouse.assert_clean(context);
+    let (file, folder): (Files, Files) =
+        (&[("m", false), ("z", false)], &[("m/i", false), ("m/j", false), ("z", false)]);
+
+    heal_after_every_stop("to-folder", file, folder, |_| {}, clean);
+    heal_after_every_stop("to-file", folder, file, |_| {}, clean);
+    heal_after_every_stop("case", &[("name", false)], &[("NAME", false)], |_| {}, clean);
+}
+
+/// A file or a link the user puts where the stopped `shift` was about to make a folder stays, and
+/// `heal` finishes around it instead of failing each time it is run.
+#[test]
+fn heal_leaves_a_file_that_stands_where_a_folder_was_due() {
+    // The files before `m` are written while it is gone and its folder is not made yet.
+    let (file, folder): (Files, Files) =
+        (&[("m", false)], &[("a", false), ("b", false), ("m/i", false), ("m/j", false)]);
+    let is_gone = |path: &Path| path.symlink_metadata().is_err();
+    let met = std::cell::Cell::new(0);
+
+    heal_after_every_stop(
+        "file-in-the-way",
+        file,
+        folder,
+        |warehouse| {
+            if is_gone(&warehouse.path("m")) {
+                std::fs::write(warehouse.path("m"), "mine\n").unwrap();
+                met.set(met.get() + 1);
+            }
+        },
+        |warehouse, context| {
+            let path = warehouse.path("m");
+            let content = std::fs::read(&path).unwrap_or_default();
+            assert!(path.is_dir() || content == b"mine\n" || content == b"same\n", "{context}");
+        },
+    );
+
+    assert!(met.replace(0) > 0, "no stop came while the name was free");
+
+    #[cfg(unix)]
+    heal_after_every_stop(
+        "link-in-the-way",
+        file,
+        folder,
+        |warehouse| {
+            if is_gone(&warehouse.path("m")) {
+                let outside = warehouse.base.join("outside");
+                std::fs::create_dir_all(&outside).unwrap();
+                std::fs::write(outside.join("j"), "same\n").unwrap();
+                std::os::unix::fs::symlink(&outside, warehouse.path("m")).unwrap();
+                met.set(met.get() + 1);
+            }
+        },
+        |warehouse, context| {
+            if warehouse.path("m").is_symlink() {
+                let outside = std::fs::read_dir(warehouse.base.join("outside")).unwrap();
+                assert_eq!(outside.count(), 1, "{context}");
+            }
+        },
+    );
+    #[cfg(unix)]
+    assert!(met.get() > 0, "no stop came while the name was free");
+}
+
+/// `heal` finishes a change of the executable bit alone, which no content shows.
+#[cfg(unix)]
+#[test]
+fn heal_finishes_a_change_of_the_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    heal_after_every_stop(
+        "bit",
+        &[("a", false), ("b", true), ("c", false)],
+        &[("a", true), ("b", false), ("c", true)],
+        |_| {},
+        |warehouse, context| {
+            let bits = ["a", "b", "c"].map(|file| {
+                std::fs::metadata(warehouse.path(file)).unwrap().permissions().mode() & 0o100 != 0
+            });
+            let expected =
+                if on_other(warehouse) { [true, false, true] } else { [false, true, false] };
+            assert_eq!(bits, expected, "{context}");
+            warehouse.assert_clean(context);
+        },
+    );
+}
+
+/// A local change carried through an abort stays where its file was listed in another case on the
+/// other side: on a volume that ignores case, both names are the one file.
+#[cfg(unix)]
+#[test]
+fn heal_keeps_a_carried_change_under_a_name_of_another_case() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for at in 1.. {
+        let warehouse = Warehouse::with_two_versions(
+            "carried-case",
+            &[("c", b"1\n", b"theirs\n"), ("name", b"same\n", b"same\n")],
+        );
+        file_utils::rename(warehouse.path("name"), warehouse.path("NAME")).unwrap();
+        warehouse.write_all([("c", &b"ours\n"[..])].into_iter());
+        warehouse.stack("ours");
+        let merge = warehouse.command(&["consolidate", "feature"]).output().unwrap();
+        assert!(text(&merge).contains("conflict: c"), "{}", text(&merge));
+        set_executable(&warehouse.path("NAME"), true);
+
+        let abort = warehouse
+            .command(&["abort"])
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        if abort.status.code() != Some(CRASH_POINT_EXIT_CODE) {
+            assert!(abort.status.success(), "rename {at}: {}", text(&abort));
+            assert!(at > 2, "no stop came inside the abort");
+            return;
+        }
+
+        let healed = text(&warehouse.command(&["heal"]).output().unwrap());
+        let mode = warehouse.path("NAME").metadata().map(|found| found.permissions().mode());
+        assert!(mode.is_ok_and(|mode| mode & 0o100 != 0), "rename {at}: {healed}");
+    }
+}

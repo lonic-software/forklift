@@ -12053,6 +12053,87 @@ fn a_cache_shift_with_its_origin_unreachable_refuses_before_it_changes_anything(
     assert_success(&area.forklift("cached", &["audit"]));
 }
 
+/// `heal` of a stopped `shift` whose fetched content is gone again asks the origin for it before it
+/// removes a file, so an origin it cannot reach leaves the working directory as it was.
+#[test]
+fn a_cache_heal_with_its_origin_unreachable_removes_nothing() {
+    cache_heal_offline("cache-heal-offline", "docs/new.txt");
+}
+
+/// The same where the file to fetch goes below the one to remove, so it can only be written after.
+#[test]
+fn a_cache_heal_with_its_origin_unreachable_keeps_a_file_that_becomes_a_folder() {
+    cache_heal_offline("cache-heal-offline-folder", "docs/one.txt/inner.txt");
+}
+
+/// Stop a cache `shift` to a pallet that adds `added` and drops `docs/one.txt`, and `heal` it with
+/// the origin gone, then with it back.
+fn cache_heal_offline(name: &str, added: &str) {
+    let area = TestArea::new(name);
+    let (mut server, _) = three_signed_parcels(&area);
+    assert_success(&area.forklift("a", &["pallet", "create", "feature"]));
+    forklift_core::util::file_utils::remove_file(area.path("a/docs/one.txt")).unwrap();
+    let shown = format!("{}/shown.txt", added.rsplit_once('/').expect("a folder").0);
+    area.write_file(&format!("a/{added}"), "added\n");
+    area.write_file(&format!("a/{shown}"), "shown\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "a feature"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    let feature = pallet_head(&area, "server-root", "feature");
+    assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
+    assert_success(&area.forklift("cached", &["lower", "feature"]));
+
+    // The cache gets every tree this way, but not the added file.
+    for file in ["src/code.txt", shown.as_str()] {
+        assert_success(&area.forklift("cached", &["show", &format!("{}:{}", feature, file)]));
+    }
+
+    let metadata = area.path("cached/.forklift");
+    let metadata_before = area.path("metadata-before");
+    copy_dir(&metadata, &metadata_before);
+    let removed = area.path("cached/docs/one.txt");
+    let content = std::fs::read(&removed).unwrap();
+    let marker = metadata.join(
+        forklift_core::util::operation_utils::marker_path().file_name().expect("a marker file"),
+    );
+    for at in 1..60 {
+        forklift_command()
+            .args(["shift", "feature"])
+            .current_dir(area.path("cached"))
+            .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        if marker.exists() {
+            break;
+        }
+    }
+    assert!(marker.exists(), "no stop left the shift unfinished");
+
+    // As a shift stopped right after its marker, with nothing fetched and nothing removed.
+    let raised = std::fs::read(&marker).unwrap();
+    forklift_core::util::file_utils::remove_dir_all(&metadata).unwrap();
+    copy_dir(&metadata_before, &metadata);
+    std::fs::write(&marker, raised).unwrap();
+    if removed.is_dir() {
+        forklift_core::util::file_utils::remove_dir_all(&removed).unwrap();
+    } else {
+        let _ = forklift_core::util::file_utils::remove_file(area.path(&format!("cached/{added}")));
+    }
+    std::fs::create_dir_all(removed.parent().unwrap()).unwrap();
+    std::fs::write(&removed, content).unwrap();
+
+    server.stop();
+    let refused = area.forklift("cached", &["heal"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    assert!(removed.is_file(), "a file was removed: {}", stderr(&refused));
+
+    server.restart(&area);
+    assert_success(&area.forklift("cached", &["heal"]));
+    assert_eq!(area.read_file(&format!("cached/{added}")), "added\n");
+    assert!(!removed.is_file());
+}
+
 /// The proxied origin of a cache warehouse `cached` cloned through it, and every request path
 /// the cache sent it since the last [`Seen::clear`].
 struct Seen {
@@ -12788,6 +12869,19 @@ fn a_pending_move_of_the_origin_refuses_every_remote_client_and_every_writer_it_
     assert_success(&area.forklift("cached", &["store", "evict"]));
 }
 
+/// Copy a folder and what is in it, but for a serve lock.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else if entry.file_name() != "serve.lock" {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
 /// Copy the warehouse `from` to `to`, as an operator copies a server's warehouse on the server's
 /// side, and serve the copy. The copied serve lock's sidecar holds no lock: a kernel lock is not
 /// copied with its file.
@@ -12798,18 +12892,6 @@ fn serve_copy(area: &TestArea, from: &str, to: &str) -> Server {
 /// [`serve_copy`], serving the copy with `token`. The source's serve lock is not copied, so the
 /// source may still be serving.
 fn serve_copy_with(area: &TestArea, from: &str, to: &str, token: Option<&str>) -> Server {
-    fn copy_dir(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                copy_dir(&entry.path(), &to.join(entry.file_name()));
-            } else if entry.file_name() != "serve.lock" {
-                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
-            }
-        }
-    }
-
     let _ = forklift_core::util::file_utils::remove_dir_all(area.path(to));
     copy_dir(&area.path(from), &area.path(to));
 
