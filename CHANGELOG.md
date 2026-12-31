@@ -1028,6 +1028,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A slow disk no longer makes a download that is still arriving time out.** While Forklift wrote or
+  checked objects it had just fetched, its other downloads were not read. On a machine with few cores
+  and slow storage, one left unread for longer than the silence limit could be reported as a remote
+  that had stopped answering, although its data had arrived.
+
 - **A remote of another protocol version is refused with the side to update.** The message said
   "Update the older side." without saying which side that was. It now says either to update this
   Forklift or that whoever runs the remote has to update it. The version is also read before the rest
