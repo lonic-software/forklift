@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Lists the comments a branch adds that are longer than docs/guide/code-rules.md (S11) aims for:
-# over 4 lines inside code, over 8 for a /// comment. Comments at the top of a file (//!) are not
-# counted. It informs the author and the reviewer, and never fails over what it finds.
+# Lists the comments that are mostly new on a branch and longer than docs/guide/code-rules.md (S11)
+# aims for: over 4 lines inside a function, over 8 above an item. Only // and /// comments are
+# measured, each up to the next line that is not one; //! and /* */ are not. It informs the author
+# and the reviewer, and never fails because of what it finds.
 #
 #   bin/comment-report [<base>]       committed changes since the merge base with <base>
 #                                     (default origin/main)
@@ -10,50 +11,55 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '6,8s/^# *//p' "$0" >&2
+    sed -n '7,9s/^# *//p' "$0" >&2
     exit 2
 }
 
-# The added lines between two commits, as "<file>\t<first line>\t<count>", Rust files only.
+# The added lines between two commits, as "<file>\t<first line>:<count> ...", Rust files only. A
+# hunk's own lines are counted off, so none of them can be taken for a header.
 added_ranges() {
     git -c core.quotePath=false diff --no-color --no-ext-diff --no-prefix -U0 --diff-filter=d "$1" "$2" -- '*.rs' |
-        awk '/^\+\+\+ / { file = substr($0, 5); sub(/\t$/, "", file); next }
-             /^@@ / { split(substr($3, 2), at, ","); n = (at[2] == "" ? 1 : at[2])
-                      if (n > 0) print file "\t" at[1] "\t" n }'
+        awk 'function count(range, at) { return split(range, at, ",") == 1 ? 1 : at[2] }
+             left > 0 { if (/^[-+]/) left--; next }
+             /^\+\+\+ "/ { print "comment-report: cannot read the file name " substr($0, 5) > "/dev/stderr"; exit 1 }
+             /^\+\+\+ / { file = substr($0, 5); sub(/\t$/, "", file); order[++n] = file; next }
+             /^@@ / { new = count(substr($3, 2), at); left = new + count(substr($2, 2), old)
+                      if (new > 0) ranges[file] = ranges[file] at[1] ":" new " " }
+             END { for (i = 1; i <= n; i++) if (order[i] in ranges) print order[i] "\t" ranges[order[i]] }'
 }
 
-# Reads one file on stdin and prints "sum <code> <comment>" for its added lines and
-# "long <where> <lines>" for each over-long comment that holds an added line.
+# Reads one file on stdin and prints "sum\t<code>\t<comment>" for its added lines and
+# "long\t<file>:<line>\t<lines>" for each over-long comment of which at least half is added.
 measure() {
-    awk -v name="$1" -v ranges="$2" '
-        BEGIN { n = split(ranges, r, " ")
+    awk -v ranges="$2" '
+        BEGIN { name = ARGV[1]; ARGV[1] = ""
+                n = split(ranges, r, " ")
                 for (i = 1; i <= n; i++) { split(r[i], p, ":"); for (j = 0; j < p[2]; j++) added[p[1] + j] = 1 } }
-        function close_run() {
-            if (touched && len > (kind == "doc" ? 8 : 4)) print "long", name ":" start, len
-            len = 0; touched = 0; kind = ""
+        function close_run(next_line, above) {
+            above = kind == "doc" ||
+                next_line ~ /^(#\[|pub[ (]|(async |unsafe |const |extern )*fn |struct |enum |trait |impl[ <]|mod |type |const |static |macro_rules!)/
+            if (fresh * 2 >= len && len > (above ? 8 : 4)) print "long\t" name ":" start "\t" len
+            len = 0; fresh = 0; kind = ""
         }
         { sub(/\r$/, ""); line = $0; sub(/^[ \t]+/, "", line)
           is = line ~ /^\/\/!/ ? "file" : line ~ /^\/\/\// ? "doc" : line ~ /^\/\// ? "inline" : ""
-          if (is != kind) close_run()
-          if (is == "doc" || is == "inline") { if (!len) start = NR; kind = is; len++; if (NR in added) touched = 1 }
+          if (len && is != kind) close_run(line)
+          if (is == "doc" || is == "inline") { if (!len) start = NR; kind = is; len++; if (NR in added) fresh++ }
           if (NR in added && line != "" && is != "file") { if (is == "") code++; else comment++ } }
-        END { close_run(); print "sum", code + 0, comment + 0 }'
+        END { if (len) close_run(""); print "sum\t" code + 0 "\t" comment + 0 }' "$1"
 }
 
 # Measures every file changed between two commits.
 report() {
     local base="$1" head="$2" file ranges
-    added_ranges "$base" "$head" |
-        awk -F '\t' '{ if (!($1 in r)) order[++n] = $1; r[$1] = r[$1] $2 ":" $3 " " }
-                     END { for (i = 1; i <= n; i++) print order[i] "\t" r[order[i]] }' |
-        while IFS=$'\t' read -r file ranges; do
-            git show "$head:$file" | measure "$file" "$ranges"
-        done
+    added_ranges "$base" "$head" | while IFS=$'\t' read -r file ranges; do
+        git show "$head:$file" | measure "$file" "$ranges"
+    done
 }
 
 # "<code> <comment> <long comments>" of a report on stdin.
 totals() {
-    awk '$1 == "sum" { code += $2; comment += $3 } $1 == "long" { long++ }
+    awk -F '\t' '$1 == "sum" { code += $2; comment += $3 } $1 == "long" { long++ }
          END { print code + 0, comment + 0, long + 0 }'
 }
 
@@ -61,7 +67,9 @@ if [ "${1:-}" = "--history" ]; then
     [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] && [ $# -eq 2 ] || usage
     printf '%-9s %7s %8s %5s  %s\n' commit code comment long subject
     git log --first-parent -n "$2" --format='%h %s' origin/main | while read -r commit subject; do
-        read -r code comment long < <(report "$commit^" "$commit" | totals)
+        parent="$(git rev-parse -q --verify "$commit^" || git hash-object -t tree /dev/null)"
+        found="$(report "$parent" "$commit")"
+        read -r code comment long <<<"$(printf '%s\n' "$found" | totals)"
         printf '%-9s %7s %8s %5s  %.70s\n' "$commit" "$code" "$comment" "$long" "$subject"
     done
     exit 0
@@ -71,6 +79,6 @@ case "${1:-}" in -*) usage ;; esac
 [ $# -le 1 ] || usage
 base="$(git merge-base "${1:-origin/main}" HEAD)"
 found="$(report "$base" HEAD)"
-read -r code comment long < <(printf '%s\n' "$found" | totals)
+read -r code comment long <<<"$(printf '%s\n' "$found" | totals)"
 echo "comment-report: $comment comment lines added beside $code lines of code; $long longer than S11 aims for"
-printf '%s\n' "$found" | awk '$1 == "long" { print "  " $2 " (" $3 " lines)" }'
+printf '%s\n' "$found" | awk -F '\t' '$1 == "long" { print "  " $2 " (" $3 " lines)" }'

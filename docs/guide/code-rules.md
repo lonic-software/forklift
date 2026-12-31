@@ -45,20 +45,23 @@ One command, or one server request, reads each record once and passes it on. A c
 kept with the file or head it was read from, and is not used when that cannot be checked.
 
 - **Example:** reading the office again in each step of one command verifies the same chain again.
-- **Use:** `object_utils::load_tree_shared`, `audit_utils::verify_office_chain_memoized`.
+- **Use:** `object_utils::load_tree_shared` for trees the command visits again, and
+  `audit_utils::verify_office_chain_memoized`.
 - **Fine when:** something else may have changed the record in between and the decision depends on
   it, such as checking again under a lock.
 
 ### P3. Ask and save in bulk
 
 No network call, disk flush or durable write per item inside a loop. Collect the items, then send
-or save them together. If a store has no bulk method for what you need, add one; do not give it a
-default that loops one by one.
+or save them together. If a store has no bulk method for what you need, add one. Its default may
+loop only for stores where a single call is cheap; a store behind a network overrides it.
 
 - **Example:** a clone that saved 39,494 objects one by one took over five minutes on a Mac. The
   same clone from a bundle took 1.8 seconds.
-- **Use:** `WriteBatch` with `store_deferred`, `StoreIngest` and `BulkStoreSession` for local
-  objects; `objects_missing`, `kinds` and `get_within` on the serverless head's object store.
+- **Use:** `WriteBatch` with `store_deferred`, or `StoreIngest`, for local objects;
+  `objects_missing`, `kinds` and `get_within` on the serverless head's object store.
+  `BulkStoreSession` is only for a command that is the one writer in its process, never for a
+  server.
 - **Fine when:** the number of items is small and fixed, or each item must be durable before the
   next one starts.
 
@@ -82,8 +85,8 @@ makes progress, however little time it gets.
 
 ### P6. Wait only for what you need
 
-No file or network work while holding a lock that other requests share, and none directly on an
-async thread. Wait only for work that was already pending when you arrived. Do not flush data that
+No blocking file work on an async thread, and no file or network work while holding a lock that
+other requests wait on. Wait only for work that was already pending when you arrived. Do not flush data that
 can be thrown away.
 
 - **Example:** a gate that waits until nothing at all is pending can stay shut for as long as new
@@ -93,8 +96,10 @@ can be thrown away.
 
 ### P7. Run in parallel last, through the shared helpers
 
-Once P1 to P6 hold, run the independent work that is left in parallel, through the shared helpers.
-No other code asks for the number of cores or starts a group of threads of its own.
+Once P1 to P6 hold, run the independent work that is left in parallel. File and processor work goes
+through the shared helpers; no other code in the product asks for the number of cores or starts a
+group of threads of its own. Network requests run as async tasks (`JoinSet`, `buffer_unordered`)
+with a limit on how many run at once.
 
 - **Use:** `fanout_utils::fanout_map` for lists, `fanout_utils::prefetch_in_order` for reads that
   feed one writer, and `TaskExecutor` for folder trees. `fanout_utils` says when each one fits.
@@ -169,7 +174,7 @@ Use Forklift's own words for its concepts, and whole words instead of abbreviati
 
 | Verb | Meaning |
 |---|---|
-| `read_` | Reads a file or record from disk |
+| `read_` | Reads a file or record from disk, or the body of a request or response |
 | `load_` | Reads an object from the store |
 | `fetch_` | Gets something over the network |
 | `parse_` | Turns bytes or text into a value, with no file access |
@@ -230,16 +235,20 @@ A rule may be broken when following it would make the code worse. Write the exce
 code, with the rule's number and the reason, so nobody has to work it out again:
 
 ```rust
-// EXCEPTION P1: audit reads the whole history; that is its job.
+// EXCEPTION P7: this thread watches the deadline while the shared helper's workers are all busy.
 
 #[expect(clippy::too_many_lines, reason = "S4: one line per operation, no logic")]
 ```
 
-Use `#[expect]` for a rule Clippy can check: it warns once the exception is no longer needed. A
-long comment (S11) needs no note.
+Use `#[expect]` for a rule Clippy can check: it warns once the exception is no longer needed. The
+calls `clippy.toml` bans are the one case that keeps `#[allow]`, as [the
+conventions](contributing.md#3-conventions) say.
 
-- **Good reasons:** the rule's "Fine when" applies; a measurement shows that the rule makes it
-  slower; safety, crash order or a file format demands it.
+A rule's "Fine when" cases do not break it, so they need no note, unless the rule asks for a
+comment. Nor does a long comment (S11).
+
+- **Good reasons:** a measurement shows that the rule makes it slower; safety, crash order or a
+  file format demands it.
 - **Not good reasons:** it was already like this; it would be a large change; it is only a small
   case; a comment explains the problem instead of fixing it.
 
@@ -250,9 +259,10 @@ If one rule keeps collecting exceptions, the rule is wrong. Propose a change to 
 Most rules are checked in review for now. These parts are automatic:
 
 - `clippy.toml` bans calls that have a safer shared helper, and says which one to use.
-- The weekly `proof load perf` run compares Forklift with git.
-- `bin/comment-report` lists the comments a branch adds that are longer than S11 aims for. It never
-  fails. `bin/comment-report --history 20` shows the same numbers for the last 20 commits on
+- `proof load perf` compares Forklift with git, on pull requests that change the code and more
+  widely once a week.
+- `bin/comment-report` lists the comments that are mostly new on a branch and longer than S11 aims
+  for. It never fails because of them. `bin/comment-report --history 20` shows the same numbers for the last 20 commits on
   `main`.
 - The `code_rules` test in `crates/forklift/tests/integration/` fails when this page and
   `CLAUDE.md` do not list the same rules.

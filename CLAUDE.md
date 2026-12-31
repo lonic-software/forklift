@@ -7,7 +7,8 @@ Claude Code loads this file into every session. It has two parts: the code rules
 
 All new and changed code follows these rules. The full text, with examples and valid exceptions, is
 in [`docs/guide/code-rules.md`](docs/guide/code-rules.md): **read it before writing or reviewing
-code.** Break a rule only with a note beside the code: `// EXCEPTION P1: <reason>`.
+code.** Durability, verification and crash order come before every rule here. Apart from the "Fine
+when" cases listed there, break a rule only with a note beside the code: `// EXCEPTION P1: <reason>`.
 
 **Performance**, in this order: avoid work, do it once, in bulk, cheaply, and only then in parallel.
 
@@ -15,16 +16,18 @@ code.** Break a rule only with a note beside the code: `// EXCEPTION P1: <reason
   change; if it must grow with the repository, the comment says so.
 - **P2. Read or compute each thing once.** One command or request reads each record once and
   passes it on.
-- **P3. Ask and save in bulk.** No network call, flush or durable write per item in a loop; use
-  the batch helpers.
+- **P3. Ask and save in bulk.** No network call, flush or durable write per item in a loop, unless
+  each item must be durable before the next; use the batch helpers.
 - **P4. Keep the repeated step cheap.** In a loop, no new process, repeated folder check,
   current-directory lookup or text built only as a key.
 - **P5. A retry continues, it does not start over.** Interrupted work skips what is done, found
   out in bulk; every attempt makes progress.
-- **P6. Wait only for what you need.** No file or network work under a shared lock or on an async
-  thread; no flush for disposable data.
-- **P7. Run in parallel last, through the shared helpers.** Only after P1 to P6, and only through
-  `fanout_map`, `prefetch_in_order` or `TaskExecutor`.
+- **P6. Wait only for what you need.** No blocking file work on an async thread. No file or network
+  work under a lock that other requests wait on, unless the lock exists to protect that work. No
+  flush for disposable data.
+- **P7. Run in parallel last, through the shared helpers.** Only after P1 to P6. File and
+  processor work goes through `fanout_map`, `prefetch_in_order` or `TaskExecutor`; network requests
+  run as async tasks with a limit on how many at once.
 - **P8. Limit memory in bytes.** Stream instead of collecting; every cache states its limit;
   server limits count bytes.
 
@@ -47,8 +50,8 @@ code.** Break a rule only with a note beside the code: `// EXCEPTION P1: <reason
   text.
 - **S10. No `unwrap()` outside tests.** Return the error, or `expect("why it cannot fail")`.
 - **S11. Comments say why, and stay short.** Aim for 4 lines inside a function, 8 above one. Do
-  not restate the code. Longer is fine for ordering, safety, caller contracts, outside surprises
-  and rejected alternatives.
+  not restate the code. Longer is fine, without a note, for ordering, safety, caller contracts,
+  outside surprises and rejected alternatives.
 - **S12. Comments describe the code as it is now.** No review rounds, pull request numbers or
   accounts of what the code used to do.
 - **S13. Code that does the same thing looks the same.** Imports at the top, one `use` per module,

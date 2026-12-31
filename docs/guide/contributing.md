@@ -583,7 +583,7 @@ Core (`crates/forklift-core/src/`):
 | Remote protocol | `util/remote_utils`, `util/bundle_utils`, `model/remote` |
 | Hooks (provider seam) | `util/hook_utils`, `model/hooks` |
 | Config / identity | `util/config_utils`, `model/operator` |
-| Parallelism | `model/task` (the `TaskExecutor`) |
+| Parallelism | `model/task` (the `TaskExecutor`), `util/fanout_utils` |
 
 CLI (`crates/forklift/src/`): `cli.rs` (the clap command surface — the single
 source of truth for commands, flags, aliases, help), `main.rs` (dispatch),
