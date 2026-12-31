@@ -1831,7 +1831,7 @@ never finished cleanly, and under the same `staged_content_missing` refusal (exi
 `stack`) if the store lost a staged file's content. Here it matters more: the push resets the
 working copy, so a parked parcel naming lost content could never be popped back.
 
-A `park` that refuses leaves what is staged as it was.
+A `park` that refuses, or is stopped before it saved your work, leaves what is staged as it was.
 
 ---
 

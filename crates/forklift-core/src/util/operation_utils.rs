@@ -810,7 +810,7 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
                 };
                 Ok((RecoveryOutcome::RolledForward, unheld))
             } else {
-                // The working files were never touched; staging can still hold what park staged.
+                // Neither the working files nor the staging was touched.
                 Ok((RecoveryOutcome::Cleared, Vec::new()))
             }
         }

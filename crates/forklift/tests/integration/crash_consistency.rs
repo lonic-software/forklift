@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use forklift_core::util::file_utils::{self, CRASH_POINT_EXIT_CODE};
-use forklift_core::util::object_utils;
+use forklift_core::util::{inventory_utils, object_utils};
 
 const FORKLIFT: &str = env!("CARGO_BIN_EXE_forklift");
 
@@ -590,12 +590,26 @@ fn operation_standing(warehouse: &Path) -> bool {
     forklift_core::util::operation_utils::read().unwrap().is_some()
 }
 
+/// The staging of the warehouse's main bay, byte for byte: each registered folder and its shard.
+fn staging(warehouse: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    let _scope = forklift_core::globals::StorageRootScope::enter(warehouse);
+    let folders = file_utils::retrieve_inventory_metadata_or_none().unwrap().1;
+
+    folders
+        .into_iter()
+        .flatten()
+        .map(|folder| {
+            let key = inventory_utils::metadata_entry_to_key(&folder);
+            let shard = file_utils::retrieve_inventory_or_none_by_key(key).unwrap().1;
+            (folder, shard)
+        })
+        .collect()
+}
+
 /// Extends the crash-consistency spine to `park` push's own object batch (DESIGN.html §5.0 D
 /// item 10, finding #3): every tree object and the parcel object are staged into one shared
-/// `WriteBatch`, finished once before the signature sidecar and the parked-list record, and
-/// `refresh_tracked_entries`'s own blob batch is finished before any shard it rewrites becomes
-/// visible. Stop `park` at every rename, and after each stop either see no new parked entry
-/// (nothing to check) or pop the one that did commit — a real read of every tree and blob the
+/// `WriteBatch`, finished once before the signature sidecar and the parked-list record. Stop `park` at every rename, and after each stop either see no new parked entry
+/// and the staging as it was, or pop the one that did commit — a real read of every tree and blob the
 /// parcel references, which fails loudly on a torn or missing object.
 ///
 /// A stop inside park's operation bracket leaves its marker, and every later park refuses until
@@ -620,6 +634,7 @@ fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_miss
     assert!(area.run(&["stack", "-m", "base"]).status.success());
 
     let before = std::cell::Cell::new(0usize);
+    let staged_before = std::cell::RefCell::new(Vec::new());
     let mut parked = 0usize;
 
     let stopped = crash_at_every_rename(
@@ -632,6 +647,7 @@ fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_miss
             area.assert_stocktake_reads(&format!("before park crash point {at}"));
             rewrite_corpus(&files, &format!("park {at}"));
             before.set(parked_count(&warehouse));
+            staged_before.replace(staging(&warehouse));
         },
         |at, _| {
             if operation_standing(&warehouse) {
@@ -656,6 +672,11 @@ fn stopping_park_at_every_rename_never_leaves_a_parked_parcel_referencing_a_miss
                     "park crash point {at}: pop of a park that committed must read back every object \
                      it referenced, stderr: {}",
                     String::from_utf8_lossy(&pop.stderr)
+                );
+            } else {
+                assert!(
+                    staging(&warehouse) == *staged_before.borrow(),
+                    "park crash point {at}: a park that did not commit must leave the staging as it was"
                 );
             }
         },

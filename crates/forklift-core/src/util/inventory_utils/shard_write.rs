@@ -160,9 +160,9 @@ impl<'a> ShardPublish<'a> {
 }
 
 /// The one funnel for shard content: every producer that rewrites shards publishes through here —
-/// `load`'s walk (`create_inventory_for_directory`'s join point), `park`'s working-directory refresh
-/// (`refresh_tracked_entries`), [`ShardMutationBatch::publish`], and every single-shard write
-/// through [`write_shard_mutation`] — and this decides every rollup from what is on disk.
+/// `load`'s walk (`create_inventory_for_directory`'s join point), [`ShardMutationBatch::publish`],
+/// and every single-shard write through [`write_shard_mutation`] — and this decides every rollup
+/// from what is on disk.
 ///
 /// Under [`SHARD_MUTATION_LOCK`], each shard of `writes` is read as it is on disk and classified:
 ///

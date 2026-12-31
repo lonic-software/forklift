@@ -5,7 +5,7 @@ use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::enums::inventory_item_state::InventoryItemState;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
-use forklift_core::error::{append_to_message, sanitize};
+use forklift_core::error::sanitize;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::parcel_action::ParcelAction;
 use forklift_core::util::lock_utils::ParkedLock;
@@ -30,32 +30,9 @@ use std::collections::BTreeSet;
 /// head. Untracked files are left alone. Given `paths`, only the changes at or under them are
 /// parked and reset; every other file keeps its working content and its staging.
 ///
-/// A park that refuses leaves the staging as it found it.
+/// The staging is written only once the parcel is listed, so a park that refuses or is killed
+/// before that leaves it as it found it.
 pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), String> {
-    let mut replaced = None;
-    let result = refresh_and_park(name, paths, &mut replaced).await;
-
-    let (Err(refusal), Some(replaced)) = (&result, replaced) else {
-        return result;
-    };
-
-    replaced.put_back().map_err(|failed| {
-        append_to_message(
-            refusal.clone(),
-            &format!("What was staged could not be put back either: {}", failed),
-        )
-    })?;
-
-    result
-}
-
-/// [`park_changes`]. `replaced` holds what the refresh replaced in the staging, until the operation
-/// marker stands: from there `heal` finishes the park or clears its marker.
-async fn refresh_and_park(
-    name: Option<&str>,
-    paths: &[String],
-    replaced: &mut Option<inventory_utils::ReplacedShards>,
-) -> Result<(), String> {
     if let Some(name) = name {
         park_utils::validate_name(name)?;
     }
@@ -116,17 +93,16 @@ async fn refresh_and_park(
 
     let head_tree_hash = object_utils::load_parcel(&head)?.tree_hash;
 
-    // Stage the work in progress, or only the part under the paths: modified tracked files are
-    // rehashed, deleted tracked files become staged removals. Untracked files stay untracked. Its own blob
-    // stores are already batched internally (DESIGN.html §5.0 D item 10, finding #3). The
-    // rebuild below anchors before it, so a file edited after the refresh is never trusted.
+    // Take in the work in progress, or only the part under the paths: modified tracked files are
+    // rehashed, deleted ones become removals, untracked files stay untracked. The staging rebuild
+    // below is anchored here, so a file edited after the refresh is never trusted.
     let anchor = file_utils::take_stat_anchor()?;
 
-    *replaced = Some(if paths.is_empty() {
+    let refreshed = if paths.is_empty() {
         inventory_utils::refresh_tracked_entries(park_refusal)?
     } else {
         inventory_utils::refresh_tracked_entries_under(&paths, park_refusal)?
-    });
+    };
 
     // In a scoped (sparse) bay the inventory holds only the in-scope subtree(s); splice it
     // onto the head's spine exactly like `stack` does (§3.2), so the parked parcel commits the
@@ -144,18 +120,13 @@ async fn refresh_and_park(
     // `stack_utils::stack_parcel`'s identical batch, which this mirrors.
     let batch = std::sync::Arc::new(file_utils::WriteBatch::new());
 
-    // Read fresh (not `stack`'s shared `PreparedInventory`, which exists to avoid re-parsing
-    // shards across several steps of one `stack` — `park` only reads the inventory once here),
-    // but after `refresh_tracked_entries` above so this snapshot reflects the just-rehashed
-    // working directory, not stale pre-refresh content. Passing the head and the scope gives
-    // this read and the tree build the same rollup-based skip `stack` has: a subtree whose
-    // shard's rollup already matches the head subtree hash is not read here, nor hashed or
-    // (re)stored — its parent's tree includes it by hash. `park` as a whole still reads every
-    // shard: the conflict check does, and a whole park's refresh above.
-    let prepared = std::sync::Arc::new(inventory_utils::prepare_stack_inventory(Some((
-        &head_tree_hash,
-        &scope,
-    )))?);
+    // Passing the head and the scope gives this read and the tree build the same rollup-based
+    // skip `stack` has: a subtree whose shard's rollup already matches the head subtree hash is
+    // not read here, nor hashed or (re)stored; its parent's tree includes it by hash.
+    let prepared = std::sync::Arc::new(inventory_utils::prepare_refreshed_inventory(
+        Some((&head_tree_hash, &scope)),
+        &refreshed,
+    )?);
 
     // `prepare_stack_inventory` stops collecting at the first conflict entry it finds (sorted key
     // order), so `prepared.shards` is silently *incomplete* past that point when `has_conflict`
@@ -329,7 +300,6 @@ async fn refresh_and_park(
         operation.park_name = Some(name.clone());
         operation.pathspec = paths.clone();
         operation_utils::raise(&operation)?;
-        *replaced = None;
 
         #[cfg(test)]
         tests::BEFORE_PARKED_WRITE.with(|seam| seam.take().map(|seam| seam())).transpose()?;
