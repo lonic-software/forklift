@@ -68,9 +68,9 @@
 //!   bounded by one chunk, not by the object's size — aborting the moment the running total passes
 //!   [`MAX_STAGED_OBJECT_BYTES`], the hard ceiling regardless of path. The form check holds only
 //!   the header and a blob's version, except for a tree, parcel or recipe, which it holds up to
-//!   core's whole-object ceiling (`MAX_OBJECT_BYTES`) to parse, refusing one past it (and never
+//!   core's whole-object ceiling (`MAX_OBJECT_BYTES`) to check, refusing one past it (and never
 //!   holding one whose header declares it past it). The verifier Lambda's store never holds one:
-//!   it leaves it staged for the lift commit, in the control plane, sized to parse it
+//!   it leaves it staged for the lift commit, in the control plane, sized to hold it
 //!   ([`S3ObjectStore::leaving_large_structured_staged`]). Once the hash
 //!   and the form are known good, promotion moves the bytes with a server-side `CopyObject` rather
 //!   than re-uploading them from a buffer this process would otherwise have had to hold.
@@ -301,7 +301,7 @@ pub struct S3ObjectStore {
     warehouse: String,
     bridge: AsyncBridge,
     /// Whether [`ObjectStore::verify_and_promote`] streams a tree, parcel or recipe at or above
-    /// [`STREAMING_THRESHOLD_BYTES`], holding it to parse it, or leaves it staged
+    /// [`STREAMING_THRESHOLD_BYTES`], holding it to check it, or leaves it staged
     /// ([`PromoteOutcome::LeftStaged`]). See [`S3ObjectStore::leaving_large_structured_staged`].
     holds_large_structured: bool,
 }
@@ -471,8 +471,8 @@ impl S3ObjectStore {
     /// This store, made to leave a staged tree, parcel or recipe at or above
     /// [`STREAMING_THRESHOLD_BYTES`] staged rather than promote it: `verify_and_promote` answers
     /// [`PromoteOutcome::LeftStaged`] for it as soon as its header is read. The verifier Lambda's
-    /// store, whose memory stays flat whatever it is sent: parsing such an object holds several
-    /// times its bytes (core measured eight to nine for a tree, four for a recipe), so it is left to
+    /// store, whose memory stays flat whatever it is sent: checking such an object holds all its
+    /// bytes, and several times them for a recipe (core measured about four), so it is left to
     /// the control plane, the larger function (docs/DEPLOYMENT.md "Memory sizing" says what a tree
     /// near the ceiling needs). A client names every tree, parcel and recipe among the objects its
     /// lift commit promotes, so the commit promotes it there; one named only as a blob stays

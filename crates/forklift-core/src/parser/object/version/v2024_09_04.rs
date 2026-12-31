@@ -133,6 +133,26 @@ pub fn parse(offset: usize, content: &[u8]) -> Result<ParsedObject, String> {
     parsed_object
 }
 
+/// Check that [`parse`] reads the given bytes, without building a tree (version `v2024_09_04`).
+///
+/// # Arguments
+/// * `offset`  - The offset to start parsing at. This should be the byte *after*
+///   the loose object format version.
+/// * `content` - The bytes of the loose object.
+///
+/// # Returns
+/// * `Ok(())`      - If the object parses.
+/// * `Err(String)` - The error message.
+pub fn check(offset: usize, content: &[u8]) -> Result<(), String> {
+    let (object_header, bytes_read) = read_header(offset, content)?;
+
+    match object_header.object_type {
+        ObjectType::Tree => parser::object::tree::tree_parser::check_tree(offset + bytes_read, content),
+        ObjectType::Blob | ObjectType::Parcel | ObjectType::Recipe | ObjectType::Chunk =>
+            parse(offset, content).map(|_| ()),
+    }
+}
+
 /// Read the header part of a loose object (version `v2024_09_04`): the type VLQ, the content
 /// length VLQ, then a null byte.
 ///

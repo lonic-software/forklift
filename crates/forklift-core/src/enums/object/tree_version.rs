@@ -1,4 +1,4 @@
-use crate::model::tree_item::TreeItem;
+use crate::model::tree_item::{TreeEntry, TreeItem};
 
 const CODE_VERSION_2024_09_04: u64 = 1;
 const CODE_VERSION_2026_07_02: u64 = 2;
@@ -54,20 +54,37 @@ impl TreeVersion {
         move |t: &TreeItem| builder_fn(self.code(), t)
     }
 
-    /// Get the entry parser function for the version. It returns the raw entries; callers go
-    /// through `tree_parser::parse_tree`, which validates them.
+    /// Read the entry at `offset`, borrowing it from `content`. It is returned as stored; callers
+    /// go through `tree_parser`, which validates it.
+    ///
+    /// # Arguments
+    /// * `offset`  - Where the entry starts.
+    /// * `content` - The bytes of the tree object.
     ///
     /// # Returns
-    /// * `impl Fn(usize, &[u8]) -> Result<Vec<TreeItem>, String>` - The entry parser function.
-    pub fn get_parser(&self) -> impl Fn(usize, &[u8]) -> Result<Vec<TreeItem>, String> + '_ {
-        let parser_fn = match self {
+    /// * `Ok((TreeEntry, usize))` - The entry and the number of bytes read, at least one.
+    /// * `Err(String)`            - The error message.
+    pub fn read_entry<'a>(&self, offset: usize, content: &'a [u8]) -> Result<(TreeEntry<'a>, usize), String> {
+        match self {
             TreeVersion::V2024_09_04 =>
-                crate::parser::object::tree::version::v2024_09_04::parse,
+                crate::parser::object::tree::version::v2024_09_04::read_entry(offset, content),
             TreeVersion::V2026_07_02 =>
-                crate::parser::object::tree::version::v2026_07_02::parse,
-        };
+                crate::parser::object::tree::version::v2026_07_02::read_entry(offset, content),
+        }
+    }
 
-        move |offset, content| parser_fn(offset, content)
+    /// Append the bytes the version writes for `entry`.
+    ///
+    /// # Arguments
+    /// * `content` - The content to add the entry to.
+    /// * `entry`   - The entry to write.
+    pub fn write_entry(&self, content: &mut Vec<u8>, entry: &TreeEntry<'_>) {
+        match self {
+            TreeVersion::V2024_09_04 =>
+                crate::builder::object::tree::version::v2024_09_04::write_entry(content, entry),
+            TreeVersion::V2026_07_02 =>
+                crate::builder::object::tree::version::v2026_07_02::write_entry(content, entry),
+        }
     }
 
     /// Get the latest version of the tree object format.
