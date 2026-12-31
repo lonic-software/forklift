@@ -1028,6 +1028,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A remote of another protocol version is refused with the side to update.** The message said
+  "Update the older side." without saying which side that was. It now says either to update this
+  Forklift or that whoever runs the remote has to update it. The version is also read before the rest
+  of the handshake, so a remote whose handshake has another shape is no longer reported as "not
+  valid JSON".
+
 - **The first lift to a new remote no longer fails over a redaction it brings itself.** Lifting a
   warehouse that holds an applied redaction to a remote that had never seen it, as when moving to
   another server, sent `@redactions` first, so the remote applied the redaction and then refused the
