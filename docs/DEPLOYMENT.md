@@ -158,14 +158,14 @@ the threshold itself); at or above it, a blob or chunk is **never** buffered —
 stream-hashed in chunks and promoted with a server-side `CopyObject`, so memory use there is
 bounded by one read chunk, not by the object's size (up to the hard `MAX_STAGED_OBJECT_BYTES` cap
 of 5 GiB, S3's own single-`PUT` maximum). A tree, parcel or recipe at or above it is held whole, up
-to `MAX_OBJECT_BYTES` (64 MiB), and checked. Checking a tree takes almost nothing beside its bytes,
-which sit in a buffer of at most twice their size. A recipe is parsed, which holds its bytes, the
+to `MAX_OBJECT_BYTES` (64 MiB), and checked. Checking a tree takes its longest entry's bytes
+beside its own, which sit in a buffer that may be twice their size. A recipe is parsed, which holds its bytes, the
 parsed value and the rebuilt bytes compared against them: measured in `forklift-core` at about four
 times its size. The control plane also holds the body it read from S3 beside these, which the figures
 do not include.
 
 * **Verifier Lambda:** only ever calls `verify_and_promote`, and leaves a large tree, parcel or
-  recipe staged for the lift commit rather than parse it, so its memory floor is small and flat
+  recipe staged for the lift commit rather than hold it, so its memory floor is small and flat
   regardless of blob size. **256 MB** is a reasonable default; there is no legitimate staged
   object whose promotion needs more.
 
@@ -177,8 +177,9 @@ do not include.
   `materialize`) — an unbounded, whole-object buffer, capped only by the write-time ceiling
   `MAX_OBJECT_BYTES` (64 MiB; `forklift-core`'s `object_utils.rs` — the one object type besides a
   very large tree that can legitimately approach it). One such buffer is held at a time (the
-  walk is sequential), so the audit's own floor is "one 64 MiB buffer plus normal JSON/SDK
-  overhead", not "one 8 MiB buffer".
+  walk is sequential), so the audit's own floor is one 64 MiB buffer plus normal JSON/SDK
+  overhead, not one 8 MiB buffer. What it parses from a tree comes on top, and for a very large
+  directory that is the larger part (the recommended default, below).
 
   The `batch` endpoint is the third sink, and the largest: the bundle it answers with is held
   whole until it is offloaded. `Head::batch` stops adding objects once the bundle holds
@@ -199,11 +200,11 @@ do not include.
   its signature sidecar when the scratch lacks one.
 
   Recommended default: **512 MB**, which also buys proportionally more CPU (Lambda ties CPU
-  allocation to configured memory) for the audit's own work. A tree the audit reads is also parsed,
-  which `forklift-core` measures at two and a half to three times the tree's size beside its bytes.
-  A lift that replaces a tree near the 64 MiB ceiling holds the new tree parsed while it reads and
-  parses the old one: about 400 MiB by those figures, which leaves the 512 MB default little room.
-  That case has not been measured on a deployed function. If your warehouses may hold a directory
+  allocation to configured memory) for the audit's own work. The 512 MB default cannot take
+  a lift that replaces a tree near the 64 MiB ceiling. The audit holds the new tree parsed, the old
+  one parsed (two and a half to three times a tree's size each) and an index of the old one's
+  entries, all at once: about nine times the tree's size, over 512 MiB, by a measurement of those
+  three alone outside a deployed function. If your warehouses may hold a directory
   that large (several hundred thousand entries), size the function for it, **1024 MB** or more; a
   batch whose budget is crossed by such a tree or recipe also holds a bundle of nearly 100 MiB.
 

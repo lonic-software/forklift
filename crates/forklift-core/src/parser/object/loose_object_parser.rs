@@ -94,8 +94,8 @@ pub fn parse(input: &[u8]) -> Result<ParsedObject, String> {
 }
 
 /// Check that [`parse`] reads the given bytes, for a caller that does not need the object. A tree
-/// is checked without being built, so it costs almost no memory beside its bytes; the other types
-/// are parsed.
+/// is checked without being built, so it costs its longest entry's bytes beside its own; the other
+/// types are parsed.
 ///
 /// # Arguments
 /// * `input` - The bytes of the loose object.

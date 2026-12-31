@@ -1347,7 +1347,7 @@ enum StreamHeader {
 /// [`update`](Self::update), check the hash, then [`finish`](Self::finish) it.
 ///
 /// It holds the header, the start of a blob's body, and the whole of a tree, parcel or recipe up to
-/// the whole-object ceiling, since those are parsed. A blob or chunk is never held, and a blob is
+/// the whole-object ceiling, since those are checked whole. A blob or chunk is never held, and a blob is
 /// not held to the whole-object ceiling (the streaming store's callers bound a blob's length
 /// themselves). A tree, parcel or recipe longer than the ceiling is refused, and one whose header
 /// declares it so is never held at all.
@@ -1500,9 +1500,10 @@ impl ObjectFormCheck {
 
 /// Store an object streamed from `reader`, bounding memory to a small constant for a blob or a
 /// chunk whatever its size or declared length, for a tree, which is held whole and checked where it
-/// lies, to a buffer of its bytes (at most twice them while the buffer grows), and for a parcel or
-/// recipe, which is parsed whole, to a multiple of its bytes (its bytes, the parsed value and the
-/// rebuilt bytes it is compared against; about four for a recipe) — the unconditional defense behind the bundle-import
+/// lies, to a buffer of its bytes, which doubles as it grows, and one of its longest entry's, and for
+/// a parcel or recipe, which is parsed whole, to a multiple of its bytes (its bytes, the parsed
+/// value and the rebuilt bytes it is compared against; about four for a recipe) — the
+/// unconditional defense behind the bundle-import
 /// bomb ceiling (DESIGN.html §9.4b, §5.0 row D item 7). Exactly `expected_len` bytes are read (a
 /// shorter stream is reported as truncation), hashed through an incremental Blake3, and
 /// zstd-encoded incrementally to a temp file in the object's own shard folder; the temp file is
@@ -1517,7 +1518,7 @@ impl ObjectFormCheck {
 /// whose payload exceeds `MAX_CHUNK_BYTES` is refused mid-stream, exactly as
 /// [`store_object_bytes`] refuses it whole. So is the object's form, as [`enforce_header_policy`]
 /// holds it: a malformed header or blob version is refused, and a tree, parcel or recipe is held
-/// in memory and parsed before it is promoted, or refused when it is above the whole-object
+/// in memory and checked before it is promoted, or refused when it is above the whole-object
 /// ceiling. Every refusal of form but the chunk ceiling's is made only once the hash verifies, so
 /// damaged bytes are reported as damage; a chunk past its ceiling is refused mid-stream, before
 /// its hash is known, since no hash would make it storable.
@@ -2371,8 +2372,9 @@ mod tests {
     /// allocator sees (not zstd's C-side context), with room to spare over the measured ~170 KiB.
     const STREAMED_BLOB_PEAK_BYTES: usize = 512 * 1024;
 
-    /// The multiple of its bytes a streamed tree may hold at its peak: the bytes alone, in a
-    /// buffer that doubles as it grows. A tree is checked where it lies, so nothing is built.
+    /// The multiple of its bytes a streamed tree of many entries may hold at its peak: the bytes, in
+    /// a buffer that doubles as it grows, and next to nothing beside them. A tree is checked where
+    /// it lies, so nothing is built.
     const STREAMED_TREE_FACTOR: usize = 2;
 
     /// The multiple of its bytes a streamed recipe may hold at its peak: the bytes, the parsed

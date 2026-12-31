@@ -29,8 +29,8 @@ pub fn parse_tree(offset: usize, content: &[u8]) -> Result<TreeItem, String> {
 }
 
 /// Check a tree object as [`parse_tree`] does, without building the tree: it reads the entries
-/// where they lie, so it holds no more than one entry's bytes at a time, however large the tree.
-/// It is what a store that only takes the object in needs.
+/// where they lie, so beside the tree's bytes it holds a buffer of its longest entry's, however
+/// large the tree. It is what a store that only takes the object in needs.
 ///
 /// Every entry is validated here, once, for every format version: a tree may have arrived from a
 /// remote, and checkout joins its entry names into filesystem paths, so no consumer may see a

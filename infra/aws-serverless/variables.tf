@@ -162,7 +162,7 @@ variable "architecture" {
 }
 
 variable "control_plane_memory_mb" {
-  description = "Control-plane Lambda memory, in MB. Default 512 per docs/DEPLOYMENT.md \"Memory sizing\"; raise to 1024 or more if warehouses may hold a tree near the 64 MiB object ceiling, since a lift that replaces one holds the old and the new tree parsed, each at up to three times its size."
+  description = "Control-plane Lambda memory, in MB. Default 512 per docs/DEPLOYMENT.md \"Memory sizing\"; raise to 1024 or more if warehouses may hold a tree near the 64 MiB object ceiling, since a lift that replaces one holds the old and the new tree parsed and an index of the old one, about nine times its size together."
   type        = number
   default     = 512
 

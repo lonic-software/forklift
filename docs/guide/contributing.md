@@ -304,8 +304,8 @@ Fuzzed, with a memory bound:
   (`office_utils::parse_user_record`, `parse_key_record`), in their modules' unit tests;
 - the streaming store (`object_utils::store_object_stream`), measured on large inputs rather
   than fuzzed: a blob holds a constant whatever its size, a tree, which is checked where
-  it lies, its own bytes, and a recipe, which is parsed whole, about four times its bytes. The same
-  test holds a tree a reader does parse to three times its bytes.
+  it lies, its own bytes and its longest entry's, and a recipe, which is parsed whole, about four
+  times its bytes. The same test holds a tree a reader does parse to three times its bytes.
 
 The allocator counts only what Rust allocates. zstd's decoder context and window are C
 allocations it does not see, so the pack and bundle bounds cover their Rust side only; the
