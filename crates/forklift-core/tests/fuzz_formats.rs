@@ -1270,8 +1270,9 @@ fn a_costly_cell_stays_within_its_bound() {
     let refused = [
         ("dotted keys", format!("{head}a = [{}0]\n", filled(&dotted))),
         ("table headers", format!("{head}{}", filled("[a]\n"))),
-        // One string each: a second would put the scan back in step with the parser.
-        ("dotted keys after a multi-line string", format!("{head}a = [\"\"\"a\"\"\"\", {}0]\n", filled(&dotted))),
+        // One string each and no newline at the end: a second string would put the scan back in step
+        // with the parser, and a newline would be refused as part of the string.
+        ("dotted keys after a multi-line string", format!("{head}a = [\"\"\"a\"\"\"\", {}0]", filled(&dotted))),
         ("dotted keys after a broken string", format!("{head}a = [\"a\n, {}0]", filled(&dotted))),
         ("packed tables", array("{a={a=0}}")),
         ("packed arrays", format!("{head}a = [{}[0]]\n", filled("[0],"))),
