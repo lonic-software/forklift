@@ -1266,11 +1266,13 @@ fn a_costly_cell_stays_within_its_bound() {
         peak_alloc::assert_within("meta_cell", shape, cell.len(), peak, 512, 64 * 1024);
     }
 
+    let dotted = format!("{{ {}a = 0 }}, ", "a.".repeat(69));
     let refused = [
-        ("dotted keys", array(&format!("{{ {}a = 0 }}", "a.".repeat(69)))),
+        ("dotted keys", format!("{head}a = [{}0]\n", filled(&dotted))),
         ("table headers", format!("{head}{}", filled("[a]\n"))),
-        ("dotted keys after a multi-line string", array(&format!("\"\"\"a\"\"\"\", {{ {}a = 0 }}", "a.".repeat(69)))),
-        ("dotted keys after a broken string", format!("{head}s = \"a\n{}", filled(&format!("{}a = 0\n", "a.".repeat(69))))),
+        // One string each: a second would put the scan back in step with the parser.
+        ("dotted keys after a multi-line string", format!("{head}a = [\"\"\"a\"\"\"\", {}0]\n", filled(&dotted))),
+        ("dotted keys after a broken string", format!("{head}a = [\"a\n, {}0]", filled(&dotted))),
         ("packed tables", array("{a={a=0}}")),
         ("packed arrays", format!("{head}a = [{}[0]]\n", filled("[0],"))),
         ("over the limit", format!("{head}a = \"{}\"\n", "x".repeat(MAX_CELL_BYTES))),

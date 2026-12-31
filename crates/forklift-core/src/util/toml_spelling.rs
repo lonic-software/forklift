@@ -285,7 +285,7 @@ mod tests {
             "s = \"\\\\\"a.b\n",
             // Text after a string the scan could take for more of the string.
             "s = \"\"\"a\"\"\"\"\na.b = 1\n", "s = \"\"\"a\"b\"\"\"\na.b = 1\n", "s = \"a\na.b = 1\n",
-            "s = \"a\\\na.b = 1\n", "s = \"a\tb\"\n", "s = \"\u{7f}\"\n",
+            "s = \"a\\\na.b = 1", "s = \"a\tb\"\n", "s = \"\u{7f}\"\n",
         ];
         for text in foreign {
             assert!(!may_be_written(text), "{:?}", text);
