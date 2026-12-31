@@ -142,7 +142,7 @@ pub(crate) fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
 /// reverse of [`strip_verbatim_units`], built on every platform for the same reason.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn verbatim_units(full: Vec<u16>) -> Vec<u16> {
-    /// What `std` still passes plain: a folder's limit, 12 units below a file's.
+    /// The longest folder path Windows takes plain, 12 units below a file's.
     const LONGEST_PLAIN: usize = 247;
 
     let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
