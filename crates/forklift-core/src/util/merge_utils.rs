@@ -26,8 +26,8 @@ pub(crate) const FILE_NAME_CONSOLIDATION_COPY: &str = "consolidation-copy";
 
 /// The most steps the search for one side's line matches may take (see
 /// [`lcs::line_matches_within`]), a few seconds; past it the file becomes a whole-file conflict. A
-/// file's length alone never gets there: it takes two long versions with many shared lines in a
-/// thoroughly different order.
+/// file's length alone never gets there: it takes a long file of recurring lines, tens of thousands
+/// of them deleted or in another order.
 const MAX_MERGE_STEPS: u64 = 1_000_000_000;
 
 /// The result of a three-way content merge.
@@ -1020,10 +1020,13 @@ pub fn merge_file_contents(
 
     // For each base line: the index of the matching line in ours / theirs, or None where the side
     // diverges.
-    let matches_ours = lcs::line_matches_within(&base_lines, &our_lines, MAX_MERGE_STEPS);
-    let matches_theirs = lcs::line_matches_within(&base_lines, &their_lines, MAX_MERGE_STEPS);
+    let matches =
+        lcs::line_matches_within(&base_lines, &our_lines, MAX_MERGE_STEPS).and_then(|ours| {
+            let theirs = lcs::line_matches_within(&base_lines, &their_lines, MAX_MERGE_STEPS)?;
+            Some((ours, theirs))
+        });
 
-    let (Some(matches_ours), Some(matches_theirs)) = (matches_ours, matches_theirs) else {
+    let Some((matches_ours, matches_theirs)) = matches else {
         // Fall back to a whole-file conflict: correctness over cleverness.
         return conflict_chunk(&our_lines, &base_lines, &their_lines, ours_label, theirs_label);
     };
@@ -2302,7 +2305,7 @@ mod tests {
         assert_eq!(merged, "ONE\ntwo\nthree\nfour\nFIVE\n");
     }
 
-    /// Revert: give up on files over 20,000 lines, as the merge once did → a conflict, red.
+    /// Revert: give up on files over 20,000 lines → a conflict, red.
     #[test]
     fn far_apart_changes_to_a_long_file_merge_cleanly() {
         let lines: Vec<String> = (0..60_000).map(|i| format!("line {}\n", i % 7_000)).collect();

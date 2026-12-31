@@ -118,9 +118,9 @@ pub fn myers_matches_within<T: Eq>(a: &[T], b: &[T], budget: u64) -> Option<Vec<
     Some(matches)
 }
 
-/// The line matches git's default diff makes between two versions of a file, for `blame` and the
-/// merge: a longest common subsequence ([`myers_matches_within`]) whose changed runs are then slid to
-/// where git puts them ([`slide_changes`]). The slide is not counted against the budget.
+/// The line matches between two versions of a file, for `blame` and the merge: a longest common
+/// subsequence ([`myers_matches_within`]) whose changed runs are then slid to where git puts them
+/// ([`slide_changes`]). The slide is not counted against the budget.
 ///
 /// # Arguments
 /// * `old` - The lines of the old version (the returned vector has one entry per line).
