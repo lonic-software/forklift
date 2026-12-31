@@ -969,20 +969,12 @@ fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String
         }
     }
 
+    // An origin that cannot be reached refuses here, before anything changes.
+    shift_utils::ensure_writes_present(&found.due(&writes)?)?;
     shift_utils::apply_ops(&removals, &removed_dirs)?;
 
-    // Judged only now: what stood in a write's way may have been one of the removals. Content that
-    // cannot be fetched stops the recovery here, and the next run goes on from what this one left.
-    let mut due: Vec<FileOp> = Vec::new();
-
-    for op in writes {
-        let FileOp::Write { path, hash, item_type, is_new } = op else { continue };
-
-        if found.is_due(&path, &hash, item_type, is_new)? {
-            due.push(FileOp::Write { path, hash, item_type, is_new: false });
-        }
-    }
-
+    // Judged again: what stood in a write's way may have been one of the removals.
+    let due = found.due(&writes)?;
     shift_utils::ensure_writes_present(&due)?;
     shift_utils::apply_ops(&due, &[])
 }
@@ -1015,6 +1007,27 @@ impl FoundFiles {
     /// Whether the file at `path`, which the `from` tree has, is there with that tree's content.
     fn at_from(&self, path: &str) -> bool {
         is_reachable(path) && standing_at(path).is_some() && !self.off_from.contains(path)
+    }
+
+    /// The writes among `writes` that are due as the working directory stands now (see
+    /// [`FoundFiles::is_due`]). None is new: a stop may have left the `from` tree's file there.
+    fn due(&self, writes: &[FileOp]) -> Result<Vec<FileOp>, String> {
+        let mut due = Vec::new();
+
+        for op in writes {
+            let FileOp::Write { path, hash, item_type, is_new } = op else { continue };
+
+            if self.is_due(path, hash, *item_type, *is_new)? {
+                due.push(FileOp::Write {
+                    path: path.clone(),
+                    hash: hash.clone(),
+                    item_type: *item_type,
+                    is_new: false,
+                });
+            }
+        }
+
+        Ok(due)
     }
 
     /// Whether the write of a file of the `to` tree is still to be made, and over nothing of the
