@@ -10,7 +10,7 @@ use crate::util::{byte_utils, object_utils};
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the header section.
+///   the header section.
 /// * `content` - The bytes of the tree object.
 ///
 /// # Returns
@@ -42,7 +42,7 @@ pub fn parse_tree(offset: usize, content: &[u8]) -> Result<TreeItem, String> {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the header section.
+///   the header section.
 /// * `content` - The bytes of the tree object.
 ///
 /// # Returns
@@ -314,6 +314,18 @@ mod tests {
         // The positive twin: two different names parse.
         let bytes = tree_bytes(&[("x", HASH, DirEntryType::Normal), ("y", HASH, DirEntryType::Tree)]);
         assert!(parse_tree(0, &bytes).is_ok());
+    }
+
+    #[test]
+    fn two_entries_of_one_kind_sharing_a_name_are_refused_naming_it() {
+        for item_type in [DirEntryType::Normal, DirEntryType::Tree] {
+            // The builder's tree model cannot hold the repeat, so the second entry is appended.
+            let mut bytes = tree_bytes(&[("x", HASH, item_type)]);
+            TreeVersion::V2026_07_02.write_entry(&mut bytes, &TreeEntry { name: "x", hash: HASH, item_type });
+
+            let error = parse_tree(0, &bytes).err().expect("the tree must be refused");
+            assert!(error.contains("more than one entry named \"x\""), "{}", error);
+        }
     }
 
     /// Every order of up to four entries, of three names and both kinds, in both format versions:

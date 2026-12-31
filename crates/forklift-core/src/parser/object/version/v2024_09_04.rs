@@ -137,7 +137,7 @@ pub fn parse(offset: usize, content: &[u8]) -> Result<ParsedObject, String> {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the loose object format version.
+///   the loose object format version.
 /// * `content` - The bytes of the loose object.
 ///
 /// # Returns
