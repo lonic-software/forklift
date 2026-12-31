@@ -534,7 +534,7 @@ pub fn build_partial_bundle(hashes: &[String], byte_budget: u64) -> Result<Parti
             return Ok(PartialBundle { bytes: bundle.finish()?, cut: true });
         }
 
-        bundle.push(hash, &file_utils::retrieve_object_by_hash(hash)?)?;
+        bundle.push(hash, &file_utils::retrieve_object_by_hash_shared(hash)?)?;
     }
 
     Ok(PartialBundle { bytes: bundle.finish()?, cut: false })
