@@ -2,7 +2,8 @@
 # The formatting check (bin/fmt --check; CI runs it on its Linux leg), build, tests and
 # clippy CI runs (.github/workflows/ci.yml). CI runs the same tests under cargo-nextest,
 # one process per test, plus `cargo test --doc`;
-# `cargo test` here covers both in one go. Any warning fails the clippy step, as in CI.
+# `cargo test` here covers both in one go. Any warning fails the clippy step, as in CI,
+# which also runs Clippy with --all-features; bin/full-suite does both.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

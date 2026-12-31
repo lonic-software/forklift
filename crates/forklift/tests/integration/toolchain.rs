@@ -1,7 +1,6 @@
 //! `rust-toolchain.toml` pins the Rust version every build uses. This holds the two places that
 //! could name another one, the container image and the CI workflows, to it.
 
-#[allow(dead_code)] // The half of the module that launches binaries is not used here.
 use crate::common;
 
 use common::repository_root;
