@@ -774,7 +774,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
             || path_remains(from),
         );
 
-        return match moved {
+        match moved {
             Err(error)
                 if matches!(
                     error.raw_os_error().map(|code| code as u32),
@@ -784,7 +784,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
                 Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
             }
             moved => moved,
-        };
+        }
     }
 
     #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
@@ -842,12 +842,14 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 ///
 /// The comparison is by spelling, so `dir` must be spelled from [`forklift_root`]; a caller that
 /// names its folders from a root of its own passes that root to [`ancestors_within`] instead.
+#[cfg(unix)]
 pub(crate) fn ancestors_to_storage_root(dir: &Path) -> Vec<PathBuf> {
     ancestors_within(dir, &forklift_root())
 }
 
 /// The folders strictly above `dir`, nearest first, up to and including `root`, compared by
 /// spelling. Empty when `dir` is `root` itself or is not spelled under it.
+#[cfg(unix)]
 pub(crate) fn ancestors_within(dir: &Path, root: &Path) -> Vec<PathBuf> {
     dir.ancestors()
         .skip(1)
@@ -858,6 +860,7 @@ pub(crate) fn ancestors_within(dir: &Path, root: &Path) -> Vec<PathBuf> {
 
 /// `folders` together with every folder between each of them and the storage root (see
 /// [`ancestors_to_storage_root`]), each once.
+#[cfg(unix)]
 pub(crate) fn with_ancestors_to_storage_root(folders: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     folders
         .iter()
@@ -1037,6 +1040,7 @@ impl SyncDirFaultGuard {
 
     /// Record every directory, and fail (with a distinctive error, no filesystem access) any
     /// whose path contains `needle`.
+    #[cfg(unix)]
     pub(crate) fn failing(needle: &str) -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
@@ -1069,6 +1073,7 @@ impl SyncDirFaultGuard {
 
     /// Record every directory, and fail only the first sync of `dir` itself: a later sync of it,
     /// such as a retry, succeeds.
+    #[cfg(unix)]
     pub(crate) fn failing_exactly_once(dir: &Path) -> Self {
         let guard = Self::failing_exactly(dir);
         SYNC_DIR_FAULTS_LEFT.with(|left| left.set(Some(1)));
@@ -1225,10 +1230,10 @@ thread_local! {
 
 /// RAII scope for [`TAINT_RECORD_FAULT`]: armed while it lives, cleared on construction's
 /// failure and on `Drop`, so it never bleeds into another test on a reused thread.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) struct TaintRecordFaultGuard;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl TaintRecordFaultGuard {
     /// Fail every taint record that follows a failed directory sync on this thread.
     pub(crate) fn failing() -> Self {
@@ -1238,7 +1243,6 @@ impl TaintRecordFaultGuard {
 
     /// Fail only the first taint record that follows a failed directory sync on this thread: a
     /// later one, such as a retry's, is recorded.
-    #[cfg(unix)]
     pub(crate) fn failing_once() -> Self {
         let guard = Self::failing();
         TAINT_RECORD_FAULTS_LEFT.with(|left| left.set(Some(1)));
@@ -1246,7 +1250,7 @@ impl TaintRecordFaultGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for TaintRecordFaultGuard {
     fn drop(&mut self) {
         TAINT_RECORD_FAULT.with(|fault| fault.set(false));
@@ -2580,6 +2584,8 @@ fn sync_touched_directories(
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    let _ = flush_via;
     #[cfg(target_os = "macos")]
     if !touched_parents.is_empty() {
         if let Err(e) = macos_flush_device_cache(flush_via) {
@@ -2640,6 +2646,7 @@ thread_local! {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), expect(dead_code, reason = "only the Unix folder syncs read what was armed"))]
 struct DirSyncFaultState {
     attempted: Vec<PathBuf>,
     fail_needle: Option<String>,
@@ -2647,7 +2654,7 @@ struct DirSyncFaultState {
     fail_exact: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl DirSyncFaultState {
     fn fails(&self, dir: &Path) -> bool {
         let path = dir.to_string_lossy();
@@ -2681,6 +2688,7 @@ impl DirSyncFaultGuard {
 
     /// Record every directory, and fail (with a distinctive error, no filesystem access) any
     /// whose path contains `needle`.
+    #[cfg(unix)]
     pub(crate) fn failing(needle: &str) -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
@@ -2697,6 +2705,7 @@ impl DirSyncFaultGuard {
     /// Record every directory, and fail only `dir` itself. A folder's path is contained in every
     /// path below it, so [`failing`](Self::failing) cannot fail a folder without failing its
     /// descendants too.
+    #[cfg(unix)]
     pub(crate) fn failing_exactly(dir: &Path) -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();

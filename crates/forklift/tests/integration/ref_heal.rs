@@ -2576,21 +2576,15 @@ fn a_meta_head_in_a_pack_the_store_cannot_read_in_full_is_unread() {
             // The pack holds the warehouse's history too, so heal refuses on the lost objects
             // first; the ref's refusal stands beside it.
             let output = area.run(&root, &["--json", "heal"]);
-            match case {
-                "data lost" => {
-                    forklift_core::util::file_utils::rename(&saved, pack.with_extension("pack"))
-                        .unwrap()
-                }
-                _ => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(
-                            pack.with_extension("pack"),
-                            std::fs::Permissions::from_mode(0o644),
-                        )
+            let data = pack.with_extension("pack");
+            if case == "data lost" {
+                forklift_core::util::file_utils::rename(&saved, &data).unwrap();
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o644))
                         .unwrap();
-                    }
                 }
             }
             assert_eq!(

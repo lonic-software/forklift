@@ -418,7 +418,7 @@ fn decrypt_seed(content: &str, passphrase: &str) -> Result<[u8; 32], String> {
 
     let field = |name: &str| fields.get(name).copied().ok_or_else(corrupt);
     let number = |name: &str| field(name).and_then(|v| v.parse::<u32>().map_err(|_| corrupt()));
-    let bytes = |name: &str| field(name).and_then(|v| from_hex_any_case(v).ok_or_else(&corrupt));
+    let bytes = |name: &str| field(name).and_then(|v| from_hex_any_case(v).ok_or_else(corrupt));
 
     let key = derive_key(
         passphrase,

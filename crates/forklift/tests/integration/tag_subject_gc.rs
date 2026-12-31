@@ -318,6 +318,7 @@ fn a_signed_tag_subject_is_collected_after_undo_moves_the_head_back() {
 /// after `tag create` returns — the point the precondition must hold — and before anything
 /// touches permissions. Bounded and loud on exhaustion rather than looping forever or silently
 /// proceeding with a directory that is not actually exclusive.
+#[cfg(unix)]
 fn warehouse_with_an_exclusive_tag_subject(name: &str) -> (Warehouse, String) {
     const MAX_ATTEMPTS: usize = 500;
 

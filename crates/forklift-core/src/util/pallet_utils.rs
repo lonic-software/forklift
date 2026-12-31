@@ -4345,6 +4345,153 @@ fn walk_user_copies(
     }
 }
 
+/// Resolve a revision argument to a parcel hash: the name of an existing pallet (its
+/// head), a full parcel hash, or a unique parcel-hash prefix of at least 4 characters.
+/// A pallet name always wins over a hash-looking string.
+///
+/// # Arguments
+/// * `arg` - The revision argument.
+///
+/// # Returns
+/// * `Ok(String)`  - The resolved parcel hash.
+/// * `Err(String)` - If the argument matches nothing (or matches ambiguously), the
+///   pallet is unborn, or the resolved object is not a parcel.
+pub fn resolve_revision(arg: &str) -> Result<String, String> {
+    // A `@`-qualified reference names a meta pallet (e.g. `@office`) — never a hash.
+    if let Some(name) = arg.strip_prefix(META_QUALIFIER) {
+        return get_meta_pallet_head(name)?
+            .ok_or(format!("Meta pallet \"{}\" has nothing stacked yet.", arg));
+    }
+
+    if does_pallet_exist(arg)? {
+        return get_pallet_head(arg)?.ok_or(format!("Pallet \"{}\" has nothing stacked yet.", arg));
+    }
+
+    let looks_like_hash = arg.len() >= 4 && arg.bytes().all(|b| b.is_ascii_hexdigit());
+
+    if !looks_like_hash {
+        return Err(format!(
+            "\"{}\" is neither a pallet nor a parcel hash (hash prefixes need at least \
+            4 characters).",
+            arg
+        ));
+    }
+
+    let hash = resolve_object_hash_prefix(arg)?;
+
+    // The resolved object must actually be a parcel; `load_parcel` reports the actual
+    // type when it is not.
+    crate::util::object_utils::load_parcel(&hash)?;
+
+    Ok(hash)
+}
+
+/// Resolve a (possibly partial) object hash to the full hash of a stored object.
+///
+/// # Arguments
+/// * `prefix` - The full hash or a prefix of at least 4 hex characters.
+///
+/// # Returns
+/// * `Ok(String)`  - The full hash of the single matching object.
+/// * `Err(String)` - If no object matches, or more than one does.
+fn resolve_object_hash_prefix(prefix: &str) -> Result<String, String> {
+    // Hashes are stored and compared in lowercase. On a case-insensitive filesystem an uppercase
+    // prefix still finds the fan-out folder, and the user's casing would end up in the result.
+    let prefix = prefix.to_ascii_lowercase();
+    let prefix = prefix.as_str();
+    let matches = object_hashes_with_prefix(prefix)?;
+
+    match matches.as_slice() {
+        [] => Err(format!("No object with hash \"{}\" exists.", prefix)),
+        [hash] => Ok(hash.clone()),
+        _ => Err(format!(
+            "The hash prefix \"{}\" is ambiguous ({} objects match); use more characters.",
+            prefix,
+            matches.len()
+        )),
+    }
+}
+
+/// The hashes of every stored object, loose or packed, that start with `prefix`: lowercase hex of
+/// at least 2 characters. Sorted, each once.
+///
+/// An absent fan-out folder holds nothing, and so does a file in its place, which every sweep
+/// skips. A folder that is there but cannot be listed is an error, never an empty answer: a
+/// caller that enumerates the whole store would otherwise miss what sits in it without being told.
+/// So is an entry spelled other than in lowercase whose spellings cannot be read.
+pub(crate) fn object_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
+    let mut matches: Vec<String> = Vec::new();
+
+    // Loose objects: scan the fan-out folder for matching file names.
+    let folder = Path::new(&file_utils::get_path_objects_root()).join(&prefix[0..2]);
+    let rest = &prefix[2..];
+    let unlisted = |error: std::io::Error| {
+        format!("The object store folder {} could not be listed: {}", folder.display(), error)
+    };
+
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => Some(entries),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(unlisted(error)),
+    };
+
+    if let Some(entries) = entries {
+        for entry in entries {
+            let entry = entry.map_err(unlisted)?;
+            let Ok(file_name) = entry.file_name().into_string() else {
+                continue;
+            };
+
+            // Sidecar files (parcel signatures) carry a dotted suffix and are not objects.
+            if file_name.contains('.') {
+                continue;
+            }
+
+            // Only a name that may spell a match is judged, so one that cannot read beside it
+            // never fails this prefix's answer.
+            if !file_name.to_ascii_lowercase().starts_with(rest) {
+                continue;
+            }
+
+            // A name spelled other than in lowercase is matched under the spelling a read opens
+            // it by, or not at all, so a match is always a hash the store answers for. One whose
+            // spellings cannot be read may be a match, so the answer is an error, not a list
+            // without it.
+            let Some((folder_name, file_name)) =
+                file_utils::judged_loose_entry(&folder, &file_name)?
+            else {
+                continue;
+            };
+
+            if file_name.starts_with(rest) {
+                matches.push(format!("{}{}", folder_name, file_name));
+            }
+        }
+    }
+
+    // Packed objects: an object referenced by hash must still resolve after `compact` moved
+    // it out of the loose store.
+    matches.extend(crate::util::pack_utils::find_hashes_with_prefix(prefix)?);
+
+    // An object can momentarily be both loose and packed; count it once.
+    matches.sort();
+    matches.dedup();
+
+    Ok(matches)
+}
+
+// A link at a folder on the way to a ref or a ref's copy, from the tree folder down, is never
+// followed: the read, the head read, the existence check, the write's judgment and the listing
+// each refuse it, naming the link, though what it points to holds a file naming a head. Unix
+// only: planted symbolic links (Windows is not exercised).
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -6011,7 +6158,7 @@ pub(crate) mod tests {
             type Plant = Box<dyn Fn(&Path) -> PathBuf>;
             // A label, the pallet born, its copy folder's name, what is planted there (returning
             // the path it names), and the refusal's middle.
-            let mut rows: Vec<(&str, PalletNamespace, &str, &str, Plant, &str)> = vec![
+            let rows: Vec<(&str, PalletNamespace, &str, &str, Plant, &str)> = vec![
                 (
                     "a file below the copy path",
                     PalletNamespace::User,
@@ -6036,22 +6183,22 @@ pub(crate) mod tests {
                     Box::new(meta_file_below),
                     "a folder that holds more than empty folders stands where the copy must go",
                 ),
+                #[cfg(unix)]
+                (
+                    "a link where a folder is needed",
+                    PalletNamespace::User,
+                    "a/b",
+                    "pallets-copy",
+                    Box::new(|copies: &Path| {
+                        let elsewhere = copies.parent().unwrap().join("elsewhere");
+                        std::fs::create_dir_all(&elsewhere).unwrap();
+                        std::fs::create_dir_all(copies).unwrap();
+                        std::os::unix::fs::symlink(&elsewhere, copies.join("a")).unwrap();
+                        copies.join("a")
+                    }),
+                    "a link stands where a folder it needs must be",
+                ),
             ];
-            #[cfg(unix)]
-            rows.push((
-                "a link where a folder is needed",
-                PalletNamespace::User,
-                "a/b",
-                "pallets-copy",
-                Box::new(|copies: &Path| {
-                    let elsewhere = copies.parent().unwrap().join("elsewhere");
-                    std::fs::create_dir_all(&elsewhere).unwrap();
-                    std::fs::create_dir_all(copies).unwrap();
-                    std::os::unix::fs::symlink(&elsewhere, copies.join("a")).unwrap();
-                    copies.join("a")
-                }),
-                "a link stands where a folder it needs must be",
-            ));
 
             for (label, namespace, name, folder, plant, middle) in rows {
                 let (_root, _scope) =
@@ -10403,152 +10550,6 @@ pub(crate) mod tests {
     }
 }
 
-/// Resolve a revision argument to a parcel hash: the name of an existing pallet (its
-/// head), a full parcel hash, or a unique parcel-hash prefix of at least 4 characters.
-/// A pallet name always wins over a hash-looking string.
-///
-/// # Arguments
-/// * `arg` - The revision argument.
-///
-/// # Returns
-/// * `Ok(String)`  - The resolved parcel hash.
-/// * `Err(String)` - If the argument matches nothing (or matches ambiguously), the
-///   pallet is unborn, or the resolved object is not a parcel.
-pub fn resolve_revision(arg: &str) -> Result<String, String> {
-    // A `@`-qualified reference names a meta pallet (e.g. `@office`) — never a hash.
-    if let Some(name) = arg.strip_prefix(META_QUALIFIER) {
-        return get_meta_pallet_head(name)?
-            .ok_or(format!("Meta pallet \"{}\" has nothing stacked yet.", arg));
-    }
-
-    if does_pallet_exist(arg)? {
-        return get_pallet_head(arg)?.ok_or(format!("Pallet \"{}\" has nothing stacked yet.", arg));
-    }
-
-    let looks_like_hash = arg.len() >= 4 && arg.bytes().all(|b| b.is_ascii_hexdigit());
-
-    if !looks_like_hash {
-        return Err(format!(
-            "\"{}\" is neither a pallet nor a parcel hash (hash prefixes need at least \
-            4 characters).",
-            arg
-        ));
-    }
-
-    let hash = resolve_object_hash_prefix(arg)?;
-
-    // The resolved object must actually be a parcel; `load_parcel` reports the actual
-    // type when it is not.
-    crate::util::object_utils::load_parcel(&hash)?;
-
-    Ok(hash)
-}
-
-/// Resolve a (possibly partial) object hash to the full hash of a stored object.
-///
-/// # Arguments
-/// * `prefix` - The full hash or a prefix of at least 4 hex characters.
-///
-/// # Returns
-/// * `Ok(String)`  - The full hash of the single matching object.
-/// * `Err(String)` - If no object matches, or more than one does.
-fn resolve_object_hash_prefix(prefix: &str) -> Result<String, String> {
-    // Hashes are stored and compared in lowercase. On a case-insensitive filesystem an uppercase
-    // prefix still finds the fan-out folder, and the user's casing would end up in the result.
-    let prefix = prefix.to_ascii_lowercase();
-    let prefix = prefix.as_str();
-    let matches = object_hashes_with_prefix(prefix)?;
-
-    match matches.as_slice() {
-        [] => Err(format!("No object with hash \"{}\" exists.", prefix)),
-        [hash] => Ok(hash.clone()),
-        _ => Err(format!(
-            "The hash prefix \"{}\" is ambiguous ({} objects match); use more characters.",
-            prefix,
-            matches.len()
-        )),
-    }
-}
-
-/// The hashes of every stored object, loose or packed, that start with `prefix`: lowercase hex of
-/// at least 2 characters. Sorted, each once.
-///
-/// An absent fan-out folder holds nothing, and so does a file in its place, which every sweep
-/// skips. A folder that is there but cannot be listed is an error, never an empty answer: a
-/// caller that enumerates the whole store would otherwise miss what sits in it without being told.
-/// So is an entry spelled other than in lowercase whose spellings cannot be read.
-pub(crate) fn object_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
-    let mut matches: Vec<String> = Vec::new();
-
-    // Loose objects: scan the fan-out folder for matching file names.
-    let folder = Path::new(&file_utils::get_path_objects_root()).join(&prefix[0..2]);
-    let rest = &prefix[2..];
-    let unlisted = |error: std::io::Error| {
-        format!("The object store folder {} could not be listed: {}", folder.display(), error)
-    };
-
-    let entries = match std::fs::read_dir(&folder) {
-        Ok(entries) => Some(entries),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            None
-        }
-        Err(error) => return Err(unlisted(error)),
-    };
-
-    if let Some(entries) = entries {
-        for entry in entries {
-            let entry = entry.map_err(unlisted)?;
-            let Ok(file_name) = entry.file_name().into_string() else {
-                continue;
-            };
-
-            // Sidecar files (parcel signatures) carry a dotted suffix and are not objects.
-            if file_name.contains('.') {
-                continue;
-            }
-
-            // Only a name that may spell a match is judged, so one that cannot read beside it
-            // never fails this prefix's answer.
-            if !file_name.to_ascii_lowercase().starts_with(rest) {
-                continue;
-            }
-
-            // A name spelled other than in lowercase is matched under the spelling a read opens
-            // it by, or not at all, so a match is always a hash the store answers for. One whose
-            // spellings cannot be read may be a match, so the answer is an error, not a list
-            // without it.
-            let Some((folder_name, file_name)) =
-                file_utils::judged_loose_entry(&folder, &file_name)?
-            else {
-                continue;
-            };
-
-            if file_name.starts_with(rest) {
-                matches.push(format!("{}{}", folder_name, file_name));
-            }
-        }
-    }
-
-    // Packed objects: an object referenced by hash must still resolve after `compact` moved
-    // it out of the loose store.
-    matches.extend(crate::util::pack_utils::find_hashes_with_prefix(prefix)?);
-
-    // An object can momentarily be both loose and packed; count it once.
-    matches.sort();
-    matches.dedup();
-
-    Ok(matches)
-}
-
-// A link at a folder on the way to a ref or a ref's copy, from the tree folder down, is never
-// followed: the read, the head read, the existence check, the write's judgment and the listing
-// each refuse it, naming the link, though what it points to holds a file naming a head. Unix
-// only: planted symbolic links (Windows is not exercised).
 #[cfg(all(test, unix))]
 mod links_on_the_way {
     use super::*;

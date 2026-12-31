@@ -12561,6 +12561,7 @@ fn recording_a_present_root_records_what_is_absent_beneath_it() {
 }
 
 /// The heads `server-root` holds, as the origin would answer for them: every pallet head.
+#[cfg(unix)]
 fn origin_heads(area: &TestArea) -> Vec<String> {
     let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("server-root"));
     forklift_core::util::pallet_utils::all_pallet_refs()

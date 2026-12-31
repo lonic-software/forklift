@@ -12,6 +12,7 @@ use std::process::{Command, Output, Stdio};
 use forklift_core::globals::StorageRootScope;
 use forklift_core::util::gc_utils;
 
+#[cfg(unix)]
 const FORKLIFT: &str = env!("CARGO_BIN_EXE_forklift");
 
 use crate::common;

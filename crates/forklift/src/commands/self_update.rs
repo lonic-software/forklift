@@ -299,6 +299,12 @@ impl CommandOutput for SelfUpdate {
     }
 }
 
+/// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
+#[cfg(feature = "docgen")]
+pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
+    vec![crate::docgen::OutputSchema::of::<SelfUpdate>()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_newer, version_shaped};
@@ -326,10 +332,4 @@ mod tests {
         // The refusal shows the offending character escaped, not as a blank.
         assert!(version_shaped("1.0.0\u{202E}").unwrap_err().contains("\\u{202e}"));
     }
-}
-
-/// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
-#[cfg(feature = "docgen")]
-pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![crate::docgen::OutputSchema::of::<SelfUpdate>()]
 }

@@ -9810,16 +9810,13 @@ fn heal_does_not_rebuild_an_office_whose_chain_the_store_cannot_give() {
         let office = office_head(&warehouse);
         let object = forklift.join(loose_object_relative_path(&office));
         forklift_core::util::file_utils::remove_file(forklift.join("meta/office")).unwrap();
-        match *case {
-            "absent" => forklift_core::util::file_utils::remove_file(&object).unwrap(),
-            _ => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o000))
-                        .unwrap();
-                }
-            }
+        if *case == "absent" {
+            forklift_core::util::file_utils::remove_file(&object).unwrap();
+        }
+        #[cfg(unix)]
+        if *case == "unreadable" {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o000)).unwrap();
         }
 
         let refused = warehouse.run(&["--json", "heal"]);
