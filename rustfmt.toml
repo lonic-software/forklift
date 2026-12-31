@@ -1,5 +1,7 @@
-# The one format of all Rust code here; `bin/fmt` applies it and CI checks it.
+# The format of the Rust code here; `bin/fmt` applies it and CI checks it.
 # See docs/guide/contributing.md, "Formatting".
+# The language edition of every crate here.
+edition = "2021"
 style_edition = "2024"
 # A call, a signature or a struct stays on one line whenever it fits the width of 100.
 use_small_heuristics = "Max"

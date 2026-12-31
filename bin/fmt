@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# Formats all Rust code with rustfmt, in both workspaces. See docs/guide/contributing.md,
-# "Formatting".
+# Formats every Rust file in the repository with rustfmt and the settings in rustfmt.toml. See
+# docs/guide/contributing.md, "Formatting".
 #
 #   bin/fmt          formats the code
-#   bin/fmt --check  changes nothing, and fails when some code is not formatted
+#   bin/fmt --check  changes nothing, and fails when a file is not formatted
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 case "$*" in
-    "") ;;
-    --check) ;;
+    "" | --check) ;;
     *) sed -n '5,6s/^# *//p' "$0" >&2; exit 2 ;;
 esac
 
-# The desktop app is a workspace of its own, which the first command does not reach.
-for manifest in Cargo.toml tools/proof-load-desktop/Cargo.toml; do
-    cargo fmt --all --manifest-path "$manifest" ${1:+-- --check} || {
-        [ -z "${1:-}" ] || echo "fmt: run bin/fmt and commit what it changes" >&2
-        exit 1
-    }
-done
+# The files come from git, not from cargo, which would leave out the desktop app's workspace and a
+# file no crate uses yet; it also lists a file deleted since the last commit, which is left out. The
+# named config keeps one in a subfolder from switching the check off.
+git ls-files -z --cached --others --exclude-standard -- '*.rs' |
+    while IFS= read -r -d '' file; do [ ! -e "$file" ] || printf '%s\0' "$file"; done |
+    xargs -0 rustfmt --config-path rustfmt.toml ${1:+"$1"} || {
+    echo "fmt: a file is not formatted (bin/fmt formats it), or rustfmt failed; see above" >&2
+    exit 1
+}

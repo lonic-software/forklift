@@ -458,14 +458,18 @@ machine does not tell you what Windows will take.
 
 ### Formatting
 
-`rustfmt` formats all Rust code, with the settings in `rustfmt.toml`. Run `bin/fmt`
-before you commit. It covers both workspaces, while `cargo fmt` alone leaves out
+`rustfmt` formats the Rust code, with the settings in `rustfmt.toml`. Run `bin/fmt`
+before you commit. It covers every Rust file, while `cargo fmt` alone leaves out
 `tools/proof-load-desktop`. `bin/check` and CI run `bin/fmt --check`, which fails
-when some code is not formatted.
+when a file is not formatted.
 
-`rustfmt` does not touch comments, long strings, or some code inside macro calls.
-Wrap those by hand at 100 columns. Editors should format through `rustfmt`:
-RustRover's own formatter, its default, does not read `rustfmt.toml`.
+`rustfmt` does not wrap comments, long strings, or some code inside macro calls.
+Wrap those by hand at 100 columns. A string that is too long also makes it skip the
+whole statement or `match` around it, and the check does not report that: break the
+string with `\` at the line's end, and the code gets formatted again.
+
+Editors should format through `rustfmt`: RustRover's own formatter, its default,
+does not read `rustfmt.toml`.
 
 ### Maintainer commands (pult)
 
