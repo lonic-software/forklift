@@ -507,7 +507,8 @@ fn drop_hint(info: &forklift_core::model::remote::WarehouseInfo, wire: &str) -> 
 /// the caller retries the lift. Report `false` when the remote is not diverged (it is our
 /// ancestor or descendant — the ordinary lift handles those), the warehouse is dirty, or
 /// the merge would conflict — so the caller falls through to the ordinary lift, which
-/// reports the diverged error for a true overlap.
+/// reports the diverged error for a true overlap. A merge that refuses (withheld content, a file
+/// against a folder) is an error here, since `lower` would meet the same refusal.
 async fn try_auto_merge(
     client: &RemoteClient,
     pallet: &str,
