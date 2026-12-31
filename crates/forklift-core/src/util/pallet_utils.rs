@@ -2040,7 +2040,7 @@ pub fn adopt_pallet_head(
 /// * `Ok(())`                         - The head was moved.
 /// * `Err(RefUpdateError::Moved)`     - The ref did not hold `expected`; nothing was written.
 /// * `Err(RefUpdateError::OfficeMoved | AnchorMoved | PalletsMoved | WitnessMoved)`
-///   - A precondition did not hold; nothing was written.
+///   A precondition did not hold; nothing was written.
 /// * `Err(RefUpdateError::Incomplete)` - A user pallet's new head does not have its history
 ///   completely present; nothing was written.
 /// * `Err(RefUpdateError::Deleted)`   - The pallet was deleted in this served warehouse; nothing
@@ -3760,7 +3760,7 @@ impl std::fmt::Display for CopyMendError {
 /// * `Ok(())`                       - The ref was removed.
 /// * `Err(RefUpdateError::Moved)`   - The ref did not hold `expected`; nothing was written.
 /// * `Err(RefUpdateError::OfficeMoved | AnchorMoved | PalletsMoved | WitnessMoved)`
-///   - A precondition did not hold; nothing was written.
+///   A precondition did not hold; nothing was written.
 /// * `Err(RefUpdateError::Failed)`  - The pallet is a meta pallet, the name is invalid, `journal`
 ///   does not record this removal, there is no `journal` and the
 ///   warehouse is not served, a bulk store session is open,
