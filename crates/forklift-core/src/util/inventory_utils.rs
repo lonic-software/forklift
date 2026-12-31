@@ -5081,6 +5081,22 @@ mod tests {
         assert_only_registered_shards_remain();
     }
 
+    /// Out of scope, neither `load` nor `unload` could clear it any more.
+    ///
+    /// Revert: drop the clear in `remove_inventories_under` → the record stands, red.
+    #[test]
+    fn removing_inventories_under_a_key_clears_its_load_marker() {
+        let _scratch = Scratch::new("remove-under-marker");
+        stamped_chain_with_sibling();
+        let batch = file_utils::WriteBatch::new();
+        load_guard_utils::stage_start_marker(&batch, "a").unwrap();
+        batch.finish().unwrap();
+
+        remove_inventories_under("a").unwrap();
+
+        assert!(load_guard_utils::check_no_incomplete_load().is_ok());
+    }
+
     #[test]
     fn a_stack_cleanup_that_unregisters_a_key_leaves_only_registered_shards_in_the_store() {
         let _scratch = Scratch::new("sweep-cleanup");
@@ -6299,12 +6315,13 @@ mod tests {
         }
     }
 
-    /// A key a subtree replacement republishes is new to the ledger, so its address is cleared and
-    /// synced before the metadata names it again, and nothing is published if that fails. The
-    /// key's ancestors live in other fan-out folders, so the failing sync is the key's own.
+    /// A damaged shard cannot be written over, so a subtree replacement removes it first. The key is
+    /// then new to the ledger: its address is cleared and synced before the metadata names it again,
+    /// and nothing is published if that fails. The key's ancestors live in other fan-out folders, so
+    /// the failing sync is the key's own.
     #[cfg(unix)]
     #[test]
-    fn replacing_a_subtree_syncs_each_republished_keys_fan_out_folder_first() {
+    fn replacing_a_damaged_subtree_syncs_each_republished_keys_fan_out_folder_first() {
         let _scratch = Scratch::new("sync-replace-subtree");
         stamped_chain_with_sibling();
 
@@ -6312,6 +6329,8 @@ mod tests {
             key != "x" && fan_out_of(key) == fan_out_of("x") && fan_out_of(key) != fan_out_of("")
         });
         ShardLedger::read().unwrap().update_shard(&key, add_new_txt).unwrap();
+        std::fs::write(file_utils::retrieve_inventory_or_none_by_key(&key).unwrap().0, "damaged")
+            .unwrap();
 
         let mut replacement = Inventory::new();
         replacement.add_item(item("replaced.txt", 9, InventoryItemState::Normal));

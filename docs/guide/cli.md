@@ -471,11 +471,12 @@ runs, so two forklift processes never interleave.
 clears it only once that walk finishes cleanly — so a load that fails partway (or is
 interrupted outright, e.g. a crash) leaves it behind. Several independent failed loads
 over different paths are all recorded at once — healing one never silently clears
-another. `stack` and `park` both check for these markers and refuse while any is
+another. `stack`, `park` and `lower` check for these markers and refuse while any is
 present (see below), rather than silently commit whatever happened to make it into the
 inventory. Two remedies clear an affected marker: re-running `load` over the same
 path, or `unload` over a path that covers it — the second one
-abandons the incomplete load instead of finishing it. Any command that resets the
+abandons the incomplete load instead of finishing it. An `unload` of a folder leaves the same marker
+while it runs, so one that was cut off is refused and remedied the same way. Any command that resets the
 whole staging area (`shift`, `park`'s own reset back to the pallet head, and the
 like) clears every recorded marker at once, the same way. A directory that failed
 before anything of its own ever got staged has nothing to reset — `unload`
@@ -661,9 +662,9 @@ top-level entry that some file system opens as the warehouse's `.forklift` folde
 `.forklift.`, …), since no working directory there could check it out: rename it, or unload it
 and add it to `.forkliftignore`. Below the top level it refuses the same spellings, since
 checking one out would plant another working tree inside this one. It also
-refuses if a previous `load` over any recorded path never finished cleanly
+refuses if a previous `load` or `unload` over any recorded path never finished cleanly
 (`incomplete_load`, exit 20) — see the note under `load` above; either re-run the
-named `load`(s), or `unload` the affected path(s) to abandon them, then
+named `load`(s), or `unload` the affected path(s) to reset them to the pallet head, then
 stack again. The same code covers a command that rewrites the whole staging area (a shift, park,
 merge, pick, fast-forward, `lower`, `git import` or bay creation) and was interrupted
 before it finished: then the message names that command, and `forklift heal` is the way out (see

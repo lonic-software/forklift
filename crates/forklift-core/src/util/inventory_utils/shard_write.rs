@@ -82,16 +82,25 @@ fn stage_rollup_clear(
 /// stage 2b) — every ancestor's clear is staged first, then fsynced, renamed and its directory
 /// fsynced together in [`file_utils::WriteBatch::finish`], instead of once per ancestor. For a
 /// funnel that removes (rather than rewrites) the shards at and below `key` —
-/// [`remove_inventories_under`], [`ShardLedger::replace_subtree`] — which must run it to completion,
+/// [`remove_inventories_under`] — which must run it to completion,
 /// holding [`SHARD_MUTATION_LOCK`], before anything is removed.
 fn clear_ancestors_batched(ledger: &ShardLedger, key: &str) -> Result<(), String> {
     let batch = file_utils::WriteBatch::new();
+    stage_ancestor_clears(ledger, key, &batch)?;
+    batch.finish()
+}
 
+/// Stage the rollup clears of every ancestor of `key` into `batch`.
+fn stage_ancestor_clears(
+    ledger: &ShardLedger,
+    key: &str,
+    batch: &file_utils::WriteBatch,
+) -> Result<(), String> {
     for ancestor_key in ancestor_keys_root_first(key) {
-        stage_rollup_clear(ledger, &ancestor_key, &batch)?;
+        stage_rollup_clear(ledger, &ancestor_key, batch)?;
     }
 
-    batch.finish()
+    Ok(())
 }
 
 /// Write one shard's new content through [`publish_shards`]: see [`ShardPublish::one`].
@@ -307,10 +316,9 @@ fn stage_extra(
 }
 
 impl ShardLedger {
-    /// Replace the staging area below the given directory with the given shards: the existing
-    /// inventory folders under the key are removed, the given shards are written, and the
-    /// metadata file is updated accordingly. Used by `unload` to reset a
-    /// subtree of the inventory to the pallet head.
+    /// Replace the staging area below the given directory with the given shards: each is written
+    /// over the shard it replaces, and the directories the new set lacks are unregistered. Used by
+    /// `unload` to reset a subtree of the inventory to the pallet head.
     ///
     /// The subtree at `key` is now rebuilt wholesale from `shards` — a known-good source — so any
     /// incomplete-load marker `key` covers no longer describes a real gap; see
@@ -331,47 +339,88 @@ impl ShardLedger {
     ) -> Result<(), String> {
         // The subtree at `key` is about to be replaced wholesale — a content change from any
         // ancestor's point of view — so their rollups (if any) must be cleared before the new
-        // content lands, exactly as `publish_shards` orders it. `shards` itself carries
-        // correctly-stamped rollups already (the caller builds them from a known tree), so nothing
-        // further is needed for `key` and below.
+        // content lands, exactly as `publish_shards` orders it.
         let _guard = SHARD_MUTATION_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        clear_ancestors_batched(self, key)?;
-
-        // `path_utils::covers("", _)` is always true, so this one predicate already subsumes the
-        // former separate `key.is_empty()` case (drop everything) without a special-cased branch.
+        // `path_utils::covers("", _)` is always true, so the root replaces everything.
         let replaced: BTreeSet<String> = self
             .keys()
             .filter(|entry_key| path_utils::covers(key, entry_key))
             .map(str::to_string)
             .collect();
+        let stamps = self.stamps_of(&replaced);
 
-        for replaced_key in &replaced {
-            remove_shard_folder(replaced_key)?;
+        // Durable before the first change: a replacement stopped half way is part old and part
+        // new, and the marker stops a parcel being made of it. A stamp that is going is cleared
+        // here too, so none is left over content it does not name.
+        let first_batch = file_utils::WriteBatch::new();
+        stage_ancestor_clears(self, key, &first_batch)?;
+        load_guard_utils::stage_start_marker(&first_batch, key)?;
+
+        for (replaced_key, stamp) in stamps.iter().flatten() {
+            if stamp.as_ref() != shards.get(replaced_key).and_then(Inventory::get_rollup_hash) {
+                stage_rollup_clear(self, replaced_key, &first_batch)?;
+            }
         }
 
-        // Unregister what was removed and register what is about to be published, in one metadata
-        // write before any new shard lands. A key removed above and republished here is cleared and
-        // synced again, so the removal is durable before the key is registered again.
-        self.update(&replaced, &shards.keys().cloned().collect())?;
+        first_batch.finish()?;
 
-        // One durability barrier for the whole replacement burst instead of one per shard
-        // (DESIGN.html §5.0 D item 8, stage 2b) — every shard here carries a caller-computed,
-        // already-correct rollup (or none), so these writes have no ordering requirement against
-        // each other, only against the ancestor clear above (already durable by the time this runs).
-        let batch = file_utils::WriteBatch::new();
+        // A shard that is replaced stays until its new content is renamed over it, so a stop never
+        // loses which files are tracked. A subtree with a damaged shard cannot be written over, so
+        // it goes whole first.
+        let removed: BTreeSet<String> = if stamps.is_some() {
+            replaced.into_iter().filter(|replaced_key| !shards.contains_key(replaced_key)).collect()
+        } else {
+            for replaced_key in &replaced {
+                remove_shard_folder(replaced_key)?;
+            }
+            replaced
+        };
+
+        self.update(&removed, &shards.keys().cloned().collect())?;
+
+        // A stamp names everything below its folder, so a folder with another one below it gets its
+        // stamp only once those are durable. Stamped beside them, a stop could leave it over
+        // entries still to be replaced, and a clean check would skip them.
+        let folders_above: BTreeSet<String> =
+            shards.keys().flat_map(|shard_key| ancestor_keys_root_first(shard_key)).collect();
+        let content_batch = file_utils::WriteBatch::new();
+        let stamp_batch = file_utils::WriteBatch::new();
 
         for (shard_key, inventory) in shards {
-            save_inventory_deferred(self, shard_key, inventory, &batch)?;
+            if inventory.get_rollup_hash().is_some() && folders_above.contains(shard_key) {
+                let mut unstamped = inventory.clone();
+                unstamped.clear_rollup();
+                save_inventory_deferred(self, shard_key, &unstamped, &content_batch)?;
+                save_inventory_deferred(self, shard_key, inventory, &stamp_batch)?;
+            } else {
+                save_inventory_deferred(self, shard_key, inventory, &content_batch)?;
+            }
         }
 
-        batch.finish()?;
+        content_batch.finish()?;
+        stamp_batch.finish()?;
 
         load_guard_utils::clear_recorded_under(key);
 
         sweep_unregistered_shards();
 
         Ok(())
+    }
+
+    /// The rollup stamp of each of `keys`, `None` when any of them has a damaged shard:
+    /// one that cannot be read, parsed or written over.
+    fn stamps_of(&self, keys: &BTreeSet<String>) -> Option<Vec<(String, Option<String>)>> {
+        let keys: Vec<&String> = keys.iter().collect();
+
+        fanout_utils::fanout_map(&keys, |key| {
+            self.shard_path_for_write(key).ok()?;
+            let stamp =
+                self.inventory(key).ok()?.and_then(|shard| shard.get_rollup_hash().cloned());
+            Some((key.to_string(), stamp))
+        })
+        .into_iter()
+        .collect()
     }
 
     /// The shard path of `key` in the active checkout, for a write. It is refused when `key` is
@@ -781,6 +830,9 @@ pub fn remove_inventories_under(prefix: &str) -> Result<(), String> {
     }
 
     unregister_inventory_keys(&removed_keys)?;
+
+    // Out of scope, neither `load` nor `unload` could clear it any more.
+    load_guard_utils::clear_recorded_under(prefix);
 
     sweep_unregistered_shards();
 
