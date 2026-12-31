@@ -1,9 +1,9 @@
-use crate::commands::{consolidate, merge_abort};
+use crate::commands::consolidate;
 use crate::output::{self, CommandOutput};
 use forklift_core::util::operation_utils::{Operation, OperationKind};
 use forklift_core::util::{
-    alias_utils, cherry_pick_utils, file_utils, inventory_utils, journal_utils, merge_utils,
-    object_utils, operation_utils, pallet_utils, shift_utils, stocktake_utils,
+    alias_utils, file_utils, inventory_utils, journal_utils, object_utils, operation_utils,
+    pallet_utils, shift_utils, stocktake_utils,
 };
 use serde::Serialize;
 
@@ -105,7 +105,7 @@ impl CommandOutput for CaughtUp {
 /// Never journaled: it moves no ref, and undoing it could only put back a base the pallet has
 /// moved past.
 pub async fn catch_up(position: pallet_utils::BayPosition) -> Result<CaughtUp, String> {
-    refuse_mid_merge("catching up")?;
+    journal_utils::refuse_mid_merge("catching up")?;
 
     let pallet = position.pallet.clone();
     let head = position.head()?;
@@ -171,44 +171,6 @@ pub async fn catch_up(position: pallet_utils::BayPosition) -> Result<CaughtUp, S
     ))
 }
 
-/// Whether a consolidation or a pick is in progress in this bay.
-pub(crate) fn merge_in_progress() -> Result<bool, String> {
-    Ok(merge_utils::read_consolidation_state()?.is_some()
-        || cherry_pick_utils::read_state()?.is_some())
-}
-
-/// Refuse a switch of the current pallet while a consolidation or cherry-pick is in progress: it
-/// is completed on the pallet it started on (`stack` refuses it anywhere else). Also refused, as
-/// `undo_unfinished`, while an undo that is putting such a merge back has stopped before the merge
-/// state: the bay then holds the merge's output with no merge recorded, and moved elsewhere, the
-/// undo could no longer resume.
-///
-/// # Arguments
-/// * `doing` - The switch, as a gerund for the message (e.g. "shifting").
-pub(crate) fn refuse_mid_merge(doing: &str) -> Result<(), String> {
-    if merge_utils::read_consolidation_state()?.is_some() {
-        return Err(format!(
-            "A consolidation is in progress. Complete it (resolve, \"forklift load\", \"forklift stack\") or abort it \
-            (\"{}\") before {}.",
-            merge_abort::ABORT_COMMAND,
-            doing
-        ));
-    }
-
-    if cherry_pick_utils::read_state()?.is_some() {
-        return Err(format!(
-            "A pick is in progress. Resolve its conflicts and \"forklift stack\", or \"{}\" to abort it, \
-            before {}.",
-            merge_abort::ABORT_COMMAND,
-            doing
-        ));
-    }
-
-    journal_utils::refuse_over_an_unfinished_undo("The bay was not moved.")?;
-
-    Ok(())
-}
-
 /// Shift to the given pallet: clean-check, materialize its head tree, repopulate the
 /// inventory, and make it the current pallet. Also used by `pallet create` when a new pallet
 /// is created at a parcel other than the current head, and by `undo` to reverse a shift.
@@ -225,7 +187,7 @@ pub(crate) fn refuse_mid_merge(doing: &str) -> Result<(), String> {
 pub async fn shift_to(target: &str, command: &str) -> Result<String, String> {
     pallet_utils::validate_pallet_name(target)?;
 
-    refuse_mid_merge("shifting")?;
+    journal_utils::refuse_mid_merge("shifting")?;
 
     let Some(target_head) = pallet_utils::get_pallet_head(target)? else {
         return Err(

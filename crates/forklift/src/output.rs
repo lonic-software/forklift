@@ -1090,7 +1090,7 @@ impl ErrorCode {
                 "A parcel stacked after trust was established carries no signature. A lost signature and a stripped one look alike, so the warehouse may have been tampered with"
             }
             ErrorCode::UndoUnfinished => {
-                "A stack, a park or a move to another pallet or head met an undo that stopped before it finished: the bay stands where it stood before the undone operation, but the consolidation or pick that operation completed is not in progress again yet. The bay was not moved; running undo again finishes it and puts the merge back in progress"
+                "A stack, a park, a move to another pallet or head or a scope narrow met an undo that stopped before it finished: the bay stands where it stood before the undone operation, but the consolidation or pick that operation completed is not in progress again yet. The bay was not moved; running undo again finishes it and puts the merge back in progress"
             }
             ErrorCode::ResetUnvouchedHead => {
                 "A lift would send this warehouse's trust reset to a remote holding a pallet head the reset is not found to vouch for, which would leave that head outside trust. Nothing was lifted; where a new clone of the remote verifies, a reset made there, with its pallets lowered, vouches for it"

@@ -4,7 +4,6 @@ use crate::commands::consolidate::{self, MergeStatus};
 use crate::commands::landed::{self, Exit, Landed};
 use crate::commands::lower::{self, HeldDrop, MetaPalletFailure, ReplayRefusal};
 use crate::commands::mirror::{self, LiftMirror};
-use crate::commands::shift;
 use crate::events;
 use crate::output::{self, CommandOutput};
 use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
@@ -14,8 +13,8 @@ use forklift_core::util::remote_utils::{
 };
 use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use forklift_core::util::{
-    audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils,
-    remote_utils, tag_utils, take_utils,
+    audit_utils, file_utils, haul_utils, journal_utils, merge_utils, meta_tree, object_utils,
+    pallet_utils, remote_utils, tag_utils, take_utils,
 };
 use serde::Serialize;
 
@@ -536,7 +535,7 @@ async fn try_auto_merge(
     // A merge in progress here would be written over by this one, so a lift there makes none and
     // falls through to the diverged error: the lower that error names says what to finish first.
     // Read only once the remote diverged, so a lift that merges nothing never reads those records.
-    if shift::merge_in_progress()? {
+    if journal_utils::merge_in_progress()? {
         return Ok(false);
     }
 

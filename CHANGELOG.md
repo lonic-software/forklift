@@ -1048,6 +1048,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A merge in a bay that checks out only some folders keeps everything the other side added.**
+  Where our side had deleted the last file under a folder that leads to the checked-out one, and the
+  other side added files beside it, the merge succeeded but the merged parcel lacked those files.
+  `scope narrow` is now refused during a merge, because it could lose changes in the same way.
+
 - **A slow disk no longer makes a download that is still arriving time out.** On a machine
   with few cores and slow storage, writing or checking the objects just fetched could keep Forklift
   from reading its other downloads. One left unread for longer than the silence limit could be

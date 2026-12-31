@@ -1,6 +1,6 @@
 # Forklift CI: build + test on Linux, macOS and Windows, the tests split across several runners per
-# OS; doc-tests, Clippy and the guards once per OS; and a check that docs/generated matches what the
-# code generates. `ci passed` sums them up into one check.
+# OS; doc-tests, Clippy and the guards once per OS; a check that docs/generated matches what the code
+# generates; and a limit on the length of new comments. `ci passed` sums them up into one check.
 # Every job installs the Rust that rust-toolchain.toml pins, with clippy and rustfmt, though only one
 # share per OS runs Clippy and only the Linux one the formatting check; they are small components.
 #
@@ -85,6 +85,21 @@ jobs:
           done <<< "$changed"
           [ "$code" = false ] && echo "Docs-only change: build and tests are skipped."
           echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  # Fails on a new comment over the 20-line limit in docs/guide/code-rules.md (S11). It needs the
+  # base to compare with, so it runs on pull requests only, and `ci passed` accepts its skip.
+  comment-length:
+    name: comment length
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The pull request's merge commit and its first parent, the base it merges into.
+          fetch-depth: 2
+      - name: Check the length of new comments
+        run: ./bin/comment-report --check HEAD^1
 
   # docs/generated (error codes, command list, --json schemas) is rendered from the code by
   # bin/gen-docs. This job regenerates it and fails if the committed copy differs, so a change
@@ -245,7 +260,7 @@ jobs:
   # name, so gating on this name stays the same however the shares are cut.
   ci-passed:
     name: ci passed
-    needs: [changes, generated-docs, test]
+    needs: [changes, comment-length, generated-docs, test]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     permissions:
@@ -256,14 +271,19 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          COMMENTS: ${{ needs.comment-length.result }}
+          EVENT: ${{ github.event_name }}
           DOCS: ${{ needs.generated-docs.result }}
           TEST: ${{ needs.test.result }}
         run: |
-          echo "changes=$CHANGES (code=$CODE) generated-docs=$DOCS test=$TEST"
+          echo "changes=$CHANGES (code=$CODE) comment-length=$COMMENTS generated-docs=$DOCS test=$TEST"
           docs_only=false
           [ "$CHANGES" = success ] && [ "$CODE" = false ] && docs_only=true
           ok=true
           case "$CHANGES" in success|skipped|failure) ;; *) ok=false ;; esac
+          if [ "$EVENT" = pull_request ]; then
+            [ "$COMMENTS" = success ] || ok=false
+          fi
           [ "$DOCS" = success ] || ok=false
           if ! { [ "$TEST" = success ] || { [ "$TEST" = skipped ] && [ "$docs_only" = true ]; }; }; then
             ok=false

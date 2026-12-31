@@ -4,7 +4,8 @@ use forklift_core::util::path_utils::WarehousePath;
 use forklift_core::util::scope_utils::{PathScope, ScopeClass};
 use forklift_core::util::stocktake_utils::ChangeKind;
 use forklift_core::util::{
-    inventory_utils, object_utils, office_utils, pallet_utils, scope_utils, stocktake_utils,
+    inventory_utils, journal_utils, object_utils, office_utils, pallet_utils, scope_utils,
+    stocktake_utils,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -21,8 +22,8 @@ use std::path::Path;
 ///
 /// # Returns
 /// * `Ok(())`      - If the scope was narrowed and the dropped subtree(s) de-materialized.
-/// * `Err(String)` - If this checkout is not scoped, a path is not an in-scope prefix, the
-///   last in-scope path would be dropped, or a dropped subtree still holds
+/// * `Err(String)` - If this checkout is not scoped, a merge is in progress, a path is not an
+///   in-scope prefix, the last in-scope path would be dropped, or a dropped subtree still holds
 ///   uncommitted work.
 pub async fn handle_command(paths: Vec<String>) -> Result<(), String> {
     let current = scope_utils::current_scope()?;
@@ -33,6 +34,8 @@ pub async fn handle_command(paths: Vec<String>) -> Result<(), String> {
             shrinks a scoped (sparse) checkout's scope.".to_string()
         );
     }
+
+    journal_utils::refuse_mid_merge("narrowing the scope")?;
 
     let mut keep: Vec<String> = current.prefixes().to_vec();
     let mut dropped: Vec<String> = Vec::new();
