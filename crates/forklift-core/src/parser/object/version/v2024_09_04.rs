@@ -27,12 +27,7 @@ pub fn parse_parcel(offset: usize, content: &[u8]) -> Result<Parcel, String> {
     validate_header(offset + cursor, content, ObjectType::Parcel)
         .inspect(|bytes_read| cursor += bytes_read)?;
 
-    let parcel = parser::object::parcel::compact_parcel_parser::parse_compact_parcel(
-        offset + cursor,
-        content,
-    );
-
-    parcel
+    parser::object::parcel::compact_parcel_parser::parse_compact_parcel(offset + cursor, content)
 }
 
 /// Parse a blob object from the given loose object bytes (version `v2024_09_04`).
@@ -51,9 +46,7 @@ pub fn parse_blob(offset: usize, content: &[u8]) -> Result<Blob, String> {
     validate_header(offset + cursor, content, ObjectType::Blob)
         .inspect(|bytes_read| cursor += bytes_read)?;
 
-    let blob = parser::object::blob::blob_parser::parse_blob(offset + cursor, content);
-
-    blob
+    parser::object::blob::blob_parser::parse_blob(offset + cursor, content)
 }
 
 /// Parse a tree object from the given loose object bytes (version `v2024_09_04`).
@@ -72,9 +65,7 @@ pub fn parse_tree(offset: usize, content: &[u8]) -> Result<TreeItem, String> {
     validate_header(offset + cursor, content, ObjectType::Tree)
         .inspect(|bytes_read| cursor += bytes_read)?;
 
-    let tree = parser::object::tree::tree_parser::parse_tree(offset + cursor, content);
-
-    tree
+    parser::object::tree::tree_parser::parse_tree(offset + cursor, content)
 }
 
 /// Parse any loose object from the given bytes (version `v2024_09_04`).
@@ -95,7 +86,7 @@ pub fn parse(offset: usize, content: &[u8]) -> Result<ParsedObject, String> {
         value
     })?;
 
-    let parsed_object = match object_header.object_type {
+    match object_header.object_type {
         ObjectType::Blob => parser::object::blob::blob_parser::parse_blob(offset + cursor, content)
             .map(ParsedObject::Blob),
         ObjectType::Parcel => parser::object::parcel::compact_parcel_parser::parse_compact_parcel(
@@ -113,9 +104,7 @@ pub fn parse(offset: usize, content: &[u8]) -> Result<ParsedObject, String> {
             parser::object::chunk::chunk_parser::parse_chunk(offset + cursor, content)
                 .map(ParsedObject::Chunk)
         }
-    };
-
-    parsed_object
+    }
 }
 
 /// Check that [`parse`] reads the given bytes, without building a tree (version `v2024_09_04`).

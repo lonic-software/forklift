@@ -5309,7 +5309,7 @@ enum Presence {
 
 fn parcel_presence(set: &PackSet, hash: &str, hash_bytes: &[u8; HASH_LEN]) -> Presence {
     let loose = file_utils::get_path_for_object_file(hash);
-    match loose.map(|path| std::fs::symlink_metadata(path)) {
+    match loose.map(std::fs::symlink_metadata) {
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
         _ => return Presence::Loose,
     }
@@ -5920,7 +5920,7 @@ fn salvage_damaged_packs(
         .packs
         .iter()
         .filter(|pack| pack.validate_full().is_err())
-        .map(|pack| PackSalvage::walk(pack))
+        .map(PackSalvage::walk)
         .collect();
 
     // A delta can only decode once its base is readable, and its base may be a later record of
@@ -7752,7 +7752,7 @@ impl PackWriter {
         }
 
         // The index is sorted by hash for binary-search lookups.
-        self.records.sort_by(|a, b| a.0.cmp(&b.0));
+        self.records.sort_by_key(|a| a.0);
 
         let pack_id = compute_pack_id(&self.records);
         let index_bytes = build_index_bytes(&self.records);
@@ -8566,7 +8566,7 @@ pub(crate) mod tests {
             let mut ranges: Vec<(u64, u64)> = (0..count)
                 .map(|_| {
                     let start = lcg(&mut seed) % (1 << 41);
-                    let start = if start % 7 == 0 { 4096 } else { start };
+                    let start = if start.is_multiple_of(7) { 4096 } else { start };
                     (start, lcg(&mut seed))
                 })
                 .collect();
@@ -11127,7 +11127,7 @@ pub(crate) mod tests {
             ));
             data.extend_from_slice(record);
         }
-        index_records.sort_by(|a, b| a.0.cmp(&b.0));
+        index_records.sort_by_key(|a| a.0);
         std::fs::create_dir_all(pack_folder).unwrap();
         std::fs::write(pack_folder.join(format!("{}.pack", stem)), &data).unwrap();
         std::fs::write(
@@ -11693,7 +11693,7 @@ pub(crate) mod tests {
 
         // Index: every record sorted by hash (the index format requires it).
         let mut sorted = records.clone();
-        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        sorted.sort_by_key(|a| a.0);
         let index = build_index_bytes(&sorted);
 
         let data_path = pack_folder.join("chain.pack");
@@ -11786,7 +11786,7 @@ pub(crate) mod tests {
         );
 
         let content = b"content to compact".to_vec();
-        store_loose(&blake3::hash(&content).to_hex().to_string(), &content);
+        store_loose(blake3::hash(&content).to_hex().as_ref(), &content);
 
         let held = lock_utils::StoreLock::acquire().expect("hold the store lock");
         assert!(
@@ -11828,11 +11828,11 @@ pub(crate) mod tests {
 
         // Two separate incremental packs, so the repack has more than one old pack to supersede.
         let content_a = b"first pack content".to_vec();
-        store_loose(&blake3::hash(&content_a).to_hex().to_string(), &content_a);
+        store_loose(blake3::hash(&content_a).to_hex().as_ref(), &content_a);
         compact(false, false, false, &Progress::NONE).unwrap();
 
         let content_b = b"second pack content".to_vec();
-        store_loose(&blake3::hash(&content_b).to_hex().to_string(), &content_b);
+        store_loose(blake3::hash(&content_b).to_hex().as_ref(), &content_b);
         compact(false, false, false, &Progress::NONE).unwrap();
 
         let pack_paths_before: Vec<PathBuf> = std::fs::read_dir(pack_folder())
@@ -11867,8 +11867,8 @@ pub(crate) mod tests {
         }
 
         // And the content is genuinely gone — not just re-pointed at.
-        assert!(!is_in_packs(&blake3::hash(&content_a).to_hex().to_string()).unwrap());
-        assert!(!is_in_packs(&blake3::hash(&content_b).to_hex().to_string()).unwrap());
+        assert!(!is_in_packs(blake3::hash(&content_a).to_hex().as_ref()).unwrap());
+        assert!(!is_in_packs(blake3::hash(&content_b).to_hex().as_ref()).unwrap());
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -13983,7 +13983,7 @@ pub(crate) mod tests {
         crate::util::park_utils::create_if_not_exists(&crate::globals::forklift_root()).unwrap();
 
         let content = b"content packed beside a live server".to_vec();
-        store_loose(&blake3::hash(&content).to_hex().to_string(), &content);
+        store_loose(blake3::hash(&content).to_hex().as_ref(), &content);
 
         let served =
             lock_utils::ServeLock::acquire().expect("hold the serve lock, as a live server does");
@@ -14456,7 +14456,7 @@ pub(crate) mod tests {
                 let mut builder = TransportPackBuilder::new(&pack_folder()).unwrap();
                 builder.append_full(&step_hash, step_content.as_slice()).unwrap();
                 builder
-                    .append_full(&blake3::hash(&filler).to_hex().to_string(), filler.as_slice())
+                    .append_full(blake3::hash(&filler).to_hex().as_ref(), filler.as_slice())
                     .unwrap();
                 builder.finish().unwrap();
                 let removed = match gone {

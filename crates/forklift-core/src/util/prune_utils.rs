@@ -1656,8 +1656,7 @@ mod tests {
             let root = store_tree(&[("other", &lost, DirEntryType::Tree)]);
             let meta = store_parcel(&root, Vec::new());
             let (folder, file) = file_utils::get_path_for_object(&lost).unwrap();
-            crate::util::file_utils::remove_file(std::path::PathBuf::from(folder).join(file))
-                .unwrap();
+            crate::util::file_utils::remove_file(folder.join(file)).unwrap();
 
             let mut sources = root_sources().unwrap();
             if adopted {
@@ -1761,7 +1760,7 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             &store_access(),
@@ -1789,7 +1788,7 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             &store_access(),
@@ -1844,9 +1843,9 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
-            &[deleted.clone()],
+            std::slice::from_ref(&deleted),
             &store_access(),
         )
         .unwrap();
@@ -1863,7 +1862,7 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             &store_access(),
@@ -1885,7 +1884,7 @@ mod tests {
         let plan = plan_from(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             proposing(&deleted),
@@ -1900,9 +1899,9 @@ mod tests {
         let plan = plan_from(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
-            &[deleted.clone()],
+            std::slice::from_ref(&deleted),
             proposing(&deleted),
         )
         .unwrap();
@@ -1918,7 +1917,7 @@ mod tests {
         let plan = plan_from(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             mirroring(&deleted),
@@ -1935,7 +1934,7 @@ mod tests {
         let plan = plan_from(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             both,
@@ -1950,7 +1949,7 @@ mod tests {
         let plan = plan_from(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             tombstoned,
@@ -2035,9 +2034,9 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
-            &[deleted.clone()],
+            std::slice::from_ref(&deleted),
             &store_access(),
         )
         .unwrap();
@@ -2045,7 +2044,7 @@ mod tests {
         let plan = plan_from(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             proposing(&deleted),
@@ -2089,7 +2088,7 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             &store_access(),
@@ -2125,7 +2124,7 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             &store_access(),
@@ -3291,7 +3290,7 @@ mod tests {
         let plan = plan_prune(
             &["src/web".to_string()],
             &post_prune,
-            &[f.parcel.clone()],
+            std::slice::from_ref(&f.parcel),
             &HashSet::new(),
             &[],
             &store_access(),

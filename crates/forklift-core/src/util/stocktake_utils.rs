@@ -289,7 +289,7 @@ fn walk_directory_staged(
         // (they will not be part of the next parcel) — but only for in-scope files. An
         // out-of-scope head file at a spine level was never materialized: it is sealed by
         // hash, not removed, so it must not be reported as `Removed`.
-        for (name, _) in head_files.iter() {
+        for name in head_files.keys() {
             if inventory.get_item_by_name(name).is_none()
                 && (scope_is_full || scope.classify(&join_key(&key, name)) == ScopeClass::InScope)
             {

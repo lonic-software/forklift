@@ -176,10 +176,7 @@ fn leftovers_in(forklift: &Path) -> Result<Vec<PathBuf>, String> {
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Err(e) => {
                 return Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e));
             }

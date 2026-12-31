@@ -1680,7 +1680,7 @@ pub(crate) mod tests {
             pinned_hash
         );
 
-        let user_blob = store_blob(&malformed_user_toml);
+        let user_blob = store_blob(malformed_user_toml);
         let key_blob = store_blob(&valid_key_toml);
 
         let mut users_tree = TreeItem::new("users".to_string(), String::new(), DirEntryType::Tree);

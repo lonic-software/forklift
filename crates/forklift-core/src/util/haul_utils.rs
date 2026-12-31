@@ -676,7 +676,7 @@ impl PalletRules for HaulRules {
                         )));
                     }
 
-                    if &opened.opener != operator {
+                    if opened.opener != operator {
                         return Err(broken(format!(
                             "the proposal at {} names {} as its opener, but is signed by {}",
                             cell.path, opened.opener, operator

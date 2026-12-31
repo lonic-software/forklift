@@ -145,7 +145,7 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
         }
     }
 
-    let draft_reachable = audit_utils::collect_reachable(&[draft_head.clone()])?;
+    let draft_reachable = audit_utils::collect_reachable(std::slice::from_ref(&draft_head))?;
 
     // The squash replaces the target's tree, so the target must hold nothing the draft has not seen.
     if let Some(head) = &target_head {
@@ -155,7 +155,7 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
     // The trail: everything reachable from the draft head but not from the target head —
     // the checkpoints since the two diverged.
     let target_reachable = match &target_head {
-        Some(head) => audit_utils::collect_reachable(&[head.clone()])?,
+        Some(head) => audit_utils::collect_reachable(std::slice::from_ref(head))?,
         None => HashSet::new(),
     };
     let trail: Vec<String> =

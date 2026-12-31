@@ -345,7 +345,8 @@ mod tests {
         // drop of one-sided lines, and the edits span the file, so no common prefix or suffix
         // settles it: the search must place them (D = 4,000), a cost of some millions of steps,
         // inside the budget. The file's length must not send it to the whole-file fallback.
-        let text = |i: usize| if i % 3 == 0 { "}\n".to_string() } else { format!("line {i}\n") };
+        let text =
+            |i: usize| if i.is_multiple_of(3) { "}\n".to_string() } else { format!("line {i}\n") };
         let previous: Vec<BlameLine> = (0..30_000).map(|i| line(&text(i), "P1")).collect();
         let content: String = (0..30_000)
             .map(|i| if i % 7 == 0 && i / 7 < 4_000 { format!("{}}}\n", text(i)) } else { text(i) })

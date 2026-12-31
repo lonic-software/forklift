@@ -6094,7 +6094,7 @@ mod tests {
         // A file at an object's path that reads as no kind of object: an unknown match.
         let unreadable = format!("ab{}", "c".repeat(HASH_LENGTH - 2));
         let (folder, file) = crate::util::file_utils::get_path_for_object(&unreadable).unwrap();
-        let folder = std::path::PathBuf::from(folder);
+        let folder = folder;
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(file), b"not an object").unwrap();
         let judged = salvage(&unreadable.as_bytes()[..12], &Tainted::read(&mut Vec::new()));
@@ -6198,7 +6198,7 @@ mod tests {
         };
         let object = |hash: &str| {
             let (folder, file) = crate::util::file_utils::get_path_for_object(hash).unwrap();
-            std::path::PathBuf::from(folder).join(file)
+            folder.join(file)
         };
         let lost = b"not a head\n".to_vec();
 
@@ -6224,7 +6224,7 @@ mod tests {
                         "test",
                         "child",
                     );
-                    crate::util::file_utils::remove_file(&object(&parent)).unwrap();
+                    crate::util::file_utils::remove_file(object(&parent)).unwrap();
                     std::fs::write(object(&parent), b"no object").unwrap();
                     (salvaged.as_bytes()[..12].to_vec(), Some(child), Some(Owner::Unrebuildable))
                 }),
@@ -6264,7 +6264,7 @@ mod tests {
                 Box::new(|| {
                     let tree = store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
                     let head = parcel(tree.clone(), Vec::new(), "test", "absent");
-                    crate::util::file_utils::remove_file(&object(&tree)).unwrap();
+                    crate::util::file_utils::remove_file(object(&tree)).unwrap();
                     (lost.clone(), Some(head), Some(Owner::Unrebuildable))
                 }),
             ),
@@ -6396,13 +6396,13 @@ mod tests {
         };
         let object = |hash: &str| {
             let (folder, file) = crate::util::file_utils::get_path_for_object(hash).unwrap();
-            std::path::PathBuf::from(folder).join(file)
+            folder.join(file)
         };
         let root = parcel(Vec::new(), "root");
         let middle = parcel(vec![root.clone()], "middle");
         let top = parcel(vec![middle.clone()], "top");
         let elsewhere = parcel(Vec::new(), "elsewhere");
-        crate::util::file_utils::remove_file(&object(&root)).unwrap();
+        crate::util::file_utils::remove_file(object(&root)).unwrap();
         std::fs::write(object(&root), b"no object").unwrap();
 
         assert_eq!(which_descends(&middle, &top).map_err(|(side, _)| side), Ok(Descent::RefAhead));
@@ -7579,7 +7579,7 @@ mod tests {
         std::fs::write(&ref_path, b"not a head\n").unwrap();
 
         let state_named = |notes: &mut Vec<String>| {
-            meta_states(notes).unwrap().into_iter().find(|state| is_redactions(state)).unwrap()
+            meta_states(notes).unwrap().into_iter().find(is_redactions).unwrap()
         };
         let mut notes = Vec::new();
         let judged = judged_redactions(&state_named(&mut notes), chosen.clone());

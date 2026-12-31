@@ -1729,7 +1729,7 @@ fn read_trust_pin_keys() -> Result<Vec<KeyRecord>, OfficeReadError> {
         }
     }
 
-    keys.sort_by(|a, b| a.issued_at.cmp(&b.issued_at));
+    keys.sort_by_key(|a| a.issued_at);
 
     Ok(keys)
 }
@@ -3383,7 +3383,7 @@ pub(crate) fn trust_remedy() -> (String, std::borrow::Cow<'static, str>) {
 /// refusal that cannot tell names none of the ways out a served root refuses.
 fn served_or_unknown() -> bool {
     crate::util::tombstone_utils::served_state()
-        .map_or(true, |state| state != crate::util::tombstone_utils::ServedState::Never)
+        != Ok(crate::util::tombstone_utils::ServedState::Never)
 }
 
 /// What stands of the trust file or its copy, `file`, parsed as `anchor` (`older`: one an older
@@ -3801,7 +3801,7 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
     }
 
     users.sort_by(|a, b| a.identifier.cmp(&b.identifier));
-    keys.sort_by(|a, b| a.issued_at.cmp(&b.issued_at));
+    keys.sort_by_key(|a| a.issued_at);
 
     Ok(OfficeState { users, keys })
 }
@@ -6184,8 +6184,7 @@ pub(crate) mod tests {
             &key_id,
             Vec::new(),
         )
-        .err()
-        .expect("a key whose id is not its public key's must not be written");
+        .expect_err("a key whose id is not its public key's must not be written");
         assert!(
             error.contains(&other_id) && error.contains(&key_id),
             "the error must name both ids: {}",
@@ -6199,8 +6198,7 @@ pub(crate) mod tests {
             &key_id,
             Vec::new(),
         )
-        .err()
-        .expect("two records for one key must not be written");
+        .expect_err("two records for one key must not be written");
         assert!(error.contains("two records") && error.contains(&key_id), "{}", error);
 
         let user = user(IdentityClass::Human, None);
@@ -6211,8 +6209,7 @@ pub(crate) mod tests {
             &key_id,
             Vec::new(),
         )
-        .err()
-        .expect("two records for one user must not be written");
+        .expect_err("two records for one user must not be written");
         assert!(error.contains("two records") && error.contains("op@x"), "{}", error);
 
         // Each state was refused before any record was stored, not only before signing.

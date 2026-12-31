@@ -1356,7 +1356,7 @@ pub fn read_checked_cell_in(
 pub fn read_checked_cell(blob: &str) -> Result<CellEnvelope, MetaCheckError> {
     let blob = object_utils::load_blob_faulted(blob).map_err(MetaCheckError::of_read)?;
 
-    parse_cell(&blob.content).map_err(|why| MetaCheckError::Verdict(why))
+    parse_cell(&blob.content).map_err(MetaCheckError::Verdict)
 }
 
 /// One parcel that changed a cell, as [`cell_history`] reports it.
@@ -4347,8 +4347,8 @@ mod tests {
         let second = forge_unsigned(&[&first], second_cells.as_deref(), "alice");
 
         // Reachable from the boundary: written before the warehouse enrolled.
-        under(&[first.clone()], None, &first).unwrap();
-        under(&[second.clone()], None, &second).unwrap();
+        under(std::slice::from_ref(&first), None, &first).unwrap();
+        under(std::slice::from_ref(&second), None, &second).unwrap();
 
         // Stacked past it, or with no boundary at all, it was written after trust.
         for (boundary, refused) in [(vec![first.clone()], &second), (Vec::new(), &first)] {
@@ -4368,7 +4368,7 @@ mod tests {
             PALLET,
             &TestRules,
             Some(&office),
-            &[first.clone()],
+            std::slice::from_ref(&first),
             Admission::Admit,
             None,
             &second,
@@ -4391,8 +4391,8 @@ mod tests {
             apply_edits(Some(&cells_of(&first).unwrap()), &[set("z", &cell(alice.id(), "3"))])
                 .unwrap();
         let signed = forge(&[&first], &kv(), signed_cells.as_deref(), &alice.signer());
-        under(&[first.clone()], Some(&first), &signed).unwrap();
-        under(&[first.clone()], None, &signed).unwrap();
+        under(std::slice::from_ref(&first), Some(&first), &signed).unwrap();
+        under(std::slice::from_ref(&first), None, &signed).unwrap();
 
         // Inside the boundary a parcel is still judged as declared: a cell naming another
         // operator refuses.
@@ -4400,12 +4400,12 @@ mod tests {
             apply_edits(Some(&cells_of(&first).unwrap()), &[set("w", &declared_cell("bob", "4"))])
                 .unwrap();
         let forged = forge_unsigned(&[&first], forged_cells.as_deref(), "alice");
-        let error = under(&[forged.clone()], None, &forged).unwrap_err();
+        let error = under(std::slice::from_ref(&forged), None, &forged).unwrap_err();
         assert!(error.contains("operator bob"), "{}", error);
 
         // A boundary this store cannot resolve says so, rather than alleging anything.
         let never = object_utils::hash_object_bytes(b"a boundary head this store never had");
-        let error = under(&[never.clone()], None, &first).unwrap_err();
+        let error = under(std::slice::from_ref(&never), None, &first).unwrap_err();
         assert!(error.contains(&never) && error.contains("cannot resolve"), "{}", error);
     }
 

@@ -11718,9 +11718,7 @@ mod tests {
         {
             let _scope = StorageRootScope::enter(&root);
             unavailable::record([("1".repeat(64), "DMCA notice 5".to_string())]).unwrap();
-            let pack =
-                forklift_core::util::file_utils::get_path_objects_root()
-                    .join("pack");
+            let pack = forklift_core::util::file_utils::get_path_objects_root().join("pack");
             std::fs::create_dir_all(&pack).unwrap();
             std::fs::write(pack.join("pack-garbage.idx"), b"not an index").unwrap();
         }
@@ -11756,9 +11754,7 @@ mod tests {
         {
             let _scope = StorageRootScope::enter(&base.join("w"));
             unavailable::record([("1".repeat(64), "DMCA notice 5".to_string())]).unwrap();
-            let pack =
-                forklift_core::util::file_utils::get_path_objects_root()
-                    .join("pack");
+            let pack = forklift_core::util::file_utils::get_path_objects_root().join("pack");
             std::fs::create_dir_all(&pack).unwrap();
             std::fs::write(pack.join("pack-garbage.idx"), b"not an index").unwrap();
         }

@@ -372,7 +372,7 @@ fn verify_new_key_endorsements(
     verify_new_key_proofs(previous, current).map_err(KeyRefusal::Proof)?;
 
     for key in &current.keys {
-        if previous.map_or(false, |state| state.find_key(&key.key_id).is_some()) {
+        if previous.is_some_and(|state| state.find_key(&key.key_id).is_some()) {
             continue;
         }
 
@@ -449,7 +449,7 @@ fn verify_new_key_proofs(
     }
 
     for key in &current.keys {
-        if previous.map_or(false, |state| state.find_key(&key.key_id).is_some()) {
+        if previous.is_some_and(|state| state.find_key(&key.key_id).is_some()) {
             // Not new. Its id is the hash of the public key endorsed when it was added (a
             // record stores no id; the office reader derives it), and its other fields are
             // held immutable by `verify_key_permanence`, which the chain walk also runs.
@@ -564,7 +564,7 @@ fn chains_to_identity_root(
 
     loop {
         if cursor.key_id == root_id
-            || previous.map_or(false, |state| state.find_key(&cursor.key_id).is_some())
+            || previous.is_some_and(|state| state.find_key(&cursor.key_id).is_some())
         {
             return true;
         }
@@ -1314,7 +1314,7 @@ pub fn classify_office_lift_refusal(
         | OfficeChainError::SignatureDamaged(message)
         | OfficeChainError::Newer(message) => OfficeLiftRefusal::Unprocessable(message),
         OfficeChainError::Unauthorized { parcel, message } => {
-            if held_head.map_or(false, |head| office_history_holds(head, &parcel)) {
+            if held_head.is_some_and(|head| office_history_holds(head, &parcel)) {
                 OfficeLiftRefusal::Unprocessable(format!(
                     "{} That parcel is already in this warehouse's office, so this lift did not \
                     bring it, and no office lift can verify on top of it.",

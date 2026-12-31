@@ -2296,7 +2296,7 @@ mod tests {
         append(&[(SealOp::Record, &tree)]).unwrap();
         let before = std::fs::read(sealed_path()).unwrap().len();
 
-        let unsealed = unseal(&hold(), &[tree.clone()]).unwrap();
+        let unsealed = unseal(&hold(), std::slice::from_ref(&tree)).unwrap();
         assert_eq!(unsealed.removed, vec![tree.clone()]);
         assert_eq!(unsealed.pushed_down.len(), MAX_FRAME_ENTRIES + 1);
 
@@ -2348,7 +2348,7 @@ mod tests {
         let parcel = object.hash.clone();
         object.store().unwrap();
         append(&[(SealOp::Record, &parcel)]).unwrap();
-        let unsealed = unseal(&hold(), &[parcel.clone()]).unwrap();
+        let unsealed = unseal(&hold(), std::slice::from_ref(&parcel)).unwrap();
         assert!(unsealed.removed.is_empty() && unsealed.pushed_down.is_empty(), "{:?}", unsealed);
         assert!(unsealed.kept[0].1.contains("parcel"), "{:?}", unsealed);
         assert!(read_sealed().unwrap().contains(&parcel));
@@ -2586,7 +2586,7 @@ mod tests {
 
         let bytes = crate::util::file_utils::retrieve_object_by_hash(&tree).unwrap();
         let (folder, file) = crate::util::file_utils::get_path_for_object(&tree).unwrap();
-        file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        file_utils::remove_file(folder.join(file)).unwrap();
         append(&[(SealOp::Remove, &lost), (SealOp::Record, &tree)]).unwrap();
         refill_all(&hold(), &[(tree.as_str(), bytes.as_slice())]).unwrap();
         assert!(read_sealed().unwrap().contains(&lost), "the refill pushes down");
@@ -2673,7 +2673,7 @@ mod tests {
 
         let bytes = crate::util::file_utils::retrieve_object_by_hash(&tree).unwrap();
         let (folder, file) = crate::util::file_utils::get_path_for_object(&tree).unwrap();
-        file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
+        file_utils::remove_file(folder.join(file)).unwrap();
         append(&[(SealOp::Remove, &lost), (SealOp::Record, &tree)]).unwrap();
         refill_all(&hold(), &[(tree.as_str(), bytes.as_slice())]).unwrap();
         assert!(read_sealed().unwrap().contains(&lost), "the refill pushes down");

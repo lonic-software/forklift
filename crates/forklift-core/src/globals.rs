@@ -341,7 +341,7 @@ mod tests {
     fn scopes_are_thread_local() {
         let _scope = StorageRootScope::enter(Path::new("/warehouses/alpha"));
 
-        let other = std::thread::spawn(|| forklift_root()).join().unwrap();
+        let other = std::thread::spawn(forklift_root).join().unwrap();
 
         assert_eq!(other, PathBuf::from(".forklift"));
     }

@@ -857,7 +857,7 @@ mod tests {
         use crate::util::scope_utils::PathScope;
         use crate::util::{merge_utils, shift_utils};
 
-        let fixture = fixture("precedence");
+        let _fixture = fixture("precedence");
         let meta = tree(&[("m", &blob("m"), DirEntryType::Normal)]);
         let root = tree(&[(crate::globals::FOLDER_NAME_FORKLIFT_ROOT, &meta, DirEntryType::Tree)]);
         sealed_utils::append(&[(SealOp::Record, &meta)]).unwrap();
