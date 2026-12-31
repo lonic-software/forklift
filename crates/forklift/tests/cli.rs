@@ -16440,6 +16440,47 @@ fn a_scoped_merge_resolves_one_sided_out_of_scope_changes_by_hash_without_readin
     );
 }
 
+/// Ours deletes the last file under a folder that leads to the scope, so neither our head nor the
+/// staged tree has that folder any more, and theirs adds a sibling inside it.
+#[test]
+fn a_scoped_merge_keeps_a_folder_theirs_adds_where_ours_deleted_the_last_file() {
+    let warehouse = TestWarehouse::new("scoped-merge-lost-spine");
+    warehouse.write_file("top.txt", "top\n");
+    warehouse.write_file("src/deep/api/f.txt", "f\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+
+    assert_success(&warehouse.run(&["pallet", "create", "theirs"]));
+    warehouse.write_file("src/deep/other/g.txt", "g\n");
+    warehouse.write_file("src/deep/note.txt", "note\n");
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "theirs adds siblings"]));
+    assert_success(&warehouse.run(&["shift", "main"]));
+
+    let tree_after_merge = |name: &str, scope: &[&str]| {
+        let dir = warehouse.home.join(name);
+        let mut add = vec!["bay", "add", name, dir.to_str().unwrap()];
+        add.extend_from_slice(scope);
+        assert_success(&warehouse.run(&add));
+        std::fs::remove_file(dir.join("src/deep/api/f.txt")).unwrap();
+        assert_success(&warehouse.run_at(&dir, &["load", "."]));
+        assert_success(&warehouse.run_at(&dir, &["stack", "-m", "delete f"]));
+        assert_success(&warehouse.run_at(&dir, &["consolidate", "theirs"]));
+        pallet_head_hash(&warehouse, name)
+    };
+    let full = tree_after_merge("full", &[]);
+    let scoped = tree_after_merge("scoped", &["--scope", "src/deep/api"]);
+
+    path_object_hash(&warehouse, &full, "src/deep/other/g.txt");
+    assert_eq!(
+        parcel_tree_hash(&warehouse, &full),
+        parcel_tree_hash(&warehouse, &scoped),
+        "the scoped merge must commit the tree the full merge does"
+    );
+}
+
 #[test]
 fn a_scoped_merge_refuses_a_two_sided_out_of_scope_conflict() {
     let warehouse = TestWarehouse::new("scoped-merge-conflict");

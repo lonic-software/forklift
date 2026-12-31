@@ -720,8 +720,8 @@ pub(crate) fn remedy_word_when(word: &str, windows: bool) -> Option<String> {
 /// # Returns
 /// * `Ok(TreeItem)` - The spliced root tree (its hash set, every new spine tree object staged
 ///   into `batch`).
-/// * `Err(String)`  - On a spine-path type flip (`scope_path_type_changed`), or a failed load
-///   or store.
+/// * `Err(String)`  - On a spine-path type flip (`scope_path_type_changed`), an override the walk
+///   would not reach, or a failed load or store.
 pub fn build_scoped_root_tree(
     head_root_hash: Option<&str>,
     partial_root: &TreeItem,
@@ -729,6 +729,7 @@ pub fn build_scoped_root_tree(
     overrides: &BTreeMap<String, Option<(String, DirEntryType)>>,
     batch: &Arc<file_utils::WriteBatch>,
 ) -> Result<TreeItem, String> {
+    let additions = MergeAdditions::new(overrides, scope)?;
     let head_root = match head_root_hash {
         Some(hash) => Some(object_utils::load_tree(hash)?),
         None => None,
@@ -736,7 +737,8 @@ pub fn build_scoped_root_tree(
 
     // The root is never pruned, even when empty — matching the tree build, which always keeps
     // (and stores) the root tree object.
-    match splice_spine_level(head_root.as_ref(), Some(partial_root), "", scope, overrides, batch)? {
+    let splice = SpineSplice { scope, overrides, additions, batch };
+    match splice_spine_level(head_root.as_ref(), Some(partial_root), "", &splice)? {
         Some(tree) => Ok(tree),
         None => {
             let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
@@ -744,6 +746,60 @@ pub fn build_scoped_root_tree(
             Ok(tree)
         }
     }
+}
+
+/// The entries a completing merge sets out of scope, and the folders that lead to them, both by the
+/// key of the folder that holds them.
+struct MergeAdditions<'a> {
+    entries: BTreeMap<&'a str, Vec<(&'a str, &'a str, DirEntryType)>>,
+    folders: BTreeMap<&'a str, BTreeSet<&'a str>>,
+}
+
+impl<'a> MergeAdditions<'a> {
+    /// Group `overrides` by folder. Refuses a path that is not an out-of-scope entry directly under a
+    /// folder on the way to the scope: [`splice_spine_level`] visits only those folders, so the
+    /// merged tree would silently lack the change.
+    fn new(
+        overrides: &'a BTreeMap<String, Option<(String, DirEntryType)>>,
+        scope: &PathScope,
+    ) -> Result<MergeAdditions<'a>, String> {
+        let mut additions = MergeAdditions { entries: BTreeMap::new(), folders: BTreeMap::new() };
+
+        for (path, resolution) in overrides {
+            let (parent, name) = split_key(path);
+
+            if scope.classify(path) != ScopeClass::OutOfScope
+                || scope.classify(parent) != ScopeClass::Spine
+            {
+                return Err(format!(
+                    "The merge in progress changes \"{}\" outside the folders this bay checks out, \
+                    but that path does not fit the bay's scope, so stacking would lose the change. \
+                    Nothing was stacked. Run \"forklift abort\", then consolidate again.",
+                    path
+                ));
+            }
+
+            let Some((hash, item_type)) = resolution else { continue };
+            additions.entries.entry(parent).or_default().push((name, hash, *item_type));
+
+            let mut folder = parent;
+            while !folder.is_empty() {
+                let (above, name) = split_key(folder);
+                additions.folders.entry(above).or_default().insert(name);
+                folder = above;
+            }
+        }
+
+        Ok(additions)
+    }
+}
+
+/// What [`splice_spine_level`] needs at every level.
+struct SpineSplice<'a> {
+    scope: &'a PathScope,
+    overrides: &'a BTreeMap<String, Option<(String, DirEntryType)>>,
+    additions: MergeAdditions<'a>,
+    batch: &'a Arc<file_utils::WriteBatch>,
 }
 
 /// Splice one spine directory level: emit a new tree whose entries are the head's out-of-scope
@@ -759,10 +815,9 @@ fn splice_spine_level(
     head: Option<&TreeItem>,
     built: Option<&TreeItem>,
     key: &str,
-    scope: &PathScope,
-    overrides: &BTreeMap<String, Option<(String, DirEntryType)>>,
-    batch: &Arc<file_utils::WriteBatch>,
+    splice: &SpineSplice,
 ) -> Result<Option<TreeItem>, String> {
+    let SpineSplice { scope, overrides, additions, batch } = splice;
     let mut tree =
         TreeItem::new(last_component(key).to_string(), String::new(), DirEntryType::Tree);
 
@@ -841,46 +896,40 @@ fn splice_spine_level(
                 let head_subtree = object_utils::load_tree(&item.hash)?;
                 let built_subtree = built_subtrees.get(name).copied();
 
-                if let Some(spliced) = splice_spine_level(
-                    Some(&head_subtree),
-                    built_subtree,
-                    &child_key,
-                    scope,
-                    overrides,
-                    batch,
-                )? {
+                if let Some(spliced) =
+                    splice_spine_level(Some(&head_subtree), built_subtree, &child_key, splice)?
+                {
                     tree.add_child(spliced);
                 }
             }
         }
     }
 
-    // In-scope / spine subtrees the built tree has but the head does not — a newly added in-scope
-    // directory (or the spine leading to one). A head *file* of the same name was either refused
-    // above as a type change or, being in scope, left out for the built tree to supply, so nothing
-    // here can collide with one.
-    for (name, built_subtree) in &built_subtrees {
-        if head_subtrees.contains_key(*name) {
+    // Subtrees the head does not have: in-scope ones and the spine to them from the built tree, and
+    // the spine to what the merge adds, which the built tree does not know. A head *file* of the same
+    // name was refused above as a type change or, being in scope, left for the built tree to supply.
+    let added_folders = additions.folders.get(key).into_iter().flatten().copied();
+    let new_names: BTreeSet<&str> =
+        built_subtrees.keys().map(|name| name.as_str()).chain(added_folders).collect();
+
+    for name in new_names {
+        let name = name.to_string();
+        if head_subtrees.contains_key(&name) {
             continue;
         }
 
-        let child_key = join_key(key, name);
+        let child_key = join_key(key, &name);
+        let built_subtree = built_subtrees.get(&name).copied();
 
         match scope.classify(&child_key) {
             ScopeClass::InScope => {
-                if !is_tree_empty(built_subtree) {
+                if let Some(built_subtree) = built_subtree.filter(|tree| !is_tree_empty(tree)) {
                     tree.add_child(shallow_entry(built_subtree));
                 }
             }
             ScopeClass::Spine => {
-                if let Some(spliced) = splice_spine_level(
-                    None,
-                    Some(built_subtree),
-                    &child_key,
-                    scope,
-                    overrides,
-                    batch,
-                )? {
+                if let Some(spliced) = splice_spine_level(None, built_subtree, &child_key, splice)?
+                {
                     tree.add_child(spliced);
                 }
             }
@@ -889,27 +938,10 @@ fn splice_spine_level(
         }
     }
 
-    // Merge-skeleton entries theirs *added* out of scope at this level: an out-of-scope subtree,
-    // file or symlink the head does not carry (so no inline branch above emitted it). A deletion
-    // of a non-existent entry is a no-op, so only `Some` resolutions add anything. By construction
-    // every skeleton path's parent is a spine directory the overlay walks, so each is applied at
-    // exactly one level.
-    for (path, resolution) in overrides {
-        let Some((hash, item_type)) = resolution else { continue };
-
-        let (parent, name) = match path.rsplit_once('/') {
-            Some((parent, name)) => (parent, name),
-            None => ("", path.as_str()),
-        };
-
-        if parent != key || head_names.contains(name) {
-            continue;
-        }
-
-        // Skeleton paths are out-of-scope by construction; guard defensively so a malformed one
-        // can never be spliced into a signed tree at an in-scope or spine path.
-        if scope.classify(path) == ScopeClass::OutOfScope {
-            tree.add_child(TreeItem::new(name.to_string(), hash.clone(), *item_type));
+    // What the merge adds at this level. A name the head holds was resolved above.
+    for (name, hash, item_type) in additions.entries.get(key).into_iter().flatten() {
+        if !head_names.contains(name) {
+            tree.add_child(TreeItem::new(name.to_string(), hash.to_string(), *item_type));
         }
     }
 
@@ -1123,9 +1155,14 @@ fn join_key(key: &str, name: &str) -> String {
     if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
 }
 
+/// A warehouse path key as its folder's key and its own name.
+fn split_key(key: &str) -> (&str, &str) {
+    key.rsplit_once('/').unwrap_or(("", key))
+}
+
 /// The final component (the directory's own name) of a warehouse path key.
 fn last_component(key: &str) -> &str {
-    key.rsplit_once('/').map(|(_, name)| name).unwrap_or(key)
+    split_key(key).1
 }
 
 /// Resolve a warehouse path key to its subtree object hash inside a tree, or `None` when the key
@@ -1202,6 +1239,31 @@ mod tests {
             LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
         object.store().unwrap();
         object.hash
+    }
+
+    /// A change the merge resolved outside the scope is refused, with nothing stored, when the walk
+    /// down to the scope would never reach it.
+    #[test]
+    fn a_scoped_root_refuses_a_merge_change_it_would_lose() {
+        let _scratch = Scratch::new("scoped-root-refuses");
+        let scope = PathScope::from_prefixes(["src/api"]);
+        let batch = Arc::new(file_utils::WriteBatch::new());
+        let empty = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+        let build = |path: &str| {
+            let hash = store_blob("theirs");
+            let overrides =
+                BTreeMap::from([(path.to_string(), Some((hash, DirEntryType::Normal)))]);
+            build_scoped_root_tree(None, &empty, &scope, &overrides, &batch)
+        };
+
+        for path in ["web/deep/f.txt", "src/api/f.txt", "src/api", "src"] {
+            let error = build(path).err().unwrap_or_else(|| panic!("{} was accepted", path));
+            assert!(error.contains(path) && error.contains("Nothing was stacked"), "{}", error);
+        }
+
+        for path in ["f.txt", "src/f.txt"] {
+            assert!(!is_tree_empty(&build(path).unwrap()), "{} was lost", path);
+        }
     }
 
     /// A remedy command's path is one argument: plain paths stay as they are, anything a shell
