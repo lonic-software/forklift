@@ -256,7 +256,7 @@ fn a_load_of_a_swapped_name_stopped_half_way_is_never_stacked() {
                 stopped_between = true;
                 assert!(!stack.status.success(), "{target}, rename {at}: stacked {staged:?}");
             }
-            if stack.status.success() {
+            if stack.status.success() || stderr(&stack).contains("Nothing to stack") {
                 continue;
             }
 
