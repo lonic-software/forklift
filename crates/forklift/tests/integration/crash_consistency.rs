@@ -525,44 +525,6 @@ fn a_stopped_folder_unload_never_becomes_a_deletion() {
     area.assert_consistent("final");
 }
 
-/// A partial park's reset of a folder the head lacks records the folder like an unload. Stopped
-/// after the last removal, nothing of the folder is left to reset, and `heal` must still clear the
-/// record, or every later `stack` would refuse over a folder that is gone.
-///
-/// Revert: drop the `else` arm in `shift_utils::reset_staging_under` → the record stays, red.
-#[test]
-fn healing_a_stopped_partial_park_leaves_no_incomplete_load() {
-    let area = Area::new("partial-park");
-    let warehouse = area.warehouse();
-    spread_corpus(&warehouse, 1, 1);
-
-    assert!(area.run(&["prepare"]).status.success());
-    assert!(area.run(&["config", "set", "operator.identifier", "crash@forklift"]).status.success());
-    settle(&area, "base");
-
-    let marker = forklift_core::util::load_guard_utils::marker_path_under(&warehouse);
-    let mut recorded = 0usize;
-
-    crash_at_every_rename(
-        &area,
-        &["park", "new"],
-        |at| {
-            std::fs::create_dir_all(warehouse.join("new")).unwrap();
-            std::fs::write(warehouse.join("new/file.dat"), format!("park {at}\n")).unwrap();
-            assert!(area.run(&["load", "."]).status.success());
-        },
-        |at, stopped| {
-            if stopped {
-                recorded += usize::from(marker.exists());
-                assert!(area.run(&["heal"]).status.success(), "heal after a stop at {at}");
-            }
-            assert!(!marker.exists(), "a stop at {at} left an incomplete load behind");
-        },
-    );
-
-    assert!(recorded >= 1, "no stop fell inside the staging reset");
-}
-
 /// The number of parked parcels currently recorded, read directly via `forklift-core` (not the
 /// CLI) so a torn or malformed `.forklift/parked` file panics this test loudly instead of being
 /// silently swallowed by output parsing.

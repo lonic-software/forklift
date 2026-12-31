@@ -2462,6 +2462,33 @@ mod tests {
         file_utils::remove_dir_all(&root).ok();
     }
 
+    /// A reset stopped after its last removal leaves its record and nothing else of the folder.
+    ///
+    /// Revert: drop the `else` arm in `reset_staging_under` → the record stays, red.
+    #[test]
+    fn resetting_a_folder_that_is_already_gone_clears_its_record() {
+        let root = std::env::temp_dir().join(format!("forklift-reset-gone-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let scope = crate::globals::StorageRootScope::enter(&root);
+        inventory_utils::replace_all_inventories(&BTreeMap::from([(
+            String::new(),
+            Inventory::new(),
+        )]))
+        .unwrap();
+        let batch = file_utils::WriteBatch::new();
+        load_guard_utils::stage_start_marker(&batch, "new").unwrap();
+        batch.finish().unwrap();
+
+        let tree = object_utils::empty_tree_hash().unwrap();
+        reset_staging_under(&tree, &["new".to_string()], TreeProvenance::Verify).unwrap();
+
+        assert!(load_guard_utils::check_no_incomplete_load().is_ok());
+
+        drop(scope);
+        file_utils::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn windows_refuses_names_that_are_not_one_plain_file_name() {
         for name in [
