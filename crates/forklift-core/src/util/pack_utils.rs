@@ -16144,8 +16144,10 @@ pub(crate) mod tests {
 
     /// A hash the caller was handed reads as plain absence when nothing accounts for it: uncoded,
     /// naming no step, while the same hash read as history's keeps `object_unreadable`. Anything
-    /// left undecided keeps the frame: a data file with no index, an unreadable redaction record.
-    /// Mutations: read named as history, drop the holders or the records test → red.
+    /// left undecided keeps the frame: a data file with no index, an unreadable record of applied
+    /// redactions or of unavailable content, whose reason is told without its own next step.
+    /// Mutations: read named as history, drop the holders or the records test, keep the records'
+    /// steps → red.
     #[test]
     fn a_named_read_of_an_absent_hash_says_only_that() {
         let (temp, _scope) = salvage_root("fork490-named-absent");
@@ -16170,21 +16172,36 @@ pub(crate) mod tests {
         crate::util::file_utils::remove_dir_all(pack_folder()).unwrap();
         invalidate_cache();
 
-        let record =
-            temp.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("redactions-applied");
-        std::fs::write(
-            &record,
-            crate::util::record_utils::with_digest(b"/forklift-redactions-applied 99\n".to_vec()),
-        )
-        .unwrap();
-        invalidate_cache();
-        let error = file_utils::retrieve_named_object_by_hash(&never).expect_err("undecided");
-        assert_eq!(
-            crate::error::deframe(&error).map(|(code, _, _)| code),
-            Some("object_unreadable"),
-            "{}",
-            error
-        );
+        // A record of why content is gone that cannot be read: one a newer version wrote, then a
+        // damaged one.
+        let digested = crate::util::record_utils::with_digest;
+        for (name, bytes, undecided) in [
+            (
+                "redactions-applied",
+                digested(b"/forklift-redactions-applied 99\n".to_vec()),
+                "Whether a redaction removed it",
+            ),
+            ("redactions-applied", b"garbage\n".to_vec(), "Whether a redaction removed it"),
+            (
+                "unavailable",
+                digested(b"/forklift-unavailable 99\n".to_vec()),
+                "Whether its remote withholds it",
+            ),
+            ("unavailable", b"garbage\n".to_vec(), "Whether its remote withholds it"),
+        ] {
+            let record = temp.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join(name);
+            std::fs::write(&record, bytes).unwrap();
+            invalidate_cache();
+            let error = file_utils::retrieve_named_object_by_hash(&never).expect_err("undecided");
+            let (code, message, step) = crate::error::deframe(&error).expect("coded");
+            assert_eq!((code, step), ("object_unreadable", "forklift heal"), "{}", error);
+            assert!(
+                message.contains(undecided) && message.contains(&*record.to_string_lossy()),
+                "{}",
+                message
+            );
+            file_utils::remove_file(&record).unwrap();
+        }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }

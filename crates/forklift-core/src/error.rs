@@ -530,6 +530,13 @@ refusal_codes! {
     /// new clone verifies.
     ResetUnvouchedHead => "reset_unvouched_head",
 
+    /// The record of the redactions this warehouse applied does not parse, so which content was
+    /// removed for good cannot be told. Nothing was changed. The next step is `forklift heal`, which
+    /// rebuilds it from the entries that still read and applies again each redaction whose content
+    /// is gone; it is empty when a newer version wrote it, which this one never writes over. A read
+    /// that fails on the file itself carries no code.
+    RedactionsAppliedDamaged => "redactions_applied_damaged",
+
     /// Another forklift process that is still running holds the bay's warehouse lock, which every
     /// mutating command takes for its whole run. Nothing waits on it, and nothing was changed; the
     /// next step is to let that process finish, then run the command again. The lock is a kernel
@@ -559,6 +566,7 @@ pub const SERVED_DAMAGE: &[RefusalCode] = &[
     RefusalCode::FetchScopeStray,
     RefusalCode::SealedDamaged,
     RefusalCode::UnavailableDamaged,
+    RefusalCode::RedactionsAppliedDamaged,
     RefusalCode::OriginDamaged,
     RefusalCode::BayPositionDamaged,
     RefusalCode::TrustDamaged,

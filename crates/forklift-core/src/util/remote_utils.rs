@@ -11864,6 +11864,7 @@ mod tests {
             (RefusalCode::SealedDamaged, "forklift heal"),
             (RefusalCode::UnavailableDamaged, ""),
             (RefusalCode::OriginDamaged, ""),
+            (RefusalCode::RedactionsAppliedDamaged, "forklift heal"),
         ] {
             let classified = classify_remote_error(
                 503,

@@ -1048,6 +1048,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A damaged record of applied redactions refuses with its own code.** A server with such a record
+  answered an uncoded `500`, which a client reads as an error worth retrying. The refusal is now
+  `redactions_applied_damaged` (exit 74, schema 65), and a server answers it with a `503`, no
+  `Retry-After` and no server path. The next step is `forklift heal`, or none where a newer version
+  wrote the record; a client names the remote's operator and does not retry.
+
 - **A lift can repair a file version the server can no longer rebuild.** A server that had lost one
   pack file could still hold a file version stored as a difference from another in that pack. It told
   a lift offering the version that it had it already, so the good copy was never sent. It now asks

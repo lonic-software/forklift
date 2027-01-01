@@ -62,7 +62,7 @@ pub const TOOL: &str = "forklift";
 /// this field before relying on a field, to know whether the command it is about to run supports
 /// the capability it needs — the version bump *is* the capability-detection mechanism, so it is
 /// worth pinning rather than sniffing for a field's presence.
-pub const SCHEMA_VERSION: u32 = 64;
+pub const SCHEMA_VERSION: u32 = 65;
 
 /// How the process renders its output.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -670,6 +670,9 @@ error_codes! {
 
     /// A lift would send a trust reset not found to vouch for a pallet head the remote holds.
     ResetUnvouchedHead,
+
+    /// The record of applied redactions does not parse.
+    RedactionsAppliedDamaged,
 }
 
 impl ErrorCode {
@@ -758,6 +761,7 @@ impl ErrorCode {
             ErrorCode::SignatureMissing => RefusalCode::SignatureMissing.as_str(),
             ErrorCode::UndoUnfinished => RefusalCode::UndoUnfinished.as_str(),
             ErrorCode::ResetUnvouchedHead => RefusalCode::ResetUnvouchedHead.as_str(),
+            ErrorCode::RedactionsAppliedDamaged => RefusalCode::RedactionsAppliedDamaged.as_str(),
         }
     }
 
@@ -841,6 +845,7 @@ impl ErrorCode {
             ErrorCode::SignatureMissing => 71,
             ErrorCode::UndoUnfinished => 72,
             ErrorCode::ResetUnvouchedHead => 73,
+            ErrorCode::RedactionsAppliedDamaged => 74,
         }
     }
 
@@ -1095,6 +1100,9 @@ impl ErrorCode {
             ErrorCode::ResetUnvouchedHead => {
                 "A lift would send this warehouse's trust reset to a remote holding a pallet head the reset is not found to vouch for, which would leave that head outside trust. Nothing was lifted; where a new clone of the remote verifies, a reset made there, with its pallets lowered, vouches for it"
             }
+            ErrorCode::RedactionsAppliedDamaged => {
+                "The record of the redactions the warehouse applied, whose content is removed for good, does not parse. Nothing was changed; heal rebuilds it from the entries that still read and applies again each redaction whose content is gone, unless a newer version wrote it"
+            }
         }
     }
 
@@ -1177,6 +1185,7 @@ impl ErrorCode {
             RefusalCode::SignatureMissing => ErrorCode::SignatureMissing,
             RefusalCode::UndoUnfinished => ErrorCode::UndoUnfinished,
             RefusalCode::ResetUnvouchedHead => ErrorCode::ResetUnvouchedHead,
+            RefusalCode::RedactionsAppliedDamaged => ErrorCode::RedactionsAppliedDamaged,
         }
     }
 }
@@ -1478,15 +1487,20 @@ pub fn warn_redactions_unsettled(error: &str) {
 
 /// The pure half of [`warn_redactions_unsettled`], asserted in both modes without capturing stderr.
 fn redactions_unsettled_warning_text(mode: OutputMode, error: &str) -> String {
+    // The cause may be a coded refusal, such as a damaged record of applied redactions.
+    let error = forklift_core::error::rendered_frames(error);
     match mode {
         OutputMode::Human => format!(
             "Warning: {} {}",
-            forklift_core::error::sanitize_lines(error),
+            forklift_core::error::sanitize_lines(&error),
             REDACTIONS_UNSETTLED_NEXT_STEP
         ),
-        OutputMode::Json => {
-            warning_envelope(CODE_REDACTIONS_UNSETTLED, error, REDACTIONS_UNSETTLED_NEXT_STEP, None)
-        }
+        OutputMode::Json => warning_envelope(
+            CODE_REDACTIONS_UNSETTLED,
+            &error,
+            REDACTIONS_UNSETTLED_NEXT_STEP,
+            None,
+        ),
     }
 }
 
@@ -1920,6 +1934,7 @@ mod tests {
             (RefusalCode::SignatureMissing, "signature_missing", 71),
             (RefusalCode::UndoUnfinished, "undo_unfinished", 72),
             (RefusalCode::ResetUnvouchedHead, "reset_unvouched_head", 73),
+            (RefusalCode::RedactionsAppliedDamaged, "redactions_applied_damaged", 74),
             (RefusalCode::WarehouseLocked, "warehouse_locked", 6),
             (RefusalCode::StoreLocked, "store_locked", 6),
             (RefusalCode::ServeLocked, "serve_locked", 6),
@@ -2056,6 +2071,19 @@ mod tests {
             "next_step: {}",
             value["next_step"]
         );
+
+        // A coded cause is told in words, with its own way out, in both modes.
+        let damaged = String::from(CoreError::refusal(
+            RefusalCode::RedactionsAppliedDamaged,
+            "The record does not parse.",
+            "forklift heal",
+        ));
+        let told = "Not applied here: The record does not parse. (Next step: forklift heal)";
+        for mode in [OutputMode::Human, OutputMode::Json] {
+            let text =
+                redactions_unsettled_warning_text(mode, &format!("Not applied here: {}", damaged));
+            assert!(text.contains(told), "{}", text);
+        }
     }
 
     /// The sibling of the test above, for the second warning on the same channel. The `Human` arm
