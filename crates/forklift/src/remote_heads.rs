@@ -2,26 +2,52 @@ use crate::output;
 use forklift_core::error;
 use forklift_core::util::held_heads;
 use forklift_core::util::office_utils::TrustReadMode;
+use forklift_core::util::remote_keeps::RemoteHeld;
 use forklift_core::util::remote_utils::{self, RemoteClient};
 use std::collections::HashSet;
 
-/// What the configured remote holds, for a command that frees what its history reaches.
-pub(crate) struct RemoteHeld {
+/// The configured remote after its handshake, for a command that frees what its history reaches.
+/// Its heads are only its word for that history, so nothing is freed before
+/// [`RemoteHistory::confirm`].
+pub(crate) struct RemoteHistory {
+    client: RemoteClient,
+
     /// The heads whose history the remote holds (see [`held_by_remote`]).
     pub heads: Vec<String>,
 
     /// The content the remote's host withholds, from the same handshake: the remote may lack it
     /// although its heads name it, so a copy here is never freed on the remote's account.
-    pub withheld: HashSet<String>,
+    withheld: HashSet<String>,
+}
+
+impl RemoteHistory {
+    /// Ask the remote which of `candidates` it has: a damaged remote lists the heads of history it
+    /// can no longer serve. Call it with no lock held, since a large history takes several requests.
+    ///
+    /// # Returns
+    /// * `Err(String)` - If the remote does not answer; the message ends with `note`.
+    pub async fn confirm(self, candidates: Vec<String>, note: &str) -> Result<RemoteHeld, String> {
+        let missing = self
+            .client
+            .missing_objects(&candidates)
+            .await
+            .map_err(|e| error::append_to_message(e, note))?;
+        let mut confirmed: HashSet<String> = candidates.into_iter().collect();
+        for hash in &missing {
+            confirmed.remove(hash);
+        }
+
+        Ok(RemoteHeld { heads: self.heads, withheld: self.withheld, confirmed })
+    }
 }
 
 /// The heads whose history the configured remote holds, for a command that frees what that history
 /// reaches (`scope prune`, `evict`), and the content its host withholds: its pallet heads, and for
 /// each pallet deleted there the head its tombstone keeps, from a handshake whose trust is judged
 /// as a lower would judge it but adopts nothing, and the earlier heads of the held-heads record
-/// that the remote confirms its pallets still reach. The caller frees only what these heads reach,
-/// so it never runs without them: an unreachable or untrusted remote refuses before anything
-/// changes.
+/// that the remote confirms its pallets still reach. The caller frees only what these heads reach
+/// and the remote then confirms it has, so it never runs without them: an unreachable or untrusted
+/// remote refuses before anything changes.
 ///
 /// A handshake with no withheld list is read as withholding nothing, as for an origin move: a
 /// withholding the head does not report is one this cannot see.
@@ -35,12 +61,12 @@ pub(crate) struct RemoteHeld {
 /// * `note` - Appended to every refusal: why the command asks, and that nothing was changed.
 ///
 /// # Returns
-/// * `Ok(RemoteHeld)` - The head of every pallet the remote holds or keeps a tombstone of, and the
+/// * `Ok(RemoteHistory)` - The head of every pallet the remote holds or keeps a tombstone of, and the
 ///   confirmed recorded heads, beside the hashes its handshake lists withheld.
 /// * `Err(String)`     - If no remote is configured, a partial warehouse's remote is not its
 ///   origin, it cannot be reached, its trust state is refused, or the held-heads record does not
 ///   parse; the message ends with `note`.
-pub(crate) async fn held_by_remote(note: &str) -> Result<RemoteHeld, String> {
+pub(crate) async fn held_by_remote(note: &str) -> Result<RemoteHistory, String> {
     let client =
         RemoteClient::for_warehouse().map_err(|e| error::append_to_message(e.into(), note))?;
     let info = client.fetch_info().await.map_err(|e| error::append_to_message(e, note))?;
@@ -58,5 +84,7 @@ pub(crate) async fn held_by_remote(note: &str) -> Result<RemoteHeld, String> {
 
     let withheld = info.withheld.iter().flatten().map(|item| item.hash.clone()).collect();
 
-    Ok(RemoteHeld { heads: held.into_values().chain(confirmation.heads).collect(), withheld })
+    let heads = held.into_values().chain(confirmation.heads).collect();
+
+    Ok(RemoteHistory { client, heads, withheld })
 }

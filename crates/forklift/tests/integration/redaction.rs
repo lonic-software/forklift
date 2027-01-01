@@ -912,6 +912,13 @@ impl Server {
             .trim()
             .to_string()
     }
+
+    /// Lose the loose object `hash` from this server's store, as a damaged disk would.
+    fn lose_object(&self, hash: &str) {
+        let path = self.root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
+        forklift_core::util::file_utils::remove_file(&path)
+            .unwrap_or_else(|error| panic!("{}: {}", path.display(), error));
+    }
 }
 
 /// A head stacked before a redaction came down by `lower` is refused by this warehouse's own check
@@ -4501,6 +4508,58 @@ fn a_prune_keeps_what_the_remote_withholds() {
     );
     assert!(sparse.holds_loose(&film_hash), "the withheld copy is kept: {}", pruned);
     assert!(!sparse.holds_loose(&trailer_hash), "a served copy is freed: {}", pruned);
+}
+
+/// A cache and a sparse warehouse keep their copy of a file the remote lost, though its history
+/// still names it, where they free what the remote still has.
+///
+/// Revert: take every candidate as confirmed → both free the film, the last copy → red.
+#[test]
+fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
+    let server = Server::start(
+        &std::env::temp_dir().join(format!("forklift-lost-content-server-{}", std::process::id())),
+    );
+    let owner = Warehouse::cloned("lost-content-owner", &server.url);
+    owner.stack("media/film.mkv", b"film\n", "film");
+    owner.stack("media/trailer.mkv", b"trailer\n", "trailer");
+    owner.stack("src/keep.txt", b"keep\n", "keep");
+    owner.run_ok(&["lift"]);
+    let old = server.main();
+    owner.stack("media/film.mkv", b"poster\n", "poster");
+    owner.stack("media/trailer.mkv", b"teaser\n", "teaser");
+    owner.run_ok(&["lift"]);
+
+    let cache = Warehouse::cloned_with("lost-content-cache", &server.url, &["--cache"]);
+    for path in ["media/film.mkv", "media/trailer.mkv"] {
+        cache.run_ok(&["show", &format!("{}:{}", old, path)]);
+    }
+    let sparse = Warehouse::cloned_with(
+        "lost-content-sparse",
+        &server.url,
+        &["--only", "media", "--only", "src"],
+    );
+    let (film, trailer) = (hash_of(b"film\n"), hash_of(b"trailer\n"));
+    for copy in [&cache, &sparse] {
+        assert!(copy.holds_loose(&film) && copy.holds_loose(&trailer));
+    }
+
+    server.lose_object(&film);
+
+    let planned = cache.json(&["store", "evict", "--dry-run"]);
+    let evicted = cache.json(&["store", "evict"]);
+    for report in [&planned, &evicted] {
+        assert_eq!(report["ok"], true, "{}", report);
+        assert!(report["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", report);
+    }
+    assert!(cache.holds_loose(&film), "the last copy is kept: {}", evicted);
+    assert!(!cache.holds_loose(&trailer), "a copy the origin has is freed: {}", evicted);
+
+    sparse.run_ok(&["scope", "narrow", "media"]);
+    let pruned = sparse.json(&["scope", "prune", "--confirm", "media"]);
+    assert_eq!(pruned["ok"], true, "{}", pruned);
+    assert!(pruned["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", pruned);
+    assert!(!sparse.holds_loose(&trailer), "a copy the remote has is freed: {}", pruned);
+    assert!(sparse.holds_loose(&film), "the last copy is kept: {}", pruned);
 }
 
 /// A remote holding `media/film.mkv`, `media/trailer.mkv` and `src/code.txt` at `old`; once

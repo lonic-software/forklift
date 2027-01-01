@@ -5,6 +5,10 @@ use forklift_core::util::lock_utils::{ServeLock, StoreAccessLock, StoreLock};
 use forklift_core::util::{scope_utils, unavailable};
 use serde::Serialize;
 
+/// Why an eviction asks its origin, for a refusal that stops it there.
+const ASKS_ORIGIN: &str = "\"forklift store evict\" asks the origin which history it holds, so that it only frees what the origin can \
+    refill; nothing was changed.";
+
 /// Handle the evict command (§7.6.1): free the content of a cache warehouse that its origin holds
 /// and nothing here needs, so a later read fetches it again.
 ///
@@ -12,8 +16,8 @@ use serde::Serialize;
 /// changes when the configured remote is not the origin, or the origin cannot be reached or is not
 /// trusted. Then, under exclusive store access, it plans: the content of the origin's history,
 /// minus every meta pallet, each checkout's base tree, the parcels a parked, consolidating or
-/// picking bay names, the trust pins, staged work, and content the origin's host withholds (with
-/// every tree on the way to it), which the origin may no longer serve. Every object it frees is
+/// picking bay names, the trust pins, staged work, and content the origin's host withholds or the
+/// origin did not confirm it has (with every tree on the way to it). Every object it frees is
 /// recorded first, so an interrupted eviction leaves a readable warehouse and running it again
 /// finishes.
 /// Loose copies are deleted; packed objects go by a full repack that keeps everything else, so
@@ -37,12 +41,12 @@ pub async fn handle_command(dry_run: bool) -> Result<(), String> {
         );
     }
 
-    // Read outside the store hold, so a slow origin never keeps other bays' writers out. A ref can
-    // move on the origin after this read; the hold does not reach the origin either way.
-    let held = crate::remote_heads::held_by_remote(
-        "\"forklift store evict\" asks the origin which history it holds, so that it only frees what the origin can \
-        refill; nothing was changed.",
-    ).await?;
+    // Asked outside the store hold, so a slow origin never keeps other bays' writers out. A ref can
+    // move on the origin after this; the hold does not reach the origin either way.
+    let history = crate::remote_heads::held_by_remote(ASKS_ORIGIN).await?;
+    let candidates =
+        evict_utils::evict_candidates(&history.heads, &StoreAccessLock::try_shared()?)?;
+    let origin = history.confirm(candidates, ASKS_ORIGIN).await?;
 
     // The locks a full repack takes, in its order, held from the plan to the last delete: the store
     // lock keeps out other maintenance, the serve lock a server answering "present" for an object
@@ -53,7 +57,7 @@ pub async fn handle_command(dry_run: bool) -> Result<(), String> {
     let store_lock = StoreLock::acquire()?;
     let serve_lock = ServeLock::acquire()?;
     let store_access = StoreAccessLock::try_exclusive()?;
-    let plan = evict_utils::plan_evict(&held.heads, &held.withheld, &store_access)?;
+    let plan = evict_utils::plan_evict(&origin, &store_access)?;
 
     let stats = if dry_run {
         None
@@ -86,6 +90,7 @@ pub async fn handle_command(dry_run: bool) -> Result<(), String> {
         kept_for_checkouts: plan.kept_for_checkouts,
         kept_local: plan.kept_local,
         kept_withheld: plan.kept_withheld,
+        kept_unconfirmed: plan.kept_unconfirmed,
         not_held: plan.not_held,
         still_packed: stats.as_ref().map_or(0, |stats| stats.still_packed),
         heads_not_lowered: plan.heads_not_lowered,
@@ -133,6 +138,10 @@ pub(crate) struct EvictReport {
     /// origin may not serve again: withheld content, a withheld chunked file's chunks, and the trees
     /// on the way to either.
     kept_withheld: usize,
+
+    /// Objects kept because the origin did not confirm it has them or content beneath them, though
+    /// its history names them: the copy here may be the last one.
+    kept_unconfirmed: usize,
 
     /// Present objects only local history reaches (unlifted work, a haul, a deleted pallet), which
     /// the origin is not known to hold. Lifting that work lets a later eviction free them.
@@ -222,6 +231,15 @@ impl CommandOutput for EvictReport {
                 "{} object(s) were kept because the origin withholds them, or content beneath them, and \
                 may not serve it again.",
                 self.kept_withheld
+            );
+        }
+
+        if self.kept_unconfirmed > 0 {
+            println!(
+                "{} object(s) were kept because the origin did not confirm that it has them, or content \
+                beneath them, though its history names them. The copies here may be the last ones: \
+                tell whoever runs the origin.",
+                self.kept_unconfirmed
             );
         }
 

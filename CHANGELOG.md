@@ -1048,6 +1048,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`scope prune` and `store evict` no longer free a copy the remote has lost.** They took the
+  history the remote lists as proof that it still had every object in it, so against a server with a
+  damaged store they could delete the last copy of a file. They now ask the remote about each
+  object first, and refuse if it does not answer. What it does not have is kept, with the folders
+  above it, and counted in the new `kept_unconfirmed` field (schema 64).
+
 - **`forklift-server` no longer answers from memory for content it has lost.** When a warehouse's
   packed objects disappeared while the server ran, for example because a backup was restored in
   place, or the warehouse was deleted and created again, the server still answered that it had them,

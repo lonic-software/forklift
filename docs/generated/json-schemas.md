@@ -6789,6 +6789,12 @@ A command not listed here either reports only the generic human-message shape `{
       "minimum": 0,
       "type": "integer"
     },
+    "kept_unconfirmed": {
+      "description": "Candidates kept because the remote did not confirm it has them or content beneath them,\nthough its history names them: the copy here may be the last one.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
     "kept_unlifted": {
       "description": "Candidates kept because lifting history the remote does not hold reads them: work stacked\nhere and never lifted, or lifted to a remote head the remote did not confirm. Some may be the\nonly copy, the rest are base trees the lift compares against; a later prune of the same\npath frees them once that history is lifted.",
       "format": "uint",
@@ -6849,6 +6855,7 @@ A command not listed here either reports only the generic human-message shape `{
     "still_packed",
     "retained_shared",
     "kept_withheld",
+    "kept_unconfirmed",
     "kept_unlifted",
     "kept_for_hauls",
     "kept_for_mirror",
@@ -7769,6 +7776,12 @@ A command not listed here either reports only the generic human-message shape `{
       "minimum": 0,
       "type": "integer"
     },
+    "kept_unconfirmed": {
+      "description": "Objects kept because the origin did not confirm it has them or content beneath them, though\nits history names them: the copy here may be the last one.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
     "kept_withheld": {
       "description": "Objects kept because the origin's host withholds them or content beneath them, which the\norigin may not serve again: withheld content, a withheld chunked file's chunks, and the trees\non the way to either.",
       "format": "uint",
@@ -7833,6 +7846,7 @@ A command not listed here either reports only the generic human-message shape `{
     "kept_for_checkouts",
     "kept_local",
     "kept_withheld",
+    "kept_unconfirmed",
     "not_held",
     "still_packed",
     "heads_not_lowered",
