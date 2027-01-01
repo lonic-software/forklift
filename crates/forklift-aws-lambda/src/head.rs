@@ -1369,9 +1369,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 };
 
                 unsettled.take().unwrap_or_else(|| match refusal.for_ref_update() {
-                    audit_utils::RefUpdateAnswer::Refused(message) => {
-                        lost_head().unwrap_or_else(|| HeadError::unprocessable(message))
-                    }
+                    audit_utils::RefUpdateAnswer::Refused { message, log } => lost_head()
+                        .unwrap_or_else(|| {
+                            log_unread("ref update", log);
+                            HeadError::unprocessable(message)
+                        }),
                     audit_utils::RefUpdateAnswer::StoreDamaged(message) => {
                         HeadError::internal(message)
                     }
@@ -2451,11 +2453,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             let verify_closure = |head: &str| {
                 if !absent.is_empty() {
-                    return Err(format!(
+                    return Err(audit_utils::WalkFailure::told(format!(
                         "absent objects: {}, starting with {}",
                         absent.len(),
                         absent[..absent.len().min(3)].join(", ")
-                    ));
+                    )));
                 }
 
                 audit_utils::verify_parcel_closure_with(
@@ -2502,7 +2504,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     // it can never serve.
                     &|| Ok(Tolerated::default()),
                 )
-                .map_err(String::from)
+                .map_err(audit_utils::WalkFailure::from)
             };
 
             // A refusal naming withheld content says so. Listed only on the refusal, without
@@ -2513,9 +2515,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     return HeadError::internal(error);
                 }
 
+                log_unread("trust", refusal.for_log());
+                let told = refusal.for_client().to_string();
+
                 match self.withheld_listing() {
                     Ok(listed) => HeadError::unprocessable(audit_utils::withheld_beyond_files(
-                        refusal,
+                        told,
                         &withholding::applying(&listed),
                     )),
                     Err(error) if is_withheld_damage(&error.message) => error,
@@ -2524,7 +2529,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             "trust: the withheld items could not be listed for a refusal: {}",
                             error
                         );
-                        HeadError::unprocessable(refusal)
+                        HeadError::unprocessable(told)
                     }
                 }
             })
@@ -2548,6 +2553,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             and cannot be replaced."
                 .to_string(),
         )
+    }
+}
+
+/// Log the whole text of a refusal whose client is told less: it names the scratch's files.
+fn log_unread(request: &str, cause: Option<String>) {
+    if let Some(cause) = cause {
+        eprintln!("{}: refused over an object that could not be read: {}", request, cause);
     }
 }
 

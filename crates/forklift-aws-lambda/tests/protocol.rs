@@ -5425,6 +5425,8 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
     let err = lift(Some(&old_office), &new_office).expect_err("the new office lacks its tree");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert_eq!(refusal_code(&err.message), Some(RefusalCode::RemoteHistoryIncomplete));
+    // Revert: send the read's own error → it names the scratch's file → red.
+    assert!(err.message.contains(&tree) && !err.message.contains(".forklift"), "{}", err.message);
     head.objects.put_verified(&tree, &bytes).expect("upload its tree");
 
     lift(Some(&old_office), &new_office).expect("the new office");

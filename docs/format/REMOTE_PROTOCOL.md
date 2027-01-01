@@ -750,6 +750,10 @@ checks every reference before building the path and sends only valid ones.
    in a recipe's list. An entry naming an object of another kind is `422` with `code`
    `object_kind_mismatch`, naming the object, the path, the kind needed and the kind
    found, and an empty `next_step`: the history is malformed, and no upload changes it.
+   Where an object could not be read, the `422` names it by kind and hash (a chunked file's
+   chunks by the file's path) and says no more: the read's own error may name the server's
+   files, so it is logged and not sent. The `422` for an anchor whose `adopts` the remote does
+   not hold completely is worded the same way.
    The check is made before what is withheld or redacted is consulted, so a withheld
    object the head still holds is judged as any other. The serverless head reads an
    object's kind from its S3 object metadata (`forklift-kind`), which both of its writers

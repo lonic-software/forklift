@@ -523,7 +523,7 @@ pub fn require_staged_content_present(
                         .collect())
                 };
                 if let Err(why) = audit_utils::report_missing_chunks(hash, chunks, &absent_of) {
-                    lost.push((path, format!("its content is incomplete: {}", why)));
+                    lost.push((path, format!("its content is incomplete: {}", why.text())));
                 }
             }
         }

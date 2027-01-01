@@ -2669,6 +2669,16 @@ fn unprocessable(message: String) -> HandlerError {
     (StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
+/// A 422 told less than what was found: `log`, the whole text, names the files read, so it goes to
+/// the operator's log alone.
+fn unprocessable_logged(message: String, log: Option<String>) -> HandlerError {
+    if let Some(cause) = log {
+        tracing::warn!(%cause, "a request was refused over an object that could not be read");
+    }
+
+    unprocessable(message)
+}
+
 /// The first of the [`DAMAGE_CODES`] framed anywhere in `message`, with its step: a caller may have
 /// wrapped the damage in its own words, and the frame inside still names it.
 fn damage_in(message: &str) -> Option<(forklift_core::error::RefusalCode, String)> {
@@ -4620,13 +4630,16 @@ fn require_adopted_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> 
     // The closure check reads the packs this lists, which must be the ones on disk.
     pack_utils::refresh_cached_packs().map_err(internal)?;
 
-    audit_utils::require_adopted_history(anchor.adopts.as_deref(), &|head| {
-        audit_utils::verify_parcel_closure(head, None)
-    })
+    audit_utils::require_adopted_history(
+        anchor.adopts.as_deref(),
+        &audit_utils::verify_whole_closure,
+    )
     .or_else(|refusal| {
-        Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            audit_utils::withheld_beyond_files(refusal, &read_withheld()?),
+        let told = refusal.for_client().to_string();
+
+        Err(unprocessable_logged(
+            audit_utils::withheld_beyond_files(told, &read_withheld()?),
+            refusal.for_log(),
         ))
     })
 }
@@ -4955,7 +4968,9 @@ async fn post_ref_update(
                     request.old_head.as_deref(),
                 )
                 .map_err(|refusal| match refusal.for_ref_update() {
-                    audit_utils::RefUpdateAnswer::Refused(message) => unprocessable(message),
+                    audit_utils::RefUpdateAnswer::Refused { message, log } => {
+                        unprocessable_logged(message, log)
+                    }
                     audit_utils::RefUpdateAnswer::StoreDamaged(message) => damage_refusal(message),
                 })?,
             };
@@ -15943,6 +15958,8 @@ mod tests {
                 "a client branches on the code: {}",
                 body
             );
+            // Revert: send the read's own error → it names the object's file → red.
+            assert!(body.contains(&absent) && !body.contains(".forklift"), "{}", body);
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
 
@@ -16467,12 +16484,28 @@ mod tests {
                 TrustAnchorDto { adopts: Some(head.clone()), ..held }
             };
 
+            // What the client is not told is logged, on this thread alone.
+            // Revert: drop the log → the operator never learns which file → red.
+            let log = root.join("log");
+            let logging = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .with_writer(Arc::new(std::fs::File::create(&log).unwrap()))
+                    .finish(),
+            );
+            assert!(require_adopted_history(&anchor).is_err());
+            drop(logging);
+            let logged = std::fs::read_to_string(&log).unwrap();
+            assert!(logged.contains(".forklift") && logged.contains(&head), "{}", logged);
+
             let response = put(anchor).await.into_response();
 
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let body = body_text(response).await;
             assert!(
-                body.contains("does not hold that history completely") && body.contains(&head[2..]),
+                body.contains("does not hold that history completely")
+                    && body.contains(&head)
+                    && !body.contains(".forklift"),
                 "re-genesis {}: {}",
                 regenesis,
                 body

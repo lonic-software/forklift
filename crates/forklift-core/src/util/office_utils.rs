@@ -1445,10 +1445,13 @@ pub(crate) enum OfficeShapeError {
     /// What the store gave is not of office shape: a verdict on the parcel.
     NotOffice(String),
 
-    /// An object could not be read, or a record of it reads whole but does not parse
-    /// ([`ReadFault::Newer`](crate::util::file_utils::ReadFault::Newer)), with what the store's
-    /// answer says of it.
+    /// An object could not be read, with what the store's answer says of it. The text may name the
+    /// store's files.
     Unread(String, crate::util::file_utils::ReadFault),
+
+    /// A record the store gave whole does not parse: this build cannot read it, which is never
+    /// damage. The text names the record, and no file of the store's.
+    Unparsed(String),
 }
 
 impl From<(String, crate::util::file_utils::ReadFault)> for OfficeShapeError {
@@ -1460,7 +1463,9 @@ impl From<(String, crate::util::file_utils::ReadFault)> for OfficeShapeError {
 impl From<OfficeShapeError> for String {
     fn from(error: OfficeShapeError) -> String {
         match error {
-            OfficeShapeError::NotOffice(message) | OfficeShapeError::Unread(message, _) => message,
+            OfficeShapeError::NotOffice(message)
+            | OfficeShapeError::Unread(message, _)
+            | OfficeShapeError::Unparsed(message) => message,
         }
     }
 }
@@ -1544,10 +1549,33 @@ fn not_office_shape(office_parcel_hash: &str, what: &str) -> String {
 /// * `Ok(())`      - Every parcel of the chain is of office shape.
 /// * `Err(String)` - The refusal, or why an object could not be read.
 pub fn check_adopted_office_chain(adopts: &str) -> Result<(), String> {
+    adopted_office_chain(adopts).map_err(String::from)
+}
+
+/// [`check_adopted_office_chain`], telling a read that failed from a refusal of what was read.
+pub(crate) fn adopted_office_chain(
+    adopts: &str,
+) -> Result<(), crate::util::audit_utils::WalkFailure> {
+    use crate::util::audit_utils::WalkFailure;
+
     let mut cursor = adopts.to_string();
 
     loop {
-        match check_office_parcel_shape(&cursor)?.0.parents.into_iter().next() {
+        let checked = check_office_parcel_shape_faulted(&cursor).map_err(|error| match error {
+            OfficeShapeError::NotOffice(message) | OfficeShapeError::Unparsed(message) => {
+                WalkFailure::told(message)
+            }
+            OfficeShapeError::Unread(message, _) => WalkFailure::unread(
+                format!(
+                    "Office parcel {} could not be checked: it, or an object it names, is missing \
+                    or unreadable.",
+                    cursor
+                ),
+                message,
+            ),
+        })?;
+
+        match checked.0.parents.into_iter().next() {
             Some(parent) => cursor = parent,
             None => return Ok(()),
         }
@@ -3757,13 +3785,10 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
         // A record the store verified that does not parse is one this build cannot read, never
         // damage.
         let unparseable = |file_name: &str, error: String| {
-            OfficeShapeError::Unread(
-                format!(
-                    "The office parcel {} holds a record {}/{} that this Forklift cannot parse: {}",
-                    office_parcel_hash, name, file_name, error
-                ),
-                crate::util::file_utils::ReadFault::Newer,
-            )
+            OfficeShapeError::Unparsed(format!(
+                "The office parcel {} holds a record {}/{} that this Forklift cannot parse: {}",
+                office_parcel_hash, name, file_name, error
+            ))
         };
 
         match name.as_str() {
@@ -6295,7 +6320,10 @@ pub(crate) mod tests {
         file_utils::remove_dir_all(&dir).ok();
     }
 
-    /// A record that does not parse is named by its parcel and file.
+    /// A record that does not parse is named by its parcel and file, to a client too: no read failed.
+    ///
+    /// Revert: answer it from `adopted_office_chain` as a failed read → the client is not told the
+    /// record → red.
     #[test]
     fn an_unreadable_record_is_named_by_parcel_and_file() {
         let (scope, dir) = enter_scratch_warehouse("unreadable-record");
@@ -6311,6 +6339,8 @@ pub(crate) mod tests {
             "the error must name the parcel and the file: {}",
             error
         );
+        let refused = adopted_office_chain(&planted).expect_err("not a chain a client can read");
+        assert_eq!(refused.for_client(), error);
 
         drop(scope);
         file_utils::remove_dir_all(&dir).ok();

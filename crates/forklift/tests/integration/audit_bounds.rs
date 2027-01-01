@@ -1770,7 +1770,7 @@ fn entry(
 
 /// The code a ref update's refusal carries.
 fn refusal_code(refusal: audit_utils::ClosureRefusal) -> Option<forklift_core::error::RefusalCode> {
-    let (audit_utils::RefUpdateAnswer::Refused(message)
+    let (audit_utils::RefUpdateAnswer::Refused { message, .. }
     | audit_utils::RefUpdateAnswer::StoreDamaged(message)) = refusal.for_ref_update();
 
     match forklift_core::error::CoreError::from(message) {
