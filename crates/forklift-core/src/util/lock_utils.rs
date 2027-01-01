@@ -314,12 +314,10 @@ impl StoreLock {
 /// that finds it held does not wait: it gets a `serve_locked` refusal.
 pub struct ServeLock {
     // Held only to keep the lock: closing the handle releases it.
-    _file: std::fs::File,
+    file: std::fs::File,
 
-    /// The sidecar's absolute path, and the identity of the file locked there. The open file keeps
-    /// that identity from being given to another.
+    /// The sidecar's absolute path ([`ServeLock::is_in_place`]).
     path: PathBuf,
-    identity: (u64, u64),
 }
 
 impl ServeLock {
@@ -348,11 +346,7 @@ impl ServeLock {
         let file = open_lock_sidecar(&path)?;
 
         match file.try_lock() {
-            Ok(()) => {
-                let identity = file_utils::get_device_and_inode_of(&file)?;
-
-                Ok(Ok(ServeLock { _file: file, path, identity }))
-            }
+            Ok(()) => Ok(Ok(ServeLock { file, path })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(Err(ServeLock::held_refusal(&path))),
             Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
         }
@@ -365,23 +359,9 @@ impl ServeLock {
     /// # Returns
     /// * `Err(String)` - The path could not be read, which says nothing about the lock.
     pub fn is_in_place(&self) -> Result<bool, String> {
-        use std::io::ErrorKind;
-
-        let metadata = match std::fs::metadata(&self.path) {
-            Ok(metadata) => metadata,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                return Ok(false);
-            }
-            Err(e) => {
-                return Err(format!(
-                    "Error while checking the lock file \"{}\": {}",
-                    self.path.to_string_lossy(),
-                    e
-                ));
-            }
-        };
-
-        Ok(file_utils::get_device_and_inode(&self.path, &metadata)? == self.identity)
+        file_utils::is_open_file_at(&self.file, &self.path).map_err(|e| {
+            format!("Error while checking the lock file \"{}\": {}", self.path.to_string_lossy(), e)
+        })
     }
 
     /// The `serve_locked` refusal for the sidecar at `path`.

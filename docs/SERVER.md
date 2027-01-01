@@ -122,11 +122,14 @@ empty folder at `<id>` is taken over. Anything else at `<id>` that is not a ware
 with `409`. Leftover `.creating-…` folders from a crash are removed at the next startup.
 
 To remove a warehouse, or to restore one from a copy, stop the server first: a request that is
-running does not notice its folder move. Done on a live server, the next request finds the folder
-deleted or replaced, is refused with a `503`, and an `ERROR` line in the log names the folder. The
-server then serves the folder there now, or answers `404` when there is none, once the requests
-still running on the old one end. Under `--root`, every later request is a `409` until the server
-is restarted.
+running does not notice its folder move, and a copy written over the folder in place is not noticed
+at all. When a live server finds the folder deleted or replaced by another, at a request or within
+seconds by itself, it logs an `ERROR` line that names the folder. Requests are then refused with a
+`503` until those still running on the old folder end, and after that the server serves the folder
+there now, or answers `404` when there is none. A `PUT` that makes the warehouse again waits a few
+seconds for them; it can still answer `503` with the warehouse created, and the next one answers
+`200`. Under `--root`, requests are refused until the server is restarted: the one that finds the
+folder with a `503`, every other with a `409`.
 
 One server serves a base folder at a time. A second server on the same folder is refused at
 startup; the lock is a kernel lock on `<base>/.forklift-server.lock`, so a crashed server leaves

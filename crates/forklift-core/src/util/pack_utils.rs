@@ -2369,11 +2369,11 @@ pub(crate) fn forget_unverified_bases(prefix: &str) {
 
 /// Forget everything this process holds about the current warehouse's objects: its pack set
 /// and reload lock, its entries in the verified read cache, the parsed-tree cache and the
-/// unverified-base cache, and its commit-graph shards. For a server letting a warehouse go: once it is not live another
-/// process may delete objects from it (gc, a full repack), and every one of those caches answers
-/// a hit without looking at the disk, so a kept entry would report a deleted object as present —
-/// to a client deciding what to upload, and to the closure check of a ref update. Only this
-/// warehouse's entries go, so the next one served pays nothing for it.
+/// unverified-base cache, and its commit-graph shards. For a server letting a warehouse go: once it
+/// is not live another process may delete objects from it (gc, a full repack), and every one of
+/// those caches answers a hit without looking at the disk, so a kept entry would report a deleted
+/// object as present — to a client deciding what to upload, and to the closure check of a ref
+/// update. Only this warehouse's entries go, so the next one served pays nothing for it.
 pub fn forget_warehouse() {
     invalidate_cache();
     RELOAD_LOCKS

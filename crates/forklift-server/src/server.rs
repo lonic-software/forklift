@@ -3335,6 +3335,32 @@ fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
     )
 }
 
+/// How long a create waits for the requests still running on the folder that was there before.
+const REPLACED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Serve the folder there now for a create that resolved `handle`: when the handle is one of the
+/// folder that was there before, wait, up to [`REPLACED_WAIT`], until only the registry holds it,
+/// and resolve again, which lets it go.
+async fn serve_folder_there_now(
+    state: &Arc<AppState>,
+    params: &PathParams,
+    handle: Arc<WarehouseHandle>,
+) -> Result<(), HandlerError> {
+    let weak = Arc::downgrade(&handle);
+    let looked = request_blocking(Arc::clone(&handle), || Ok(())).await;
+    if !handle.is_replaced() {
+        return looked;
+    }
+    drop(handle);
+
+    let deadline = tokio::time::Instant::now() + REPLACED_WAIT;
+    while weak.strong_count() > 1 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(DRAIN_POLL).await;
+    }
+
+    resolve_warehouse(state, params).map(drop)
+}
+
 /// The refusal of a request for a warehouse whose folder was replaced while it was served, until the
 /// server serves the folder there now: a `503` the client waits out.
 fn replaced_refusal() -> HandlerError {
@@ -3980,13 +4006,8 @@ async fn put_warehouse(
             // warehouse. Never `serving` directly: the serve lock refuses even its own holder.
             let served = resolve_warehouse(&state, &params);
 
-            // A handle of the folder that was here before refuses the empty task and is let go by
-            // the second resolve, so the warehouse just made is served under its own locks.
             let served = match served {
-                Ok(handle) => match request_blocking(handle, || Ok(())).await {
-                    Ok(()) => Ok(()),
-                    Err(_) => resolve_warehouse(&state, &params).map(drop),
-                },
+                Ok(handle) => serve_folder_there_now(&state, &params, handle).await,
                 Err(error) => Err(error),
             };
 
@@ -6091,8 +6112,9 @@ fn withheld_hashes(withheld: &WithheldSet) -> std::collections::BTreeSet<String>
 ///
 /// Between reads the watch holds no reference to the handle, and it takes none while the handle is
 /// drained, so a drain and an idle let-go are not held up by it; it ends once the handle is no
-/// longer served, and lets go itself of one whose folder was replaced ([`let_replaced_go`]). A record that cannot be read is read again at the next poll: the requests that
-/// read it are refused meanwhile.
+/// longer served, and lets go itself of one whose folder was replaced ([`let_replaced_go`]). A
+/// record that cannot be read is read again at the next poll: the requests that read it are refused
+/// meanwhile.
 async fn watch_withheld(
     state: Arc<AppState>,
     weak: std::sync::Weak<WarehouseHandle>,
@@ -6529,7 +6551,11 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
 /// * `Ok(false)`    - Another process still holds the store exclusively.
 /// * `Err(String)`  - The sidecar could not be opened or locked, or the folder was replaced.
 fn retake_once(warehouse: &WarehouseHandle) -> Result<bool, String> {
-    warehouse.check_folder().map_err(|(_, error)| error)?;
+    if let Err((_, error)) = warehouse.check_folder() {
+        *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (!warehouse.is_replaced()).then(|| error.clone());
+        return Err(error);
+    }
 
     let _scope = StorageRootScope::enter(&warehouse.root);
     let mut store_access =

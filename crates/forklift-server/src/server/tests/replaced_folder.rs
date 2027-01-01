@@ -59,20 +59,26 @@ async fn a_replaced_warehouse_is_served_afresh_under_its_own_locks() {
 }
 
 /// A warehouse whose folder is gone is a 404 once its handle is let go, and one made again by a
-/// `PUT` is served at once, under its own locks.
+/// `PUT` is served by it, under its own locks, once a request still on the old folder ends.
 ///
 /// Reverts: answer the create without the empty task → the lock is not held after the 201 → red.
+/// Do not wait for the old handle → a 503 in place of the 201 → red.
 /// Read a missing lock file as a failed look → a 500 in place of the 503 → red.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_warehouse_made_again_is_served_at_once() {
+async fn a_warehouse_made_again_is_served_by_its_create() {
     let base = scratch_dir("replaced-put");
     prepare(&base, "w1");
     let state = Arc::new(capped_state(&base, 4, &[]));
     assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
     settle(&state, "w1").await;
 
+    let old = resolve_handle(&state, &warehouse_params("w1")).unwrap();
     forklift_core::util::file_utils::rename(base.join("w1"), base.join("aside")).unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(old);
+    });
     let created = put_warehouse(
         State(Arc::clone(&state)),
         Extension(Principal::Static),
@@ -99,8 +105,8 @@ async fn a_warehouse_made_again_is_served_at_once() {
 /// nothing else holds it.
 ///
 /// Reverts: end the watch without letting go, or at a look that finds the handle held → the
-/// warehouse stays live → red. Let go of a handle
-/// still held → `let_replaced_go` is true in the held part → red.
+/// warehouse stays live → red. Let go of a handle still held → `let_replaced_go` is true in the
+/// held part → red.
 #[tokio::test]
 async fn a_replaced_warehouse_nobody_asks_for_is_let_go() {
     let base = scratch_dir("replaced-unasked");
@@ -136,9 +142,17 @@ async fn a_replaced_warehouse_nobody_asks_for_is_let_go() {
 async fn a_replaced_root_is_refused_until_a_restart() {
     let base = scratch_dir("replaced-single");
     prepare(&base, "w");
-    let handle = WarehouseHandle::serving(base.join("w"), true).unwrap();
-    let state = Arc::new(base_state(ServeMode::Single(Arc::new(handle))));
+    let handle = Arc::new(WarehouseHandle::serving(base.join("w"), true).unwrap());
+    let state = Arc::new(base_state(ServeMode::Single(Arc::clone(&handle))));
     assert_eq!(handshake(&state, PathParams::new()).await.status(), StatusCode::OK);
+
+    // The work its first request started ends, so the handshake below is what finds the folder.
+    let idle = async {
+        while Arc::strong_count(&handle) > 2 || handle.redacting.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), idle).await.expect("it goes idle");
 
     replace_serve_lock(&base.join("w"));
     let found = handshake(&state, PathParams::new()).await;
@@ -149,7 +163,7 @@ async fn a_replaced_root_is_refused_until_a_restart() {
     assert!(!waits(&refused), "no wait ends it");
     assert!(body_text(refused).await.contains("must restart the server"));
 
-    drop(state);
+    drop((handle, state));
     let _ = forklift_core::util::file_utils::remove_dir_all(&base);
 }
 
@@ -227,6 +241,41 @@ async fn a_lock_file_that_cannot_be_looked_at_replaces_nothing() {
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!handle.is_replaced());
     assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
+
+    drop((handle, state));
+    let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+}
+
+/// A lock file that cannot be looked at is a fault to every answer that depends on it: a `PUT` of
+/// the warehouse, and the refusal of one whose store-access hold is still to be taken back.
+///
+/// Reverts: resolve again whatever refused the empty task → the `PUT` is a 200 → red. Leave the
+/// fault unrecorded in `retake_once` → `retake_fault` is empty → red.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_lock_file_that_cannot_be_looked_at_is_answered_as_a_fault() {
+    let base = scratch_dir("replaced-loop");
+    prepare(&base, "w1");
+    let state = Arc::new(capped_state(&base, 4, &[]));
+    let handle = resolve_handle(&state, &warehouse_params("w1")).unwrap();
+
+    // A link to itself: nothing can be opened at it, and it is not missing.
+    let sidecar = handle.root.join(FOLDER_NAME_FORKLIFT_ROOT).join("serve.lock");
+    forklift_core::util::file_utils::remove_file(&sidecar).unwrap();
+    std::os::unix::fs::symlink(&sidecar, &sidecar).unwrap();
+
+    let put = put_warehouse(
+        State(Arc::clone(&state)),
+        Extension(Principal::Static),
+        Path(warehouse_params("w1")),
+    )
+    .await;
+    assert_eq!(put.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    *handle.store_access.lock().unwrap() = None;
+    assert!(retake_once(&handle).is_err());
+    assert!(handle.retake_fault.lock().unwrap().is_some());
+    assert!(!handle.is_replaced());
 
     drop((handle, state));
     let _ = forklift_core::util::file_utils::remove_dir_all(&base);
