@@ -50,6 +50,7 @@ use forklift_core::model::remote::{
 use forklift_core::model::tree_item::TreeItem;
 use forklift_core::util::audit_utils::{ChunkProbe, ObjectProbe};
 use forklift_core::util::authority_utils::{self, Denied, Principal};
+use forklift_core::util::file_utils::{Decided, ReadFault};
 use forklift_core::util::haul_utils::{self, HAUL_PALLET_NAME};
 use forklift_core::util::office_utils::{self, OFFICE_PALLET_NAME, OfficeState, TrustAnchor};
 use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef, RefUpdateError};
@@ -1288,19 +1289,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // of HeadObjects. Walked serially (one HEAD per chunk), a 1–2 GiB file's ~1–2k chunks
             // already crowd API Gateway's 29 s integration ceiling; in parallel they clear in a
             // second or two. Still non-tolerant: any missing chunk refuses the ref.
-            let chunks_probe = |chunks: &[String]| chunk_probe(&self.objects, chunks);
-            let load_recipe_chunks = |hash: &str| -> Result<Vec<String>, String> {
-                let bytes = self
-                    .objects
-                    .get(hash)?
-                    .ok_or_else(|| format!("Recipe {} is missing.", hash))?;
-
-                Ok(object_utils::parse_recipe_bytes(hash, &bytes)?
-                    .chunks
-                    .into_iter()
-                    .map(|chunk| chunk.hash)
-                    .collect())
+            let chunks_probe = |chunks: &[String]| {
+                chunk_probe(&self.objects, chunks).map_err(|error| (None, error))
             };
+            let load_recipe_chunks =
+                |hash: &str| stored_recipe_chunks(hash, self.objects.get(hash));
             // The subtree prune (§9.4b W1) reads a candidate base's trees to skip subtrees some
             // candidate already carries at that path. The candidates are the prior head's tree and
             // each parcel's own immediate parents' — the first already-audited history, the second
@@ -1369,9 +1362,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 };
 
                 unsettled.take().unwrap_or_else(|| match refusal.for_ref_update() {
-                    audit_utils::RefUpdateAnswer::Refused(message) => {
-                        lost_head().unwrap_or_else(|| HeadError::unprocessable(message))
-                    }
+                    audit_utils::RefUpdateAnswer::Refused { message, log } => lost_head()
+                        .unwrap_or_else(|| {
+                            log_unread("ref update", log);
+                            HeadError::unprocessable(message)
+                        }),
                     audit_utils::RefUpdateAnswer::StoreDamaged(message) => {
                         HeadError::internal(message)
                     }
@@ -2451,11 +2446,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             let verify_closure = |head: &str| {
                 if !absent.is_empty() {
-                    return Err(format!(
+                    return Err(audit_utils::WalkFailure::told(format!(
                         "absent objects: {}, starting with {}",
                         absent.len(),
                         absent[..absent.len().min(3)].join(", ")
-                    ));
+                    ))
+                    .about(absent.iter().map(|hash| hash.to_string()).collect()));
                 }
 
                 audit_utils::verify_parcel_closure_with(
@@ -2467,19 +2463,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             Some(kind) => Ok(ObjectProbe::kind(*kind)),
                             None => self.objects.kind(hash).map(ObjectProbe::kind).map_err(note),
                         },
-                        chunks_probe: &|chunks| chunk_probe(&self.objects, chunks).map_err(note),
+                        chunks_probe: &|chunks| {
+                            chunk_probe(&self.objects, chunks).map_err(|error| (None, note(error)))
+                        },
                         load_recipe_chunks: &|hash| {
-                            let bytes = self
-                                .objects
-                                .get(hash)
-                                .map_err(note)?
-                                .ok_or_else(|| format!("Recipe {} is missing.", hash))?;
-
-                            Ok(object_utils::parse_recipe_bytes(hash, &bytes)?
-                                .chunks
-                                .into_iter()
-                                .map(|chunk| chunk.hash)
-                                .collect())
+                            stored_recipe_chunks(hash, self.objects.get(hash).map_err(note))
                         },
                         // A creation (`known_complete: None`) takes no prune candidates.
                         load_base_tree: &|hash| {
@@ -2502,7 +2490,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     // it can never serve.
                     &|| Ok(Tolerated::default()),
                 )
-                .map_err(String::from)
+                .map_err(audit_utils::WalkFailure::from)
             };
 
             // A refusal naming withheld content says so. Listed only on the refusal, without
@@ -2513,8 +2501,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     return HeadError::internal(error);
                 }
 
+                log_unread("trust", refusal.for_log());
+                let told = |refusal: audit_utils::WalkFailure| {
+                    HeadError::unprocessable(refusal.for_client().to_string())
+                };
+
                 match self.withheld_listing() {
-                    Ok(listed) => HeadError::unprocessable(audit_utils::withheld_beyond_files(
+                    Ok(listed) => told(audit_utils::withheld_beyond_files(
                         refusal,
                         &withholding::applying(&listed),
                     )),
@@ -2524,7 +2517,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             "trust: the withheld items could not be listed for a refusal: {}",
                             error
                         );
-                        HeadError::unprocessable(refusal)
+                        told(refusal)
                     }
                 }
             })
@@ -2549,6 +2542,29 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 .to_string(),
         )
     }
+}
+
+/// Log the whole text of a refusal whose client is told less: it names the scratch's files.
+fn log_unread(request: &str, cause: Option<String>) {
+    if let Some(cause) = cause {
+        eprintln!("{}: refused over an object that could not be read: {}", request, cause);
+    }
+}
+
+/// The chunk hashes of recipe `hash`, from what the object store `read` at it, which no store here
+/// checks against the hash.
+fn stored_recipe_chunks(
+    hash: &str,
+    read: Result<Option<Vec<u8>>, String>,
+) -> Result<Vec<String>, (String, ReadFault)> {
+    let bytes = read.map_err(|error| (error, ReadFault::Untold))?.ok_or_else(|| {
+        (format!("Recipe {} is missing.", hash), ReadFault::Decided(Decided::Absent))
+    })?;
+    object_utils::verify_object_bytes(hash, &bytes)
+        .map_err(|error| (error, ReadFault::Decided(Decided::Damaged)))?;
+    let recipe = object_utils::parse_recipe_bytes_faulted(hash, &bytes)?;
+
+    Ok(recipe.chunks.into_iter().map(|chunk| chunk.hash).collect())
 }
 
 /// The closure walk's bulk probe of a recipe's chunks over `objects`: the absent ones, and those
@@ -2626,4 +2642,32 @@ fn noting_uncertainty(uncertain: &Cell<bool>, cause: TransientCause) -> Transien
     }
 
     cause
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::recipe::{Recipe, RecipeChunk};
+
+    /// Recipe bytes that are not the ones of their hash are damaged, whether or not they parse.
+    ///
+    /// Revert: read them without the hash check → a damaged list is taken for the file's → red.
+    #[test]
+    fn a_stored_recipe_damaged_in_place_is_never_read_as_the_recipe() {
+        let recipe = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "0".repeat(64),
+            total_size: 5,
+            chunks: vec![RecipeChunk { hash: "9".repeat(64), size: 5 }],
+        });
+        let read = |hash: &str, bytes: &[u8]| stored_recipe_chunks(hash, Ok(Some(bytes.to_vec())));
+
+        assert_eq!(read(&recipe.hash, &recipe.content).ok(), Some(vec!["9".repeat(64)]));
+        for (case, bytes) in
+            [("another recipe", recipe.content.as_slice()), ("no recipe", b"not one")]
+        {
+            let (error, fault) = read(&"1".repeat(64), bytes).expect_err(case);
+            assert!(matches!(fault, ReadFault::Decided(Decided::Damaged)), "{}: {}", case, error);
+        }
+    }
 }

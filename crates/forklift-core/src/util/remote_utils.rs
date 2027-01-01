@@ -12741,11 +12741,11 @@ mod tests {
                     touched.borrow_mut().push(hash.to_string());
                     Ok(crate::util::audit_utils::ObjectProbe::Present)
                 };
-            let chunks_missing =
-                |_: &[String]| -> Result<crate::util::audit_utils::ChunkProbe, String> {
-                    Ok(Default::default())
-                };
-            let load_recipe_chunks = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
+            let chunks_missing = |_: &[String]| -> Result<
+                crate::util::audit_utils::ChunkProbe,
+                (Option<String>, String),
+            > { Ok(Default::default()) };
+            let load_recipe_chunks = |_: &str| Ok(Vec::new());
             let load_base_tree = |hash: &str| object_utils::load_tree(hash);
 
             crate::util::audit_utils::verify_parcel_closure_with(

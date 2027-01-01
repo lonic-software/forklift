@@ -623,6 +623,38 @@ fn mark_clean(root: &Path, prefix: &str, version: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a read of the parcel graph failed, naming the parcel where one is at fault: it may be an
+/// ancestor of the one asked for.
+#[derive(Debug)]
+pub(crate) enum GraphError {
+    /// `parcel` could not be read, for the reason `error`, the reader's own, which tells of it what
+    /// `fault` says.
+    Unread { parcel: String, error: String, fault: crate::util::file_utils::ReadFault },
+    /// The graph has a cycle: the whole refusal.
+    Cycle(String),
+    /// The graph's own records could not be used: the reason.
+    Records(String),
+}
+
+impl From<GraphError> for String {
+    fn from(error: GraphError) -> String {
+        match error {
+            GraphError::Unread { error, .. }
+            | GraphError::Cycle(error)
+            | GraphError::Records(error) => error,
+        }
+    }
+}
+
+/// Read a parcel, naming it if it does not read.
+pub(crate) fn load_named(hash: &str) -> Result<crate::model::parcel::Parcel, GraphError> {
+    object_utils::load_parcel_faulted(hash).map_err(|(error, fault)| GraphError::Unread {
+        parcel: hash.to_string(),
+        error,
+        fault,
+    })
+}
+
 // ---- generation computation (iterative — survives 85k-deep chains) ------------------------
 
 #[cfg(test)]
@@ -635,7 +667,7 @@ thread_local! {
 /// Ensure `hash` and every ancestor lacking a record get one, computing generation numbers by
 /// an **iterative** post-order DAG walk (no recursion — the parent chain can be tens of
 /// thousands deep). Returns the freshly computed records, already persisted.
-fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
+fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, GraphError> {
     #[cfg(test)]
     ENSURE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let mut computed: HashMap<String, Record> = HashMap::new();
@@ -647,21 +679,23 @@ fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
     // The generation of a parent, if known (computed this run or already stored). `None` means
     // it still needs to be computed (and pushed).
     let known_generation =
-        |computed: &HashMap<String, Record>, h: &str| -> Result<Option<u32>, String> {
+        |computed: &HashMap<String, Record>, h: &str| -> Result<Option<u32>, GraphError> {
             if let Some(record) = computed.get(h) {
                 return Ok(Some(record.generation));
             }
-            Ok(stored_record(root, h)?.map(|record| record.generation))
+            Ok(stored_record(root, h).map_err(GraphError::Records)?.map(|record| record.generation))
         };
 
     while let Some(current) = stack.last().cloned() {
-        if computed.contains_key(&current) || stored_record(root, &current)?.is_some() {
+        if computed.contains_key(&current)
+            || stored_record(root, &current).map_err(GraphError::Records)?.is_some()
+        {
             stack.pop();
             gray.remove(&current);
             continue;
         }
 
-        let parcel = object_utils::load_parcel(&current)?;
+        let parcel = load_named(&current)?;
 
         if !gray.contains(&current) {
             // First visit: expand. Push any parent whose generation is not yet known.
@@ -669,10 +703,10 @@ fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
             for parent in &parcel.parents {
                 if known_generation(&computed, parent)?.is_none() {
                     if gray.contains(parent) {
-                        return Err(format!(
+                        return Err(GraphError::Cycle(format!(
                             "The parcel graph has a cycle (parcel \"{}\" is its own ancestor); the warehouse is corrupt.",
                             parent
-                        ));
+                        )));
                     }
                     stack.push(parent.clone());
                 }
@@ -682,10 +716,10 @@ fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
             // Second visit: every parent now has a known generation.
             let mut max_parent = 0;
             for parent in &parcel.parents {
-                let generation = known_generation(&computed, parent)?.ok_or_else(|| format!(
+                let generation = known_generation(&computed, parent)?.ok_or_else(|| GraphError::Records(format!(
                     "Internal error computing the commit-graph: parent \"{}\" of \"{}\" was not resolved.",
                     parent, current
-                ))?;
+                )))?;
                 max_parent = max_parent.max(generation);
             }
             computed.insert(
@@ -703,7 +737,7 @@ fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
         }
     }
 
-    persist_records(root, &computed)?;
+    persist_records(root, &computed).map_err(GraphError::Records)?;
     Ok(computed)
 }
 
@@ -720,16 +754,25 @@ fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
 /// * `Ok(Node)`    - The parcel's parents and generation number.
 /// * `Err(String)` - If the parcel object could not be read, or the graph is corrupt (cycle).
 pub fn node(hash: &str) -> Result<Node, String> {
+    Ok(node_named(hash)?)
+}
+
+/// [`node`], naming the parcel that could not be read.
+pub(crate) fn node_named(hash: &str) -> Result<Node, GraphError> {
     let root = file_utils::get_path_graph_root();
-    if let Some(record) = stored_record(&root, hash)? {
+    if let Some(record) = stored_record(&root, hash).map_err(GraphError::Records)? {
         return Ok(Node { generation: record.generation, parents: record.parents });
     }
     let computed = ensure(&root, hash)?;
-    let record = computed.get(hash).cloned().map(Ok).unwrap_or_else(|| {
-        stored_record(&root, hash)?.ok_or_else(|| {
-            format!("Internal error: the commit-graph record for \"{}\" was not produced.", hash)
-        })
-    })?;
+    let record = match computed.get(hash).cloned() {
+        Some(record) => record,
+        None => stored_record(&root, hash).map_err(GraphError::Records)?.ok_or_else(|| {
+            GraphError::Records(format!(
+                "Internal error: the commit-graph record for \"{}\" was not produced.",
+                hash
+            ))
+        })?,
+    };
     Ok(Node { generation: record.generation, parents: record.parents })
 }
 
@@ -751,11 +794,16 @@ pub fn generation(hash: &str) -> Result<u32, String> {
 /// * `Ok(Vec<String>)` - The parcel's parent hashes (first parent first).
 /// * `Err(String)`     - If the parcel is in neither the graph nor the object store.
 pub fn parents(hash: &str) -> Result<Vec<String>, String> {
+    Ok(parents_named(hash)?)
+}
+
+/// [`parents`], naming the parcel that could not be read.
+pub(crate) fn parents_named(hash: &str) -> Result<Vec<String>, GraphError> {
     let root = file_utils::get_path_graph_root();
-    if let Some(record) = stored_record(&root, hash)? {
+    if let Some(record) = stored_record(&root, hash).map_err(GraphError::Records)? {
         return Ok(record.parents);
     }
-    Ok(object_utils::load_parcel(hash)?.parents)
+    Ok(load_named(hash)?.parents)
 }
 
 /// Populate the graph for everything reachable from `heads`, computing only the records that

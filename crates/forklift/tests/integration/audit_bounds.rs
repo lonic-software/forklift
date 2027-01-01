@@ -1770,7 +1770,7 @@ fn entry(
 
 /// The code a ref update's refusal carries.
 fn refusal_code(refusal: audit_utils::ClosureRefusal) -> Option<forklift_core::error::RefusalCode> {
-    let (audit_utils::RefUpdateAnswer::Refused(message)
+    let (audit_utils::RefUpdateAnswer::Refused { message, .. }
     | audit_utils::RefUpdateAnswer::StoreDamaged(message)) = refusal.for_ref_update();
 
     match forklift_core::error::CoreError::from(message) {
@@ -1925,7 +1925,7 @@ fn a_withheld_but_present_blob_at_a_chunked_entry_is_refused() {
                             mis_kinded: Vec::new(),
                         })
                     },
-                    load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes(hash),
+                    load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes_faulted(hash),
                     load_base_tree: &|hash| object_utils::load_tree(hash),
                     load_parcel: &|hash| object_utils::load_parcel(hash),
                 },
@@ -1975,7 +1975,7 @@ fn a_mis_kind_past_a_tolerated_absence_is_refused_as_a_mis_kind() {
             audit_utils::ClosureReads {
                 probe: &|hash| file_utils::object_type_of(hash).map(ObjectProbe::kind),
                 chunks_probe: &|_: &[String]| Ok(ChunkProbe::default()),
-                load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes(hash),
+                load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes_faulted(hash),
                 load_base_tree: &|hash| object_utils::load_tree(hash),
                 load_parcel: &|hash| object_utils::load_parcel(hash),
             },

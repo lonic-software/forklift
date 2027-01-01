@@ -5425,6 +5425,8 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
     let err = lift(Some(&old_office), &new_office).expect_err("the new office lacks its tree");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert_eq!(refusal_code(&err.message), Some(RefusalCode::RemoteHistoryIncomplete));
+    // Revert: send the read's own error → it names the scratch's file → red.
+    assert!(err.message.contains(&tree) && !err.message.contains(".forklift"), "{}", err.message);
     head.objects.put_verified(&tree, &bytes).expect("upload its tree");
 
     lift(Some(&old_office), &new_office).expect("the new office");
@@ -6343,6 +6345,15 @@ fn a_first_anchor_adopting_anything_but_office_history_is_refused() {
         "{}",
         err.message
     );
+
+    // A tree the head holds read whole, so the client is told what it is, not that it is missing.
+    // Revert: answer it as an object that did not read → red.
+    let bytes = head.objects.get(&user_head).expect("read").expect("the user head");
+    let tree = object_utils::parse_parcel_bytes(&user_head, &bytes).expect("a parcel").tree_hash;
+    let anchor = TrustAnchorDto { adopts: Some(tree.clone()), ..anchor };
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("a tree is no history");
+    assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
+    assert!(err.message.contains(&format!("Object {} is not a parcel", tree)), "{}", err.message);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -9370,6 +9381,116 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     let err =
         head.put_trust(&Principal::Static, &anchor).expect_err("the withheld items do not read");
     assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}", err.message);
+}
+
+/// A file is withheld by its recipe, whose chunks are deleted first: a refusal over those chunks
+/// says so too.
+// Revert: be about the chunks alone → red.
+#[test]
+fn a_first_anchor_adopting_a_withheld_file_says_so_once_its_chunks_are_gone() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::enums::dir_entry_type::DirEntryType;
+    use forklift_core::model::chunk::Chunk;
+
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let lost = LooseObjectBuilder::build_chunk(&Chunk { content: b"piece".to_vec() });
+    let chunk = lost.hash.clone();
+    let recipe = gate_recipe(&head, &chunk, 5);
+    let big = gate_entry("big.bin", &recipe, DirEntryType::NormalChunked);
+    let adopts = gate_parcel(&head, &[], vec![big]);
+    plant(&head.refs, "main", &adopts);
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        enabled_at: 1_780_000_000,
+        boundary: vec![],
+        prior_genesis: None,
+        adopts: Some(adopts),
+    };
+
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the chunk is absent");
+    assert!(err.message.contains(&chunk), "{}", err.message);
+    assert!(!err.message.contains("host withholds"), "{}", err.message);
+
+    withhold(&head, &recipe);
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the chunk is absent");
+    assert!(err.message.contains(&chunk), "the recipe is still stored: {}", err.message);
+    // Revert: say that the refusal stands while the host withholds it → the upload below → red.
+    let note = format!(" This server's host withholds {}.", recipe);
+    assert!(err.message.ends_with(&note), "{}", err.message);
+
+    put_object(&head, lost);
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("it is no office history");
+    assert!(!err.message.contains(&chunk), "the same file is whole again: {}", err.message);
+    assert!(!err.message.contains("host withholds"), "{}", err.message);
+}
+
+/// History that names an object as a kind it is not is malformed, so the refusal says that alone,
+/// though the host withholds the object.
+// Revert: be about the object → the note is added → red.
+#[test]
+fn a_first_anchor_adopting_malformed_history_says_nothing_of_what_is_withheld() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::enums::dir_entry_type::DirEntryType;
+    use forklift_core::model::blob::Blob;
+
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let blob =
+        put_object(&head, LooseObjectBuilder::build_blob(&Blob { content: b"no recipe".to_vec() }));
+    let entry = gate_entry("big.bin", &blob, DirEntryType::NormalChunked);
+    let adopts = gate_parcel(&head, &[], vec![entry]);
+    plant(&head.refs, "main", &adopts);
+    withhold(&head, &blob);
+
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        enabled_at: 1_780_000_000,
+        boundary: vec![],
+        prior_genesis: None,
+        adopts: Some(adopts),
+    };
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("a blob is no recipe");
+    assert!(err.message.contains("needs a recipe, but that object is a blob"), "{}", err.message);
+    assert!(!err.message.contains("host withholds"), "{}", err.message);
+}
+
+/// A refusal over many lost objects names the first three, yet says the host withholds one of the
+/// others.
+// Revert: be about the objects named alone → red.
+#[test]
+fn a_first_anchor_adopting_lost_history_says_what_is_withheld_past_the_objects_it_names() {
+    let held = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let files: Vec<_> = ["a", "b", "c", "d"].map(|name| gate_file(&held, name, name)).into();
+    let withheld = files.iter().map(|file| file.hash.clone()).max().expect("a file");
+    let adopts = gate_parcel(&held, &[], files);
+
+    let warehouse = format!("lost-withheld-{}-{}", std::process::id(), unique_suffix());
+    Scratch::shared(&warehouse)
+        .expect("shared scratch")
+        .scoped(|| materialize(&held.objects, &adopts, true, None, &mut Mirror::default()))
+        .expect("mirror the whole history");
+    let lost = Head::pooled(
+        MemoryObjectStore::new(),
+        MemoryRefStore::new(),
+        &warehouse,
+        std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+    );
+    plant(&lost.refs, "main", &adopts);
+    withhold(&lost, &withheld);
+
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        enabled_at: 1_780_000_000,
+        boundary: vec![],
+        prior_genesis: None,
+        adopts: Some(adopts),
+    };
+    let err = lost.put_trust(&Principal::Static, &anchor).expect_err("the history is lost");
+    assert!(
+        err.message.contains("absent objects: 6")
+            && err.message.contains(&format!("host withholds {}", withheld)),
+        "{}",
+        err.message
+    );
 }
 
 /// The withheld item of `hash`, as listed.

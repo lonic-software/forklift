@@ -7224,7 +7224,7 @@ pub(crate) mod tests {
                     },
                     chunks_probe: &|_| Ok(Default::default()),
                     load_recipe_chunks: &|hash| {
-                        crate::util::object_utils::recipe_chunk_hashes(hash)
+                        crate::util::object_utils::recipe_chunk_hashes_faulted(hash)
                     },
                     load_base_tree: &|hash| crate::util::object_utils::load_tree(hash),
                     load_parcel: &|hash| crate::util::object_utils::load_parcel(hash),

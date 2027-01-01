@@ -2669,6 +2669,24 @@ fn unprocessable(message: String) -> HandlerError {
     (StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
+/// Log the whole text of a 422 whose client is told less: it names the files read.
+fn log_unread(cause: Option<String>) {
+    if let Some(cause) = cause {
+        tracing::warn!(%cause, "a request was refused over an object that could not be read");
+    }
+}
+
+/// The answer to a ref update its closure check refused, with what the client is not told logged.
+fn closure_refused(refusal: audit_utils::ClosureRefusal) -> HandlerError {
+    match refusal.for_ref_update() {
+        audit_utils::RefUpdateAnswer::Refused { message, log } => {
+            log_unread(log);
+            unprocessable(message)
+        }
+        audit_utils::RefUpdateAnswer::StoreDamaged(message) => damage_refusal(message),
+    }
+}
+
 /// The first of the [`DAMAGE_CODES`] framed anywhere in `message`, with its step: a caller may have
 /// wrapped the damage in its own words, and the frame inside still names it.
 fn damage_in(message: &str) -> Option<(forklift_core::error::RefusalCode, String)> {
@@ -4620,14 +4638,17 @@ fn require_adopted_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> 
     // The closure check reads the packs this lists, which must be the ones on disk.
     pack_utils::refresh_cached_packs().map_err(internal)?;
 
-    audit_utils::require_adopted_history(anchor.adopts.as_deref(), &|head| {
-        audit_utils::verify_parcel_closure(head, None)
-    })
+    audit_utils::require_adopted_history(
+        anchor.adopts.as_deref(),
+        &audit_utils::verify_whole_closure,
+    )
     .or_else(|refusal| {
-        Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            audit_utils::withheld_beyond_files(refusal, &read_withheld()?),
-        ))
+        // Before the withheld content is read: that failing is another answer, and this one's cause
+        // would be lost.
+        log_unread(refusal.for_log());
+        let refusal = audit_utils::withheld_beyond_files(refusal, &read_withheld()?);
+
+        Err(unprocessable(refusal.for_client().to_string()))
     })
 }
 
@@ -4954,10 +4975,7 @@ async fn post_ref_update(
                     &request.new_head,
                     request.old_head.as_deref(),
                 )
-                .map_err(|refusal| match refusal.for_ref_update() {
-                    audit_utils::RefUpdateAnswer::Refused(message) => unprocessable(message),
-                    audit_utils::RefUpdateAnswer::StoreDamaged(message) => damage_refusal(message),
-                })?,
+                .map_err(closure_refused)?,
             };
 
             // An early refusal too, after the closure check, so its walk of the new history reads
@@ -15943,6 +15961,20 @@ mod tests {
                 "a client branches on the code: {}",
                 body
             );
+            // Revert: send the read's own error → it names the object's file → red.
+            assert!(body.contains(&absent) && !body.contains(".forklift"), "{}", body);
+
+            // What it is not told is logged. Called here, as the handler answers on another thread.
+            // Revert: drop the log → the operator never learns which file → red.
+            let refusal = audit_utils::verify_parcel_closure_for_write(&on_absent, None)
+                .expect_err("its parent is absent");
+            let log = root.join("log");
+            let logging = log_to(&log);
+            let refused = closure_refused(refusal);
+            drop(logging);
+            assert_eq!(refused.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", refused.1);
+            let logged = std::fs::read_to_string(&log).unwrap();
+            assert!(logged.contains(".forklift") && logged.contains(&absent[2..]), "{}", logged);
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
 
@@ -16424,6 +16456,16 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
+    /// Log this thread's events to the file at `path`, until the guard is dropped.
+    fn log_to(path: &std::path::Path) -> tracing::subscriber::DefaultGuard {
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(Arc::new(std::fs::File::create(path).unwrap()))
+                .finish(),
+        )
+    }
+
     /// An anchor adopting history whose pack is gone is refused for that history, though this
     /// process has read it before: every warehouse that adopts the anchor fetches it from here.
     ///
@@ -16467,12 +16509,36 @@ mod tests {
                 TrustAnchorDto { adopts: Some(head.clone()), ..held }
             };
 
+            // What the client is not told is logged, on this thread alone.
+            // Revert: drop the log → the operator never learns which file → red.
+            // Revert: read the withheld content before logging → over a record of it that does not
+            // read, this refusal's cause is lost → red.
+            let withheld = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld");
+            for (record, status) in [
+                (None, StatusCode::UNPROCESSABLE_ENTITY),
+                (Some("/forklift-withheld 4\n"), StatusCode::SERVICE_UNAVAILABLE),
+            ] {
+                if let Some(damaged) = record {
+                    std::fs::write(&withheld, damaged).unwrap();
+                }
+                let log = root.join("log");
+                let logging = log_to(&log);
+                let refused = require_adopted_history(&anchor).expect_err("history is gone");
+                drop(logging);
+                let logged = std::fs::read_to_string(&log).unwrap();
+                assert_eq!(refused.0, status, "{}", refused.1);
+                assert!(logged.contains(".forklift") && logged.contains(&head), "{}", logged);
+            }
+            forklift_core::util::file_utils::remove_file(&withheld).unwrap();
+
             let response = put(anchor).await.into_response();
 
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
             let body = body_text(response).await;
             assert!(
-                body.contains("does not hold that history completely") && body.contains(&head[2..]),
+                body.contains("does not hold that history completely")
+                    && body.contains(&head)
+                    && !body.contains(".forklift"),
                 "re-genesis {}: {}",
                 regenesis,
                 body
