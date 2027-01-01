@@ -470,7 +470,9 @@ revocation by more than about a day.
   and accepts lifts whose history names it
   without the content. The applied redactions are kept in `<root>/.forklift/redactions-applied`.
   While that record does not parse, requests that read it are refused with a `503`, no `Retry-After`
-  and the code `redactions_applied_damaged`; run `forklift heal` in the root.
+  and the code `redactions_applied_damaged`. Run `forklift heal` in the root, or, where a newer
+  version wrote the record, serve it with that version. A server that stopped on it with an apply
+  owed (below) answers content requests so until it retries the apply.
   No content is served while an apply may be owed: from just before a pallet update or deletion
   through the server until an apply after it has decided every redaction, and from startup until
   the first one has, so a redaction a server stopped before applying is never served once it is

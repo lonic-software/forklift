@@ -11853,7 +11853,7 @@ mod tests {
         )));
     }
 
-    /// Each record a server reads before serving a root is the remote operator's to repair when it
+    /// Each record a server reads to answer a handshake is the remote operator's to repair when it
     /// does not read, like an unreadable object: never retried, and an empty step (nothing the
     /// operator runs mends it) still names the operator alone. Mutation: list only the first
     /// three codes in the operator arm → the others carry no word of whose it is → red.

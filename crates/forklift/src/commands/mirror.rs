@@ -3,7 +3,7 @@ use crate::commands::export_git::{
 };
 use crate::events;
 use crate::output::{self, CommandOutput};
-use forklift_core::error::{CoreError, RefusalCode, sanitize};
+use forklift_core::error::{CoreError, RefusalCode, rendered_frames, sanitize};
 use forklift_core::util::lock_utils::MirrorLock;
 use forklift_core::util::mirror_utils::RootsWrite;
 use forklift_core::util::office_utils::TrustReadMode;
@@ -261,7 +261,7 @@ pub(crate) async fn after_lift(
                 )
                 .await
             }
-            Err(why) => TagsMirror { tags_error: Some(why), ..TagsMirror::default() },
+            Err(why) => TagsMirror::failed(&why),
         };
 
         Ok(LiftMirror { pallet: outcome, tags })
@@ -1206,9 +1206,7 @@ impl<'a> Run<'a> {
 
         match self.try_mirror_tags(head, in_step, lift).await {
             Ok(tags) => tags,
-            Err(problem) => {
-                TagsMirror { tags_error: Some(problem.into_message()), ..TagsMirror::default() }
-            }
+            Err(problem) => TagsMirror::failed(&problem.into_message()),
         }
     }
 
@@ -1550,13 +1548,14 @@ pub(crate) struct PalletMirror {
 }
 
 impl PalletMirror {
+    /// An outcome told by `message`, which may be a coded refusal: it is shown in words.
     fn new(pallet: &str, status: MirrorStatus, message: String) -> PalletMirror {
         PalletMirror {
             pallet: pallet.to_string(),
             status,
             commit: None,
             exported: 0,
-            message: Some(message),
+            message: Some(rendered_frames(&message)),
             redacted: Vec::new(),
             withheld: Vec::new(),
             withheld_here: Vec::new(),
@@ -1654,6 +1653,11 @@ pub(crate) struct TagsMirror {
 }
 
 impl TagsMirror {
+    /// No tag mirrored, for the reason `why`, which may be a coded refusal: it is shown in words.
+    fn failed(why: &str) -> TagsMirror {
+        TagsMirror { tags_error: Some(rendered_frames(why)), ..TagsMirror::default() }
+    }
+
     /// Whether a tag was refused, or none could be mirrored.
     fn is_failure(&self) -> bool {
         !self.refused_tags.is_empty() || self.tags_error.is_some()
@@ -1744,6 +1748,22 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Why no tag was mirrored is told in words, when a coded refusal is the cause. Revert: keep
+    /// the text as it came → the refusal's separators and code show → red.
+    #[test]
+    fn a_coded_reason_for_no_tags_is_told_in_words() {
+        let refusal = String::from(CoreError::refusal(
+            RefusalCode::WithheldDamaged,
+            "The record does not parse.",
+            "repair it",
+        ));
+
+        assert_eq!(
+            TagsMirror::failed(&format!("Not read: {}", refusal)).tags_error.as_deref(),
+            Some("Not read: The record does not parse. (Next step: repair it)")
+        );
+    }
 
     /// A takedown refusal whose record put-back did not land is completed by the run's retry of
     /// that put-back, as the retry went; no other pallet's message changes.

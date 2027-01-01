@@ -11787,7 +11787,7 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
-    /// Each record the gate reads that does not parse in a full root is damage only the operator
+    /// Each record a handshake reads that does not parse in a full root is damage only the operator
     /// mends: a `503` carrying the record's code, with no `Retry-After`, no path of the server's,
     /// and `forklift heal` as the step only where heal mends that damage.
     ///

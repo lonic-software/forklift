@@ -1101,7 +1101,7 @@ impl ErrorCode {
                 "A lift would send this warehouse's trust reset to a remote holding a pallet head the reset is not found to vouch for, which would leave that head outside trust. Nothing was lifted; where a new clone of the remote verifies, a reset made there, with its pallets lowered, vouches for it"
             }
             ErrorCode::RedactionsAppliedDamaged => {
-                "The record of the redactions the warehouse applied, whose content is removed for good, does not parse. Nothing was changed; heal rebuilds it from the entries that still read and applies again each redaction whose content is gone, unless a newer version wrote it"
+                "The record of the redactions the warehouse applied, whose content is removed for good, does not parse. Heal rebuilds it from the entries that still read and applies again each redaction whose content is gone, unless a newer version wrote it"
             }
         }
     }

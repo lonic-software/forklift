@@ -870,6 +870,7 @@ fn heal_clears_a_taint_naming_a_lost_roots_record_and_the_next_run_records_it_ag
 /// because git may not prompt inside a lift.
 ///
 /// Revert: drop GIT_TERMINAL_PROMPT=0 → git's message no longer says prompts are disabled.
+/// Revert: keep a coded refusal's frame in the outcome → the damaged record's message is not it.
 #[test]
 fn a_lift_reports_an_unreachable_mirror_without_failing() {
     let fixture = Fixture::new("unreachable");
@@ -887,6 +888,20 @@ fn a_lift_reports_an_unreachable_mirror_without_failing() {
         "{}",
         message
     );
+
+    // A record the mirror reads is damaged: a coded refusal, told in words.
+    let record = area.path("a").join(".forklift").join("redactions-applied");
+    std::fs::write(&record, b"garbage\n").unwrap();
+    let lifted = area.lift("a");
+    assert_eq!(lifted["mirror"]["status"], "failed", "{}", lifted);
+    let message = lifted["mirror"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("The record of applied redactions")
+            && message.ends_with("(Next step: forklift heal)"),
+        "{}",
+        message
+    );
+    forklift_core::util::file_utils::remove_file(&record).unwrap();
 
     // A git host that wants credentials for everything.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

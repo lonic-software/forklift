@@ -531,10 +531,10 @@ refusal_codes! {
     ResetUnvouchedHead => "reset_unvouched_head",
 
     /// The record of the redactions this warehouse applied does not parse, so which content was
-    /// removed for good cannot be told. Nothing was changed. The next step is `forklift heal`, which
-    /// rebuilds it from the entries that still read and applies again each redaction whose content
-    /// is gone; it is empty when a newer version wrote it, which this one never writes over. A read
-    /// that fails on the file itself carries no code.
+    /// removed for good cannot be told. The next step is `forklift heal`, which rebuilds it from the
+    /// entries that still read and applies again each redaction whose content is gone; it is empty
+    /// when a newer version wrote it, which this one never writes over. A read that fails on the
+    /// file itself carries no code.
     RedactionsAppliedDamaged => "redactions_applied_damaged",
 
     /// Another forklift process that is still running holds the bay's warehouse lock, which every
