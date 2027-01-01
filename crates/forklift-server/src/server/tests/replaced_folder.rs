@@ -98,7 +98,8 @@ async fn a_warehouse_made_again_is_served_at_once() {
 /// The watch of a warehouse whose folder was deleted lets it go though no request asks for it, once
 /// nothing else holds it.
 ///
-/// Reverts: end the watch without letting go → the warehouse stays live → red. Let go of a handle
+/// Reverts: end the watch without letting go, or at a look that finds the handle held → the
+/// warehouse stays live → red. Let go of a handle
 /// still held → `let_replaced_go` is true in the held part → red.
 #[tokio::test]
 async fn a_replaced_warehouse_nobody_asks_for_is_let_go() {
@@ -115,7 +116,11 @@ async fn a_replaced_warehouse_nobody_asks_for_is_let_go() {
     assert!(!let_replaced_go(&state, &weak), "it is still held");
     assert!(live_ids(&state).contains("w1"));
 
-    drop(handle);
+    // Held over the watch's first look, so the second is the one that lets it go.
+    tokio::spawn(async move {
+        tokio::time::sleep(WITHHELD_POLL + WITHHELD_POLL / 2).await;
+        drop(handle);
+    });
     let watch = watch_withheld(Arc::clone(&state), weak, None);
     tokio::time::timeout(WITHHELD_POLL * 6, watch).await.expect("the watch ends");
     assert!(live_ids(&state).is_empty(), "it is let go");
