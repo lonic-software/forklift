@@ -5888,6 +5888,27 @@ fn still_served(
     }
 }
 
+/// Let go of the handle `weak` names if its folder was replaced and nothing else holds it, so a
+/// deleted warehouse's files are closed though no request asks for it again.
+///
+/// # Returns
+/// * `bool` - Whether nothing is left to let go: false while something still holds the handle.
+fn let_replaced_go(state: &AppState, weak: &std::sync::Weak<WarehouseHandle>) -> bool {
+    let Ok(mut registry) = state.warehouses.lock() else {
+        return true;
+    };
+    let served = registry
+        .entries
+        .iter()
+        .find(|(_, entry)| std::ptr::eq(Arc::as_ptr(&entry.handle), weak.as_ptr()))
+        .map(|(id, _)| id.clone());
+
+    match served.and_then(|id| registry.live(&id)) {
+        None => true,
+        Some(_) => false,
+    }
+}
+
 /// What [`still_served`] finds of a handle.
 enum Served {
     /// It is served, and this is a reference to it.
@@ -6073,7 +6094,7 @@ fn withheld_hashes(withheld: &WithheldSet) -> std::collections::BTreeSet<String>
 ///
 /// Between reads the watch holds no reference to the handle, and it takes none while the handle is
 /// drained, so a drain and an idle let-go are not held up by it; it ends once the handle is no
-/// longer served. A record that cannot be read is read again at the next poll: the requests that
+/// longer served, and lets go itself of one whose folder was replaced ([`let_replaced_go`]). A record that cannot be read is read again at the next poll: the requests that
 /// read it are refused meanwhile.
 async fn watch_withheld(
     state: Arc<AppState>,
@@ -6087,7 +6108,8 @@ async fn watch_withheld(
         let warehouse = match still_served(&state, &weak, true) {
             Served::Handle(warehouse) => warehouse,
             Served::Draining => continue,
-            Served::Gone => return,
+            Served::Gone if let_replaced_go(&state, &weak) => return,
+            Served::Gone => continue,
         };
 
         let now = match blocking(Arc::clone(&warehouse), read_withheld).await {

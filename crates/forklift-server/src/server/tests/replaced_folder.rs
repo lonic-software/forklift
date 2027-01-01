@@ -37,8 +37,9 @@ async fn a_replaced_warehouse_is_served_afresh_under_its_own_locks() {
     let base = scratch_dir("replaced-multi");
     prepare(&base, "w1");
     let state = Arc::new(capped_state(&base, 4, &[]));
-    let old = resolve_handle(&state, &warehouse_params("w1")).unwrap();
     assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
+    settle(&state, "w1").await;
+    let old = resolve_handle(&state, &warehouse_params("w1")).unwrap();
 
     replace_serve_lock(&base.join("w1"));
     assert!(!serve_lock_held(&base, "w1"), "the old lock is not on the new file");
@@ -89,6 +90,35 @@ async fn a_warehouse_made_again_is_served_at_once() {
     assert_eq!(found.status(), StatusCode::SERVICE_UNAVAILABLE);
     let gone = handshake(&state, warehouse_params("w1")).await;
     assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+    drop(state);
+    let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+}
+
+/// The watch of a warehouse whose folder was deleted lets it go though no request asks for it, once
+/// nothing else holds it.
+///
+/// Reverts: end the watch without letting go → the warehouse stays live → red. Let go of a handle
+/// still held → `let_replaced_go` is true in the held part → red.
+#[tokio::test]
+async fn a_replaced_warehouse_nobody_asks_for_is_let_go() {
+    let base = scratch_dir("replaced-unasked");
+    prepare(&base, "w1");
+    let state = Arc::new(capped_state(&base, 4, &[]));
+    drop(resolve_handle(&state, &warehouse_params("w1")).unwrap());
+    settle(&state, "w1").await;
+    let handle = resolve_handle(&state, &warehouse_params("w1")).unwrap();
+    let weak = Arc::downgrade(&handle);
+
+    replace_serve_lock(&base.join("w1"));
+    assert!(handle.check_folder().is_err());
+    assert!(!let_replaced_go(&state, &weak), "it is still held");
+    assert!(live_ids(&state).contains("w1"));
+
+    drop(handle);
+    let watch = watch_withheld(Arc::clone(&state), weak, None);
+    tokio::time::timeout(WITHHELD_POLL * 6, watch).await.expect("the watch ends");
+    assert!(live_ids(&state).is_empty(), "it is let go");
 
     drop(state);
     let _ = forklift_core::util::file_utils::remove_dir_all(&base);
