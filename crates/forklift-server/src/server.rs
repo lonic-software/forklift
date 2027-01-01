@@ -4833,7 +4833,10 @@ async fn post_ref_update(
                     &request.new_head,
                     request.old_head.as_deref(),
                 )
-                .map_err(|refusal| unprocessable(refusal.for_ref_update()))?,
+                .map_err(|refusal| match refusal.for_ref_update() {
+                    audit_utils::RefUpdateAnswer::Refused(message) => unprocessable(message),
+                    audit_utils::RefUpdateAnswer::StoreDamaged(message) => damage_refusal(message),
+                })?,
             };
 
             // An early refusal too, after the closure check, so its walk of the new history reads
@@ -12405,10 +12408,11 @@ mod tests {
 
     /// A lift on top of a head whose parcel or root tree the server has lost is refused, though
     /// everything the lift itself brings is there: the pallet would name history no clone can
-    /// fetch.
+    /// fetch. The refusal is the server's damage, for its operator: no lift can repair it, and the
+    /// client is told no path of the server's.
     ///
-    /// Revert: the closure check trusts the old head without reading its parcel, or without
-    /// reading its tree → that ref lands → red.
+    /// Revert: the closure check trusts the old head without reading its tree → that ref lands →
+    /// red. It answers the walk's own refusal → a 422 telling the client to lift again → red.
     #[tokio::test]
     async fn a_ref_update_on_top_of_a_lost_head_is_refused() {
         use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -12454,17 +12458,63 @@ mod tests {
                 State(state),
                 Extension(Principal::Open),
                 Path(ref_update_params("main")),
-                Json(RefUpdateRequest { old_head: Some(old_head), new_head, tombstone: None }),
+                Json(RefUpdateRequest {
+                    old_head: Some(old_head.clone()),
+                    new_head,
+                    tombstone: None,
+                }),
             )
             .await
             .into_response();
 
-            assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "tree: {}", lost_tree);
+            assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "tree: {}", lost_tree);
             let body = body_text(refused).await;
-            assert!(body.contains(&lost[2..]), "the refusal names what is lost: {}", body);
+            assert!(body.contains(r#""code":"object_unreadable""#), "{}", body);
+            assert!(!body.contains(&*root.to_string_lossy()), "no path of the server's: {}", body);
+            {
+                let _scope = StorageRootScope::enter(&root);
+                let stands = pallet_utils::get_pallet_head("main").unwrap();
+                assert_eq!(stands.as_deref(), Some(old_head.as_str()), "the pallet has not moved");
+            }
 
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
+    }
+
+    /// An incomplete history whose absence the server cannot judge, because its own record of
+    /// withheld content does not read, is the server's damage and not the lift's.
+    ///
+    /// Revert: the unreadable record is answered as the client's refusal → 422 → red.
+    #[tokio::test]
+    async fn a_ref_update_judged_by_a_damaged_record_is_the_servers_damage() {
+        let root = scratch_dir("ref-damaged-record");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let head = {
+            let _scope = StorageRootScope::enter(&root);
+            store_bare_parcel("its tree is lost")
+        };
+        lose_the_loose_object(&root, &object_utils::empty_tree_hash().unwrap());
+        std::fs::write(
+            root.join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"),
+            b"/forklift-withheld 4\n",
+        )
+        .unwrap();
+
+        let refused = post_ref_update(
+            State(state),
+            Extension(Principal::Open),
+            Path(ref_update_params("main")),
+            Json(RefUpdateRequest { old_head: None, new_head: head, tombstone: None }),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = body_text(refused).await;
+        assert!(body.contains(r#""code":"withheld_damaged""#), "{}", body);
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
     /// What this process read of a warehouse before it held its locks decides nothing: an object

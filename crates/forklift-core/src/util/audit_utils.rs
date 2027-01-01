@@ -2091,18 +2091,21 @@ pub fn verify_parcel_closure(head: &str, known_complete: Option<&str>) -> Result
 ///
 /// The walk reads the store, never what this process cached of it before
 /// ([`file_utils::FreshReads`]). `known_complete` bounds it only while its parcel and root tree are
-/// still there: history known complete once may have been lost since, and is then walked too.
+/// still there: history known complete once may have been lost since, and is then walked too. A
+/// walk refused after that is refused as [`ClosureRefusal::CurrentHeadUnreadable`].
 fn verify_local_closure_kinded(
     head: &str,
     known_complete: Option<&str>,
     removed: &dyn Fn() -> Result<Tolerated, String>,
 ) -> Result<(), ClosureRefusal> {
     let _fresh = file_utils::FreshReads::enter();
-    let known_complete = known_complete.filter(|known| {
+    let current_head_read = known_complete.map_or(Ok(()), |known| {
         object_utils::load_parcel(known)
             .and_then(|parcel| object_utils::load_tree(&parcel.tree_hash))
-            .is_ok()
+            .map(|_| ())
+            .map_err(|error| (known, error))
     });
+    let known_complete = known_complete.filter(|_| current_head_read.is_ok());
 
     // The hashes whose peeked kind the whole read did not confirm, each beside what that read
     // found: a damaged copy, read whole from then on.
@@ -2150,12 +2153,28 @@ fn verify_local_closure_kinded(
                 if !verified.contains_key(&mis_kinded.hash) =>
             {
                 let read = file_utils::verified_object_type_of(&mis_kinded.hash);
+                // A confirmed mis-kind is an object this history names wrongly, whoever holds it.
                 if read.as_ref().is_ok_and(|found| *found == Some(mis_kinded.found)) {
                     return Err(ClosureRefusal::MisKinded(mis_kinded));
                 }
                 verified.insert(mis_kinded.hash.clone(), read);
             }
-            outcome => return outcome,
+            // Without its bound the walk judged the old history too, so its refusal says nothing of
+            // the lift: the head this store lost is the answer.
+            outcome => {
+                return match (outcome, current_head_read) {
+                    (Err(refusal), Err((known, error))) => {
+                        Err(ClosureRefusal::CurrentHeadUnreadable(format!(
+                            "The pallet's current head {} cannot be read: {} The new history does \
+                            not stand without it: {}",
+                            known,
+                            error,
+                            refusal.message()
+                        )))
+                    }
+                    (outcome, _) => outcome,
+                };
+            }
         }
     }
 }
@@ -2237,14 +2256,28 @@ pub enum ClosureRefusal {
     Uncomparable(UncomparableWithheld),
 
     /// The walk failed, and the record of the redactions applied or the content withheld could not
-    /// be read to judge the absence; or the walk held withheld content it would judge against the
-    /// pallet's current head, and that head's tree could not be read.
+    /// be read to judge the absence.
     RecordsUnreadable(String),
+
+    /// The store could not read the pallet's current head, which it named itself, and the new
+    /// history could not be accepted without it.
+    CurrentHeadUnreadable(String),
 
     /// The new history names a present object as a kind it is not: a file entry whose object is
     /// not a blob (or, at a chunked entry, not a recipe), or a recipe's chunk that is not a chunk.
     /// The history itself is malformed, so no upload changes this.
     MisKinded(MisKinded),
+}
+
+/// What a remote answers a ref update its closure check refused ([`ClosureRefusal::for_ref_update`]):
+/// whose fault the refusal is decides the status.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum RefUpdateAnswer {
+    /// The lift's history is at fault: the text the client is told.
+    Refused(String),
+    /// The remote's own store or records are. The text may name the files it read, so it is for the
+    /// operator's log, never for the wire.
+    StoreDamaged(String),
 }
 
 /// A reference the walk found naming a present object of another kind
@@ -2363,21 +2396,25 @@ impl ClosureRefusal {
         match self {
             ClosureRefusal::Incomplete(message)
             | ClosureRefusal::Withheld(message)
-            | ClosureRefusal::RecordsUnreadable(message) => message,
+            | ClosureRefusal::RecordsUnreadable(message)
+            | ClosureRefusal::CurrentHeadUnreadable(message) => message,
             ClosureRefusal::Uncomparable(uncomparable) => &uncomparable.message,
             ClosureRefusal::MisKinded(mis_kinded) => &mis_kinded.message,
         }
     }
 
-    /// The refusal a remote's ref update answers with: an incomplete history as the
+    /// The answer a remote's ref update gives: an incomplete history as the
     /// [`RefusalCode::RemoteHistoryIncomplete`] refusal, which a lift answers by negotiating and
     /// uploading again; withheld content it cannot judge as the [`RefusalCode::ContentWithheld`]
-    /// refusal, naming the way out; and anything else as its plain text.
+    /// refusal, naming the way out; and a current head the remote cannot read as its own damage, as
+    /// [`RefusalCode::ObjectUnreadable`]. The match names every variant, so a new one cannot be
+    /// blamed on the client by default.
     ///
     /// [`RefusalCode::RemoteHistoryIncomplete`]: crate::error::RefusalCode::RemoteHistoryIncomplete
     /// [`RefusalCode::ContentWithheld`]: crate::error::RefusalCode::ContentWithheld
-    pub fn for_ref_update(self) -> String {
-        match self {
+    /// [`RefusalCode::ObjectUnreadable`]: crate::error::RefusalCode::ObjectUnreadable
+    pub fn for_ref_update(self) -> RefUpdateAnswer {
+        let refused: String = match self {
             ClosureRefusal::Incomplete(message) => crate::error::CoreError::refusal(
                 crate::error::RefusalCode::RemoteHistoryIncomplete,
                 format!("{} This remote does not hold the new head's whole history, so the pallet was not moved.", message),
@@ -2406,8 +2443,29 @@ impl ClosureRefusal {
                     "found": mis_kinded.found.to_string(),
                 }),
             ).into(),
-            other => other.into(),
-        }
+            ClosureRefusal::Withheld(message) => message,
+            ClosureRefusal::RecordsUnreadable(message) => {
+                return RefUpdateAnswer::StoreDamaged(message);
+            }
+            ClosureRefusal::CurrentHeadUnreadable(message) => {
+                use crate::error::{CoreError, RefusalCode, frames_code};
+
+                // Not every failed read is framed as damage, and here it always is.
+                return RefUpdateAnswer::StoreDamaged(
+                    match frames_code(&message, RefusalCode::ObjectUnreadable) {
+                        true => message,
+                        false => CoreError::refusal(
+                            RefusalCode::ObjectUnreadable,
+                            message,
+                            "forklift heal",
+                        )
+                        .into(),
+                    },
+                );
+            }
+        };
+
+        RefUpdateAnswer::Refused(refused)
     }
 }
 
@@ -2595,7 +2653,7 @@ pub struct ClosureReads<'a> {
 /// * `Ok(())`                - Everything is present, or absent only where `removed` tolerates it.
 /// * `Err(ClosureRefusal)`   - Why not: an incomplete history, withheld content the closure names
 ///   beyond a file's content or cannot judge, or `removed` or the
-///   expected head's tree unreadable.
+///   expected head unreadable.
 pub fn verify_parcel_closure_with(
     head: &str,
     known_complete: Option<&str>,
@@ -2626,10 +2684,11 @@ pub fn verify_parcel_closure_with(
         return Ok(());
     };
 
+    // The record's damage is named first: the first code framed in a message is the one answered.
     let tolerated = removed().map_err(|error| ClosureRefusal::RecordsUnreadable(format!(
-        "{} The record of the redactions applied here, or of the content withheld here, cannot be \
-        read either: {}",
-        missing, error
+        "The record of the redactions applied here, or of the content withheld here, cannot be read: \
+        {} It was needed to judge a history that is not whole here: {}",
+        error, missing
     )))?;
 
     if tolerated.is_empty() {
@@ -2690,7 +2749,7 @@ fn refuse_uncomparable(
     let wanted: HashSet<&str> = uncomparable.iter().map(|file| file.hash.as_str()).collect();
     let named = match expected {
         // Read failures are not missing history: the walk above already found the new history whole.
-        Some(expected) => chunked_named(expected, &wanted, load_parcel, load_base_tree).map_err(|error| ClosureRefusal::RecordsUnreadable(format!(
+        Some(expected) => chunked_named(expected, &wanted, load_parcel, load_base_tree).map_err(|error| ClosureRefusal::CurrentHeadUnreadable(format!(
             "The pallet's current head {} could not be read to judge withheld content the new history \
             names, so the pallet was not moved: {}",
             expected, error
@@ -8175,6 +8234,28 @@ pub(crate) mod tests {
                 unauthorized: {:?}",
                 other.err()
             ),
+        }
+    }
+
+    /// A current head the store cannot read is answered as an unreadable object, whether or not the
+    /// read that failed said so itself, and a code it did frame is not framed twice.
+    ///
+    /// Revert: pass the message on as it is → the unframed failure carries no code → red.
+    #[test]
+    fn an_unreadable_current_head_is_always_answered_as_damage() {
+        use crate::error::{CoreError, RefusalCode, frames_in};
+
+        let framed: String =
+            CoreError::refusal(RefusalCode::ObjectUnreadable, "It is gone.", "forklift heal")
+                .into();
+
+        for read in ["It does not parse.".to_string(), framed] {
+            let refusal = ClosureRefusal::CurrentHeadUnreadable(format!("The head: {}", read));
+            let RefUpdateAnswer::StoreDamaged(message) = refusal.for_ref_update() else {
+                panic!("blamed on the lift");
+            };
+            let codes: Vec<&str> = frames_in(&message).map(|(code, _, _)| code).collect();
+            assert_eq!(codes, ["object_unreadable"], "{}", message);
         }
     }
 }

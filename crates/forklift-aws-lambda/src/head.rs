@@ -1358,9 +1358,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             )
             // An incomplete history is classified, so a lift can tell it apart and upload again.
             .map_err(|refusal| {
-                unsettled
-                    .take()
-                    .unwrap_or_else(|| HeadError::unprocessable(refusal.for_ref_update()))
+                unsettled.take().unwrap_or_else(|| match refusal.for_ref_update() {
+                    audit_utils::RefUpdateAnswer::Refused(message) => {
+                        HeadError::unprocessable(message)
+                    }
+                    audit_utils::RefUpdateAnswer::StoreDamaged(message) => {
+                        HeadError::internal(message)
+                    }
+                })
             })?;
 
             // A creation over a tombstone lifts only when it acknowledged the deletion and its

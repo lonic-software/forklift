@@ -8992,9 +8992,9 @@ pub(crate) mod tests {
         remove_dir_all(&temp).ok();
     }
 
-    /// Inside [`FreshReads`] neither a cached object, nor a parsed tree, nor an unverified delta
-    /// base is found under its key, so a deleted object does not read. What was cached outside is
-    /// untouched after it, and forgetting the warehouse inside it forgets that too.
+    /// Inside [`FreshReads`] every cache key differs, so neither a cached object nor a parsed tree
+    /// stands in for a deleted one. What was cached outside is untouched after it, and forgetting
+    /// the warehouse inside it forgets that too.
     ///
     /// Revert: `read_cache_key` ignores the guard → the deleted tree reads inside it → red. The
     /// forgetting uses the guard's own prefix → the tree still reads after it → red.
