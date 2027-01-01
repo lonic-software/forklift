@@ -8442,7 +8442,8 @@ pub(crate) mod tests {
     /// Revert: put any one read's error into the words for a client → its row names the file → red.
     /// Name the head in place of the parcel that does not read → the ancestor's row → red. Answer an
     /// object of another kind as one that did not read → its row → red. Look for withheld content in
-    /// the refusal's text → the delta base and the file's name → red.
+    /// the refusal's text → the delta base and the file's name → red. Leave out what a failed read or
+    /// probe is about → its withheld row → red.
     #[test]
     fn a_client_is_told_what_does_not_read_and_never_the_readers_error() {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -8518,7 +8519,7 @@ pub(crate) mod tests {
             |head: &str, known: Option<&str>| refused_under(head, known, &Tolerated::default());
 
         let base = parcel(&tree(&[("base", &unread, DirEntryType::Normal)]), None);
-        for (case, head, known, named) in [
+        let reads = [
             ("the head", &gone, None, gone.as_str()),
             ("an ancestor", &ancestor, None, &gone),
             ("an ancestor past a known head", &ancestor, Some(base.as_str()), &gone),
@@ -8526,7 +8527,8 @@ pub(crate) mod tests {
             ("a file the store is asked for", &unasked, None, &asked),
             ("a recipe", &no_recipe, None, &recipe),
             ("a recipe's chunks", &no_chunks, None, &unread),
-        ] {
+        ];
+        for (case, head, known, named) in reads {
             let refusal = refused(head, known);
             assert!(refusal.message().contains(&at), "{}: {}", case, refusal.message());
 
@@ -8597,6 +8599,19 @@ pub(crate) mod tests {
             "{}",
             message
         );
+
+        // A withheld recipe is never read, so its row has no refusal.
+        for hash in [&gone, &asked] {
+            crate::util::withholding::withhold(hash, "court order 12").unwrap();
+        }
+        let withheld = Tolerated::removed_only(
+            Default::default(),
+            crate::util::withholding::read_withheld().unwrap(),
+        );
+        for (case, head, known, _) in reads.into_iter().filter(|read| read.3 != recipe) {
+            let refusal = refused_under(head, known, &withheld);
+            assert!(matches!(refusal, ClosureRefusal::Withheld(_)), "{}: {:?}", case, refusal);
+        }
 
         file_utils::remove_dir_all(&root).ok();
     }
