@@ -138,10 +138,16 @@ mod tests {
                 pack(target, Some(base));
                 pack(target, None);
             }),
-            ("two deltas, one base lost", true, |target, base, root| {
+            // Both ways round, since the packs' names decide which is read first.
+            ("two deltas, the first's base lost", true, |target, base, root| {
                 pack(target, Some(base));
                 pack(target, Some(root));
                 pack(root, None);
+            }),
+            ("two deltas, the second's base lost", true, |target, base, root| {
+                pack(target, Some(base));
+                pack(target, Some(root));
+                pack(base, None);
             }),
             (
                 "a chain cut in the middle, beside a loose copy of the base",
