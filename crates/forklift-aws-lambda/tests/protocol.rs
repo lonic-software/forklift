@@ -2448,8 +2448,9 @@ fn mirror_reads(touches: usize) -> (usize, usize) {
 /// `old_head`'s ancestry to build the closure check's prune set), but **no trees**. So
 /// lengthening the history by `k` parcels costs a bounded mirror exactly `k` more reads,
 /// while an unbounded one also re-fetches every superseded tree version. The name gate reads the
-/// old head's changed trees from the store on an update and nothing extra on a creation, a fixed
-/// cost the short history is long enough to outweigh.
+/// old head's changed trees from the store on an update, and the check that the old head is not lost
+/// reads its parcel and root tree: a fixed cost, nothing extra on a creation, which the short
+/// history is long enough to outweigh.
 ///
 /// Over the Windows time budget until FORK-384 (14.5 s and 16.3 s on the Windows CI runner in two runs):
 /// most of its time is syncs, 1.5 s alone on an M-series Mac with fsync on and 0.36 s with it off.
@@ -2457,8 +2458,8 @@ fn mirror_reads(touches: usize) -> (usize, usize) {
 #[test]
 fn the_ref_update_mirror_is_bounded_at_old_head() {
     let extra = 4;
-    let (bounded_short, unbounded_short) = mirror_reads(3);
-    let (bounded_long, unbounded_long) = mirror_reads(3 + extra);
+    let (bounded_short, unbounded_short) = mirror_reads(4);
+    let (bounded_long, unbounded_long) = mirror_reads(4 + extra);
 
     assert!(
         bounded_short < unbounded_short,
