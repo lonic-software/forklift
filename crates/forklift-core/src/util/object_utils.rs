@@ -979,7 +979,7 @@ pub fn check_object_form(claimed_hash: &str, bytes: &[u8]) -> Result<(), String>
 ///
 /// # Returns
 /// * `Ok(true)`    - If the object was stored.
-/// * `Ok(false)`   - If the object was already present (nothing written).
+/// * `Ok(false)`   - If the object was already held whole (nothing written).
 /// * `Err(String)` - If the hash does not match the bytes, or the write failed.
 pub fn store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Result<bool, String> {
     store_object_bytes_impl(claimed_hash, bytes, true)
@@ -1644,7 +1644,7 @@ impl ObjectFormCheck {
 ///   root on the re-check that runs right before this returns (see
 ///   [`file_utils::sync_dir_or_taint`]). An unactivated process skips that
 ///   re-check entirely.
-/// * `Ok(false)`   - The object was already present (temp discarded, nothing written).
+/// * `Ok(false)`   - The object was already held whole (temp discarded, nothing written).
 /// * `Err(String)` - On a short/truncated stream, a hash mismatch, an over-ceiling chunk, an
 ///   object that is not well formed (an unknown version, a header or blob version
 ///   in a second spelling, a tree, parcel or recipe that does not parse or is not

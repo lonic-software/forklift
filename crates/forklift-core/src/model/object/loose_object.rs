@@ -28,7 +28,7 @@ impl LooseObject {
     /// * `Ok(PathBuf, bool)`:
     ///    * `PathBuf`: The object's loose path, under the forklift root: the path written when
     ///      this call writes it.
-    ///    * `bool`: True if a new object was stored, false if the object already existed.
+    ///    * `bool`: True if a new object was stored, false if it was already held whole.
     /// * `Err(String)`- The error message, if the operation failed.
     pub fn store(&mut self) -> Result<(PathBuf, bool), String> {
         // The whole-object ceiling, on the way in from local authorship (`stack`, `git import`, a
@@ -67,7 +67,7 @@ impl LooseObject {
     /// * `Ok((PathBuf, bool))`:
     ///    * `PathBuf`: The object's loose path, under the forklift root: the path written once
     ///      `batch.finish()` runs, when this call stages it.
-    ///    * `bool`: True if a write was staged, false if the object already existed (or was
+    ///    * `bool`: True if a write was staged, false if it was already held whole (or was
     ///      already staged earlier in this batch) and nothing was staged here.
     /// * `Err(String)` - The error message, if the operation failed.
     pub fn store_deferred(

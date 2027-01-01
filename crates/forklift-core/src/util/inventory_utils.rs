@@ -673,7 +673,7 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
     // comment) — every other occurrence of that same content already saw the reservation lost and
     // staged nothing itself, so the missing blob could be named by any shard's decision, not just
     // the one whose producer failed. A producer that fails *before* ever winning a reservation (the
-    // object-ceiling check, `does_object_exist`, or the file read itself) leaks nothing, so it does
+    // object-ceiling check, `is_held_whole`, or the file read itself) leaks nothing, so it does
     // not by itself force that outcome — that shard's own decision simply fails, exactly like any
     // other per-shard failure this join point already tolerates.
     let mut blob_batch_published = true;

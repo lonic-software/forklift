@@ -8114,7 +8114,8 @@ impl TransportPackBuilder {
 /// How a [`StoreIngest`] recorded one object.
 #[derive(Debug, PartialEq, Eq)]
 pub enum IngestStored {
-    /// The object was already in the store (or already appended this ingest) — nothing written.
+    /// The store already held the object whole (or it was already appended this ingest) —
+    /// nothing written.
     AlreadyPresent,
     /// Stored as a full record.
     Full,

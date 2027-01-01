@@ -308,6 +308,8 @@ mod tests {
 
     /// A repack after a repair of both versions keeps both readable, whichever of them the broken
     /// delta was of, and whether the repack takes in the pack that holds it or leaves it.
+    ///
+    /// Revert: `store` asks `does_object_exist` → the broken version is not stored again → red.
     #[test]
     fn a_repack_after_the_repair_keeps_every_version_readable() {
         for (all, broken, lost) in [(false, 1, 2), (false, 2, 1), (true, 1, 2), (true, 2, 1)] {
@@ -317,7 +319,16 @@ mod tests {
                 &format!("whole-repack-{}-{}", all, broken),
                 &[vec![("file", &first)], vec![("file", &second)]],
             );
+            for object in &versions {
+                file_utils::remove_file(
+                    file_utils::get_path_for_object_file(&object.hash).unwrap(),
+                )
+                .unwrap();
+            }
             pack(&versions[broken - 1], Some(&versions[lost - 1]));
+            for n in [broken, lost] {
+                assert!(version(n as u32).store().unwrap().1, "version {} is stored again", n);
+            }
 
             crate::util::pack_utils::compact(all, false, false, &Progress::NONE).unwrap();
             for object in &versions {
