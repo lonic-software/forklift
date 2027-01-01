@@ -4668,16 +4668,16 @@ fn compact_held(
 
         // Beside an old pack that stays, a read may pick that pack's record of an object and not the
         // new one, so what stands on the object could close a circle through the old record.
-        if !all {
-            let packs = loaded_packs()?;
-            let packs: Vec<&LoadedPack> = packs.packs.iter().collect();
-            for target in &targets {
-                if locate_in_packs(&target.hash, &packs).is_some() {
-                    never_bases.insert(sign_utils::to_hex(&target.hash));
-                    never_base_bytes.insert(target.hash);
-                }
+        let packs = loaded_packs()?;
+        let staying: Vec<&LoadedPack> =
+            packs.packs.iter().filter(|pack| !old_packs.contains(&pack.data_path)).collect();
+        for target in &targets {
+            if locate_in_packs(&target.hash, &staying).is_some() {
+                never_bases.insert(sign_utils::to_hex(&target.hash));
+                never_base_bytes.insert(target.hash);
             }
         }
+        drop(packs);
 
         // Path-aware base selection (phase 2b) is only needed to *build* new deltas — for loose
         // objects and for the rare object whose base is dropped. A repack that only copies existing
@@ -4822,7 +4822,13 @@ fn compact_held(
                 continue;
             };
 
-            match true_depth(base, &mut known_depth, &existing_packs, &encoded_targets)? {
+            match true_depth(
+                base,
+                &mut known_depth,
+                &existing_packs,
+                &encoded_targets,
+                &never_base_bytes,
+            )? {
                 Some(base_depth) if base_depth < MAX_DELTA_CHAIN => {
                     safe_base_of.insert(target.hash, base);
                     known_depth.insert(target.hash, base_depth + 1);
@@ -6911,12 +6917,13 @@ fn refuse_endless_chains(
         let surviving: Vec<&LoadedPack> =
             after.packs.iter().filter(|pack| !old.contains(&pack.data_path)).collect();
 
+        let none = HashSet::new();
         let mut known = HashMap::new();
         for pack in surviving.iter().filter(|pack| new_pack_files.contains(&pack.data_path)) {
             for record in pack.records()?.iter() {
                 let mut hash = [0u8; HASH_LEN];
                 hash.copy_from_slice(record.hash);
-                let depth = true_depth(hash, &mut known, &surviving, &HashSet::new())?;
+                let depth = true_depth(hash, &mut known, &surviving, &none, &none)?;
                 if depth.is_none_or(|depth| depth > MAX_RECONSTRUCT_DEPTH) {
                     return Err(format!(
                         "Object {} would stand on more deltas than a read follows.",
@@ -6930,7 +6937,8 @@ fn refuse_endless_chains(
     invalidate_cache();
 
     result.map_err(|error| {
-        // Data files first: an index alone is ignored, but data alone is indexed by the next run.
+        // Data files first: data left alone is indexed by the next run, while an index left alone
+        // serves no read but stops the commands that scan every pack.
         let (data, indexes): (Vec<&PathBuf>, Vec<&PathBuf>) =
             new_pack_files.iter().partition(|file| file.extension().is_some_and(|e| e == "pack"));
         for file in data.into_iter().chain(indexes) {
@@ -7104,22 +7112,23 @@ fn locate_in_packs<'a>(
 ///
 /// `None` when the chain reaches an object of `undecided` that `known` does not hold: this run
 /// stores that one anew, so its old record says nothing about the depth it will have, and a delta
-/// standing on it could close a circle.
+/// standing on it could close a circle. `None` too when it reaches one of `unsettled`, known or not:
+/// more than one record of it may stay, and a read may follow another than this run wrote.
 fn true_depth(
     hash: [u8; HASH_LEN],
     known: &mut HashMap<[u8; HASH_LEN], u32>,
     packs: &[&LoadedPack],
     undecided: &HashSet<[u8; HASH_LEN]>,
+    unsettled: &HashSet<[u8; HASH_LEN]>,
 ) -> Result<Option<u32>, String> {
-    if let Some(&depth) = known.get(&hash) {
-        return Ok(Some(depth));
-    }
-
     // Every hop from `hash` down to (but not including) whichever node ends the walk below.
     let mut chain: Vec<[u8; HASH_LEN]> = Vec::new();
     let mut current = hash;
 
     let terminal_depth = loop {
+        if unsettled.contains(&current) {
+            return Ok(None);
+        }
         if let Some(&depth) = known.get(&current) {
             break depth;
         }
@@ -7236,9 +7245,9 @@ impl Bloom {
 /// memory is bounded (a bit budget) rather than one entry per object — what keeps it viable at
 /// kernel scale (see [`Bloom`]).
 ///
-/// No object of `never_bases` (see where `compact_held` fills it) is
-/// ever offered as a base: it is deleted once the repack is done, or once its redaction's copies
-/// are deleted, so a kept object encoded against it would no longer decode. An evicted
+/// No object of `never_bases` is ever offered as a base. One that is evicted or redacted will be
+/// deleted, so a kept object encoded against it would no longer decode; one that a staying pack
+/// holds too may be read from that pack's record. Such an
 /// object is not recorded at its path at all, so the next version there takes the previous kept
 /// version as its base instead; an evicted tree is still descended, since a kept object can sit
 /// beneath it.
@@ -11594,7 +11603,7 @@ pub(crate) mod tests {
             for record in pack.records().unwrap().iter() {
                 let mut hash = [0u8; HASH_LEN];
                 hash.copy_from_slice(record.hash);
-                let depth = true_depth(hash, &mut known, &packs, &HashSet::new());
+                let depth = true_depth(hash, &mut known, &packs, &HashSet::new(), &HashSet::new());
                 depths.push(depth.expect("every chain ends").unwrap());
             }
         }
@@ -11605,7 +11614,8 @@ pub(crate) mod tests {
         let packs = loaded_packs().unwrap();
         let packs: Vec<&LoadedPack> = packs.packs.iter().collect();
         let hash = hash_to_bytes(&LooseObjectBuilder::build_blob(blob).hash).unwrap();
-        true_depth(hash, &mut HashMap::new(), &packs, &HashSet::new()).unwrap().unwrap()
+        let none = HashSet::new();
+        true_depth(hash, &mut HashMap::new(), &packs, &none, &none).unwrap().unwrap()
     }
 
     fn assert_packed_and_readable(blobs: &[&Blob]) {
@@ -11787,6 +11797,49 @@ pub(crate) mod tests {
         compact(false, false, false, &Progress::NONE).unwrap();
 
         assert_packed_and_readable(&[m, l]);
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The old pack holds B -> M -> L, M is loose as well, and L is only loose, with B as the
+    /// version before it. Reads find the old pack first.
+    ///
+    /// Revert: drop the `unsettled` check from `true_depth` -> L becomes a delta of B, and closes a circle.
+    #[test]
+    fn a_plain_compaction_extends_no_chain_through_an_old_copy() {
+        let blobs = similar_blobs(3);
+        let (b, m, l) = (&blobs[0], &blobs[1], &blobs[2]);
+        let (temp, _scope) =
+            stack_history("old-copy-below", &[vec![("g", m)], vec![("f", b)], vec![("f", l)]]);
+        let [b_object, m_object, l_object] = [b, m, l].map(LooseObjectBuilder::build_blob);
+        let on_l = delta_record(&l_object.hash, &l_object.content, &m_object.content);
+        let on_m = delta_record(&m_object.hash, &m_object.content, &b_object.content);
+        write_raw_pack(&pack_folder(), "!old", &[(&m_object.hash, on_l), (&b_object.hash, on_m)]);
+        let (folder, file) = file_utils::get_path_for_object(&b_object.hash).unwrap();
+        file_utils::remove_file(Path::new(&folder).join(file)).unwrap();
+
+        compact(false, false, false, &Progress::NONE).unwrap();
+
+        assert_packed_and_readable(&[b, m, l]);
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The old pack holds Y as a delta of X, X is only loose, and Y is the version before X.
+    ///
+    /// Revert: take a base without asking `undecided` -> X becomes a delta of the copied Y.
+    #[test]
+    fn a_repack_takes_no_base_that_stands_on_the_object_itself() {
+        let blobs = similar_blobs(2);
+        let (y, x) = (&blobs[0], &blobs[1]);
+        let (temp, _scope) = stack_history("loose-base", &[vec![("f", y)], vec![("f", x)]]);
+        let [y_object, x_object] = [y, x].map(LooseObjectBuilder::build_blob);
+        let on_x = delta_record(&x_object.hash, &x_object.content, &y_object.content);
+        write_raw_pack(&pack_folder(), "old", &[(&y_object.hash, on_x)]);
+        let (folder, file) = file_utils::get_path_for_object(&y_object.hash).unwrap();
+        file_utils::remove_file(Path::new(&folder).join(file)).unwrap();
+
+        compact(true, false, false, &Progress::NONE).unwrap();
+
+        assert_packed_and_readable(&[y, x]);
         file_utils::remove_dir_all(&temp).ok();
     }
 
@@ -12129,8 +12182,9 @@ pub(crate) mod tests {
             .expect("a well-formed hand-built pack must load");
         let mut known = HashMap::new();
         let no_targets = HashSet::new();
-        let tip_depth = true_depth(hashes[CHAIN_LEN - 1], &mut known, &[&pack], &no_targets)
-            .expect("a well-formed chain must resolve");
+        let tip_depth =
+            true_depth(hashes[CHAIN_LEN - 1], &mut known, &[&pack], &no_targets, &no_targets)
+                .expect("a well-formed chain must resolve");
         assert_eq!(
             tip_depth,
             Some((CHAIN_LEN - 1) as u32),
@@ -12150,18 +12204,23 @@ pub(crate) mod tests {
         // A hash already resolved (in `known`) needs no pack access at all — the memoization
         // that makes a repeated query in the same run O(1). An empty pack slice proves it: if
         // this were not served from `known`, the lookup would find nothing and misreport 0.
-        let mid_depth = true_depth(hashes[CHAIN_LEN / 2], &mut known, &[], &no_targets)
-            .expect("a memoized hash needs no pack lookup");
+        let mid_depth =
+            true_depth(hashes[CHAIN_LEN / 2], &mut known, &[], &no_targets, &no_targets)
+                .expect("a memoized hash needs no pack lookup");
         assert_eq!(mid_depth, Some((CHAIN_LEN / 2) as u32));
 
         // A chain that reaches an undecided object has no depth yet, until `known` holds that one.
         let undecided = HashSet::from([hashes[3]]);
         let tip = hashes[CHAIN_LEN - 1];
         let mut known = HashMap::new();
-        assert_eq!(true_depth(tip, &mut known, &[&pack], &undecided), Ok(None));
+        assert_eq!(true_depth(tip, &mut known, &[&pack], &undecided, &no_targets), Ok(None));
         known.insert(hashes[3], 0);
-        let depth = true_depth(tip, &mut known, &[&pack], &undecided);
+        let depth = true_depth(tip, &mut known, &[&pack], &undecided, &no_targets);
         assert_eq!(depth, Ok(Some((CHAIN_LEN - 4) as u32)));
+
+        // One that reaches an unsettled object never has one.
+        let mut known = HashMap::from([(hashes[3], 0)]);
+        assert_eq!(true_depth(tip, &mut known, &[&pack], &no_targets, &undecided), Ok(None));
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
