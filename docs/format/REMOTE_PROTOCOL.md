@@ -725,9 +725,10 @@ checks every reference before building the path and sends only valid ones.
 2. **Presence**: `new_head` is an object hash in its canonical spelling (64 lowercase hex
    characters), and the `new_head` parcel and the full closure of every parcel between
    `new_head` and `old_head` (parents, trees, blobs) are present, else `422` — a ref
-   must never point at missing history. A refusal that comes from the remote's own state, an
-   `old_head` or a record of redacted or withheld content it cannot read, is never that `422`: it
-   is a `503` carrying the damage's code, or a `500`. An object whose hash is an applied redaction
+   must never point at missing history. When the remote cannot read its own record of
+   redacted or withheld content to judge an absence, the refusal is a `503` or a `500`, never that
+   `422`. `forklift-server` answers the same way when it cannot read `old_head`'s parcel or root
+   tree; the serverless head may still answer that with the `422`. An object whose hash is an applied redaction
    is the one absence allowed. Each present object must also be the kind the entry naming it needs: a
    blob at a file entry, a recipe at a chunked one, and a chunk in a recipe's list. An entry
    naming an object of another kind is `422` with `code` `object_kind_mismatch`, naming the

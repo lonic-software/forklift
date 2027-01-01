@@ -2401,7 +2401,7 @@ impl ClosureRefusal {
     /// The answer a remote's ref update gives. An incomplete history is
     /// [`RefusalCode::RemoteHistoryIncomplete`], which a lift answers by uploading again; withheld
     /// content it cannot judge is [`RefusalCode::ContentWithheld`], naming the way out; a current
-    /// head it cannot read is its own damage. The match names every variant, so a new one is never
+    /// head or a record it cannot read is its own fault. The match names every variant, so a new one is never
     /// blamed on the client by default.
     ///
     /// [`RefusalCode::RemoteHistoryIncomplete`]: crate::error::RefusalCode::RemoteHistoryIncomplete
