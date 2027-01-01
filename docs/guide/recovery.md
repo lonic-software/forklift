@@ -344,8 +344,8 @@ once they have.
 
 The record of the redactions this warehouse applied (`.forklift/redactions-applied`), whose content
 is removed for good, does not parse. When the next step is `forklift heal`, run it: it rebuilds the
-record from the entries that still read, and applies again each redaction whose content is gone. When the next step is empty, a newer version of Forklift wrote the record; use that
-version.
+record from the entries that still read, and applies again each redaction whose content is gone.
+When the next step is empty, a newer version of Forklift wrote the record; use that version.
 
 **If a remote refused**, only its operator can repair it. Your warehouse is unchanged. Try again
 once they have.
