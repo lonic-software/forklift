@@ -2208,7 +2208,7 @@ pub fn verify_parcel_closure_for_write(
 }
 
 /// `refusal`, a closure walk's, saying so when it names a hash this head withholds. A ref write
-/// tolerates such a hash absent only as a file's content, and a first anchor's adopted history not
+/// tolerates such a hash absent only as a file's content, and the history an anchor adopts not
 /// at all, so either may still be refused over one; the plain refusal would read as history the
 /// client failed to upload, and name lifting it as the way out, when the negotiation never asks
 /// for withheld content and no upload of it is taken. A refusal may name the hash as an object's
