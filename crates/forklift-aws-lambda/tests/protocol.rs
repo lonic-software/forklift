@@ -21,7 +21,7 @@ use forklift_aws_lambda::head::{
 };
 use forklift_aws_lambda::memory::{MemoryObjectStore, MemoryRefStore};
 use forklift_aws_lambda::reissue::request_token;
-use forklift_aws_lambda::scratch::{MirroredObjects, Scratch};
+use forklift_aws_lambda::scratch::{Mirror, MirroredObjects, Scratch, materialize};
 use forklift_aws_lambda::store::{
     CasOutcome, ExpectedHead, ItemKey, ItemWrite, ObjectStore, OfficePrecondition, PromoteOutcome,
     PutOutcome, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
@@ -5259,9 +5259,10 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
     assert_eq!(head.handshake().expect("handshake").pallets.get(&office_wire), Some(&new_office));
 }
 
-/// A re-genesis over an office whose history the head lost some of is refused before it seals, and
-/// lands once that history is uploaded again.
-// Revert: drop the re-genesis's history check from `put_trust` → the anchor lands → red.
+/// A re-genesis over an office whose history the head lost some of is refused before it seals, though
+/// this container mirrored that history before the loss, and lands once it is uploaded again.
+// Revert: drop the re-genesis's history check from `put_trust`, or walk it in the pooled scratch →
+// the anchor lands → red.
 #[test]
 fn a_re_genesis_adopting_history_the_head_lost_is_refused_until_it_is_uploaded_again() {
     let (held, office_head) = office_history();
@@ -5269,7 +5270,17 @@ fn a_re_genesis_adopting_history_the_head_lost_is_refused_until_it_is_uploaded_a
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
     let parcel = held.get(&office_head).expect("read").expect("the office parcel");
 
-    let lost = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let warehouse = format!("lost-history-{}-{}", std::process::id(), unique_suffix());
+    Scratch::shared(&warehouse)
+        .expect("shared scratch")
+        .scoped(|| materialize(&held, &office_head, true, None, &mut Mirror::default()))
+        .expect("mirror the whole history");
+    let lost = Head::pooled(
+        MemoryObjectStore::new(),
+        SharedMemoryRefs(store.clone()),
+        &warehouse,
+        std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+    );
     lost.object_put(&Principal::Static, None, &office_head, &parcel).expect("the head parcel");
 
     let seal = store.get_item(ItemKey::TrustSeal).expect("read the seal");

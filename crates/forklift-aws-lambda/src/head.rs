@@ -2393,14 +2393,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// every warehouse that takes the anchor later fetches that history from here.
     ///
     /// The whole closure is walked, as the lift audit walks it: the adopted chain is an office
-    /// chain, so its parcels, trees and record blobs are mirrored into the scratch and checked
-    /// there, with the chunk and recipe seams answered by the object store.
+    /// chain, so its parcels, trees and record blobs are mirrored into a scratch and checked
+    /// there, with the chunk and recipe seams answered by the object store. The scratch is a new
+    /// one: a [`pooled`](Self::pooled) one may still hold what the store has lost since.
     fn require_adopted_history(&self, anchor: &TrustAnchorDto) -> Result<(), HeadError> {
         let Some(adopts) = anchor.adopts.as_deref() else {
             return Ok(());
         };
 
-        let scratch = self.scratch().map_err(HeadError::internal)?;
+        let scratch = Scratch::new().map_err(HeadError::internal)?;
 
         scratch.scoped(|| -> HeadResult<()> {
             let mut mirror = Mirror::default();

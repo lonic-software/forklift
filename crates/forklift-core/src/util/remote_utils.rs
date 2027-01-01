@@ -10468,7 +10468,8 @@ pub async fn push_local_trust(
 /// lacks of the office history the anchor adopts.
 ///
 /// It is offered before any office moves: a remote answers an office that stands elsewhere last, so
-/// whatever else it would refuse the reset for leaves its office where it stood.
+/// every other refusal it can give then leaves its office where it stood. Only once the office
+/// stands at the adopted head does it judge the history behind it.
 ///
 /// # Returns
 /// * `Ok(Option<usize>)`     - The remote took the anchor. Where its office had to move first, the
@@ -10480,7 +10481,7 @@ async fn send_reset(
     anchor: &TrustAnchorDto,
     held: &TrustAnchorDto,
 ) -> Result<Option<usize>, TrustLiftFailure> {
-    let Some(refusal) = client.offer_trust(anchor).await? else { return Ok(None) };
+    let Some(mut refusal) = client.offer_trust(anchor).await? else { return Ok(None) };
     let Some(adopts) = anchor.adopts.as_deref() else { return Err(refusal.into()) };
 
     let office_key = office_utils::office_wire_key();
@@ -10523,14 +10524,19 @@ async fn send_reset(
 
     let failed = |why: String| TrustLiftFailure { why, anchor: None, office: office_moved };
 
-    if remote_head != Some(adopts) && client.offer_trust(anchor).await.map_err(failed)?.is_none() {
-        return Ok(office_moved);
+    if remote_head != Some(adopts) {
+        match client.offer_trust(anchor).await.map_err(failed)? {
+            Some(again) => refusal = again,
+            None => return Ok(office_moved),
+        }
     }
 
     // Refused with the office at the adopted head: the remote lost some of the history behind it.
     // A lift sends only what is new past the remote's head, so all of that history is offered
     // again, and the remote asks for what it lacks.
-    upload_history(client, adopts, None, &[], info, &Progress::NONE).await.map_err(failed)?;
+    upload_history(client, adopts, None, &[], info, &Progress::NONE).await.map_err(|why| {
+        failed(format!("{} The remote had refused the trust reset: {}", why, refusal))
+    })?;
     client.put_trust(anchor).await.map_err(failed)?;
 
     Ok(office_moved)

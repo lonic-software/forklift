@@ -6922,7 +6922,7 @@ fn served_trust(area: &TestArea) -> (Option<String>, Option<String>) {
 /// after its anchor) is brought to that head and then takes the reset. A token that may not reset
 /// trust is refused before the office moves, though it may move the office by itself. The empty
 /// remote is here for the count alone.
-// Revert: drop the lift of `adopts` from `push_local_trust` → refused, 422.
+// Revert: drop the lift of `adopts` from `send_reset` → refused, 422.
 // Revert: lift it without setting `remote_office_head` → refused, 409.
 // Revert: lift it before the anchor is offered → the operator token's refused lift moves the office.
 #[test]
@@ -7039,6 +7039,34 @@ fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
             row
         );
     }
+}
+
+/// Where this warehouse lacks some of the history it would restore to the remote, the lift says that
+/// and what the remote refused, and the remote keeps its anchor and office.
+// Revert: report the upload's failure alone from `send_reset` → red.
+#[test]
+fn a_lift_that_cannot_restore_lost_office_history_also_says_what_the_remote_refused() {
+    let area = TestArea::new("regenesis-lost-on-both");
+    let _server = enrolled_over_a_remote(&area, "behind");
+    let first_office = served_trust(&area).1.unwrap();
+    assert_success(&area.forklift("a", &["lift"]));
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+
+    lose_object_in(&area, "server-root", &first_office);
+    lose_object_in(&area, "a", &first_office);
+    let before = served_trust(&area);
+
+    let lift = area.forklift("a", &["lift"]);
+    assert!(!lift.status.success());
+    let said = String::from_utf8_lossy(&lift.stderr);
+    assert!(
+        said.contains("The remote had refused the trust reset")
+            && said.contains("does not hold that history completely"),
+        "{}",
+        said
+    );
+    assert_eq!(served_trust(&area), before);
 }
 
 /// Stand warehouse `dir`'s bay on `pallet` with its files at parcel `base` ("" for none), by hand: no
