@@ -1048,6 +1048,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A lift repairs a file version the server can no longer rebuild.** A server that had lost one pack
+  file could still hold a file version stored as a difference from another in that pack. It told
+  every lift that it had the version, so a client with a good copy never sent it. Such a version is
+  now asked for and stored. A local warehouse also stores it again when it is next written, as by
+  `load` or `import git`.
+
 - **`store compact` names `heal` when it skips a damaged file.** It said to run `forklift audit`,
   which can miss such damage. The guides now name `heal` as the check for content a warehouse or a
   served root has lost, which a lift does not notice.

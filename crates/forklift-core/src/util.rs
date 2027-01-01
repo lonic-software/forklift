@@ -91,5 +91,6 @@ pub mod unavailable;
 pub mod unavailable_heal;
 pub mod upgrade_utils;
 pub mod warehouse_utils;
+pub mod whole_objects;
 pub mod withheld_repair;
 pub mod withholding;

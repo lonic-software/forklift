@@ -50,7 +50,7 @@ use forklift_core::util::{
     applied_redactions, audit_utils, bay_utils, body_utils, bundle_utils, file_utils,
     franchise_utils, hook_utils, merge_utils, meta_tree, object_utils, office_utils, origin_utils,
     pack_utils, pallet_utils, progress_utils, redaction_deleter, redaction_utils, scope_utils,
-    sealed_utils, sign_utils, unavailable, warehouse_utils,
+    sealed_utils, sign_utils, unavailable, warehouse_utils, whole_objects,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -4098,7 +4098,7 @@ async fn post_missing(
                 continue;
             }
             if owed_chunks.contains(&hash)
-                || !file_utils::does_object_exist(&hash).map_err(internal)?
+                || !whole_objects::is_held_whole(&hash).map_err(internal)?
             {
                 missing.push(hash);
             }
@@ -4273,7 +4273,7 @@ async fn post_upload_targets(
             if withheld.contains(&hash) {
                 response.withheld.push(hash);
             } else if !owed_chunks.contains(&hash)
-                && file_utils::does_object_exist(&hash).map_err(unprocessable)?
+                && whole_objects::is_held_whole(&hash).map_err(unprocessable)?
             {
                 response.present.push(hash);
             } else {
@@ -12420,6 +12420,98 @@ mod tests {
         lose_the_packs(&root);
 
         assert_eq!(missing().await, serde_json::json!([hash]));
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// Two versions of one file in the warehouse at `root`, the second packed as a delta on the
+    /// first, whose own pack is then lost. Returns the second version's hash and bytes.
+    fn delta_on_a_lost_base(root: &std::path::Path) -> (String, Vec<u8>) {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+        use forklift_core::model::blob::Blob;
+        use forklift_core::util::pack_utils::{IngestBase, IngestStored, StoreIngest};
+
+        let _scope = StorageRootScope::enter(root);
+        let mut content: Vec<u8> = (0..2000u32).flat_map(|n| n.to_le_bytes()).collect();
+        let base = LooseObjectBuilder::build_blob(&Blob { content: content.clone() });
+        content.extend_from_slice(b"a changed end");
+        let target = LooseObjectBuilder::build_blob(&Blob { content });
+
+        let mut ingest = StoreIngest::new().unwrap();
+        ingest.store(&base).unwrap();
+        ingest.finish().unwrap();
+        lose_the_packs_after(root, || {
+            let mut ingest = StoreIngest::new().unwrap();
+            let on_base = IngestBase { hash: &base.hash, bytes: &base.content, depth: 0 };
+            let stored = ingest.store_with_base(&target, Some(on_base)).unwrap();
+            assert_eq!(stored, IngestStored::Delta { depth: 1 });
+            ingest.finish().unwrap();
+        });
+
+        assert!(file_utils::does_object_exist(&target.hash).unwrap(), "the delta is still there");
+        assert!(file_utils::retrieve_object_by_hash_uncached(&target.hash).is_err());
+        (target.hash, target.content)
+    }
+
+    /// Run `step`, then delete the packs that were in the warehouse at `root` before it.
+    fn lose_the_packs_after(root: &std::path::Path, step: impl FnOnce()) {
+        let folder = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").join("pack");
+        let packs: Vec<_> =
+            std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+        assert!(!packs.is_empty(), "there is a pack to lose");
+        step();
+        for pack in packs {
+            forklift_core::util::file_utils::remove_file(pack).unwrap();
+        }
+    }
+
+    /// An object stored as a delta whose base is lost is asked for again by both negotiations, and
+    /// the upload is stored, so a lift gives the server a copy it can read.
+    ///
+    /// Revert: either handler asks `does_object_exist` → its answer says held → red. The store
+    /// does → the upload answers 200 and the object stays unreadable → red.
+    #[tokio::test]
+    async fn a_lift_repairs_an_object_whose_delta_base_is_lost() {
+        let root = scratch_dir("lost-delta-base");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let (hash, bytes) = delta_on_a_lost_base(&root);
+        let negotiated = || async {
+            let response = post_missing(
+                State(Arc::clone(&state)),
+                Path(PathParams::new()),
+                Json(MissingObjectsRequest { hashes: vec![hash.clone()] }),
+            )
+            .await;
+            let missing: MissingObjectsResponse =
+                serde_json::from_str(&body_text(response).await).unwrap();
+            let response = post_upload_targets(
+                State(Arc::clone(&state)),
+                Path(PathParams::new()),
+                Json(UploadTargetsRequest { session: "s".to_string(), hashes: vec![hash.clone()] }),
+            )
+            .await;
+            let targets: UploadTargetsResponse =
+                serde_json::from_str(&body_text(response).await).unwrap();
+            (missing.missing, targets.present, targets.direct)
+        };
+        let asked_for = (vec![hash.clone()], vec![], vec![hash.clone()]);
+        assert_eq!(negotiated().await, asked_for);
+
+        let params = PathParams::from([("hash".to_string(), hash.clone())]);
+        let response = put_object(
+            State(Arc::clone(&state)),
+            Extension(Principal::Open),
+            Path(params.clone()),
+            Bytes::from(bytes.clone()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let served = get_object(State(Arc::clone(&state)), Path(params)).await;
+        assert_eq!(served.status(), StatusCode::OK);
+        let served = axum::body::to_bytes(served.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(served, bytes);
+        assert_eq!(negotiated().await, (vec![], vec![hash.clone()], vec![]), "held again");
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }

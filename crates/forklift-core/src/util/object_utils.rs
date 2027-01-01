@@ -11,7 +11,7 @@ use crate::model::recipe::{Recipe, RecipeChunk};
 use crate::model::tree_item::TreeItem;
 use crate::parser;
 use crate::util::taint_utils::DurablePath;
-use crate::util::{byte_utils, chunk_utils, fanout_utils, file_utils};
+use crate::util::{byte_utils, chunk_utils, fanout_utils, file_utils, whole_objects};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -986,7 +986,7 @@ pub fn store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Result<bool, Stri
 }
 
 /// The gate-free sibling of [`store_object_bytes`]: identical hash verification, ceilings,
-/// compression and atomic write, but never consults [`file_utils::does_object_exist`] first — so
+/// compression and atomic write, but never consults [`whole_objects::is_held_whole`] first — so
 /// it overwrites whatever bytes are already at the object's path rather than skipping the write.
 /// A sibling entry point, not a flag on [`store_object_bytes`] itself: every existing caller of
 /// that function keeps its current dedup-on-presence behavior unchanged.
@@ -1010,7 +1010,7 @@ pub(crate) fn force_store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Resu
 }
 
 /// Shared body for [`store_object_bytes`] and [`force_store_object_bytes`]: the only difference
-/// between the two is whether the presence gate (`file_utils::does_object_exist`) is consulted
+/// between the two is whether the presence gate (`whole_objects::is_held_whole`) is consulted
 /// before writing — everything else (hash check, ceilings, compression, the write itself) is one
 /// code path so the two can never silently drift apart.
 fn store_object_bytes_impl(
@@ -1033,7 +1033,7 @@ fn store_object_bytes_impl(
     // over-size chunk and loosening the streaming-assembly memory bound.
     check_object_form(claimed_hash, bytes)?;
 
-    if check_presence && file_utils::does_object_exist(claimed_hash)? {
+    if check_presence && whole_objects::is_held_whole(claimed_hash)? {
         return Ok(false);
     }
 
@@ -1715,7 +1715,7 @@ pub fn store_object_stream(
     outcome.form.finish()?;
 
     // Already present (an idempotent re-import): drop the temp and report the skip.
-    if file_utils::does_object_exist(claimed_hash)? {
+    if whole_objects::is_held_whole(claimed_hash)? {
         return Ok(false);
     }
 

@@ -431,7 +431,9 @@ repeat it back. The object store answers for that spelling alone.
 
 Body: `{"hashes": ["<hash>", …]}` (at most 10 000 per request — batch larger sets).
 Response: `{"missing": ["<hash>", …]}` — the subset the remote does not have and would take. Used
-by `lift` to negotiate what to upload. A withheld hash is never listed, held or not.
+by `lift` to negotiate what to upload. A withheld hash is never listed, held or not. An object the
+remote stores only as a delta whose base it has lost counts as one it does not have, here and in
+`upload-targets`, and its upload is stored.
 
 ### `POST /v1/objects/upload-targets` (additive; storage-backed heads)
 
