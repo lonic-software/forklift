@@ -1238,6 +1238,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // presence is answered by the object store (an S3 HEAD).
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
+        // The current head the new one must be built on: any but the office head that a re-genesis
+        // adopted, which the next office lift moves away from (§8.7).
+        let built_on = request.old_head.as_deref().filter(|old_head| {
+            !is_office || anchor.as_ref().and_then(|a| a.adopts.as_deref()) != Some(*old_head)
+        });
+
         scratch.scoped(|| -> HeadResult<()> {
             let mut mirror = Mirror::default();
 
@@ -1322,12 +1328,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // then turns the failures it does hit into a silent full walk, reopening on this head
             // the very asymmetry the prune closes. There is no environment class that reliably
             // catches it, which is why the rule is the seam and not a test.
-            let load_base_tree = |hash: &str| -> Result<TreeItem, String> {
-                let bytes =
-                    self.objects.get(hash)?.ok_or_else(|| format!("Tree {} is missing.", hash))?;
-
-                object_utils::parse_tree_bytes(hash, &bytes)
-            };
+            let load_base_tree = |hash: &str| self.stored_tree(hash);
             let unsettled: RefCell<Option<HeadError>> = RefCell::new(None);
             audit_utils::verify_parcel_closure_with(
                 &request.new_head,
@@ -1341,14 +1342,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     // judgement of withheld content the new history names at a chunked entry: such
                     // content is tolerated only where its digest is recorded, by settling or by the
                     // digest intake, or the expected head already names it so.
-                    load_parcel: &|hash: &str| -> Result<Parcel, String> {
-                        let bytes = self
-                            .objects
-                            .get(hash)?
-                            .ok_or_else(|| format!("Parcel {} is missing.", hash))?;
-
-                        object_utils::parse_parcel_bytes(hash, &bytes)
-                    },
+                    load_parcel: &|hash| self.stored_parcel(hash),
                 },
                 // Its applied redactions and the content its host withholds, each item settled
                 // first. Settling that does not finish within the request is its own `503`, never
@@ -1364,11 +1358,19 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     Ok(Tolerated::removed_only(self.applied_set()?, withholding.applying()))
                 },
             )
-            // An incomplete history is classified, so a lift can tell it apart and upload again.
+            // An incomplete history is classified, so a lift can tell it apart and upload again. Over
+            // a current head this store lost, that could only send the same again, so the loss is
+            // the answer; but a mis-kind is the lift's own fault whatever is lost.
             .map_err(|refusal| {
+                let blames_the_lift = matches!(refusal, audit_utils::ClosureRefusal::MisKinded(_));
+                let lost_head = || {
+                    let old_head = built_on.filter(|_| !blames_the_lift)?;
+                    self.check_current_head(old_head).err()
+                };
+
                 unsettled.take().unwrap_or_else(|| match refusal.for_ref_update() {
                     audit_utils::RefUpdateAnswer::Refused(message) => {
-                        HeadError::unprocessable(message)
+                        lost_head().unwrap_or_else(|| HeadError::unprocessable(message))
                     }
                     audit_utils::RefUpdateAnswer::StoreDamaged(message) => {
                         HeadError::internal(message)
@@ -1391,15 +1393,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 }
             }
 
-            // 2. Fast-forward, with the one sanctioned exception: the office lift right
-            // after a re-genesis, moving away from the anchor's adopted pin (§8.7).
-            if let Some(old_head) = &request.old_head {
-                let adopted_reset = is_office
-                    && anchor.as_ref().and_then(|a| a.adopts.as_deref()) == Some(old_head.as_str());
-
-                if !adopted_reset
-                    && !merge_utils::is_ancestor(old_head, &request.new_head)
-                        .map_err(HeadError::internal)?
+            // 2. Fast-forward.
+            if let Some(old_head) = built_on {
+                if !merge_utils::is_ancestor(old_head, &request.new_head)
+                    .map_err(HeadError::internal)?
                 {
                     return Err(HeadError::conflict(
                         "The update is not a fast-forward; the protocol has no force push. \
@@ -1407,6 +1404,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             .to_string(),
                     ));
                 }
+                // The checks skip what the new history shares with the old head, so none may have
+                // noticed that it is lost.
+                self.check_current_head(old_head)?;
             }
 
             // Every head a user pallet takes can be checked out, judged against the old head or a
@@ -1421,14 +1421,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     ExpectedHead::At(old) | ExpectedHead::Deleted(old) => Some(old),
                     ExpectedHead::Unborn => None,
                 };
-                let load_parcel = |hash: &str| -> Result<Parcel, String> {
-                    let bytes = self
-                        .objects
-                        .get(hash)?
-                        .ok_or_else(|| format!("Parcel {} is missing.", hash))?;
-
-                    object_utils::parse_parcel_bytes(hash, &bytes)
-                };
                 let load_head_tree = |hash: &str| -> Result<TreeItem, String> {
                     object_utils::load_tree(hash).or_else(|_| load_base_tree(hash))
                 };
@@ -1436,7 +1428,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 if let Some(path) = audit_utils::first_metadata_folder_path(
                     &request.new_head,
                     base,
-                    &load_parcel,
+                    &|hash| self.stored_parcel(hash),
                     &load_head_tree,
                     &load_base_tree,
                 )
@@ -1619,6 +1611,34 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         unreachable!("the last attempt answers every outcome")
+    }
+
+    /// Refuse, as this head's own damage, when the store cannot give `old_head`'s parcel or root
+    /// tree. The store is asked, not the scratch: a pooled one may hold what the store has lost.
+    fn check_current_head(&self, old_head: &str) -> HeadResult<()> {
+        let read = self.stored_parcel(old_head).and_then(|old| self.stored_tree(&old.tree_hash));
+
+        read.map(|_| ()).map_err(|error| {
+            HeadError::internal(format!(
+                "The pallet's current head {} cannot be read: {}",
+                old_head, error
+            ))
+        })
+    }
+
+    /// The parcel `hash`, read from the object store itself, never from a scratch.
+    fn stored_parcel(&self, hash: &str) -> Result<Parcel, String> {
+        let bytes =
+            self.objects.get(hash)?.ok_or_else(|| format!("Parcel {} is missing.", hash))?;
+
+        object_utils::parse_parcel_bytes(hash, &bytes)
+    }
+
+    /// The tree `hash`, read as [`stored_parcel`](Self::stored_parcel) reads a parcel.
+    fn stored_tree(&self, hash: &str) -> Result<TreeItem, String> {
+        let bytes = self.objects.get(hash)?.ok_or_else(|| format!("Tree {} is missing.", hash))?;
+
+        object_utils::parse_tree_bytes(hash, &bytes)
     }
 
     /// Whether this invocation's window can take another attempt that took `attempt`, with as
