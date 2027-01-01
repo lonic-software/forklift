@@ -8238,8 +8238,7 @@ pub(crate) mod tests {
 
         for (current, mended_by_heal) in [(&absent, true), (&blob.hash, false)] {
             let refusal = verify_parcel_closure_for_write(&"2".repeat(64), Some(current))
-                .err()
-                .expect("the new head is absent");
+                .expect_err("the new head is absent");
             let RefUpdateAnswer::StoreDamaged(message) = refusal.for_ref_update() else {
                 panic!("blamed on the lift");
             };
