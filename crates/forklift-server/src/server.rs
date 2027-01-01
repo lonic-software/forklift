@@ -5903,10 +5903,7 @@ fn let_replaced_go(state: &AppState, weak: &std::sync::Weak<WarehouseHandle>) ->
         .find(|(_, entry)| std::ptr::eq(Arc::as_ptr(&entry.handle), weak.as_ptr()))
         .map(|(id, _)| id.clone());
 
-    match served.and_then(|id| registry.live(&id)) {
-        None => true,
-        Some(_) => false,
-    }
+    served.and_then(|id| registry.live(&id)).is_none()
 }
 
 /// What [`still_served`] finds of a handle.
