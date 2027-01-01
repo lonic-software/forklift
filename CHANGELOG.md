@@ -1048,6 +1048,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`store compact` no longer destroys content it packs.** With `--all`, or when run automatically,
+  for an eviction or for a redaction, it could store two objects each as a difference from the other
+  and then remove the good copies. Without `--all` it could pack more than a thousand versions of a
+  file into one chain when old versions came back, which reads refuse to follow. In both cases it
+  reported success. It now packs every chain so that it ends, and checks that before it removes
+  anything.
+
 - **`heal` no longer fails on, or loses, files after a stopped command.** After a stopped `shift`,
   merge or `lower`, it failed on every run if you had put a file where a folder was about to be made,
   and it removed or wrote over a file you had put where the old version was not checked out because

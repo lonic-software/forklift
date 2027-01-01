@@ -208,8 +208,9 @@ first walks the reachable DAG (all parcels + their trees, never blob content) an
 (`bundle_utils`). Each blob then deltas against that one ideal base; objects with no path
 history (trees, parcels, first versions, unreachable blobs) fall back to a small
 size-sorted **window** (10 objects, ≤64 MiB). Chains are bounded to `MAX_DELTA_CHAIN`,
-and base pointers are acyclic (a base is always an earlier version), so reconstruction
-always terminates. Loose deletion is deferred to the end of the run so every delta base
+and a base is taken only when its whole chain is settled, so no chain runs in a circle and
+reconstruction always terminates. The chains of the new packs are checked again before any
+original is removed. Loose deletion is deferred to the end of the run so every delta base
 stays readable while packing.
 
 This was measured against the earlier size-only heuristic, on **git.git** (85k commits,
@@ -476,8 +477,9 @@ accumulate and packed garbage is never dropped. `compact --all` fixes both:
   already stored as a delta is **copied verbatim** into a new pack (its record bytes moved,
   not decompressed), so the original — already good — delta is preserved and the repack is a
   filtered byte-copy. The only objects rebuilt are the few whose delta base is being dropped
-  (reconstructed and re-deltated so nothing points at the dropped base) and any loose objects
-  (packed path-aware). A repack that copies everything skips the phase-2b DAG walk entirely.
+  (reconstructed and re-deltated so nothing points at the dropped base), every delta that stands
+  on one of those, directly or not, and any loose objects (packed path-aware). A repack that
+  copies everything skips the phase-2b DAG walk entirely.
 
   *Why this matters (measured):* the first cut re-deltated every object from scratch, which
   was both slow (each read reconstructed a delta chain) and — because a packed delta's size is
@@ -528,7 +530,8 @@ and each blob's depth moved into the per-path `latest_at_path` map (bounded by d
 not history). A Bloom false positive only makes the walk *skip* an object — it then gets no
 path base and falls back to the size window: a smaller delta, never a wrong object, because the
 content-address check is the real safety net. The walk's memory is now a bounded bit budget,
-and git.git delta quality did not suffer — it improved slightly (261 MB → 230 MB), because not
-tracking per-object depth means the chain-depth bound is approximate and a few chains run a
-little deeper (more deltas). That is safe: base pointers stay acyclic so reconstruction always
-terminates, with `MAX_RECONSTRUCT_DEPTH` as a hard backstop against a corrupt pack.
+and git.git delta quality did not suffer — it improved slightly (261 MB → 230 MB), partly
+because some chains then ran deeper than `MAX_DELTA_CHAIN`. Packing now checks each base's real
+depth before it makes a new delta, and a delta copied as it is keeps its depth; that figure has not
+been measured again. `MAX_RECONSTRUCT_DEPTH` stays
+as a hard backstop against a corrupt pack.

@@ -93,15 +93,10 @@ const DELTA_WINDOW_MEMORY: usize = 64 * 1024 * 1024;
 use crate::util::delta_utils::MAX_DELTA_TARGET_BYTES as MAX_DELTA_OBJECT_SIZE;
 use crate::util::progress_utils::Progress;
 
-/// The longest delta chain a base may already carry before a new delta refuses to extend it.
-/// Reconstructing a delta reads its base (recursively), so this bounds that recursion — the
-/// same bound bundles use (`bundle_utils::MAX_DELTA_CHAIN`). Enforced two ways: the window
-/// mechanism's own bookkeeping (`WindowEntry::depth`, always exact — a window base is always
-/// already written when chosen) and `compact`'s write-time depth ledger (`true_depth`, exact
-/// too — see `MAX_RECONSTRUCT_DEPTH`'s doc comment), which is what makes this bound *real* for a
-/// path-base delta as well, not just a window one. `compute_path_bases`'s own path-hop counter
-/// also checks against this same constant, but only as a coarse, approximate pre-filter on how
-/// many candidates the ledger even has to consider — see its doc comment.
+/// The longest delta chain a compaction encodes. Reconstructing a delta reads its base, so this
+/// bounds that recursion, as `bundle_utils::MAX_DELTA_CHAIN` does for bundles. A window base's
+/// depth is known when it is chosen; a path base's comes from [`true_depth`]. A delta copied as it
+/// is keeps the depth it had.
 const MAX_DELTA_CHAIN: u32 = 50;
 
 /// The length of a pack data file header: magic (8) + version (4).
@@ -3765,22 +3760,8 @@ thread_local! {
 
 /// A hard ceiling on how deep a delta chain may be followed when reconstructing an object.
 ///
-/// This is a backstop only, not the mechanism that keeps chains short: `compact`'s write-time
-/// depth ledger (`true_depth`, consulted by its depth-safety pre-pass) is what enforces the real
-/// invariant — **every delta this run *encodes* is depth-checked before it is written**, by
-/// resolving every candidate path base's *actual* current depth (from record headers, no
-/// decompression) before committing to it, rather than trusting `compute_path_bases`'s own
-/// bookkeeping (which only counts path hops since a reset, and is deliberately silent about a
-/// reset point's own real depth — see its doc comment) at face value. A candidate that would
-/// push true depth past the cap is demoted to a full record instead. A verbatim-copied delta
-/// (`Source::CopyRecord`) is not encoded and is not covered by this check — it inherits its
-/// base's carried depth unchecked, so a copied delta whose base gets re-encoded elsewhere in
-/// the same run can be written at an unverified true depth (tracked as FORK-59).
-///
-/// So a well-formed pack's chains never approach this ceiling; it exists purely against a
-/// corrupt or adversarial pack that chains without end, turning unbounded recursion (a crash)
-/// into a clean error, never a lost or wrong object (caught before anything is written or
-/// deleted). `true_depth`'s own walk is bounded by this same constant for the same reason.
+/// A backstop: compaction keeps the chains it encodes within `MAX_DELTA_CHAIN`, and deletes no
+/// original before [`refuse_endless_chains`] has checked the new packs against this limit.
 ///
 /// It bounds one reconstruction's recursion, not a chain's length: a base already in the read
 /// cache ends the recursion there, so whether an object deeper than this reads back depends on
@@ -4446,11 +4427,10 @@ struct WindowEntry {
 /// that window any chance of similarity. Objects `compute_path_bases` gave a path base instead
 /// are packed in that walk's own order (a base always before its dependent, whatever their
 /// relative sizes), each offered a delta against the previous version of the same path — kept
-/// only when it wins the same size race *and* the write-time depth ledger confirms the base's
-/// true current depth leaves room for one more hop without exceeding `MAX_DELTA_CHAIN` (demoted
-/// to a full record otherwise; see `MAX_RECONSTRUCT_DEPTH`'s doc comment for why that check
-/// exists and cannot be skipped). Packs are written durably before any original is removed, so a
-/// failure never loses an object.
+/// only when it wins the same size race *and* the base's [`true_depth`] leaves room for one more
+/// hop within `MAX_DELTA_CHAIN` (packed full otherwise). Packs are written durably, and their chains
+/// checked ([`refuse_endless_chains`]), before any original is removed, so a failure never loses an
+/// object.
 ///
 /// # Arguments
 /// * `all` - Repack existing packs too (drop packed garbage, consolidate), not just the loose set.
@@ -4651,7 +4631,7 @@ fn compact_held(
     let applied: HashSet<String> = applied_redactions::read_applied()?.hashes().cloned().collect();
     let mut never_bases = evicted.clone();
     never_bases.extend(applied.iter().cloned());
-    let never_base_bytes: HashSet<[u8; HASH_LEN]> =
+    let mut never_base_bytes: HashSet<[u8; HASH_LEN]> =
         never_bases.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
 
     // The objects to pack, and the old pack files a repack supersedes.
@@ -4664,6 +4644,7 @@ fn compact_held(
     // kept mapped for the run so a `CopyRecord` copies its bytes straight from the mmap.
     let (
         targets,
+        first_chain_target,
         old_packs,
         source_packs,
         depth_packs,
@@ -4685,6 +4666,19 @@ fn compact_held(
             salvage_registration,
         } = collect_targets(all, redelta, salvage, evicted, kept, &applied)?;
 
+        // Beside an old pack that stays, a read may pick that pack's record of an object and not the
+        // new one, so what stands on the object could close a circle through the old record.
+        let packs = loaded_packs()?;
+        let staying: Vec<&LoadedPack> =
+            packs.packs.iter().filter(|pack| !old_packs.contains(&pack.data_path)).collect();
+        for target in &targets {
+            if locate_in_packs(&target.hash, &staying).is_some() {
+                never_bases.insert(sign_utils::to_hex(&target.hash));
+                never_base_bytes.insert(target.hash);
+            }
+        }
+        drop(packs);
+
         // Path-aware base selection (phase 2b) is only needed to *build* new deltas — for loose
         // objects and for the rare object whose base is dropped. A repack that only copies existing
         // records (the common case) skips the whole DAG walk.
@@ -4702,13 +4696,8 @@ fn compact_held(
         // called `loaded_packs`), so this is a free `Arc` clone in that case.
         let depth_packs = loaded_packs()?;
 
-        // Split into root targets (no candidate path base: a first version at their path, or a
-        // `CopyRecord` this run never re-deltates) and chain targets (a candidate from
-        // `compute_path_bases`). Roots keep the largest-first order the size-window fallback
-        // depends on. Chains are reordered to the walk's own order instead — a chain's base is
-        // always ordered before it (`PathBases::sequence`) — so the depth ledger below can
-        // resolve every chain forward in one pass, a base's true depth always already known by
-        // the time its dependent asks for it, regardless of how the two compare in size.
+        // Roots (no path base, or copied as they are) go first, largest first as the size window
+        // needs. Chain targets follow in walk order, every base before its dependents.
         let (mut chain_targets, mut root_targets): (Vec<PackTarget>, Vec<PackTarget>) =
             targets.into_iter().partition(|t| {
                 !matches!(t.source, Source::CopyRecord { .. })
@@ -4729,11 +4718,13 @@ fn compact_held(
             )
         });
 
+        let first_chain_target = root_targets.len();
         root_targets.extend(chain_targets);
         let targets = root_targets;
 
         (
             targets,
+            first_chain_target,
             old_packs,
             source_packs,
             depth_packs,
@@ -4781,12 +4772,15 @@ fn compact_held(
     // `new_pack_files` as the durable paths a failed folder sync records.
     let mut new_pack_durable: Vec<DurablePath> = Vec::new();
 
-    // The write-time depth ledger (see `true_depth`): every hash this run has assigned a real (or,
-    // for a still-pending chain target, a sound worst-case — see the pre-pass below) depth to.
-    // Consulted instead of a stale on-disk read for anything this run has already decided, since
-    // `redelta` may re-encode a hash as something else entirely. Spans the whole run (unlike
-    // `safe_base_of` below): a later batch's pre-pass must see an earlier batch's decisions.
+    // The depth this run has given, or at most gives, each object it encodes, and the depth of each
+    // copied record looked up so far. Spans the whole run.
     let mut known_depth: HashMap<[u8; HASH_LEN], u32> = HashMap::new();
+    let encoded_targets: HashSet<[u8; HASH_LEN]> = targets
+        .iter()
+        .filter(|target| !matches!(target.source, Source::CopyRecord { .. }))
+        .map(|target| target.hash)
+        .collect();
+    let existing_packs: Vec<&LoadedPack> = depth_packs.packs.iter().collect();
 
     // Process the targets in byte-bounded batches. Each batch's *path* deltas — the CPU-heavy
     // part — are compressed in parallel by `prepare_batch`; the writer then walks the batch in
@@ -4800,11 +4794,15 @@ fn compact_held(
 
     let mut start = 0;
     while start < targets.len() {
-        // Grow the batch until it hits the byte or count budget (always at least one object).
+        // Grow the batch until it hits the byte or count budget (always at least one object). Roots
+        // and chain targets never share one: a root's depth is known only once it is written.
         let mut end = start;
         let mut batch_bytes = 0u64;
         while end < targets.len()
-            && (end == start || (batch_bytes < BATCH_BYTES && end - start < BATCH_COUNT))
+            && (end == start
+                || (end != first_chain_target
+                    && batch_bytes < BATCH_BYTES
+                    && end - start < BATCH_COUNT))
         {
             batch_bytes = batch_bytes.saturating_add(targets[end].size);
             end += 1;
@@ -4812,34 +4810,9 @@ fn compact_held(
 
         let batch = &targets[start..end];
 
-        // Depth-safety pre-pass, sequential and header-read-only (no decompression — see
-        // `true_depth`): for every chain target in this batch, resolve its candidate base's
-        // *true* current depth — this run's own decision if the base was already processed
-        // (an earlier-sorted root, or an earlier chain target in this same walk order — see
-        // `PathBases::sequence`), otherwise a header-chain walk of whichever pack currently holds
-        // it (a `CopyRecord` object this run leaves untouched, or — an incremental compact — any
-        // pre-existing packed object at all). A candidate that would push true depth past
-        // `MAX_DELTA_CHAIN` is rejected here, *before* `prepare_batch` ever reads or compresses
-        // it — this is the hard invariant `compute_path_bases`'s own bookkeeping cannot provide
-        // (see `MAX_RECONSTRUCT_DEPTH`'s doc comment): every delta this run *encodes* is
-        // depth-checked before it is written. The loop below skips every `Source::CopyRecord`
-        // target (it is copied verbatim, never encoded), so a verbatim-copied delta inherits its
-        // base's carried depth unchecked rather than being re-verified here (FORK-59).
-        //
-        // A safe candidate's depth is recorded here as the *planned* value — assuming it will
-        // in fact be kept as a delta — before `prepare_batch` has even computed its payload, let
-        // alone learned whether that payload beats the full blob. This is sound, not a race: if
-        // the size check below ends up rejecting it (kept full instead, true depth 0), the real
-        // depth only ever comes in *under* what was planned for it, so anything chaining off this
-        // hash that already used the planned value stays a valid (if occasionally conservative)
-        // upper bound. Never the reverse: nothing here ever assumes a shallower depth than a
-        // candidate can actually turn out to have.
-        //
-        // Scoped to this batch alone (rebuilt fresh every iteration, unlike `known_depth`):
-        // `prepare_batch` below only ever looks up *this* batch's targets in it, so carrying
-        // earlier batches' entries forward would just accumulate dead weight — at git.git scale,
-        // most of `path_bases.base_of` restated back into a second map nothing after this batch
-        // still reads.
+        // Choose this batch's path bases, from record headers only. A base is taken only when its
+        // whole chain is settled and leaves room for one more hop; otherwise the object is packed
+        // full. The planned depth is an upper bound, since a losing delta is packed full as well.
         let mut safe_base_of: HashMap<[u8; HASH_LEN], [u8; HASH_LEN]> = HashMap::new();
         for target in batch {
             if matches!(target.source, Source::CopyRecord { .. }) {
@@ -4849,14 +4822,20 @@ fn compact_held(
                 continue;
             };
 
-            let base_depth = true_depth(base, &mut known_depth, &depth_packs.packs)?;
-            let planned_depth = base_depth + 1;
-
-            if planned_depth <= MAX_DELTA_CHAIN {
-                safe_base_of.insert(target.hash, base);
-                known_depth.insert(target.hash, planned_depth);
-            } else {
-                known_depth.insert(target.hash, 0);
+            match true_depth(
+                base,
+                &mut known_depth,
+                &existing_packs,
+                &encoded_targets,
+                &never_base_bytes,
+            )? {
+                Some(base_depth) if base_depth < MAX_DELTA_CHAIN => {
+                    safe_base_of.insert(target.hash, base);
+                    known_depth.insert(target.hash, base_depth + 1);
+                }
+                _ => {
+                    known_depth.insert(target.hash, 0);
+                }
             }
         }
 
@@ -4889,6 +4868,7 @@ fn compact_held(
             // never skipped, because its only guaranteed copy may be in a pack this run deletes.
             if matches!(prepared[i], PrepSlot::OverCeiling) {
                 stats.over_ceiling_skipped += 1;
+                known_depth.insert(target.hash, 0);
                 continue;
             }
 
@@ -4945,7 +4925,7 @@ fn compact_held(
             }
 
             // A chain target (`compute_path_bases` offered it a candidate base) never falls back
-            // to the size window, whether its candidate was rejected by the pre-pass above or by
+            // to the size window, whether its candidate was rejected when it was chosen or by
             // `prepare_target`'s own size check: the window's own depth bookkeeping only holds
             // (window bases are always already-written when chosen, so their depth is always
             // known — see `WindowEntry`) because it never has to account for a base whose true
@@ -4987,7 +4967,7 @@ fn compact_held(
             // 2. Otherwise fall back to the size window (trees and the like) — sequential, as it
             //    deltas against the objects just packed — keeping the smallest delta only when
             //    it beats the full blob. Never for a chain target (see above): it goes straight
-            //    to full instead, and its `known_depth` entry already stands from the pre-pass.
+            //    to full instead, and its `known_depth` entry already stands from the choice above.
             let mut window_depth = 0;
             if !path_delta {
                 let best = if !is_chain_target && prep.deltable {
@@ -5040,8 +5020,8 @@ fn compact_held(
             // that fell through to full (never tried the window, `window_depth` stayed 0) — a
             // future window base's depth must be *known*, and the window's own bookkeeping can
             // only guarantee that by construction if only fallback-full/window objects ever
-            // enter it (see `is_chain_target`'s doc comment above). Nor does an applied
-            // redaction's object, which `never_bases` holds: no new delta may stand on it.
+            // enter it (see `is_chain_target`'s doc comment above). Nor does an object of
+            // `never_bases`: no new delta may stand on it.
             if !path_delta
                 && prep.deltable
                 && !is_chain_target
@@ -5100,7 +5080,10 @@ fn compact_held(
     // before-destructive therefore means "durable *and no taint standing*," not durable alone.
     if !new_pack_files.is_empty() {
         sync_pack_folder_or_taint(&pack_folder, &new_pack_durable)?;
+        refuse_endless_chains(&new_pack_files, &old_packs, &depth_packs)?;
     }
+    // Unmapped before the sweep, as the source packs are above.
+    drop(depth_packs);
 
     // Every new pack is durable — only now remove the originals: the loose files that were
     // packed, then (for a repack) the old packs they superseded. Losing an object is
@@ -6633,7 +6616,7 @@ struct CollectedTargets {
 /// loose objects, plus live objects in existing packs, and every existing pack file to be
 /// deleted once the live set is safely re-packed. A live packed record is **copied verbatim**
 /// when its delta base also survives (the fast path); the rare object whose base is being
-/// dropped, or whose base is repacked from a different copy than its own pack's, is
+/// dropped, or stands on one rebuilt here (see [`encode_dependents_of_encoded`]), is
 /// reconstructed and re-deltated instead. A duplicated live hash rides the same
 /// verbatim path only when every copy is byte-identical — a duplicate whose copies differ is
 /// demoted to the reconstruct path instead, so survival is decided by which bytes actually
@@ -6854,24 +6837,7 @@ fn collect_targets(
         }
     }
 
-    // A copied delta whose base was demoted to the verified read is reconstructed too. Its record
-    // was encoded against whatever the base's old copy reconstructed to, and a read that does not
-    // verify intermediate bases (`resolve_record`) can serve it even when that copy is corrupt;
-    // once the base is repacked from the copy that verifies, the verbatim delta would decode
-    // against different bytes and the object would be lost without ever having been read. Read
-    // here, it is either re-encoded from bytes that verify or fails the run loudly. One pass is
-    // enough: a reconstructed object's bytes are fixed by its hash, so a delta against *it* still
-    // decodes after the repack. The cost lands on a harmless duplicate too (a base both loose and
-    // packed after an interrupted sweep): its deltas are re-encoded once, by the `compact --all`
-    // that also removes the duplicate.
-    for (index, base) in copied_deltas {
-        let base_reread = seen.get(&base).is_some_and(|&base_index| {
-            matches!(targets[base_index].source, Source::Reconstruct { .. })
-        });
-        if base_reread {
-            targets[index].source = Source::Reconstruct { loose_source: None };
-        }
-    }
+    encode_dependents_of_encoded(&mut targets, copied_deltas);
 
     Ok(CollectedTargets {
         targets,
@@ -6881,6 +6847,108 @@ fn collect_targets(
         damaged_packs_kept,
         damaged_packs_skipped,
         salvage_registration,
+    })
+}
+
+/// Encode anew every copied delta that stands on an object this repack rebuilds, directly or through
+/// other copied deltas. Copied, it could decode against other bytes than it was made from (its base
+/// may have had a corrupt copy), or close a circle with the base's new delta.
+///
+/// One on a loose object is still copied, so a corrupt loose file is skipped and not fatal. No
+/// circle follows: [`true_depth`] gives no depth for a chain that reaches an undecided object.
+///
+/// `copied_deltas` holds each copied delta's index in `targets` and its base.
+fn encode_dependents_of_encoded(
+    targets: &mut [PackTarget],
+    copied_deltas: Vec<(usize, [u8; HASH_LEN])>,
+) {
+    let mut encoded: Vec<[u8; HASH_LEN]> = targets
+        .iter()
+        .filter(|target| matches!(target.source, Source::Reconstruct { .. }))
+        .map(|target| target.hash)
+        .collect();
+    if encoded.is_empty() {
+        return;
+    }
+
+    let mut dependents: HashMap<[u8; HASH_LEN], Vec<usize>> = HashMap::new();
+    for (index, base) in copied_deltas {
+        dependents.entry(base).or_default().push(index);
+    }
+
+    while let Some(base) = encoded.pop() {
+        for index in dependents.remove(&base).unwrap_or_default() {
+            let target = &mut targets[index];
+            if matches!(target.source, Source::CopyRecord { .. }) {
+                target.source = Source::Reconstruct { loose_source: None };
+                encoded.push(target.hash);
+            }
+        }
+    }
+}
+
+/// Fail when a delta chain in the packs just written does not end within what a read follows, as
+/// one that runs in a circle does not. Called while every original is still in place; the new packs
+/// are removed again, so a failed compaction leaves the store as it was.
+///
+/// Stricter than a read, which tries every copy: only the first pack holding an object is followed.
+/// Reads the header of every record in the new packs, so a full repack pays for the whole store.
+///
+/// `existing` is the packs the run started with, and `old_packs` the files it is about to delete.
+fn refuse_endless_chains(
+    new_pack_files: &HashSet<PathBuf>,
+    old_packs: &[PathBuf],
+    existing: &PackSet,
+) -> Result<(), String> {
+    invalidate_cache();
+    let result = (|| {
+        let after = loaded_packs()?;
+        let loaded: HashSet<PathBuf> = after
+            .packs
+            .iter()
+            .flat_map(|pack| [pack.data_path.clone(), pack.index_path()])
+            .collect();
+        if let Some(missing) = new_pack_files.iter().find(|file| !loaded.contains(*file)) {
+            return Err(format!("The new pack file {} cannot be read back.", missing.display()));
+        }
+
+        let old: HashSet<&PathBuf> =
+            old_packs.iter().filter(|path| !new_pack_files.contains(*path)).collect();
+        let surviving: Vec<&LoadedPack> =
+            after.packs.iter().filter(|pack| !old.contains(&pack.data_path)).collect();
+
+        let none = HashSet::new();
+        let mut known = HashMap::new();
+        for pack in surviving.iter().filter(|pack| new_pack_files.contains(&pack.data_path)) {
+            for record in pack.records()?.iter() {
+                let mut hash = [0u8; HASH_LEN];
+                hash.copy_from_slice(record.hash);
+                let depth = true_depth(hash, &mut known, &surviving, &none, &none)?;
+                if depth.is_none_or(|depth| depth > MAX_RECONSTRUCT_DEPTH) {
+                    return Err(format!(
+                        "Object {} would stand on more deltas than a read follows.",
+                        sign_utils::to_hex(&hash)
+                    ));
+                }
+            }
+        }
+        Ok(())
+    })();
+    invalidate_cache();
+
+    result.map_err(|error| {
+        // Data files first: data left alone is indexed by the next run, while an index left alone
+        // serves no read but stops the commands that scan every pack.
+        let (data, indexes): (Vec<&PathBuf>, Vec<&PathBuf>) =
+            new_pack_files.iter().partition(|file| file.extension().is_some_and(|e| e == "pack"));
+        for file in data.into_iter().chain(indexes) {
+            let existed =
+                existing.packs.iter().any(|p| p.data_path == *file || p.index_path() == *file);
+            if !existed {
+                let _ = file_utils::remove_file(file);
+            }
+        }
+        format!("{} The compaction was stopped and removed nothing.", error)
     })
 }
 
@@ -7031,47 +7099,41 @@ fn read_record_header(pack: &LoadedPack, offset: u64, len: u64) -> Result<Record
 /// than its resolved bytes. A pack whose bucket for `hash` is corrupt is skipped, as a miss.
 fn locate_in_packs<'a>(
     hash: &[u8; HASH_LEN],
-    packs: &'a [LoadedPack],
+    packs: &[&'a LoadedPack],
 ) -> Option<(&'a LoadedPack, u64, u64)> {
     packs
         .iter()
-        .find_map(|pack| pack.locate(hash).found().map(|(offset, length)| (pack, offset, length)))
+        .find_map(|pack| pack.locate(hash).found().map(|(offset, length)| (*pack, offset, length)))
 }
 
-/// The *true* current reconstruction depth of `hash` — 0 for a full record or a loose file,
-/// `1 + true_depth(base)` for a delta — computed from record **headers only** (`read_record_header`,
-/// no decompression), memoized in `known` across the whole compact run.
+/// How many deltas a read of `hash` follows: 0 for a full record or a loose file, one more than its
+/// base's for a delta. Read from record headers and memoized in `known`, which wins over the packs.
+/// Iterative, since a chain can be as long as `MAX_RECONSTRUCT_DEPTH`; a longer one is an error.
 ///
-/// This is the real ledger `compute_path_bases`'s own bookkeeping cannot be (see
-/// `MAX_RECONSTRUCT_DEPTH`'s doc comment): it does not matter whether `hash` is a chain root that
-/// won a size-window delta, a `CopyRecord` object whose shape this run never re-derives, or an
-/// object this run has *already* decided (via `known`, checked first and authoritative — a
-/// hash's on-disk shape from an old pack is never trusted once this run has re-decided it, since
-/// `redelta` may re-encode it as something else entirely). `known` is exactly `compact`'s
-/// depth-safety ledger; this function is how it answers a query it does not already have memoized,
-/// by resolving the on-disk chain of whichever pack currently holds `hash`.
-///
-/// Walks iteratively, not recursively: an *existing* store may currently hold a chain deep enough
-/// (up to `MAX_RECONSTRUCT_DEPTH`, the read-side backstop) that native call-stack recursion would
-/// risk overflow resolving it — exactly the kind of store this ledger exists to repair. Bounded by
-/// the same backstop, so a corrupt or adversarial pack that chains without end fails this compact
-/// cleanly instead of spinning forever.
+/// `None` when the chain reaches an object of `undecided` that `known` does not hold: this run
+/// stores that one anew, so its old record says nothing about the depth it will have, and a delta
+/// standing on it could close a circle. `None` too when it reaches one of `unsettled`, known or not:
+/// more than one record of it may stay, and a read may follow another than this run wrote.
 fn true_depth(
     hash: [u8; HASH_LEN],
     known: &mut HashMap<[u8; HASH_LEN], u32>,
-    packs: &[LoadedPack],
-) -> Result<u32, String> {
-    if let Some(&depth) = known.get(&hash) {
-        return Ok(depth);
-    }
-
+    packs: &[&LoadedPack],
+    undecided: &HashSet<[u8; HASH_LEN]>,
+    unsettled: &HashSet<[u8; HASH_LEN]>,
+) -> Result<Option<u32>, String> {
     // Every hop from `hash` down to (but not including) whichever node ends the walk below.
     let mut chain: Vec<[u8; HASH_LEN]> = Vec::new();
     let mut current = hash;
 
     let terminal_depth = loop {
+        if unsettled.contains(&current) {
+            return Ok(None);
+        }
         if let Some(&depth) = known.get(&current) {
             break depth;
+        }
+        if undecided.contains(&current) {
+            return Ok(None);
         }
 
         let Some((pack, offset, length)) = locate_in_packs(&current, packs) else {
@@ -7106,7 +7168,7 @@ fn true_depth(
         known.insert(h, depth);
     }
 
-    Ok(*known.get(&hash).expect("hash was just inserted, if it was not already known"))
+    Ok(Some(*known.get(&hash).expect("hash was just inserted, if it was not already known")))
 }
 
 /// How many bits a Bloom filter probes per key (tuned with ~10 bits/element for ~1% false
@@ -7183,12 +7245,11 @@ impl Bloom {
 /// memory is bounded (a bit budget) rather than one entry per object — what keeps it viable at
 /// kernel scale (see [`Bloom`]).
 ///
-/// No object of `never_bases` (what an eviction deletes, and every applied redaction's object) is
-/// ever offered as a base: it is deleted once the repack is done, or once its redaction's copies
-/// are deleted, so a kept object encoded against it would no longer decode. An evicted
-/// object is not recorded at its path at all, so the next version there takes the previous kept
-/// version as its base instead; an evicted tree is still descended, since a kept object can sit
-/// beneath it.
+/// No object of `never_bases` is ever offered as a base. One that is evicted or redacted will be
+/// deleted, so a kept object encoded against it would no longer decode; one that a staying pack
+/// holds too may be read from that pack's record. Such an object is not recorded at its path at
+/// all, so the next version there takes the previous kept version as its base instead; a tree among
+/// them is still descended, since a kept object can sit beneath it.
 fn compute_path_bases(never_bases: &HashSet<String>) -> Result<PathBases, String> {
     let heads: Vec<String> =
         pallet_utils::all_pallet_refs()?.into_iter().map(|(_, head)| head).collect();
@@ -7222,20 +7283,13 @@ fn compute_path_bases(never_bases: &HashSet<String>) -> Result<PathBases, String
 }
 
 /// The output of [`compute_path_bases`]: candidate path bases, plus the walk order that makes
-/// them safe to act on out of packing's largest-first order (see `compact`'s write-time depth
-/// ledger).
+/// them safe to act on out of packing's largest-first order.
 struct PathBases {
-    /// hash → its candidate delta base. Not a promise the base is depth-safe to actually delta
-    /// against — `compute_path_bases`'s own `MAX_DELTA_CHAIN` bookkeeping only counts path hops
-    /// since a reset, blind to a reset point's own real depth (see `MAX_RECONSTRUCT_DEPTH`'s doc
-    /// comment) — so `compact` re-checks every candidate's *true* depth at write time before
-    /// committing to it.
+    /// hash → its candidate delta base. The walk counts path hops since a reset and cannot see a
+    /// base's real depth, so `compact_held` checks each candidate with [`true_depth`].
     base_of: HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>,
-    /// hash → the order this walk (oldest-parcel-first) established it in. `base_of[h]`'s
-    /// sequence number is always lower than `h`'s own — a base is always recorded (fixed, or
-    /// re-affirmed as the path's latest) strictly before the object that names it as a base is
-    /// processed — so sorting by this number, instead of by size, gives `compact` a safe order
-    /// to resolve a whole chain's true depths in: every base before its dependent.
+    /// hash → the order this walk (oldest parcel first) first met it in. A base is met before the
+    /// object it is the base of, so packing by this number puts every base before its dependents.
     sequence: HashMap<[u8; HASH_LEN], u64>,
 }
 
@@ -7264,7 +7318,7 @@ struct PathBaseWalk<'a> {
     /// hashes share this one map safely: both are content addresses of disjoint byte encodings,
     /// so a tree's base is always another tree and a blob's base always another blob.
     base_of: HashMap<[u8; HASH_LEN], [u8; HASH_LEN]>,
-    /// hash → the sequence number it was last recorded under (see [`PathBases::sequence`]).
+    /// hash → the sequence number it was first recorded under (see [`PathBases::sequence`]).
     sequence: HashMap<[u8; HASH_LEN], u64>,
     /// The next sequence number to hand out — one global counter across blobs and trees alike,
     /// so a tree and the blobs beneath it still sort correctly relative to each other (not that
@@ -7380,12 +7434,8 @@ fn walk_tree_for_bases(
 
 /// Record one object's (a blob's or a tree's) path base: the most recent object of the same kind
 /// seen at this path (if its chain is not yet at the limit), and update the latest-at-path so
-/// the next version chains from this one. Also stamps `hash` with the current walk-order
-/// sequence number, regardless of which branch below fires — see [`PathBases::sequence`] for why
-/// every occurrence (not just a fresh `base_of` entry) needs one: a later object's base is
-/// whatever `latest_at_path` holds *at that moment*, so the base's own sequence must always be
-/// stamped strictly before, and the base is not always a fresh entry (a reverted/repeated
-/// object just re-affirms the path without creating one).
+/// the next version chains from this one. Also numbers `hash` on its first appearance only: its
+/// base is fixed then, and a later number would pack it after the versions that stand on it.
 ///
 /// Takes both `hash` (raw, for the exact `base_of`/`latest_at_path` maps) and `hash_hex` (for
 /// the probabilistic `seen` Bloom filter) — see the call site's doc comment for why the Bloom
@@ -7407,16 +7457,11 @@ fn record_path_base(
 ) {
     let seq = *next_sequence;
     *next_sequence += 1;
-    sequence.insert(hash, seq);
+    sequence.entry(hash).or_insert(seq);
 
-    // First time this object is seen fixes its base; a later appearance (or a Bloom false
-    // positive) only advances the path. Its real chain depth is not tracked per object (that
-    // would defeat the bounded-memory point), so the recorded depth restarts at 0 here — which
-    // makes this bookkeeping only a coarse, approximate pre-filter on how many candidates
-    // `compact` even considers (real chain length can run a small multiple of `MAX_DELTA_CHAIN`);
-    // it is `compact`'s own write-time depth ledger that enforces the real bound (see
-    // `MAX_RECONSTRUCT_DEPTH`'s doc comment). That approximation is still safe here regardless:
-    // base pointers stay acyclic so any resolution of them terminates.
+    // The first appearance fixes the base; a later one (or a Bloom false positive) only advances
+    // the path. Depth restarts at 0 then, so it only thins out candidates here: `compact_held`
+    // enforces the real bound.
     if seen.contains(hash_hex.as_bytes()) {
         latest_at_path.insert(path.to_string(), (hash, 0));
         return;
@@ -8387,7 +8432,13 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+    use crate::enums::dir_entry_type::DirEntryType;
     use crate::globals::StorageRootScope;
+    use crate::model::blob::Blob;
+    use crate::model::object::loose_object::LooseObject;
+    use crate::model::parcel::Parcel;
+    use crate::model::tree_item::TreeItem;
 
     /// How [`pack_as_unreadable`] makes an object's only pack unreadable.
     #[derive(Debug, Clone, Copy)]
@@ -11490,6 +11541,434 @@ pub(crate) mod tests {
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
 
+    /// A full warehouse at a fresh root whose `main` holds one parcel per entry of `parcels`, oldest
+    /// first, each naming its files and their contents.
+    fn stack_history(name: &str, parcels: &[Vec<(&str, &Blob)>]) -> (PathBuf, StorageRootScope) {
+        let temp = fresh_root(name);
+        let scope = StorageRootScope::enter(&temp);
+        pallet_utils::create_position_if_not_exists().unwrap();
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
+
+        let mut head: Option<String> = None;
+        for (number, files) in parcels.iter().enumerate() {
+            let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+            for (file, blob) in files {
+                let mut object = LooseObjectBuilder::build_blob(blob);
+                object.store().unwrap();
+                tree.add_child(TreeItem::new(file.to_string(), object.hash, DirEntryType::Normal));
+            }
+            let mut tree_object = LooseObjectBuilder::build_tree(&tree);
+            tree_object.store().unwrap();
+            let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
+                tree_hash: tree_object.hash.clone(),
+                parents: head.iter().cloned().collect(),
+                actions: Vec::new(),
+                description: Some(format!("parcel {}", number)),
+            });
+            parcel.store().unwrap();
+            head = Some(parcel.hash);
+        }
+        pallet_utils::update_pallet_head(
+            "main",
+            pallet_utils::get_pallet_head("main").unwrap().as_deref(),
+            &head.expect("a history holds a parcel"),
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+
+        (temp, scope)
+    }
+
+    /// Contents that differ in one line each, so any of them is a small delta of any other.
+    fn similar_blobs(count: usize) -> Vec<Blob> {
+        let body = deterministic_fill(6000);
+        (0..count)
+            .map(|i| Blob {
+                content: [body.as_slice(), format!("\nversion {}\n", i).as_bytes()].concat(),
+            })
+            .collect()
+    }
+
+    /// The depth of every packed object, found by walking record headers; panics on a circle.
+    fn packed_depths() -> Vec<u32> {
+        invalidate_cache();
+        let packs = loaded_packs().unwrap();
+        let packs: Vec<&LoadedPack> = packs.packs.iter().collect();
+        let mut known = HashMap::new();
+        let mut depths = Vec::new();
+        for pack in &packs {
+            for record in pack.records().unwrap().iter() {
+                let mut hash = [0u8; HASH_LEN];
+                hash.copy_from_slice(record.hash);
+                let depth = true_depth(hash, &mut known, &packs, &HashSet::new(), &HashSet::new());
+                depths.push(depth.expect("every chain ends").unwrap());
+            }
+        }
+        depths
+    }
+
+    fn packed_depth(blob: &Blob) -> u32 {
+        let packs = loaded_packs().unwrap();
+        let packs: Vec<&LoadedPack> = packs.packs.iter().collect();
+        let hash = hash_to_bytes(&LooseObjectBuilder::build_blob(blob).hash).unwrap();
+        let none = HashSet::new();
+        true_depth(hash, &mut HashMap::new(), &packs, &none, &none).unwrap().unwrap()
+    }
+
+    fn assert_packed_and_readable(blobs: &[&Blob]) {
+        invalidate_cache();
+        for blob in blobs {
+            let hash = LooseObjectBuilder::build_blob(blob).hash;
+            assert!(
+                matches!(retrieve_from_packs(&hash), Ok(PackRetrieval::Verified(_))),
+                "{} must read from the packs",
+                hash
+            );
+        }
+    }
+
+    /// The old pack holds Y -> X -> D -> G, where nothing reaches G, and history stacked the same
+    /// contents as Y, D, X. G's loss makes the repack encode D and X anew, with Y as D's base.
+    ///
+    /// Revert: encode anew only the deltas directly on an encoded object, and take a base without
+    /// asking `undecided` -> Y stays a delta of X, D becomes one of Y and X one of D.
+    #[test]
+    fn a_repack_never_closes_a_circle_of_deltas() {
+        let blobs = similar_blobs(4);
+        let garbage = LooseObjectBuilder::build_blob(&blobs[3]);
+        // Records are visited in hash order, and the circle needs Y before X.
+        let mut live: Vec<&Blob> = blobs[..3].iter().collect();
+        live.sort_by_key(|blob| LooseObjectBuilder::build_blob(blob).hash);
+        let (y, x, d) = (live[0], live[1], live[2]);
+
+        let (temp, _scope) =
+            stack_history("circle", &[vec![("f", y)], vec![("f", d)], vec![("f", x)]]);
+        let objects = [y, x, d].map(LooseObjectBuilder::build_blob);
+        let [y_object, x_object, d_object] = &objects;
+        let on = |base: &LooseObject, target: &LooseObject| {
+            delta_record(&base.hash, &base.content, &target.content)
+        };
+        write_raw_pack(
+            &pack_folder(),
+            "chain",
+            &[
+                (&garbage.hash, full_record(&garbage.content)),
+                (&d_object.hash, on(&garbage, d_object)),
+                (&x_object.hash, on(d_object, x_object)),
+                (&y_object.hash, on(x_object, y_object)),
+            ],
+        );
+        for object in &objects {
+            let (folder, file) = file_utils::get_path_for_object(&object.hash).unwrap();
+            file_utils::remove_file(Path::new(&folder).join(file)).unwrap();
+        }
+
+        compact(true, false, false, &Progress::NONE).unwrap();
+
+        assert!(!pack_folder().join("chain.pack").exists(), "the repack replaces the old pack");
+        assert_packed_and_readable(&[y, x, d]);
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// Revert: encode anew only the direct dependents -> the third target stays a copy.
+    #[test]
+    fn every_delta_above_an_encoded_object_is_encoded() {
+        let copy = |is_delta| Source::CopyRecord { pack_index: 0, offset: 0, len: 1, is_delta };
+        let target = |id: u8, source| PackTarget { hash: [id; HASH_LEN], size: 1, source };
+        // 2 stands on 1 and 1 on 0, which is encoded; 4 stands on 3, which is copied.
+        let mut targets = vec![
+            target(2, copy(true)),
+            target(1, copy(true)),
+            target(0, Source::Reconstruct { loose_source: None }),
+            target(3, copy(false)),
+            target(4, copy(true)),
+        ];
+
+        encode_dependents_of_encoded(
+            &mut targets,
+            vec![(0, [1; HASH_LEN]), (1, [0; HASH_LEN]), (4, [3; HASH_LEN])],
+        );
+
+        let copied = targets.iter().map(|t| matches!(t.source, Source::CopyRecord { .. }));
+        assert_eq!(copied.collect::<Vec<_>>(), [false, false, false, true, true]);
+    }
+
+    /// Each record's base has the hash before its own, so the check meets every base first and never
+    /// walks more than one step: only the depth tells that the chain is too long.
+    ///
+    /// Revert: drop the comparison with `MAX_RECONSTRUCT_DEPTH` -> the longer chain is accepted.
+    #[test]
+    fn a_new_chain_longer_than_a_read_follows_stops_the_compaction() {
+        let temp = fresh_root("refused-long-chain");
+        let _scope = StorageRootScope::enter(&temp);
+        let hashes: Vec<String> =
+            (0..MAX_RECONSTRUCT_DEPTH + 2).map(|i| format!("{:064x}", i)).collect();
+        let mut records = vec![(hashes[0].as_str(), full_record(b"root"))];
+        for pair in hashes.windows(2) {
+            records.push((&pair[1], delta_record(&pair[0], b"", b"")));
+        }
+        let folder = pack_folder();
+        let files = |stem: &str| ["pack", "idx"].map(|e| folder.join(format!("{}.{}", stem, e)));
+
+        write_raw_pack(&folder, "at-limit", &records[..records.len() - 1]);
+        let new_files = HashSet::from(files("at-limit"));
+        refuse_endless_chains(&new_files, &[], &PackSet::empty()).unwrap();
+        for file in &new_files {
+            file_utils::remove_file(file).unwrap();
+        }
+
+        write_raw_pack(&folder, "past-limit", &records);
+        let error =
+            refuse_endless_chains(&HashSet::from(files("past-limit")), &[], &PackSet::empty());
+        assert!(error.unwrap_err().contains("more deltas than a read follows"));
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// A store that already holds a longer chain than a read follows: the repack copies it, and must
+    /// keep the old pack.
+    ///
+    /// Revert: drop the check from `compact_held` -> the repack succeeds and deletes the old pack.
+    #[test]
+    fn a_repack_that_ends_in_an_endless_chain_deletes_nothing() {
+        let first = similar_blobs(1);
+        let (temp, _scope) = stack_history("copied-long-chain", &[vec![("f", &first[0])]]);
+        let hashes: Vec<String> =
+            (0..MAX_RECONSTRUCT_DEPTH + 2).map(|i| format!("{:064x}", i)).collect();
+        let mut records = vec![(hashes[0].as_str(), full_record(b"root"))];
+        for pair in hashes.windows(2) {
+            records.push((&pair[1], delta_record(&pair[0], b"", b"")));
+        }
+        write_raw_pack(&pack_folder(), "long", &records);
+
+        let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+        for hash in &hashes {
+            tree.add_child(TreeItem::new(hash.clone(), hash.clone(), DirEntryType::Normal));
+        }
+        let mut tree = LooseObjectBuilder::build_tree(&tree);
+        tree.store().unwrap();
+        let head = pallet_utils::get_pallet_head("main").unwrap();
+        let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
+            tree_hash: tree.hash,
+            parents: head.iter().cloned().collect(),
+            actions: Vec::new(),
+            description: None,
+        });
+        parcel.store().unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            head.as_deref(),
+            &parcel.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+
+        let Err(error) = compact(true, false, false, &Progress::NONE) else {
+            panic!("the repack must be refused")
+        };
+
+        assert!(error.contains("removed nothing"), "{}", error);
+        let left = |extension| {
+            let files = std::fs::read_dir(pack_folder()).unwrap();
+            files
+                .filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|e| e == extension))
+                .count()
+        };
+        assert!(pack_folder().join("long.pack").exists());
+        assert_eq!((left("pack"), left("idx")), (1, 1), "only the old pack stays");
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The old pack holds M as a delta of L, M is loose as well, and L is only loose, with M as the
+    /// version before it. Reads find the old pack first.
+    ///
+    /// Revert: leave the packed objects out of `never_bases` -> L becomes a delta of M, and M of L.
+    #[test]
+    fn a_plain_compaction_takes_no_base_an_old_pack_also_holds() {
+        let blobs = similar_blobs(2);
+        let (m, l) = (&blobs[0], &blobs[1]);
+        let (temp, _scope) = stack_history("old-copy", &[vec![("f", m)], vec![("f", l)]]);
+        let [m_object, l_object] = [m, l].map(LooseObjectBuilder::build_blob);
+        let on_l = delta_record(&l_object.hash, &l_object.content, &m_object.content);
+        write_raw_pack(&pack_folder(), "!old", &[(&m_object.hash, on_l)]);
+
+        compact(false, false, false, &Progress::NONE).unwrap();
+
+        assert_packed_and_readable(&[m, l]);
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The old pack holds B -> M -> L, M is loose as well, and L is only loose, with B as the
+    /// version before it. Reads find the old pack first.
+    ///
+    /// Revert: drop the `unsettled` check from `true_depth` -> L becomes a delta of B, and closes a
+    /// circle.
+    #[test]
+    fn a_plain_compaction_extends_no_chain_through_an_old_copy() {
+        let blobs = similar_blobs(3);
+        let (b, m, l) = (&blobs[0], &blobs[1], &blobs[2]);
+        let (temp, _scope) =
+            stack_history("old-copy-below", &[vec![("g", m)], vec![("f", b)], vec![("f", l)]]);
+        let [b_object, m_object, l_object] = [b, m, l].map(LooseObjectBuilder::build_blob);
+        let on_l = delta_record(&l_object.hash, &l_object.content, &m_object.content);
+        let on_m = delta_record(&m_object.hash, &m_object.content, &b_object.content);
+        write_raw_pack(&pack_folder(), "!old", &[(&m_object.hash, on_l), (&b_object.hash, on_m)]);
+        let (folder, file) = file_utils::get_path_for_object(&b_object.hash).unwrap();
+        file_utils::remove_file(Path::new(&folder).join(file)).unwrap();
+
+        compact(false, false, false, &Progress::NONE).unwrap();
+
+        assert_packed_and_readable(&[b, m, l]);
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The old pack holds Y as a delta of X, X is only loose, and Y is the version before X.
+    ///
+    /// Revert: take a base without asking `undecided` -> X becomes a delta of the copied Y.
+    #[test]
+    fn a_repack_takes_no_base_that_stands_on_the_object_itself() {
+        let blobs = similar_blobs(2);
+        let (y, x) = (&blobs[0], &blobs[1]);
+        let (temp, _scope) = stack_history("loose-base", &[vec![("f", y)], vec![("f", x)]]);
+        let [y_object, x_object] = [y, x].map(LooseObjectBuilder::build_blob);
+        let on_x = delta_record(&x_object.hash, &x_object.content, &y_object.content);
+        write_raw_pack(&pack_folder(), "old", &[(&y_object.hash, on_x)]);
+        let (folder, file) = file_utils::get_path_for_object(&y_object.hash).unwrap();
+        file_utils::remove_file(Path::new(&folder).join(file)).unwrap();
+
+        compact(true, false, false, &Progress::NONE).unwrap();
+
+        assert_packed_and_readable(&[y, x]);
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The only copy of a packed delta's base is a corrupt loose file.
+    ///
+    /// Revert: encode anew what stands on a loose object too -> the repack fails on the delta.
+    #[test]
+    fn a_corrupt_loose_base_does_not_stop_a_repack() {
+        let blobs = similar_blobs(2);
+        let (temp, _scope) =
+            stack_history("corrupt-base", &[vec![("f", &blobs[0])], vec![("f", &blobs[1])]]);
+        let [base, delta] = [0, 1].map(|i| LooseObjectBuilder::build_blob(&blobs[i]));
+        let on_base = delta_record(&base.hash, &base.content, &delta.content);
+        write_raw_pack(&pack_folder(), "old", &[(&delta.hash, on_base)]);
+        let loose = |object: &LooseObject| {
+            let (folder, file) = file_utils::get_path_for_object(&object.hash).unwrap();
+            Path::new(&folder).join(file)
+        };
+        file_utils::remove_file(loose(&delta)).unwrap();
+        file_utils::remove_file(loose(&base)).unwrap();
+        std::fs::write(loose(&base), b"not an object").unwrap();
+
+        let stats = compact(true, false, false, &Progress::NONE).unwrap();
+
+        assert_eq!(stats.corrupt_skipped, 1);
+        assert!(loose(&base).exists());
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// Every version comes back later, newest first, and a second file changes in every parcel, so
+    /// each version is met again at its path.
+    ///
+    /// Revert: number an object on every appearance -> each version is packed before its base, so
+    /// nearly all of them are packed full.
+    #[test]
+    fn a_returning_version_does_not_lengthen_a_chain() {
+        let blobs = similar_blobs(MAX_DELTA_CHAIN as usize + 20);
+        let counters: Vec<Blob> =
+            (0..blobs.len() * 3).map(|i| Blob { content: format!("{}", i).into_bytes() }).collect();
+        let order = blobs.iter().flat_map(|blob| [blob, blob]).chain(blobs.iter().rev());
+        let parcels: Vec<_> =
+            order.zip(&counters).map(|(blob, counter)| vec![("f", blob), ("g", counter)]).collect();
+        let (temp, _scope) = stack_history("returning", &parcels);
+
+        compact(false, false, false, &Progress::NONE).unwrap();
+
+        let deepest = packed_depths().into_iter().max().unwrap();
+        assert!(deepest <= MAX_DELTA_CHAIN, "deepest chain: {}", deepest);
+        let full = blobs.iter().filter(|blob| packed_depth(blob) == 0).count();
+        assert!(full <= 2, "one full version starts each chain: {} are full", full);
+        assert_packed_and_readable(&blobs.iter().collect::<Vec<_>>());
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// Many similar files first stored together form a chain in the size window, and the versions of
+    /// one of them form another on top of it.
+    ///
+    /// Revert: let first versions and later ones share a batch -> the window's depth is not known
+    /// when the second version chooses its base, so it is packed full.
+    #[test]
+    fn a_chain_of_versions_counts_the_window_chain_below_it() {
+        let blobs = similar_blobs(80);
+        let (files, versions) = blobs.split_at(45);
+        let names: Vec<String> = (0..files.len()).map(|i| format!("f{}", i)).collect();
+        let first: Vec<_> = names.iter().map(String::as_str).zip(files).collect();
+        let mut parcels = vec![first.clone()];
+        for version in versions {
+            let mut parcel = first.clone();
+            parcel[0].1 = version;
+            parcels.push(parcel);
+        }
+        // The window packs equal sizes in hash order: put the versions on the last of them.
+        let last = (0..files.len())
+            .max_by_key(|i| LooseObjectBuilder::build_blob(&files[*i]).hash)
+            .unwrap();
+        for parcel in &mut parcels {
+            let (top, deep) = (parcel[0].1, parcel[last].1);
+            (parcel[0].1, parcel[last].1) = (deep, top);
+        }
+        let (temp, _scope) = stack_history("window-below", &parcels);
+
+        compact(false, false, false, &Progress::NONE).unwrap();
+
+        let deepest = packed_depths().into_iter().max().unwrap();
+        assert!(deepest <= MAX_DELTA_CHAIN, "deepest chain: {}", deepest);
+        let depth = packed_depth(&versions[0]);
+        assert!(depth > 1, "the second version stands on the window chain: {}", depth);
+        assert_packed_and_readable(&blobs.iter().collect::<Vec<_>>());
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// Two deltas of each other, in a pack the run wrote: refused, and the run's own pack removed,
+    /// while a pack that was there before stays.
+    #[test]
+    fn a_circle_in_the_new_packs_stops_the_compaction() {
+        let blobs = similar_blobs(3);
+        let (temp, _scope) = stack_history("refused-circle", &[vec![("f", &blobs[2])]]);
+        let [a, b] = [0, 1].map(|i| LooseObjectBuilder::build_blob(&blobs[i]));
+        let folder = pack_folder();
+        write_raw_pack(&folder, "before", &[(&a.hash, full_record(&a.content))]);
+        let existing = loaded_packs().unwrap();
+        write_raw_pack(
+            &folder,
+            "written",
+            &[
+                (&a.hash, delta_record(&b.hash, &b.content, &a.content)),
+                (&b.hash, delta_record(&a.hash, &a.content, &b.content)),
+            ],
+        );
+        let files = |stem: &str| ["pack", "idx"].map(|e| folder.join(format!("{}.{}", stem, e)));
+        let new_files: HashSet<PathBuf> = files("written").into_iter().collect();
+
+        // A new pack that does not load has not been checked.
+        let lost = new_files.iter().cloned().chain([folder.join("lost.pack")]).collect();
+        let keep = loaded_packs().unwrap();
+        assert!(refuse_endless_chains(&lost, &[], &keep).unwrap_err().contains("lost.pack"));
+        drop(keep);
+
+        // With the full copy of `a` staying, the chain of `b` ends there.
+        refuse_endless_chains(&new_files, &[], &existing).unwrap();
+
+        let error = refuse_endless_chains(&new_files, &files("before"), &existing).unwrap_err();
+
+        assert!(error.contains("removed nothing"), "{}", error);
+        assert!(files("written").iter().all(|file| !file.exists()));
+        assert!(files("before").iter().all(|file| file.exists()));
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
     /// Rename a just-finalized pack pair's stem, so file-name enumeration order is deterministic
     /// in a test. Pack stems are otherwise layout-derived (`compute_pack_id`, layout-hashed) and
     /// so arbitrary from a test's point of view; `load_pack_pair` validates magic/version/record
@@ -11653,15 +12132,7 @@ pub(crate) mod tests {
 
     #[test]
     fn true_depth_walks_a_delta_chain_iteratively_and_memoizes_every_hop() {
-        // `true_depth` exists because `compute_path_bases`'s own path-hop counter cannot see a
-        // chain's *real* depth (see `MAX_RECONSTRUCT_DEPTH`'s doc comment) — this pins its core
-        // correctness in isolation, against a hand-built chain of delta records (hash 0 full,
-        // then every later hash a delta against the one before it). Deliberately longer than
-        // `MAX_DELTA_CHAIN` (a cap `true_depth` itself does not enforce — that is `compact`'s
-        // write-time pre-pass's job, using this function's answer) to prove it reports the *true*
-        // depth regardless, not just up to some cap, and walks iteratively rather than
-        // recursively: a real store this ledger exists to repair can already hold a chain deep
-        // enough that native call-stack recursion would risk overflow resolving it.
+        // Longer than `MAX_DELTA_CHAIN`, which the function reports past and its caller enforces.
         let temp = std::env::temp_dir().join(format!("forklift-true-depth-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         let pack_folder = temp.join(".forklift/objects/pack");
@@ -11709,14 +12180,14 @@ pub(crate) mod tests {
 
         let pack = load_pack_pair(&data_path, &index_path)
             .expect("a well-formed hand-built pack must load");
-        let packs = vec![pack];
-
         let mut known = HashMap::new();
-        let tip_depth = true_depth(hashes[CHAIN_LEN - 1], &mut known, &packs)
-            .expect("a well-formed chain must resolve");
+        let no_targets = HashSet::new();
+        let tip_depth =
+            true_depth(hashes[CHAIN_LEN - 1], &mut known, &[&pack], &no_targets, &no_targets)
+                .expect("a well-formed chain must resolve");
         assert_eq!(
             tip_depth,
-            (CHAIN_LEN - 1) as u32,
+            Some((CHAIN_LEN - 1) as u32),
             "the tip's depth must equal its distance from the full base"
         );
 
@@ -11733,9 +12204,23 @@ pub(crate) mod tests {
         // A hash already resolved (in `known`) needs no pack access at all — the memoization
         // that makes a repeated query in the same run O(1). An empty pack slice proves it: if
         // this were not served from `known`, the lookup would find nothing and misreport 0.
-        let mid_depth = true_depth(hashes[CHAIN_LEN / 2], &mut known, &[])
-            .expect("a memoized hash needs no pack lookup");
-        assert_eq!(mid_depth, (CHAIN_LEN / 2) as u32);
+        let mid_depth =
+            true_depth(hashes[CHAIN_LEN / 2], &mut known, &[], &no_targets, &no_targets)
+                .expect("a memoized hash needs no pack lookup");
+        assert_eq!(mid_depth, Some((CHAIN_LEN / 2) as u32));
+
+        // A chain that reaches an undecided object has no depth yet, until `known` holds that one.
+        let undecided = HashSet::from([hashes[3]]);
+        let tip = hashes[CHAIN_LEN - 1];
+        let mut known = HashMap::new();
+        assert_eq!(true_depth(tip, &mut known, &[&pack], &undecided, &no_targets), Ok(None));
+        known.insert(hashes[3], 0);
+        let depth = true_depth(tip, &mut known, &[&pack], &undecided, &no_targets);
+        assert_eq!(depth, Ok(Some((CHAIN_LEN - 4) as u32)));
+
+        // One that reaches an unsettled object never has one.
+        let mut known = HashMap::from([(hashes[3], 0)]);
+        assert_eq!(true_depth(tip, &mut known, &[&pack], &no_targets, &undecided), Ok(None));
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }

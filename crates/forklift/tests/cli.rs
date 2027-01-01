@@ -5648,7 +5648,7 @@ fn index_validation_counts(output: &Output) -> (u64, u64) {
 /// (FORK-118) Opening a pack checks its index header and fanout table, then validates only the
 /// buckets a command reads: `history -n 1` over two packs of hundreds of objects each validates a
 /// handful of buckets and no whole pack. A full repack, which copies every record, validates each
-/// pack it reads in full exactly once.
+/// pack it reads in full exactly once, and the pack it wrote once before it deletes them.
 ///
 /// Mutations: make `CheckedIndex::locate` validate every bucket → 32 buckets (red). Load the pack
 /// registry with `IndexCheck::Full` → two whole-pack validations for `history` (red).
@@ -5689,8 +5689,8 @@ fn reading_a_pack_validates_only_the_index_buckets_it_touches() {
     assert_success(&repack);
     assert_eq!(
         index_validation_counts(&repack).1,
-        2,
-        "a full repack validates each of the two packs once"
+        3,
+        "a full repack validates each of the two packs, and the new one, once"
     );
 }
 
