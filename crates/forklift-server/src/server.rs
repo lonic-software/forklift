@@ -3338,27 +3338,11 @@ fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
 /// How long a create waits for the requests still running on the folder that was there before.
 const REPLACED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Serve the folder there now for a create that resolved `handle`: when the handle is one of the
-/// folder that was there before, wait, up to [`REPLACED_WAIT`], until only the registry holds it,
-/// and resolve again, which lets it go.
-async fn serve_folder_there_now(
-    state: &Arc<AppState>,
-    params: &PathParams,
-    handle: Arc<WarehouseHandle>,
-) -> Result<(), HandlerError> {
-    let weak = Arc::downgrade(&handle);
-    let looked = request_blocking(Arc::clone(&handle), || Ok(())).await;
-    if !handle.is_replaced() {
-        return looked;
-    }
-    drop(handle);
-
-    let deadline = tokio::time::Instant::now() + REPLACED_WAIT;
-    while weak.strong_count() > 1 && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(DRAIN_POLL).await;
-    }
-
-    resolve_warehouse(state, params).map(drop)
+/// Whether the handle live for `id` is one whose folder was replaced.
+fn serves_replaced(state: &AppState, id: &str) -> bool {
+    state.warehouses.lock().is_ok_and(|registry| {
+        registry.entries.get(id).is_some_and(|entry| entry.handle.is_replaced())
+    })
 }
 
 /// The refusal of a request for a warehouse whose folder was replaced while it was served, until the
@@ -4000,25 +3984,36 @@ async fn put_warehouse(
 
     match result {
         Ok(creation) => {
+            // The warehouse exists from here on, served or not: a retry after a refused
+            // registration finds it existing and answers 200, so it is announced before anything
+            // that can be refused, or cut short by a client that leaves.
+            if creation == Creation::Created {
+                let mut event = HookEvent::new(EVENT_WAREHOUSE_CREATED);
+                event.warehouse = Some(id.clone());
+                emit_event(&state, event);
+            }
+
             // Serve it the way every request does: the registry's handle when this warehouse is
             // already served (a re-PUT stays an idempotent 200), else a locked one built under
             // the registry mutex, so exactly one handle ever exists per
             // warehouse. Never `serving` directly: the serve lock refuses even its own holder.
-            let served = resolve_warehouse(&state, &params);
+            // A handle of the folder that was here before refuses the empty task, and is let go by
+            // a later resolve once the requests still running on it end.
+            let deadline = tokio::time::Instant::now() + REPLACED_WAIT;
+            let served = loop {
+                let served = match resolve_warehouse(&state, &params) {
+                    Ok(handle) => request_blocking(handle, || Ok(())).await,
+                    Err(error) => Err(error),
+                };
 
-            let served = match served {
-                Ok(handle) => serve_folder_there_now(&state, &params, handle).await,
-                Err(error) => Err(error),
+                if served.is_ok()
+                    || !serves_replaced(&state, &id)
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    break served;
+                }
+                tokio::time::sleep(DRAIN_POLL).await;
             };
-
-            // The warehouse exists from here on, served or not: a retry after a refused
-            // registration finds it existing and answers 200, so a refused registration must
-            // still announce it here or the announcement is lost.
-            if creation == Creation::Created {
-                let mut event = HookEvent::new(EVENT_WAREHOUSE_CREATED);
-                event.warehouse = Some(id);
-                emit_event(&state, event);
-            }
 
             match served {
                 Err(error) => error_response(error),

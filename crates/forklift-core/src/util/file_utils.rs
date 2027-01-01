@@ -5264,11 +5264,11 @@ pub fn get_device_and_inode(path: &Path, _metadata: &Metadata) -> Result<(u64, u
 /// * `Err(io::Error)` - One of the two could not be looked at, which says nothing about the file.
 #[cfg(unix)]
 pub fn is_open_file_at(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
-    let (held, there) = (file.metadata()?, std::fs::metadata(path));
+    let both = file.metadata().and_then(|held| Ok((held, std::fs::metadata(path)?)));
 
-    match there {
-        Ok(there) => Ok((held.dev(), held.ino()) == (there.dev(), there.ino())),
-        Err(e) if is_path_gone(&e) => Ok(false),
+    match both {
+        Ok((held, there)) => Ok((held.dev(), held.ino()) == (there.dev(), there.ino())),
+        Err(e) if is_gone(&e) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -5312,7 +5312,7 @@ pub fn is_open_file_at(file: &std::fs::File, path: &Path) -> std::io::Result<boo
         .open(path);
     let there = match there {
         Ok(there) => there,
-        Err(e) if is_path_gone(&e) => return Ok(false),
+        Err(e) if is_gone(&e) => return Ok(false),
         Err(e) => return Err(e),
     };
     let identity = |file| get_device_and_inode_of(file).map_err(std::io::Error::other);
@@ -5320,9 +5320,15 @@ pub fn is_open_file_at(file: &std::fs::File, path: &Path) -> std::io::Result<boo
     Ok(identity(file)? == identity(&there)?)
 }
 
-/// Whether `error` says that nothing is at a path.
-fn is_path_gone(error: &std::io::Error) -> bool {
-    matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+/// Whether `error` says that nothing is at a path, or that another machine deleted the file looked
+/// at on a network volume, an open one included.
+fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::StaleNetworkFileHandle
+    )
 }
 
 /// The (volume serial, 64-bit file index) identity of an open file or entry.

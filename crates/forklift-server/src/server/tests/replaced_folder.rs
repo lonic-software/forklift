@@ -62,7 +62,8 @@ async fn a_replaced_warehouse_is_served_afresh_under_its_own_locks() {
 /// `PUT` is served by it, under its own locks, once a request still on the old folder ends.
 ///
 /// Reverts: answer the create without the empty task → the lock is not held after the 201 → red.
-/// Do not wait for the old handle → a 503 in place of the 201 → red.
+/// Do not wait for the old handle, or only when the create finds it itself → a 503 in place of the
+/// 201 → red.
 /// Read a missing lock file as a failed look → a 500 in place of the 503 → red.
 #[cfg(unix)]
 #[tokio::test]
@@ -73,23 +74,30 @@ async fn a_warehouse_made_again_is_served_by_its_create() {
     assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
     settle(&state, "w1").await;
 
-    let old = resolve_handle(&state, &warehouse_params("w1")).unwrap();
-    forklift_core::util::file_utils::rename(base.join("w1"), base.join("aside")).unwrap();
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        drop(old);
-    });
-    let created = put_warehouse(
-        State(Arc::clone(&state)),
-        Extension(Principal::Static),
-        Path(warehouse_params("w1")),
-    )
-    .await;
-    assert_eq!(created.status(), StatusCode::CREATED);
-    assert!(serve_lock_held(&base, "w1"), "the new folder's lock is held");
-    assert!(!serve_lock_held(&base, "aside"), "the old folder's is free");
-    assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
-    settle(&state, "w1").await;
+    for (aside, found_before) in [("aside", false), ("aside2", true)] {
+        let old = resolve_handle(&state, &warehouse_params("w1")).unwrap();
+        forklift_core::util::file_utils::rename(base.join("w1"), base.join(aside)).unwrap();
+        if found_before {
+            assert!(old.check_folder().is_err());
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(old);
+        });
+
+        let created = put_warehouse(
+            State(Arc::clone(&state)),
+            Extension(Principal::Static),
+            Path(warehouse_params("w1")),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED, "{aside}");
+        assert!(serve_lock_held(&base, "w1"), "the new folder's lock is held");
+        assert!(!serve_lock_held(&base, aside), "the old folder's is free");
+        let served = handshake(&state, warehouse_params("w1")).await;
+        assert_eq!(served.status(), StatusCode::OK, "{aside}");
+        settle(&state, "w1").await;
+    }
 
     forklift_core::util::file_utils::remove_dir_all(base.join("w1")).unwrap();
     let found = handshake(&state, warehouse_params("w1")).await;
@@ -249,7 +257,7 @@ async fn a_lock_file_that_cannot_be_looked_at_replaces_nothing() {
 /// A lock file that cannot be looked at is a fault to every answer that depends on it: a `PUT` of
 /// the warehouse, and the refusal of one whose store-access hold is still to be taken back.
 ///
-/// Reverts: resolve again whatever refused the empty task → the `PUT` is a 200 → red. Leave the
+/// Reverts: answer the create without the empty task → the `PUT` is a 200 → red. Leave the
 /// fault unrecorded in `retake_once` → `retake_fault` is empty → red.
 #[cfg(unix)]
 #[tokio::test]
