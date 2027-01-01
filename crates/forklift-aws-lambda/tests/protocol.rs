@@ -751,7 +751,7 @@ fn a_refusal_over_a_lost_current_head_is_the_heads_own_damage() {
 /// tree: with it lost, the update would land on a head nobody can check out. A warm scratch that
 /// still holds the current head's parcel does not make up for a store that lost it either.
 ///
-/// Revert: read the current head only over a refusal → both updates land → red.
+/// Revert: read the current head only when the closure is refused → both updates land → red.
 #[test]
 fn an_update_over_a_lost_current_head_never_lands() {
     for lost in ["tree", "parcel"] {
@@ -783,7 +783,7 @@ fn an_update_over_a_lost_current_head_never_lands() {
 /// The office's and a meta pallet's own checks read the current head's tree from the scratch, where
 /// a lost one is absent: that is this head's damage too, and no fault of the lift.
 ///
-/// Revert: ask about the closure check's refusals alone → both are a `422` → red.
+/// Revert: read the current head only when the closure is refused → both are a `422` → red.
 #[test]
 fn a_lost_current_tree_of_a_meta_pallet_is_the_heads_own_damage() {
     let area = Area::new("lost-meta-tree");

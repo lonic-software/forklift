@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use forklift_core::enums::object_type::ObjectType;
-use forklift_core::error::{CoreError, RefusalCode, frames_code};
+use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::remote::{
     BATCH_BYTE_BUDGET, HoldAnswer, MAX_MISSING_BATCH, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
@@ -60,7 +60,7 @@ use forklift_core::util::{
     sign_utils,
 };
 
-use crate::error::{HeadError, HeadResult, Status};
+use crate::error::{HeadError, HeadResult};
 use crate::format::fenced;
 use crate::reissue::{affords_attempt, reissue};
 use crate::scratch::{
@@ -1238,7 +1238,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // presence is answered by the object store (an S3 HEAD).
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
-        let audited = scratch.scoped(|| -> HeadResult<()> {
+        scratch.scoped(|| -> HeadResult<()> {
             let mut mirror = Mirror::default();
 
             // On a trusted warehouse the office chain must be readable (it carries the keys
@@ -1352,11 +1352,19 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     Ok(Tolerated::removed_only(self.applied_set()?, withholding.applying()))
                 },
             )
-            // An incomplete history is classified, so a lift can tell it apart and upload again.
+            // An incomplete history is classified, so a lift can tell it apart and upload again. Over
+            // a current head this store lost, that could only send the same again, so the loss is
+            // the answer; but a mis-kind is the lift's own fault whatever is lost.
             .map_err(|refusal| {
+                let blames_the_lift = matches!(refusal, audit_utils::ClosureRefusal::MisKinded(_));
+                let lost_head = || {
+                    let old_head = request.old_head.as_deref().filter(|_| !blames_the_lift)?;
+                    self.check_current_head(old_head).err()
+                };
+
                 unsettled.take().unwrap_or_else(|| match refusal.for_ref_update() {
                     audit_utils::RefUpdateAnswer::Refused(message) => {
-                        HeadError::unprocessable(message)
+                        lost_head().unwrap_or_else(|| HeadError::unprocessable(message))
                     }
                     audit_utils::RefUpdateAnswer::StoreDamaged(message) => {
                         HeadError::internal(message)
@@ -1491,8 +1499,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             }
 
             Ok(())
-        });
-        audited.map_err(|refusal| self.refusal_over(request.old_head.as_deref(), refusal))?;
+        })?;
 
         // The commit conditions on the office head only when the audit above actually
         // consumed it — an untrusted warehouse's audit never reads it (both the office-chain
@@ -1607,25 +1614,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         unreachable!("the last attempt answers every outcome")
     }
 
-    /// What a ref update's audit answers: `refusal`, or this head's own damage when the store cannot
-    /// give `old_head`'s parcel or root tree. Every check reads the new history against the old one,
-    /// so what it refused then says nothing of the lift, which could only send the same again.
-    ///
-    /// Only a `422` blames the lift, and a mis-kind blames it rightly whatever is lost. The store is
-    /// asked, not the scratch: a pooled one may hold what the store has lost since.
-    fn refusal_over(&self, old_head: Option<&str>, refusal: HeadError) -> HeadError {
-        let Some(old_head) = old_head.filter(|_| {
-            refusal.status == Status::Unprocessable
-                && !frames_code(&refusal.message, RefusalCode::ObjectKindMismatch)
-        }) else {
-            return refusal;
-        };
-
-        self.check_current_head(old_head).err().unwrap_or(refusal)
-    }
-
     /// Refuse, as this head's own damage, when the store cannot give `old_head`'s parcel or root
-    /// tree.
+    /// tree. The store is asked, not the scratch: a pooled one may hold what the store has lost.
     fn check_current_head(&self, old_head: &str) -> HeadResult<()> {
         let read = self.stored_parcel(old_head).and_then(|old| self.stored_tree(&old.tree_hash));
 
