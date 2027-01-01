@@ -6986,14 +6986,15 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
 }
 
 /// A remote that lost some of the office history a reset adopts refuses the anchor, whether the lost
-/// object is a parcel or a record, and keeps the one it holds. `lift`, the step the refusal names,
+/// object is a parcel, a tree or a record, and keeps the one it holds. `lift`, the step the refusal names,
 /// brings the history back and then lands the reset, so a new clone can fetch all of it. The same
 /// holds where the remote's office has to move to the adopted head first.
 // Revert: drop the re-genesis's history check from `put_trust` → the anchor lands, 201.
 // Revert: drop the upload from `send_reset` → the lift is refused.
 #[test]
 fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
-    for (lost, behind) in [("parcel", false), ("record", false), ("record", true)] {
+    for (lost, behind) in [("parcel", false), ("tree", false), ("record", false), ("record", true)]
+    {
         let row = format!("{} {}", lost, if behind { "behind" } else { "in sync" });
         let area = TestArea::new(&format!("regenesis-lost-{}", row.replace(' ', "-")));
         let server = enrolled_over_a_remote(&area, "behind");
@@ -7009,7 +7010,18 @@ fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
             "parcel" => first_office.clone(),
             _ => {
                 let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
-                forklift_core::util::object_utils::load_parcel(&first_office).unwrap().tree_hash
+                let mut hash = forklift_core::util::object_utils::load_parcel(&first_office)
+                    .unwrap()
+                    .tree_hash;
+                while lost == "record" {
+                    let tree = forklift_core::util::object_utils::load_tree(&hash).unwrap();
+                    if let Some((_, record)) = tree.get_files().next() {
+                        hash = record.hash.clone();
+                        break;
+                    }
+                    hash = tree.get_subtrees().next().unwrap().1.hash.clone();
+                }
+                hash
             }
         };
         lose_object_in(&area, "server-root", &gone);

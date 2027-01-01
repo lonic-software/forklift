@@ -5953,10 +5953,52 @@ fn a_first_anchor_adopting_history_the_head_does_not_hold_is_refused() {
     head.put_trust(&Principal::Static, &anchor).expect("adopted history held");
 }
 
+/// A store that has lost one object and then fails when asked about it.
+struct FailsOnALostObject {
+    inner: MemoryObjectStore,
+    lost: String,
+}
+
+impl ObjectStore for FailsOnALostObject {
+    fn exists(&self, hash: &str) -> Result<bool, String> {
+        self.inner.exists(hash)
+    }
+
+    fn kind(&self, hash: &str) -> Result<Option<ObjectType>, String> {
+        if hash == self.lost {
+            return Err("the store did not answer".to_string());
+        }
+
+        self.inner.kind(hash)
+    }
+
+    fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.get(hash)
+    }
+
+    fn objects_staged(&self, session: &str, hashes: &[String]) -> Result<Vec<String>, String> {
+        self.inner.objects_staged(session, hashes)
+    }
+
+    fn put_verified(&self, hash: &str, bytes: &[u8]) -> Result<PutOutcome, String> {
+        self.inner.put_verified(hash, bytes)
+    }
+
+    fn get_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.get_signature(parcel_hash)
+    }
+
+    fn put_signature(&self, parcel_hash: &str, bytes: &[u8]) -> Result<SignatureOutcome, String> {
+        self.inner.put_signature(parcel_hash, bytes)
+    }
+}
+
 /// An anchor is refused whichever single object of the history it adopts the store lacks, a parcel,
 /// a tree or a record, whether or not this container mirrored that object before the store lost it.
+/// A store that fails to say whether it holds one is a server error, never that refusal.
 // Revert: stop asking the store about what the mirror met → the warm rows land → red. Revert: take a
-// record the mirror did not meet as present → the cold record rows land → red.
+// record the mirror did not meet as present → the cold record rows get another refusal → red.
+// Revert: answer a failed store call in the walk as its refusal → `422` → red.
 #[test]
 fn an_anchor_adopting_history_that_lacks_any_one_object_is_refused() {
     let area = Area::new("adopts-lacks-one");
@@ -6000,9 +6042,14 @@ fn an_anchor_adopting_history_that_lacks_any_one_object_is_refused() {
         assert!(kinds.iter().filter(|held| **held == Some(kind)).count() > 1, "{:?}", kind);
     }
 
+    let forget = |scratch: &str| {
+        let scratch = Scratch::shared(scratch).expect("shared scratch");
+        file_utils::remove_dir_all(scratch.root()).expect("remove the scratch");
+    };
     for (at, hash) in history.iter().enumerate() {
-        for scratch in [warm.clone(), format!("{}-{}", run, at)] {
-            let err = put(store_without(Some(hash)), &scratch)
+        let cold = format!("{}-{}", run, at);
+        for scratch in [&warm, &cold] {
+            let err = put(store_without(Some(hash)), scratch)
                 .expect_err(&format!("{} {:?} is missing", scratch, kinds[at]));
             assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
             assert!(
@@ -6013,9 +6060,19 @@ fn an_anchor_adopting_history_that_lacks_any_one_object_is_refused() {
                 err.message
             );
         }
+        forget(&cold);
     }
 
+    let record = kinds.iter().position(|kind| *kind == Some(ObjectType::Blob)).expect("a record");
+    let lost = history[record].clone();
+    let failing = FailsOnALostObject { inner: store_without(Some(&lost)), lost };
+    let err = Head::new(failing, MemoryRefStore::new())
+        .put_trust(&Principal::Static, &anchor)
+        .expect_err("the store does not answer");
+    assert_eq!(err.status, Status::Internal, "{}", err.message);
+
     assert_eq!(put(whole, &warm).expect("the history is whole"), TrustResult::Established);
+    forget(&warm);
 }
 
 /// A first anchor's adopted history is held strictly: one naming content a redaction applied

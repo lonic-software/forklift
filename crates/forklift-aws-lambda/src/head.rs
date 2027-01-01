@@ -2422,6 +2422,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 .map(|(hash, _)| hash.as_str())
                 .collect();
 
+            // A store that fails to answer the walk is this head's failure, never the walk's `422`.
+            let unanswered: RefCell<Option<String>> = RefCell::new(None);
+            let note = |error: String| {
+                unanswered.replace(Some(error.clone()));
+                error
+            };
+
             let verify_closure = |head: &str| {
                 if !absent.is_empty() {
                     return Err(format!(
@@ -2438,13 +2445,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         // A record the mirror could not read was not met, so the store is asked.
                         probe: &|hash| match stored.get(hash) {
                             Some(kind) => Ok(ObjectProbe::kind(*kind)),
-                            None => self.objects.kind(hash).map(ObjectProbe::kind),
+                            None => self.objects.kind(hash).map(ObjectProbe::kind).map_err(note),
                         },
-                        chunks_probe: &|chunks| chunk_probe(&self.objects, chunks),
+                        chunks_probe: &|chunks| chunk_probe(&self.objects, chunks).map_err(note),
                         load_recipe_chunks: &|hash| {
                             let bytes = self
                                 .objects
-                                .get(hash)?
+                                .get(hash)
+                                .map_err(note)?
                                 .ok_or_else(|| format!("Recipe {} is missing.", hash))?;
 
                             Ok(object_utils::parse_recipe_bytes(hash, &bytes)?
@@ -2481,6 +2489,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // settling: the note names what the host lists, and a listing that fails leaves the
             // plain refusal, logged, but for a damaged item, which is the answer.
             audit_utils::require_adopted_history(Some(adopts), &verify_closure).map_err(|refusal| {
+                if let Some(error) = unanswered.take() {
+                    return HeadError::internal(error);
+                }
+
                 match self.withheld_listing() {
                     Ok(listed) => HeadError::unprocessable(audit_utils::withheld_beyond_files(
                         refusal,
