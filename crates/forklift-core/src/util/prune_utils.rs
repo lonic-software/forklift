@@ -20,10 +20,14 @@
 //! remote's heads do not reach needs: work stacked here and never lifted, and the parents its
 //! lift compares against (FORK-251, [`retain_unlifted`]).
 //!
-//! Content the remote's host withholds (its handshake's withheld list) is in the remote's history
-//! but may not come back from it, so it is kept too: a withheld file, a withheld recipe's chunks,
+//! Content the remote withholds or redacted (its handshake lists both) is in the remote's history
+//! but may not come back from it, so it is kept too: such a file, such a recipe's chunks,
 //! and every tree under the pruned path on the way to one. Keeping the trees above it means no
 //! object kept for withheld content sits under a freed tree, so a resumed prune walks to it again.
+//!
+//! Content the remote does not confirm it has is kept the same way, with the recipe and every tree
+//! above it: a damaged remote lists the same heads, and the copy here may be the last one
+//! ([`remote_keeps`](crate::util::remote_keeps)).
 //!
 //! A chunked large file (§9.4b) reaches one level deeper: its tree entry names a *recipe*, whose
 //! chunks are content-addressed objects reachable only through it. Freeing such a file frees its
@@ -55,8 +59,9 @@
 //! parent or its children: a resumed walk then misses it or stops short, which only frees less.
 
 use crate::enums::dir_entry_type::DirEntryType;
-use crate::util::lock_utils::StoreAccessExclusive;
+use crate::util::lock_utils::{StoreAccessExclusive, StoreAccessLock};
 use crate::util::pallet_utils::PalletNamespace;
+use crate::util::remote_keeps::{RemoteHeld, RemoteKeeps};
 use crate::util::scope_utils::{PathScope, ScopeClass};
 use crate::util::sealed_utils::{self, At, Tolerated};
 use crate::util::{
@@ -82,11 +87,15 @@ pub struct PrunePlan {
     /// can tell the two apart instead of leaving the reason unstated.
     pub retained_shared: usize,
 
-    /// Candidates kept because the remote's host withholds them, or they lead to such content: a
-    /// withheld file's content, a withheld recipe's chunks, and the trees on the way to either under
-    /// the pruned path. The remote may not serve it again, so the copy here stays; neither lifting
-    /// nor a later prune frees it while the withholding lasts.
+    /// Candidates kept because the remote withholds or redacted them, or they lead to such content:
+    /// the file's content, a recipe's chunks, and the trees on the way to either under the pruned
+    /// path. The remote may not serve it again, so the copy here stays; neither lifting nor a later
+    /// prune frees it while the remote lists it.
     pub kept_withheld: usize,
+
+    /// Candidates kept because the remote did not confirm it has them, or they lead to such
+    /// content, though its history names them. The copy here may be the last one.
+    pub kept_unconfirmed: usize,
 
     /// Candidates kept because lifting history the remote is not known to hold reads them: work
     /// stacked here and never lifted, or lifted to a remote head the remote did not confirm it
@@ -139,6 +148,40 @@ pub struct PruneStats {
     pub bytes: u64,
 }
 
+/// The objects to ask the remote about before [`plan_prune`]: every present object under the pruned
+/// path(s), what the plan will keep for another reason included, since the trees above a kept
+/// object the remote lacks stay too.
+///
+/// # Arguments
+/// * `pruned_prefixes`, `removed_heads` - As for [`plan_prune`].
+/// * `_store_access` - Shared store access, so that no deleter runs during the walk. Released
+///   before the remote is asked; what appears until the plan is then kept as not confirmed.
+pub fn prune_candidates(
+    pruned_prefixes: &[String],
+    removed_heads: &[String],
+    _store_access: &StoreAccessLock,
+) -> Result<Vec<String>, String> {
+    candidates_from(pruned_prefixes, removed_heads, &root_sources()?)
+}
+
+/// [`prune_candidates`] over root sources already read.
+fn candidates_from(
+    pruned_prefixes: &[String],
+    removed_heads: &[String],
+    sources: &recovery_utils::GcRootSources,
+) -> Result<Vec<String>, String> {
+    let tolerated = read_tolerated()?;
+    let user_parcels = judged_history(sources, removed_heads)?.user;
+
+    Ok(collect_prune_targets(&user_parcels, pruned_prefixes, &tolerated, &RemoteHeld::default())?
+        .ordered)
+}
+
+/// The sealed-by-hash record, its refusal naming the rerun.
+fn read_tolerated() -> Result<Tolerated, String> {
+    sealed_utils::read_tolerated().map_err(|error| format!("{} Then run the prune again.", error))
+}
+
 /// Compute a prune plan without mutating anything: the present, loose objects under the pruned
 /// path(s) that no post-prune scope still needs. Safe to call for a preview — and safe to call
 /// again over the same path after an earlier, interrupted prune: an object an earlier run
@@ -148,13 +191,12 @@ pub struct PruneStats {
 /// * `pruned_prefixes` - The warehouse path keys being pruned (each a current fetch-scope
 ///   prefix, validated by the caller).
 /// * `post_prune`      - The warehouse fetch scope that will remain after the prune.
-/// * `remote_heads`    - The remote's pallet heads, from a handshake whose trust was checked, and
-///   the recorded heads it confirmed it still holds. History they reach is what the remote holds;
-///   every other parcel keeps its content under the pruned path (see [`retain_unlifted`]).
-/// * `withheld`        - The content the remote's host withholds, from the same handshake: never
-///   freed, nor any tree on the way to it ([`PrunePlan::kept_withheld`]).
+/// * `remote`          - What the remote answered, from a handshake whose trust was checked. A
+///   parcel its heads do not reach keeps its content under the pruned path (see
+///   [`retain_unlifted`]); what it withholds or redacted, and what it did not confirm of
+///   [`prune_candidates`], is never freed, nor anything on the way to it.
 /// * `removed_heads`   - The heads of pallets deleted here whose delete can still be undone
-///   (`journal_utils::removed_heads`). They join the local pallet heads, never `remote_heads`:
+///   (`journal_utils::removed_heads`). They join the local pallet heads, never the remote's:
 ///   their unlifted history may be the only copy.
 /// * `_store_access`   - Exclusive store access, held from before the caller read the fetch scope
 ///   until `free_objects` returns: a writer in another bay must not dedup against a planned
@@ -162,12 +204,11 @@ pub struct PruneStats {
 pub fn plan_prune(
     pruned_prefixes: &[String],
     post_prune: &PathScope,
-    remote_heads: &[String],
-    withheld: &HashSet<String>,
+    remote: &RemoteHeld,
     removed_heads: &[String],
     _store_access: &StoreAccessExclusive,
 ) -> Result<PrunePlan, String> {
-    plan_from(pruned_prefixes, post_prune, remote_heads, withheld, removed_heads, root_sources()?)
+    plan_from(pruned_prefixes, post_prune, remote, removed_heads, root_sources()?)
 }
 
 /// [`plan_prune`] over root sources already read, the haul heads among them: one read serves
@@ -175,51 +216,41 @@ pub fn plan_prune(
 fn plan_from(
     pruned_prefixes: &[String],
     post_prune: &PathScope,
-    remote_heads: &[String],
-    withheld: &HashSet<String>,
+    remote: &RemoteHeld,
     removed_heads: &[String],
     sources: recovery_utils::GcRootSources,
 ) -> Result<PrunePlan, String> {
-    let tolerated = sealed_utils::read_tolerated()
-        .map_err(|error| format!("{} Then run the prune again.", error))?;
-    let adopted = sources.adopted_heads();
+    let tolerated = read_tolerated()?;
+    let JudgedHistory {
+        live: live_parcels,
+        meta: meta_parcels,
+        proposed,
+        mirrored,
+        copied,
+        user: user_parcels,
+    } = judged_history(&sources, removed_heads)?;
     // Taken apart in full, so a root field added later is judged here before this compiles.
     let recovery_utils::GcRootSources {
         parcels,
-        copy_heads,
-        haul_heads,
-        tombstone_heads,
-        mirror_roots,
         pin_parcels,
         shard_leaves,
+        // Read by `judged_history`.
+        copy_heads: _,
+        haul_heads: _,
+        tombstone_heads: _,
+        mirror_roots: _,
         // Meta history is rooted at the meta refs and the adopted pins (`reachable_parcels`); the
         // notes are empty, since the sources are read fail-closed.
         meta_heads: _,
         degraded: _,
         unread_refs: _,
     } = sources;
-    let (live_parcels, meta_parcels) = reachable_parcels(&adopted)?;
-    // A haul's proposed head joins the local pallet heads like a removed one: a merge reads the
-    // recorded head, which no ref need still reach.
-    let proposed = gc_utils::collect_reachable_for_sweep(&haul_heads)?;
-    // A tombstone of a served root holds a deleted pallet's head as this delete's removed heads do.
-    let removed: Vec<String> = removed_heads.iter().chain(&tombstone_heads).cloned().collect();
-    let removed = gc_utils::collect_reachable_for_sweep(&removed)?;
-    // The git mirror's roots are held the same way: the mirror exports only what the remote held,
-    // but a remote reset since would leave the only copy here.
-    let mirrored = gc_utils::collect_reachable_for_sweep(&mirror_roots)?;
-    // A copy of a pallet ref whose file is gone is held the same way, apart from the live pallets:
-    // no ref names its head, so no lift can carry that history, and `heal` rebuilds the pallet
-    // from the copy or says why it cannot.
-    let copied = gc_utils::collect_reachable_for_sweep(&copy_heads)?;
-    let user_parcels =
-        with_held(&live_parcels, proposed.iter().chain(&mirrored).chain(&copied).chain(&removed));
     let local = local_roots(&user_parcels, &meta_parcels, parcels, pin_parcels, shard_leaves)?;
 
     let mut retained = collect_retained(&user_parcels, &meta_parcels, post_prune, &tolerated)?;
     retain_local_closure(&local, post_prune, &mut retained)?;
 
-    let unlifted = unlifted_parcels(&user_parcels, remote_heads)?;
+    let unlifted = unlifted_parcels(&user_parcels, &remote.heads)?;
 
     // The live pallets' unlifted history, a haul's, the mirror's, a lost ref's copy's and a
     // deleted pallet's are judged apart, each once: the report counts the last four apart because
@@ -254,12 +285,13 @@ fn plan_from(
     // Ordered children-before-parents (see the module doc): filtering this sequence (never
     // reordering it) preserves that property in `to_free`, which is what makes a partial
     // `free_objects` run — and a later re-`plan_prune` call over the same path — resumable.
-    let targets = collect_prune_targets(&user_parcels, pruned_prefixes, &tolerated, withheld)?;
+    let targets = collect_prune_targets(&user_parcels, pruned_prefixes, &tolerated, remote)?;
 
     let mut to_free: Vec<String> = Vec::new();
     let mut still_packed = 0usize;
     let mut retained_shared = 0usize;
     let mut kept_withheld = 0usize;
+    let mut kept_unconfirmed = 0usize;
     let mut kept_unlifted = 0usize;
     let mut kept_for_hauls = 0usize;
     let mut kept_for_mirror = 0usize;
@@ -275,7 +307,7 @@ fn plan_from(
 
         // The remote may not serve it again, and lifting would not change that: checked before the
         // pack and unlifted keeps, whose reports promise a later run could free it.
-        if targets.withheld.contains(hash) {
+        if targets.keeps.withheld.contains(hash) {
             kept_withheld += 1;
             continue;
         }
@@ -310,6 +342,12 @@ fn plan_from(
 
         if kept_for_removed.contains(hash) {
             kept_for_deleted += 1;
+            continue;
+        }
+
+        // Judged last: the remote rightly lacks unlifted content, which the keeps above count.
+        if targets.keeps.unconfirmed.contains(hash) {
+            kept_unconfirmed += 1;
             continue;
         }
 
@@ -351,6 +389,7 @@ fn plan_from(
         still_packed,
         retained_shared,
         kept_withheld,
+        kept_unconfirmed,
         kept_unlifted,
         kept_for_hauls,
         kept_for_mirror,
@@ -362,14 +401,55 @@ fn plan_from(
 }
 
 /// What [`collect_prune_targets`] finds under the pruned paths.
-struct PruneTargets {
+struct PruneTargets<'a> {
     /// Every present object there, children before parents.
     ordered: Vec<String>,
 
-    /// The objects kept for withheld content: each present withheld object, every chunk a present
-    /// withheld recipe names (present or not, and so not always in `ordered`), and every tree that
-    /// names one of them.
-    withheld: HashSet<String>,
+    /// What stays because the remote may not serve it again.
+    keeps: RemoteKeeps<'a>,
+}
+
+/// The history a prune judges, each part as the parcels it reaches.
+struct JudgedHistory {
+    /// What the live user pallets reach.
+    live: Vec<String>,
+
+    /// What the meta pallets and the adopted office heads reach.
+    meta: Vec<String>,
+
+    /// What a haul's proposed head reaches. It joins the local pallet heads like a removed one: a
+    /// merge reads the recorded head, which no ref need still reach.
+    proposed: HashSet<String>,
+
+    /// What the git mirror's roots reach: the mirror exports only what the remote held, but a
+    /// remote reset since would leave the only copy here.
+    mirrored: HashSet<String>,
+
+    /// What a copy of a pallet ref whose file is gone reaches, apart from the live pallets: no ref
+    /// names its head, so no lift can carry that history, and `heal` rebuilds the pallet from the
+    /// copy or says why it cannot.
+    copied: HashSet<String>,
+
+    /// All the user history: the parts above but `meta`, and the deleted pallets' heads, a served
+    /// root's tombstones included.
+    user: Vec<String>,
+}
+
+/// Read [`JudgedHistory`] from the root sources and the heads of pallets deleted here.
+fn judged_history(
+    sources: &recovery_utils::GcRootSources,
+    removed_heads: &[String],
+) -> Result<JudgedHistory, String> {
+    let (live, meta) = reachable_parcels(&sources.adopted_heads())?;
+    let proposed = gc_utils::collect_reachable_for_sweep(&sources.haul_heads)?;
+    let mirrored = gc_utils::collect_reachable_for_sweep(&sources.mirror_roots)?;
+    let copied = gc_utils::collect_reachable_for_sweep(&sources.copy_heads)?;
+    let removed: Vec<String> =
+        removed_heads.iter().chain(&sources.tombstone_heads).cloned().collect();
+    let removed = gc_utils::collect_reachable_for_sweep(&removed)?;
+    let user = with_held(&live, proposed.iter().chain(&mirrored).chain(&copied).chain(&removed));
+
+    Ok(JudgedHistory { live, meta, proposed, mirrored, copied, user })
 }
 
 /// `live_parcels`, then every `held` parcel they do not reach, once: the user history a prune
@@ -968,22 +1048,22 @@ fn retain_recipe_chunks(recipe_hash: &str, retained: &mut HashSet<String>) -> Re
 /// resolver, unlike the walk below it, fails the plan (which then frees nothing) on what it cannot
 /// read on the way to a prefix: an absent tree the record does not hold, or a recorded one only an
 /// unreadable pack index might hold.
-fn collect_prune_targets(
+fn collect_prune_targets<'a>(
     user_parcels: &[String],
     pruned_prefixes: &[String],
     tolerated: &Tolerated,
-    withheld: &HashSet<String>,
-) -> Result<PruneTargets, String> {
+    remote: &'a RemoteHeld,
+) -> Result<PruneTargets<'a>, String> {
     /// One step of the explicit (non-recursive) post-order walk: a tree not yet expanded, or a
-    /// tree whose children have all been visited and is ready to be appended to `ordered` (with
-    /// every child it names, when any content is withheld).
+    /// tree whose children have all been visited and is ready to be appended to `ordered`, with
+    /// every child it names.
     enum Step {
         Expand(String),
         Finalize { hash: String, children: Vec<String> },
     }
 
     let mut ordered: Vec<String> = Vec::new();
-    let mut kept: HashSet<String> = HashSet::new();
+    let mut keeps = RemoteKeeps::new(remote);
     let mut seen: HashSet<String> = HashSet::new();
     let mut stack: Vec<Step> = Vec::new();
 
@@ -1004,10 +1084,7 @@ fn collect_prune_targets(
             // met before through another tree was judged then: trees form no cycle, so it was
             // finalized before this one.
             Step::Finalize { hash, children } => {
-                if withheld.contains(&hash) || children.iter().any(|child| kept.contains(child)) {
-                    kept.insert(hash.clone());
-                }
-
+                keeps.tree(&hash, &children);
                 ordered.push(hash);
             }
 
@@ -1027,14 +1104,11 @@ fn collect_prune_targets(
 
                 // This tree's own position comes after all its children: push its Finalize
                 // first so it sits *underneath* them on the stack and pops last.
-                let children = if withheld.is_empty() {
-                    Vec::new()
-                } else {
-                    tree.get_files()
-                        .map(|(_, file)| file.hash.clone())
-                        .chain(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()))
-                        .collect()
-                };
+                let children = tree
+                    .get_files()
+                    .map(|(_, file)| file.hash.clone())
+                    .chain(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()))
+                    .collect();
                 stack.push(Step::Finalize { hash: hash.clone(), children });
 
                 for (_, file) in tree.get_files() {
@@ -1049,11 +1123,6 @@ fn collect_prune_targets(
                         continue;
                     }
 
-                    let withheld_file = withheld.contains(&file.hash);
-                    if withheld_file {
-                        kept.insert(file.hash.clone());
-                    }
-
                     // A chunked file's tree-entry hash names a recipe, whose chunks are reachable
                     // *only* through it. Descend the recipe WHILE IT IS STILL PRESENT to enumerate
                     // its chunks, and place them BEFORE the recipe in `ordered` (children before
@@ -1061,22 +1130,20 @@ fn collect_prune_targets(
                     // a killed run stays resumable: on the next call an absent recipe proves its
                     // chunks were already freed, while a present recipe still names every chunk a
                     // partial free left behind. A chunk shared with a retained scope is filtered out
-                    // later by `plan_prune`'s `retained` check, never here. A withheld recipe
-                    // keeps every chunk, one met first through another recipe too: the host also
-                    // withholds the chunks only that recipe names, which nothing here tells apart.
-                    if file.item_type.is_chunked() {
-                        for chunk in object_utils::recipe_chunk_hashes(&file.hash)? {
-                            if withheld_file {
-                                kept.insert(chunk.clone());
-                            }
-
-                            if seen.insert(chunk.clone()) && file_utils::does_object_exist(&chunk)?
-                            {
-                                ordered.push(chunk);
-                            }
+                    // later by `plan_prune`'s `retained` check, never here.
+                    let chunks = if file.item_type.is_chunked() {
+                        object_utils::recipe_chunk_hashes(&file.hash)?
+                    } else {
+                        Vec::new()
+                    };
+                    for chunk in &chunks {
+                        if seen.insert(chunk.clone()) && file_utils::does_object_exist(chunk)? {
+                            keeps.chunk(chunk);
+                            ordered.push(chunk.clone());
                         }
                     }
 
+                    keeps.file(&file.hash, &chunks);
                     ordered.push(file.hash.clone());
                 }
 
@@ -1087,7 +1154,7 @@ fn collect_prune_targets(
         }
     }
 
-    Ok(PruneTargets { ordered, withheld: kept })
+    Ok(PruneTargets { ordered, keeps })
 }
 
 /// The hash of the subtree at warehouse path `key` under `root_tree_hash`, as
@@ -1162,6 +1229,41 @@ mod tests {
     fn store_access() -> StoreAccessExclusive {
         crate::util::lock_utils::StoreAccessLock::try_exclusive()
             .expect("no other holder in a test root")
+    }
+
+    /// The plan against a remote that has every candidate.
+    fn plan_prune(
+        pruned_prefixes: &[String],
+        post_prune: &PathScope,
+        remote_heads: &[String],
+        withheld: &HashSet<String>,
+        removed_heads: &[String],
+        _store_access: &StoreAccessExclusive,
+    ) -> Result<PrunePlan, String> {
+        plan_from(
+            pruned_prefixes,
+            post_prune,
+            remote_heads,
+            withheld,
+            removed_heads,
+            root_sources()?,
+        )
+    }
+
+    /// [`plan_prune`] over root sources already read.
+    fn plan_from(
+        pruned_prefixes: &[String],
+        post_prune: &PathScope,
+        remote_heads: &[String],
+        withheld: &HashSet<String>,
+        removed_heads: &[String],
+        sources: recovery_utils::GcRootSources,
+    ) -> Result<PrunePlan, String> {
+        let confirmed =
+            candidates_from(pruned_prefixes, removed_heads, &sources)?.into_iter().collect();
+        let remote =
+            RemoteHeld { heads: remote_heads.to_vec(), withheld: withheld.clone(), confirmed };
+        super::plan_from(pruned_prefixes, post_prune, &remote, removed_heads, sources)
     }
 
     /// Remote heads under which every local user pallet is lifted: the pallet heads themselves.
@@ -1443,6 +1545,78 @@ mod tests {
         .unwrap();
         assert_eq!(plan.kept_withheld, 0);
         assert_eq!(plan.to_free.len(), 7, "{:?}", plan.to_free);
+    }
+
+    /// An object under the pruned path the remote lacks stays, with every recipe and tree above it,
+    /// while what it has beside them goes. A packed one keeps its loose trees too, though no loose
+    /// delete could free it. One the remote was not asked about is judged the same way.
+    ///
+    /// Revert: judge only the object itself, in the plan's loop → the trees are freed → red.
+    #[test]
+    fn plan_prune_keeps_what_the_remote_lacks_and_the_trees_above_it() {
+        let _scratch = Scratch::new("unconfirmed");
+
+        let packed = LooseObjectBuilder::build_blob(&Blob { content: b"packed\n".to_vec() });
+        let mut ingest = pack_utils::StoreIngest::new().unwrap();
+        ingest.store_with_base(&packed, None).unwrap();
+        ingest.finish().unwrap();
+        let beside = store_blob("beside\n");
+        let inner = store_tree(&[
+            ("beside.txt", &beside, DirEntryType::Normal),
+            ("packed.txt", &packed.hash, DirEntryType::Normal),
+        ]);
+
+        let (lost_chunk, chunk) = (store_chunk(b"lost"), store_chunk(b"chunk"));
+        let recipe = store_recipe(&[(lost_chunk.clone(), 4), (chunk.clone(), 5)]);
+        let big = store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]);
+
+        let served = store_blob("served\n");
+        let served_dir = store_tree(&[("served.txt", &served, DirEntryType::Normal)]);
+        let web = store_tree(&[
+            ("big", &big, DirEntryType::Tree),
+            ("inner", &inner, DirEntryType::Tree),
+            ("served", &served_dir, DirEntryType::Tree),
+        ]);
+        let api_blob = store_blob("api\n");
+        let api = store_tree(&[("a.txt", &api_blob, DirEntryType::Normal)]);
+        let root =
+            store_tree(&[("api", &api, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]);
+        let parcel = store_parcel(&root, Vec::new());
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &parcel,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+
+        let pruned = ["web".to_string()];
+        let mut confirmed: HashSet<String> =
+            candidates_from(&pruned, &[], &root_sources().unwrap()).unwrap().into_iter().collect();
+        assert!(confirmed.remove(&packed.hash) && confirmed.remove(&lost_chunk), "both are asked");
+        let remote = RemoteHeld { heads: lifted(), confirmed, ..Default::default() };
+
+        let hold = store_access();
+        let post_prune = PathScope::from_prefixes(["api"]);
+        let plan = super::plan_prune(&pruned, &post_prune, &remote, &[], &hold).unwrap();
+
+        let freed: HashSet<&String> = plan.to_free.iter().collect();
+        assert_eq!(freed, [&beside, &chunk, &served, &served_dir].into_iter().collect());
+        assert_eq!(plan.kept_unconfirmed, 5, "the chunk, its recipe, big, inner and web");
+        assert_eq!(plan.still_packed, 1, "the packed file");
+
+        // A resumed prune walks the same keep set.
+        free_objects(&plan.to_free, &hold).unwrap();
+        let again = super::plan_prune(&pruned, &post_prune, &remote, &[], &hold).unwrap();
+        assert!(again.to_free.is_empty(), "{:?}", again.to_free);
+        assert_eq!(again.kept_unconfirmed, 5);
+
+        // The kept trees are what a garbage collection reaches the kept objects through.
+        drop(hold);
+        crate::util::gc_utils::collect_garbage(0).unwrap();
+        for hash in [&lost_chunk, &recipe, &big, &inner, &web] {
+            assert!(loose_exists(hash), "{} is kept", hash);
+        }
     }
 
     /// A parcel over a tree of meta form, `.forklift/tracked/cells/cell`, whose one cell is `blob`.

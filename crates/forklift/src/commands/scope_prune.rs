@@ -7,6 +7,10 @@ use forklift_core::util::scope_utils::{self, PathScope, ScopeClass};
 use forklift_core::util::{bay_utils, journal_utils, tree_utils, unavailable};
 use serde::Serialize;
 
+/// Why a prune asks the remote, for a refusal that stops it there.
+const ASKS_REMOTE: &str = "\"forklift scope prune\" asks the remote which history it holds, so that it never frees work that \
+    exists only here; nothing was changed.";
+
 /// Handle `scope prune` (§7.6): the deliberate, destructive counterpart of `scope narrow`.
 /// It narrows the shared warehouse fetch scope by dropping a fetched path, then frees the
 /// content under that path from the object store — reclaiming disk a `scope narrow` never could,
@@ -20,7 +24,8 @@ use serde::Serialize;
 /// correct — freed objects read as sealed-but-unfetched, never as missing. Nothing is destroyed
 /// on the origin, and nothing is freed that the origin does not hold: it asks the remote for its
 /// pallet heads first, and keeps whatever history they do not reach needs under the path — work
-/// stacked here and never lifted — so everything freed is re-fetchable with `scope fetch` (FORK-251).
+/// stacked here and never lifted — then which objects under the path it has, and keeps the rest
+/// with the folders above them, so everything freed is re-fetchable with `scope fetch` (FORK-251).
 ///
 /// It is also **resumable**: a path already outside the fetch scope — because an earlier prune
 /// narrowed it there but was killed before it finished freeing everything — is not refused as
@@ -45,12 +50,17 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // Judged once before the remote is asked, so a local refusal (a full warehouse, a path that is
     // not fetched, a checkout that still needs it) is reported as itself rather than masked by a
     // remote that cannot be reached, and again under the hold below, which is what the plan uses.
-    judge_request(&paths)?;
+    let to_reclaim = judge_request(&paths)?.to_reclaim;
 
-    // The remote's heads are read next, outside the store hold, so a slow remote never keeps
-    // other bays' writers out. A remote ref can move after this read, and the plan cannot see it;
-    // the store hold does not reach the remote, so reading under it would leave the same window.
-    let held = remote_held().await?;
+    // The remote is asked next, outside the store hold, so a slow remote never keeps other bays'
+    // writers out. A remote ref can move after this read, and the plan cannot see it; the store
+    // hold does not reach the remote, so reading under it would leave the same window.
+    let history = crate::remote_heads::held_by_remote(ASKS_REMOTE).await?;
+    let candidates = {
+        let store_access = StoreAccessLock::try_shared()?;
+        prune_utils::prune_candidates(&to_reclaim, &journal_utils::removed_heads()?, &store_access)?
+    };
+    let remote = history.confirm(candidates, ASKS_REMOTE).await?;
 
     // Exclusive store access before the judgement the plan uses (FORK-150). The keep-set depends
     // on the fetch scope `judge_request` reads and on every bay's checkout scope, not only
@@ -60,7 +70,7 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // exactly the plan a confirmed run would carry out against the warehouse as it stands now. Never waits: refused while any writer holds
     // the store. `main` takes no shared hold for this command, which would refuse this try.
     let store_access = StoreAccessLock::try_exclusive()?;
-    let PruneRequest { post_prune, to_reclaim, all_resumed } = judge_request(&paths)?;
+    let request = judge_request(&paths)?;
 
     // A deleted pallet's history is kept for as long as undo can bring the pallet back. Read under
     // the hold, which keeps every delete and undo out until the prune ends: both are mutating
@@ -69,10 +79,9 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // write takes it shared.
     let removed_heads = journal_utils::removed_heads()?;
     let plan = prune_utils::plan_prune(
-        &to_reclaim,
-        &post_prune,
-        &held.heads,
-        &held.withheld,
+        &request.to_reclaim,
+        &request.post_prune,
+        &remote,
         &removed_heads,
         &store_access,
     )?;
@@ -80,25 +89,7 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // Rule 5: freeing content is destructive, so it needs --confirm. A plan that frees nothing
     // only narrows the fetch scope, which "scope fetch" undoes, so it runs without it.
     if !confirm && !plan.to_free.is_empty() {
-        let preview = ScopePruneReport {
-            preview: true,
-            rerun: Rerun::when(&paths, cfg!(windows)),
-            pruned: to_reclaim,
-            scope: post_prune.prefixes().to_vec(),
-            freed: 0,
-            would_free: plan.to_free.len(),
-            still_packed: plan.still_packed,
-            retained_shared: plan.retained_shared,
-            kept_withheld: plan.kept_withheld,
-            kept_unlifted: plan.kept_unlifted,
-            kept_for_hauls: plan.kept_for_hauls,
-            kept_for_mirror: plan.kept_for_mirror,
-            kept_for_copies: plan.kept_for_copies,
-            kept_for_deleted: plan.kept_for_deleted,
-            kept_for_deltas: plan.kept_for_deltas,
-            unlifted_pallets: plan.unlifted_pallets,
-            all_resumed,
-        };
+        let preview = ScopePruneReport::new(&paths, request, plan, None);
 
         if !output::is_json() {
             preview.render_human();
@@ -127,7 +118,7 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // freed-so-far objects read as sealed-but-unfetched (never as unexpectedly missing), and
     // anything not yet freed is a harmless present-but-out-of-scope extra a later call resumes.
     // The reverse order could leave an in-scope object missing, which is unsafe.
-    scope_utils::set_fetch_scope(&post_prune)?;
+    scope_utils::set_fetch_scope(&request.post_prune)?;
 
     let stats = prune_utils::free_objects(&plan.to_free, &store_access)?;
 
@@ -137,25 +128,7 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // the prune that already landed.
     let _ = unavailable::prune(&store_access);
 
-    output::emit(&ScopePruneReport {
-        preview: false,
-        rerun: Rerun::when(&paths, cfg!(windows)),
-        pruned: to_reclaim,
-        scope: post_prune.prefixes().to_vec(),
-        freed: stats.freed,
-        would_free: plan.to_free.len(),
-        still_packed: plan.still_packed,
-        retained_shared: plan.retained_shared,
-        kept_withheld: plan.kept_withheld,
-        kept_unlifted: plan.kept_unlifted,
-        kept_for_hauls: plan.kept_for_hauls,
-        kept_for_mirror: plan.kept_for_mirror,
-        kept_for_copies: plan.kept_for_copies,
-        kept_for_deleted: plan.kept_for_deleted,
-        kept_for_deltas: plan.kept_for_deltas,
-        unlifted_pallets: plan.unlifted_pallets,
-        all_resumed,
-    });
+    output::emit(&ScopePruneReport::new(&paths, request, plan, Some(stats.freed)));
 
     Ok(())
 }
@@ -247,17 +220,6 @@ fn judge_request(paths: &[String]) -> Result<PruneRequest, String> {
     Ok(PruneRequest { post_prune, to_reclaim, all_resumed })
 }
 
-/// The heads whose history the remote holds, and the content its host withholds
-/// ([`crate::remote_heads::held_by_remote`]). The prune frees only what history these heads reach
-/// needs and the remote can still serve, so an unreachable or untrusted remote refuses it before
-/// anything changes.
-async fn remote_held() -> Result<crate::remote_heads::RemoteHeld, String> {
-    crate::remote_heads::held_by_remote(
-        "\"forklift scope prune\" asks the remote which history it holds, so that it never frees work that \
-        exists only here; nothing was changed.",
-    ).await
-}
-
 /// Refuse the prune if the main tree or any bay still materializes a pruned path. Every
 /// checkout's scope is always a subset of the fetch scope; after the prune the
 /// fetch scope shrinks, so a checkout whose scope is no longer a subset is one that still needs
@@ -323,10 +285,15 @@ pub(crate) struct ScopePruneReport {
     /// design, not pending a future repack.
     retained_shared: usize,
 
-    /// Candidates kept because the remote's host withholds them, or content beneath them, which the
-    /// remote may not serve again: withheld content, a withheld chunked file's chunks, and the
-    /// trees on the way to either. A later prune frees them only once the withholding ends.
+    /// Candidates kept because the remote withholds or redacted them, or content beneath them, which
+    /// it may not serve again: the content, a chunked file's chunks, and the trees on the way to
+    /// either. A later prune frees what is withheld once the withholding ends, and the trees above
+    /// redacted content once `redact apply` deleted the copy.
     kept_withheld: usize,
+
+    /// Candidates kept because the remote did not confirm it has them or content beneath them,
+    /// though its history names them: the copy here may be the last one.
+    kept_unconfirmed: usize,
 
     /// Candidates kept because lifting history the remote does not hold reads them: work stacked
     /// here and never lifted, or lifted to a remote head the remote did not confirm. Some may be the
@@ -369,6 +336,37 @@ pub(crate) struct ScopePruneReport {
     /// pure resume of an earlier, interrupted prune, rather than a path pruned for the first
     /// time here.
     all_resumed: bool,
+}
+
+impl ScopePruneReport {
+    /// The report of a prune of `paths`: a preview when nothing was `freed` yet.
+    fn new(
+        paths: &[String],
+        request: PruneRequest,
+        plan: prune_utils::PrunePlan,
+        freed: Option<usize>,
+    ) -> ScopePruneReport {
+        ScopePruneReport {
+            preview: freed.is_none(),
+            rerun: Rerun::when(paths, cfg!(windows)),
+            pruned: request.to_reclaim,
+            scope: request.post_prune.prefixes().to_vec(),
+            freed: freed.unwrap_or(0),
+            would_free: plan.to_free.len(),
+            still_packed: plan.still_packed,
+            retained_shared: plan.retained_shared,
+            kept_withheld: plan.kept_withheld,
+            kept_unconfirmed: plan.kept_unconfirmed,
+            kept_unlifted: plan.kept_unlifted,
+            kept_for_hauls: plan.kept_for_hauls,
+            kept_for_mirror: plan.kept_for_mirror,
+            kept_for_copies: plan.kept_for_copies,
+            kept_for_deleted: plan.kept_for_deleted,
+            kept_for_deltas: plan.kept_for_deltas,
+            unlifted_pallets: plan.unlifted_pallets,
+            all_resumed: request.all_resumed,
+        }
+    }
 }
 
 impl CommandOutput for ScopePruneReport {
@@ -443,9 +441,20 @@ impl CommandOutput for ScopePruneReport {
 
         if self.kept_withheld > 0 {
             println!(
-                "{} object(s) were kept because the remote withholds them, or content beneath them, \
-                and may not serve it again.",
+                "{} object(s) were kept because the remote withholds or redacted them, or content \
+                beneath them, and may not serve it again. To delete redacted copies no pallet \
+                or checkout here still names, run \"forklift lower\", then \"forklift redact \
+                apply\", which also names what still holds one.",
                 self.kept_withheld
+            );
+        }
+
+        if self.kept_unconfirmed > 0 {
+            println!(
+                "{} object(s) were kept because the remote did not confirm that it has them, or \
+                content beneath them, though its history names them. The copies here may be the last \
+                ones: tell whoever runs the remote.",
+                self.kept_unconfirmed
             );
         }
 

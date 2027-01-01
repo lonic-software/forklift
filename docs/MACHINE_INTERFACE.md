@@ -85,7 +85,12 @@ control and may leave stdout empty. A consumer that finds no document classifies
 exit status alone. Forklift has no prompt that handles a cancellation itself, so it never
 exits 130 on its own: Ctrl-C anywhere, the passphrase prompt included, is a death by signal.
 
-**Schema 63** (current): the `reset_unvouched_head` error code exists (exit 73). `lift` refuses
+**Schema 64** (current): `store evict`'s result and `scope prune`'s (and the preview a
+`confirmation_required` refusal carries) carry `kept_unconfirmed`, the objects kept because the
+remote did not confirm it has them or content beneath them, though its history names them.
+`kept_withheld` also counts what the remote redacted, and the content beneath and folders above it.
+
+**Schema 63**: the `reset_unvouched_head` error code exists (exit 73). `lift` refuses
 with it before sending a trust reset that is not found to vouch for a pallet head the remote holds:
 the head is not in the history the reset vouches for, or this warehouse lacks a parcel of that
 history and cannot tell (`details` `{pallet, head, missing_parcel}`, where `missing_parcel` is a

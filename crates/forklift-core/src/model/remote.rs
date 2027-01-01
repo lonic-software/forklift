@@ -246,6 +246,22 @@ impl WarehouseInfo {
             .collect()
     }
 
+    /// The hashes this head lists as not served, for a command that frees what it can fetch again:
+    /// what its host withholds, and every redaction it does not report pending. A state this build
+    /// does not know counts, unlike in [`WarehouseInfo::applied_redactions`]: it only keeps a copy.
+    /// A pending one may apply at any time, and a head still deciding one reports it pending too.
+    pub fn unserved(&self) -> std::collections::HashSet<String> {
+        let withheld = self.withheld.iter().flatten().map(|item| &item.hash);
+        let redacted = self
+            .redactions
+            .iter()
+            .flatten()
+            .filter(|redaction| redaction.state != ServedRedactionState::Pending)
+            .map(|redaction| &redaction.hash);
+
+        withheld.chain(redacted).cloned().collect()
+    }
+
     /// The head this remote holds history from for each pallet name: a listed pallet's head, else
     /// the head of its tombstone, which the remote keeps rooted and serves until it is dropped. A
     /// name listed with a tombstone too is taken at its live head, as the holds route walks it.
@@ -587,6 +603,27 @@ pub struct ErrorResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything a head may not serve is listed, a redaction in a state this build does not know
+    /// too; one it reports pending it still serves.
+    ///
+    /// Revert: list only the applied redactions → `odd` is missing → red.
+    #[test]
+    fn what_a_head_may_not_serve_counts_an_unknown_redaction_state() {
+        let info: WarehouseInfo = serde_json::from_str(
+            r#"{"protocol": "1", "pallets": {}, "default_pallet": "main",
+                "withheld": [{"hash": "taken", "statement": "notice", "state": "deleted"}],
+                "redactions": [{"hash": "owed", "state": "deletion_owed"},
+                    {"hash": "gone", "state": "deleted"}, {"hash": "odd", "state": "later"},
+                    {"hash": "pending", "state": "pending"}]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            info.unserved(),
+            ["taken", "owed", "gone", "odd"].map(str::to_string).into_iter().collect()
+        );
+    }
 
     /// Revert: skip the tombstones → "gone" has no head; let them override → "both" reads at its
     /// tombstone.

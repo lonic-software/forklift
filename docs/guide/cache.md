@@ -181,7 +181,8 @@ Evicted 6 object(s), freeing … B; reading one fetches it again from the origin
 
 It keeps the files of every checkout, every parcel and signature, the office and other metadata,
 and anything only this warehouse has, such as stacked work not lifted yet. It first asks the origin
-which history it holds, so it never frees something the origin could not give back.
+which history it holds, and then whether it still has each object of it. An object the origin does not
+confirm stays, with the folders above it.
 
 Both older versions are gone from the disk: `audit` counts the two parcels' folders as held by
 hash alone, and reading the first draft fetches it again:

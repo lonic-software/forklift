@@ -6789,6 +6789,12 @@ A command not listed here either reports only the generic human-message shape `{
       "minimum": 0,
       "type": "integer"
     },
+    "kept_unconfirmed": {
+      "description": "Candidates kept because the remote did not confirm it has them or content beneath them,\nthough its history names them: the copy here may be the last one.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
     "kept_unlifted": {
       "description": "Candidates kept because lifting history the remote does not hold reads them: work stacked\nhere and never lifted, or lifted to a remote head the remote did not confirm. Some may be the\nonly copy, the rest are base trees the lift compares against; a later prune of the same\npath frees them once that history is lifted.",
       "format": "uint",
@@ -6796,7 +6802,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "integer"
     },
     "kept_withheld": {
-      "description": "Candidates kept because the remote's host withholds them, or content beneath them, which the\nremote may not serve again: withheld content, a withheld chunked file's chunks, and the\ntrees on the way to either. A later prune frees them only once the withholding ends.",
+      "description": "Candidates kept because the remote withholds or redacted them, or content beneath them, which\nit may not serve again: the content, a chunked file's chunks, and the trees on the way to\neither. A later prune frees what is withheld once the withholding ends, and the trees above\nredacted content once `redact apply` deleted the copy.",
       "format": "uint",
       "minimum": 0,
       "type": "integer"
@@ -6849,6 +6855,7 @@ A command not listed here either reports only the generic human-message shape `{
     "still_packed",
     "retained_shared",
     "kept_withheld",
+    "kept_unconfirmed",
     "kept_unlifted",
     "kept_for_hauls",
     "kept_for_mirror",
@@ -7769,8 +7776,14 @@ A command not listed here either reports only the generic human-message shape `{
       "minimum": 0,
       "type": "integer"
     },
+    "kept_unconfirmed": {
+      "description": "Objects kept because the origin did not confirm it has them or content beneath them, though\nits history names them: the copy here may be the last one.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
     "kept_withheld": {
-      "description": "Objects kept because the origin's host withholds them or content beneath them, which the\norigin may not serve again: withheld content, a withheld chunked file's chunks, and the trees\non the way to either.",
+      "description": "Objects kept because the origin withholds or redacted them or content beneath them, which it\nmay not serve again: the content, a chunked file's chunks, and the trees on the way to\neither.",
       "format": "uint",
       "minimum": 0,
       "type": "integer"
@@ -7833,6 +7846,7 @@ A command not listed here either reports only the generic human-message shape `{
     "kept_for_checkouts",
     "kept_local",
     "kept_withheld",
+    "kept_unconfirmed",
     "not_held",
     "still_packed",
     "heads_not_lowered",

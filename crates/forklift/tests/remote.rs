@@ -13579,11 +13579,20 @@ fn an_interrupted_evict_leaves_a_readable_warehouse_and_a_rerun_finishes() {
     let held = origin_heads(&area);
     let (plan, stuck) = {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("cached"));
+        let candidates = evict_utils::evict_candidates(
+            &held,
+            &forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap(),
+        )
+        .unwrap();
+        let origin = forklift_core::util::remote_keeps::RemoteHeld {
+            heads: held,
+            confirmed: candidates.into_iter().collect(),
+            ..Default::default()
+        };
         let store_lock = forklift_core::util::lock_utils::StoreLock::acquire().unwrap();
         let serve_lock = forklift_core::util::lock_utils::ServeLock::acquire().unwrap();
         let hold = forklift_core::util::lock_utils::StoreAccessLock::try_exclusive().unwrap();
-        let plan =
-            evict_utils::plan_evict(&held, &std::collections::HashSet::new(), &hold).unwrap();
+        let plan = evict_utils::plan_evict(&origin, &hold).unwrap();
         assert!(plan.to_free.len() >= 3, "the oldest parcel's content is planned");
 
         // The last object goes last; make its folder refuse the delete, so the run stops there.
@@ -15173,6 +15182,55 @@ fn scope_prune_frees_nothing_beyond_the_current_heads_when_the_remote_cannot_ans
     assert_success(&area.forklift("sparse", &["lower"]));
     assert_success(&area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]));
     assert!(!object_present(&area, "sparse", &docs_blob), "after a lower the prune frees it");
+}
+
+/// Without an answer to which objects it has, the remote's history alone never frees anything: the
+/// prune, its preview and the eviction refuse and change nothing.
+#[test]
+fn a_prune_and_an_eviction_refuse_when_the_remote_does_not_say_what_it_has() {
+    let area = TestArea::new("free-missing-unanswered");
+    let server = Server::start(&area, None);
+    prepare_warehouse(&area, "dev", &server.url);
+    area.write_file("dev/src/api/a.txt", "api v1\n");
+    area.write_file("dev/docs/guide.md", "guide v1\n");
+    assert_success(&area.forklift("dev", &["load", "."]));
+    assert_success(&area.forklift("dev", &["stack", "-m", "base"]));
+    assert_success(&area.forklift("dev", &["lift"]));
+
+    let proxy = InterceptingProxy::start(&server.url, move |path| {
+        path.contains("/objects/missing").then(|| {
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        })
+    });
+    assert_success(
+        &area
+            .forklift(".", &["clone", &proxy.url, "sparse", "--only", "src/api", "--only", "docs"]),
+    );
+    assert_success(&area.forklift(".", &["clone", &proxy.url, "cache", "--cache"]));
+    let base = pallet_head(&area, "sparse", "main");
+    let docs_blob = path_object_hash(&area, "sparse", &base, "docs/guide.md");
+    assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
+    let scope_file = area.path("sparse/.forklift/config/fetch-scope");
+    let scope_before = std::fs::read(&scope_file).unwrap();
+
+    let cases: [(&str, &[&str]); 4] = [
+        ("sparse", &["scope", "prune", "docs"]),
+        ("sparse", &["scope", "prune", "--confirm", "docs"]),
+        ("cache", &["store", "evict", "--dry-run"]),
+        ("cache", &["store", "evict"]),
+    ];
+    for (name, args) in cases {
+        let refused = area.forklift(name, args);
+        assert!(!refused.status.success(), "{:?}: {}", args, stdout(&refused));
+        assert!(
+            stderr(&refused).contains("404") && stderr(&refused).contains("nothing was changed"),
+            "{:?}: {}",
+            args,
+            stderr(&refused)
+        );
+    }
+    assert!(object_present(&area, "sparse", &docs_blob), "nothing is freed");
+    assert_eq!(std::fs::read(&scope_file).unwrap(), scope_before, "the fetch scope is unchanged");
 }
 
 /// The entries of warehouse `name`'s held-heads record, as `<head> <pallet>` lines (the header

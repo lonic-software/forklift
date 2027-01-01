@@ -912,6 +912,13 @@ impl Server {
             .trim()
             .to_string()
     }
+
+    /// Lose the loose object `hash` from this server's store, as a damaged disk would.
+    fn lose_object(&self, hash: &str) {
+        let path = self.root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
+        forklift_core::util::file_utils::remove_file(&path)
+            .unwrap_or_else(|error| panic!("{}: {}", path.display(), error));
+    }
 }
 
 /// A head stacked before a redaction came down by `lower` is refused by this warehouse's own check
@@ -2975,7 +2982,14 @@ fn behind_an_applied_redaction(name: &str) -> Behind {
     std::fs::create_dir_all(owner.root.join("other")).unwrap();
     let hash = owner.redact_loaded("other/secret.env", content, "leaked token");
     owner.run_ok(&["lift"]);
-    // The server settles the apply after it answers the write, so its report may lag the lift.
+    wait_until_deleted_at(&server, &hash);
+
+    Behind { server, sparse, cache, leak, hash }
+}
+
+/// Wait until `server` reports the redaction of `hash` applied and its copy deleted: it settles the
+/// apply after it answers the write, so its report may lag the lift.
+fn wait_until_deleted_at(server: &Server, hash: &str) {
     let deleted = serde_json::json!([{ "hash": hash, "state": "deleted" }]);
     let mut info = serde_json::Value::Null;
     for _ in 0..500 {
@@ -2987,8 +3001,6 @@ fn behind_an_applied_redaction(name: &str) -> Behind {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert_eq!(info["redactions"], deleted, "{}", info);
-
-    Behind { server, sparse, cache, leak, hash }
 }
 
 /// `scope fetch` widens a sparse warehouse over history naming content its remote applied a
@@ -3070,6 +3082,117 @@ fn a_cache_reads_content_its_remote_applied_a_redaction_of_as_redacted() {
         refused
     );
     assert!(!fresh.holds_loose(&behind.hash));
+}
+
+/// An eviction keeps a leak its origin redacted, with the folders above it, though the origin still
+/// has the bytes: it serves none of them, and a pallet here may still name the leak. So does one
+/// after a lower applied the redaction but could not delete the copy; `redact apply` deletes it, and
+/// the next eviction frees the folders.
+///
+/// Revert: leave the redacted content out of what the origin does not serve → the leak is evicted →
+/// red.
+#[test]
+fn an_eviction_keeps_what_its_origin_redacted_until_the_copy_is_deleted() {
+    let behind = behind_an_applied_redaction("evict-redacted");
+    let cache = &behind.cache;
+
+    // The refused read leaves the folders above the leak; the leak is put back as a read from before
+    // the redaction would have left it, and at the origin as before its copy was deleted.
+    content_redacted(cache, &["show", &format!("{}:other/secret.env", behind.leak)]);
+    let store_leak = |root: &std::path::Path| {
+        let _scope = forklift_core::globals::StorageRootScope::enter(root);
+        forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+            &forklift_core::model::blob::Blob { content: b"TOKEN=hunter2\n".to_vec() },
+        )
+        .store()
+        .unwrap();
+    };
+    store_leak(&behind.server.root);
+    store_leak(&cache.root);
+    let folder = {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&cache.root);
+        let root = object_utils::load_parcel(&behind.leak).unwrap().tree_hash;
+        forklift_core::util::tree_utils::resolve_subtree_hash(&root, "other").unwrap().unwrap()
+    };
+    assert!(cache.holds_loose(&behind.hash) && cache.holds_loose(&folder));
+    let asked = serde_json::json!({ "hashes": [behind.hash] }).to_string();
+    let (_, missing) = http(&behind.server.url, "POST", "/v1/objects/missing", asked.as_bytes());
+    assert!(!missing.contains(&behind.hash), "the origin has the bytes: {}", missing);
+
+    let evicted = cache.json(&["store", "evict"]);
+    assert_eq!(evicted["ok"], true, "{}", evicted);
+    assert_eq!(evicted["data"]["kept_withheld"], 3, "leak, folder and root: {}", evicted);
+    assert!(cache.holds_loose(&behind.hash) && cache.holds_loose(&folder), "{}", evicted);
+
+    {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&cache.root);
+        let _store_access = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
+        let lowered = cache.json(&["lower"]);
+        assert_eq!(lowered["ok"], true, "{}", lowered);
+    }
+    assert!(applied_record(cache).contains(&behind.hash) && cache.holds_loose(&behind.hash));
+    let evicted = cache.json(&["store", "evict"]);
+    assert_eq!(evicted["data"]["kept_withheld"], 3, "{}", evicted);
+
+    cache.run_ok(&["redact", "apply"]);
+    assert!(!cache.holds_loose(&behind.hash) && cache.holds_loose(&folder));
+    let evicted = cache.json(&["store", "evict"]);
+    assert_eq!(evicted["ok"], true, "{}", evicted);
+    assert_eq!(evicted["data"]["kept_withheld"], 0, "{}", evicted);
+    assert!(!cache.holds_loose(&folder), "{}", evicted);
+}
+
+/// A sparse warehouse's prune keeps a leak its remote redacted, with the folder above it, also once
+/// a lower applied the redaction but could not delete the copy; `redact apply` deletes it, and the
+/// next prune frees the folder.
+///
+/// Revert: leave the redacted content out of what the remote does not serve → the prune frees the
+/// leak → red.
+#[test]
+fn a_prune_keeps_what_its_remote_redacted_until_the_copy_is_deleted() {
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-prune-server-{}", std::process::id())),
+    );
+    let content = b"TOKEN=hunter2\n";
+    let owner = Warehouse::cloned("prune-redacted-owner", &server.url);
+    owner.stack("src/keep.txt", b"keep\n", "keep");
+    owner.stack("other/keep.txt", b"other\n", "other");
+    owner.leaked("other/secret.env", content);
+    owner.run_ok(&["lift"]);
+
+    let sparse = Warehouse::cloned_with(
+        "prune-redacted-sparse",
+        &server.url,
+        &["--only", "other", "--only", "src"],
+    );
+    let hash = owner.redact_loaded("other/secret.env", content, "leaked token");
+    owner.run_ok(&["lift"]);
+    wait_until_deleted_at(&server, &hash);
+    assert!(sparse.holds_loose(&hash), "the history in scope came with the clone");
+
+    sparse.run_ok(&["scope", "narrow", "other"]);
+    let prune = || sparse.json(&["scope", "prune", "--confirm", "other"]);
+    let pruned = prune();
+    assert_eq!(pruned["ok"], true, "{}", pruned);
+    assert_eq!(pruned["data"]["kept_withheld"], 2, "the leak and its folder: {}", pruned);
+    assert!(sparse.holds_loose(&hash), "{}", pruned);
+    assert!(!sparse.holds_loose(&hash_of(b"other\n")), "a served copy is freed: {}", pruned);
+
+    {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&sparse.root);
+        let _store_access = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
+        let lowered = sparse.json(&["lower"]);
+        assert_eq!(lowered["ok"], true, "{}", lowered);
+    }
+    assert!(applied_record(&sparse).contains(&hash) && sparse.holds_loose(&hash));
+    assert_eq!(prune()["data"]["kept_withheld"], 2);
+
+    sparse.run_ok(&["redact", "apply"]);
+    assert!(!sparse.holds_loose(&hash));
+    let pruned = prune();
+    assert_eq!(pruned["ok"], true, "{}", pruned);
+    assert_eq!(pruned["data"]["kept_withheld"], 0, "{}", pruned);
 }
 
 /// A sparse clone fetches the ignore files above its scope, which are in every scope: one that
@@ -4501,6 +4624,58 @@ fn a_prune_keeps_what_the_remote_withholds() {
     );
     assert!(sparse.holds_loose(&film_hash), "the withheld copy is kept: {}", pruned);
     assert!(!sparse.holds_loose(&trailer_hash), "a served copy is freed: {}", pruned);
+}
+
+/// A cache and a sparse warehouse keep their copy of a file the remote lost, though its history
+/// still names it, where they free what the remote still has.
+///
+/// Revert: take every candidate as confirmed → both free the film, the last copy → red.
+#[test]
+fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
+    let server = Server::start(
+        &std::env::temp_dir().join(format!("forklift-lost-content-server-{}", std::process::id())),
+    );
+    let owner = Warehouse::cloned("lost-content-owner", &server.url);
+    owner.stack("media/film.mkv", b"film\n", "film");
+    owner.stack("media/trailer.mkv", b"trailer\n", "trailer");
+    owner.stack("src/keep.txt", b"keep\n", "keep");
+    owner.run_ok(&["lift"]);
+    let old = server.main();
+    owner.stack("media/film.mkv", b"poster\n", "poster");
+    owner.stack("media/trailer.mkv", b"teaser\n", "teaser");
+    owner.run_ok(&["lift"]);
+
+    let cache = Warehouse::cloned_with("lost-content-cache", &server.url, &["--cache"]);
+    for path in ["media/film.mkv", "media/trailer.mkv"] {
+        cache.run_ok(&["show", &format!("{}:{}", old, path)]);
+    }
+    let sparse = Warehouse::cloned_with(
+        "lost-content-sparse",
+        &server.url,
+        &["--only", "media", "--only", "src"],
+    );
+    let (film, trailer) = (hash_of(b"film\n"), hash_of(b"trailer\n"));
+    for copy in [&cache, &sparse] {
+        assert!(copy.holds_loose(&film) && copy.holds_loose(&trailer));
+    }
+
+    server.lose_object(&film);
+
+    let planned = cache.json(&["store", "evict", "--dry-run"]);
+    let evicted = cache.json(&["store", "evict"]);
+    for report in [&planned, &evicted] {
+        assert_eq!(report["ok"], true, "{}", report);
+        assert!(report["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", report);
+    }
+    assert!(cache.holds_loose(&film), "the last copy is kept: {}", evicted);
+    assert!(!cache.holds_loose(&trailer), "a copy the origin has is freed: {}", evicted);
+
+    sparse.run_ok(&["scope", "narrow", "media"]);
+    let pruned = sparse.json(&["scope", "prune", "--confirm", "media"]);
+    assert_eq!(pruned["ok"], true, "{}", pruned);
+    assert!(pruned["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", pruned);
+    assert!(!sparse.holds_loose(&trailer), "a copy the remote has is freed: {}", pruned);
+    assert!(sparse.holds_loose(&film), "the last copy is kept: {}", pruned);
 }
 
 /// A remote holding `media/film.mkv`, `media/trailer.mkv` and `src/code.txt` at `old`; once

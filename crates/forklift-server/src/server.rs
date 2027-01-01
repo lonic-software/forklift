@@ -261,9 +261,9 @@ impl WarehouseHandle {
     /// copy of a head this server listed relies on.
     ///
     /// A root that may lack content (one cloned with `--only` or `--cache`) is refused for
-    /// good. Clients treat a served head as proof that the server holds its whole closure:
-    /// scope prune frees local copies of what the remote heads reach, so such a root would let a
-    /// client free content the server cannot serve back. Checking once, here, is enough because a
+    /// good. Clients treat a served head as proof that the server took in its whole closure: an
+    /// origin move relies on it alone, so such a root would let a client count on content the
+    /// server cannot serve back. Checking once, here, is enough because a
     /// full root never turns into one: the warehouse marker records the mode when the warehouse is
     /// prepared and nothing rewrites it, and the fetch scope can be set only on a warehouse already
     /// recorded as sparse.

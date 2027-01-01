@@ -65,6 +65,7 @@ pub mod recovery_utils;
 pub mod redaction_deleter;
 pub mod redaction_utils;
 pub mod ref_heal;
+pub mod remote_keeps;
 pub mod remote_utils;
 pub mod repair_utils;
 pub mod reseal_utils;

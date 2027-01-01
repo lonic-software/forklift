@@ -6,11 +6,11 @@
 //! each object it frees in the sealed-by-hash record first, so that a later read refills it from
 //! the origin instead of reading it as lost.
 //!
-//! What may go is decided by the origin's heads, not by asking it about each object. The caller
-//! passes the heads the origin holds (its live pallet heads, its tombstone heads, and the recorded
-//! heads it confirmed it still holds); the origin keeps the closure of exactly those, so an object
-//! they reach stays fetchable until a ref changes there. The evictable set is the present content
-//! of that closure, minus what this warehouse must keep:
+//! What may go is decided by the origin's heads and by asking it about each object they reach. The
+//! heads (its live pallet heads, its tombstone heads, and the recorded heads it confirmed) say what
+//! the origin keeps, so an object they reach stays there until a ref changes; the question says the
+//! object is there now, which a damaged origin's heads do not ([`remote_keeps`]). The evictable set
+//! is the present content of that closure, minus what this warehouse must keep:
 //!
 //! - every meta pallet, in full: trust and metadata reads must never need the network;
 //! - each checkout's base parcel tree, in the main tree and in every bay: the next `stocktake`
@@ -19,10 +19,11 @@
 //!   own trees, not their ancestry;
 //! - every staged inventory leaf, and a chunked one's chunks: staged work must never depend on the
 //!   network, even when it shares a blob with history the origin holds;
-//! - content the origin's host withholds (its handshake's withheld list), a withheld recipe's
-//!   chunks, and every tree on the way to one: the origin may no longer serve it, so the copy here
-//!   is kept, and a tree above it with it, since a sweep only keeps what a present path from a root
-//!   reaches.
+//! - content the origin withholds or redacted (its handshake lists both), such a recipe's chunks,
+//!   and every tree on the way to one: the origin may no longer serve it, so the copy here is kept,
+//!   and a tree above it with it, since a sweep only keeps what a present path from a root reaches;
+//! - content the origin did not confirm it has, with the recipe and every tree above it: the copy
+//!   here may be the last one.
 //!
 //! History only this warehouse holds (unlifted work, a haul, a deleted pallet's head) is never in
 //! the origin's closure, so it is never evicted, with no special case: the subtraction does it.
@@ -44,8 +45,9 @@
 //! evicted too is never met by a walk, so its record is dropped, and a whole evicted history leaves
 //! only the records of its root trees and of what a kept tree still names.
 
-use crate::util::lock_utils::{ServeLock, StoreAccessExclusive, StoreLock};
+use crate::util::lock_utils::{ServeLock, StoreAccessExclusive, StoreAccessLock, StoreLock};
 use crate::util::progress_utils::Progress;
+use crate::util::remote_keeps::{RemoteHeld, RemoteKeeps};
 use crate::util::sealed_utils::{self, At, SealOp, Tolerated};
 use crate::util::{
     bay_utils, cache_miss, cherry_pick_utils, file_utils, gc_utils, merge_utils, object_utils,
@@ -67,6 +69,10 @@ pub struct EvictPlan {
     /// in both lists.
     pub to_drop: HashSet<String>,
 
+    /// What the repack must carry over though no local root may reach it: every parcel the origin's
+    /// heads reach here, and every object they reach that is not in `to_evict`.
+    pub to_carry: HashSet<String>,
+
     /// Whether a repack runs: `to_drop` is not empty, or a packed delta's base is an object only a
     /// loose copy holds, which the repack must re-encode before that copy is freed.
     pub repack: bool,
@@ -82,9 +88,13 @@ pub struct EvictPlan {
     /// picking bay, a trust pin, or staged work.
     pub kept_local: usize,
 
-    /// Objects that stay because the origin's host withholds them, or they lead to such content:
-    /// a withheld file's content, a withheld recipe's chunks, and the trees above either.
+    /// Objects that stay because the origin withholds or redacted them, or they lead to such
+    /// content: the file's content, a recipe's chunks, and the trees above either.
     pub kept_withheld: usize,
+
+    /// Objects that stay because the origin did not confirm it has them, or they lead to such
+    /// content, though its history names them.
+    pub kept_unconfirmed: usize,
 
     /// Present content only local history reaches, which the origin is not known to hold.
     pub not_held: usize,
@@ -125,6 +135,32 @@ pub struct EvictStats {
     pub record_bound_skipped: Option<String>,
 }
 
+/// The objects to ask the origin about before [`plan_evict`]: the present content its history
+/// reaches, what the plan will keep for another reason included, since an object kept today may
+/// lose that reason after the trees above it were evicted.
+///
+/// # Arguments
+/// * `held_heads`    - The heads the origin holds, as in [`RemoteHeld::heads`].
+/// * `_store_access` - Shared store access, so that no deleter runs during the walk. Released
+///   before the origin is asked; what changes until the plan is then kept as not confirmed.
+///
+/// # Returns
+/// * `Err(String)` - As for [`plan_evict`]: an absent object the record does not hold.
+pub fn evict_candidates(
+    held_heads: &[String],
+    _store_access: &StoreAccessLock,
+) -> Result<Vec<String>, String> {
+    held_content(held_heads)
+}
+
+/// [`evict_candidates`] under whichever store access the caller holds.
+fn held_content(held_heads: &[String]) -> Result<Vec<String>, String> {
+    let _unfetched = cache_miss::Unfetched::enter();
+    let parcels = sorted(gc_utils::collect_reachable_for_sweep(held_heads)?);
+
+    Ok(walk_held(&parcels, &sealed_utils::read_tolerated()?, &RemoteHeld::default())?.present)
+}
+
 /// Plan an eviction under the exclusive store access the caller keeps until [`carry_out`] returns:
 /// a writer must not dedup against a planned object and publish a reference to it between the plan
 /// and the delete.
@@ -133,10 +169,8 @@ pub struct EvictStats {
 /// stop at, never a fetch (the hook could not take its shared hold under this exclusive one anyway).
 ///
 /// # Arguments
-/// * `held_heads`    - The heads the origin holds, from a trusted handshake: its live pallet and
-///   tombstone heads and the recorded heads it confirmed.
-/// * `withheld`      - The content the origin's host withholds, from the same handshake, which it
-///   may not serve again: never evicted.
+/// * `origin`        - What the origin answered: its heads and withheld content from a trusted
+///   handshake, and which of [`evict_candidates`] it has.
 /// * `_store_access` - Exclusive store access, held until [`carry_out`] returns.
 ///
 /// # Returns
@@ -145,8 +179,7 @@ pub struct EvictStats {
 ///   hold it (damage: `heal` repairs the record first), or a local root, the
 ///   record or the store cannot be read. Nothing is changed.
 pub fn plan_evict(
-    held_heads: &[String],
-    withheld: &HashSet<String>,
+    origin: &RemoteHeld,
     _store_access: &StoreAccessExclusive,
 ) -> Result<EvictPlan, String> {
     let _unfetched = cache_miss::Unfetched::enter();
@@ -155,14 +188,14 @@ pub fn plan_evict(
 
     let mut heads_not_lowered = 0;
     let mut distinct: HashSet<&String> = HashSet::new();
-    for head in held_heads {
+    for head in &origin.heads {
         if distinct.insert(head) && !file_utils::is_present_for_sweep(head)? {
             heads_not_lowered += 1;
         }
     }
 
-    let held_parcels = sorted(gc_utils::collect_reachable_for_sweep(held_heads)?);
-    let held = walk_held(&held_parcels, &tolerated, withheld)?;
+    let held_parcels = sorted(gc_utils::collect_reachable_for_sweep(&origin.heads)?);
+    let held = walk_held(&held_parcels, &tolerated, origin)?;
 
     let bay_dirs = bay_utils::all_bay_state_dirs()?;
     let sources = recovery_utils::gc_root_sources(
@@ -210,28 +243,32 @@ pub fn plan_evict(
         to_evict: Vec::new(),
         to_free: Vec::new(),
         to_drop: HashSet::new(),
+        to_carry: held_parcels.into_iter().collect(),
         repack: false,
         to_record: Vec::new(),
         kept_for_checkouts: 0,
         kept_local: 0,
         kept_withheld: 0,
+        kept_unconfirmed: 0,
         not_held: local,
         heads_not_lowered,
         to_unseal: Vec::new(),
-        held_heads: held_heads.to_vec(),
+        held_heads: origin.heads.clone(),
     };
 
     for hash in held.present {
-        if checkout_keep.contains(&hash) {
-            plan.kept_for_checkouts += 1;
+        let kept = if checkout_keep.contains(&hash) {
+            &mut plan.kept_for_checkouts
         } else if local_keep.contains(&hash)
             // An applied redaction holds an absence only as a file's content: a tree, a parcel or
             // a chunk stored under its hash, freed, could neither be recorded nor held.
             || (tolerated.applied.contains(&hash) && !redaction_utils::holds_as_file_content(&hash))
         {
-            plan.kept_local += 1;
-        } else if held.withheld.contains(&hash) {
-            plan.kept_withheld += 1;
+            &mut plan.kept_local
+        } else if held.keeps.withheld.contains(&hash) {
+            &mut plan.kept_withheld
+        } else if held.keeps.unconfirmed.contains(&hash) {
+            &mut plan.kept_unconfirmed
         } else {
             // Present (the walk said so), so an object no pack holds is loose. One a pack holds
             // may have a loose copy too, which nothing else would delete.
@@ -243,7 +280,10 @@ pub fn plan_evict(
                 plan.to_drop.insert(hash.clone());
             }
             plan.to_evict.push(hash);
-        }
+            continue;
+        };
+        *kept += 1;
+        plan.to_carry.insert(hash);
     }
 
     // A redaction applied here is never recorded as held by the remote: the append drops it, so
@@ -273,7 +313,8 @@ pub fn plan_evict(
         .filter(|hash| {
             checkout_keep.contains(hash)
                 || local_keep.contains(hash)
-                || held.withheld.contains(hash)
+                || held.keeps.withheld.contains(hash)
+                || held.keeps.unconfirmed.contains(hash)
         })
         .collect();
 
@@ -319,9 +360,15 @@ pub fn carry_out(
         // Every evicted object, loose ones too: a loose one is present while the repack runs, so
         // it must not become a target or a path base either.
         let evicted: HashSet<String> = plan.to_evict.iter().cloned().collect();
-        bytes_freed +=
-            pack_utils::repack_evicting(&evicted, store_lock, serve_lock, store_access, progress)?
-                .pack_bytes_freed;
+        bytes_freed += pack_utils::repack_evicting(
+            &evicted,
+            &plan.to_carry,
+            store_lock,
+            serve_lock,
+            store_access,
+            progress,
+        )?
+        .pack_bytes_freed;
 
         for hash in &plan.to_drop {
             if pack_utils::is_in_packs(hash)? {
@@ -364,15 +411,13 @@ fn record(plan: &EvictPlan) -> Result<(), String> {
 }
 
 /// What the walk of the origin's closure found.
-struct HeldClosure {
+struct HeldClosure<'a> {
     /// The present content objects, each before every parent it has in the list.
     present: Vec<String>,
     /// Every object met, present or not: the whole closure the origin holds.
     seen: HashSet<String>,
-    /// The objects kept for withheld content: each present withheld object met, every chunk a
-    /// present withheld recipe names (present or not, and so not always in `present`), and every
-    /// present tree that names one of them.
-    withheld: HashSet<String>,
+    /// What stays because the origin may not serve it again.
+    keeps: RemoteKeeps<'a>,
 }
 
 /// Walk the content closure of `parcels`, the parcels the origin's heads reach, children before
@@ -381,23 +426,22 @@ struct HeldClosure {
 /// record is meant to cover every absence in a cache, so this one is damage, and recording it now
 /// would claim the origin holds what may simply be lost.
 ///
-/// Beside it, the walk gathers what stays for `withheld` content ([`HeldClosure::withheld`]): a
-/// tree is judged once every child is, so one naming a kept object is kept too.
-fn walk_held(
+/// Beside it, the walk gathers what stays on `origin`'s account ([`HeldClosure::keeps`]): a tree is
+/// judged once every child is, so one naming a kept object is kept too.
+fn walk_held<'a>(
     parcels: &[String],
     sealed: &Tolerated,
-    withheld: &HashSet<String>,
-) -> Result<HeldClosure, String> {
+    origin: &'a RemoteHeld,
+) -> Result<HeldClosure<'a>, String> {
     /// One step of the explicit post-order walk: a tree to expand (with the object that named it,
-    /// for the error), or one whose children are all done (with every child it names, when any
-    /// content is withheld).
+    /// for the error), or one whose children are all done, with every child it names.
     enum Step {
         Expand { hash: String, named_by: String },
         Finalize { hash: String, children: Vec<String> },
     }
 
     let mut closure =
-        HeldClosure { present: Vec::new(), seen: HashSet::new(), withheld: HashSet::new() };
+        HeldClosure { present: Vec::new(), seen: HashSet::new(), keeps: RemoteKeeps::new(origin) };
     let mut stack: Vec<Step> = Vec::new();
 
     for parcel in parcels.iter().rev() {
@@ -411,12 +455,7 @@ fn walk_held(
             // child met before through another tree was judged then: trees form no cycle, so it
             // was finalized before this one.
             Step::Finalize { hash, children } => {
-                if withheld.contains(&hash)
-                    || children.iter().any(|child| closure.withheld.contains(child))
-                {
-                    closure.withheld.insert(hash.clone());
-                }
-
+                closure.keeps.tree(&hash, &children);
                 closure.present.push(hash);
                 continue;
             }
@@ -433,14 +472,11 @@ fn walk_held(
 
         let tree = object_utils::load_tree(&hash)?;
 
-        let children = if withheld.is_empty() {
-            Vec::new()
-        } else {
-            tree.get_files()
-                .map(|(_, file)| file.hash.clone())
-                .chain(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()))
-                .collect()
-        };
+        let children = tree
+            .get_files()
+            .map(|(_, file)| file.hash.clone())
+            .chain(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()))
+            .collect();
         stack.push(Step::Finalize { hash: hash.clone(), children });
 
         for (_, file) in tree.get_files() {
@@ -450,29 +486,23 @@ fn walk_held(
                 continue;
             }
 
-            let kept = withheld.contains(&file.hash);
-            if kept {
-                closure.withheld.insert(file.hash.clone());
-            }
-
             // A chunked entry names a recipe whose chunks only it reaches: they go before it, read
             // while it is still present, so a killed run that freed some leaves the rest listed.
-            // A withheld recipe keeps every chunk, one met first through another recipe too: the host
-            // also withholds the chunks only that recipe names, which nothing here tells from shared ones.
-            if file.item_type.is_chunked() {
-                for chunk in object_utils::recipe_chunk_hashes(&file.hash)? {
-                    if kept {
-                        closure.withheld.insert(chunk.clone());
-                    }
-
-                    if closure.seen.insert(chunk.clone())
-                        && held_present(&chunk, At::Chunk, &file.hash, sealed)?
-                    {
-                        closure.present.push(chunk);
-                    }
+            let chunks = if file.item_type.is_chunked() {
+                object_utils::recipe_chunk_hashes(&file.hash)?
+            } else {
+                Vec::new()
+            };
+            for chunk in &chunks {
+                if closure.seen.insert(chunk.clone())
+                    && held_present(chunk, At::Chunk, &file.hash, sealed)?
+                {
+                    closure.keeps.chunk(chunk);
+                    closure.present.push(chunk.clone());
                 }
             }
 
+            closure.keeps.file(&file.hash, &chunks);
             closure.present.push(file.hash.clone());
         }
 
@@ -637,6 +667,18 @@ mod tests {
     fn store_access() -> StoreAccessExclusive {
         crate::util::lock_utils::StoreAccessLock::try_exclusive()
             .expect("no other holder in a test root")
+    }
+
+    /// The plan against an origin that has everything its `held_heads` reach.
+    fn plan_evict(
+        held_heads: &[String],
+        withheld: &HashSet<String>,
+        hold: &StoreAccessExclusive,
+    ) -> Result<EvictPlan, String> {
+        let confirmed = held_content(held_heads)?.into_iter().collect();
+        let origin =
+            RemoteHeld { heads: held_heads.to_vec(), withheld: withheld.clone(), confirmed };
+        super::plan_evict(&origin, hold)
     }
 
     /// [`carry_out`] under the store and serve locks `evict` takes, acquired here.
@@ -869,6 +911,96 @@ mod tests {
                 && plan.to_evict.contains(&root)
                 && plan.to_evict.contains(&shared_chunk)
         );
+    }
+
+    /// An object the origin lacks stays, with every recipe and tree above it, and is no longer
+    /// recorded as held by the origin; what the origin has beside them goes.
+    ///
+    /// Revert: judge only the object itself, in the plan's loop → the trees are evicted → red.
+    /// Revert: leave the kept objects recorded → `film` still reads as held → red.
+    #[test]
+    fn plan_keeps_what_the_origin_lacks_and_the_trees_above_it() {
+        use crate::util::gc_utils::tests::{store_chunk, store_recipe};
+        let _scratch = Scratch::new("unconfirmed");
+
+        let film = store_blob("film\n");
+        let beside = store_blob("beside\n");
+        let inner = store_tree(&[
+            ("beside.txt", &beside, DirEntryType::Normal),
+            ("film.bin", &film, DirEntryType::Normal),
+        ]);
+        let (lost_chunk, chunk) = (store_chunk(b"lost"), store_chunk(b"chunk"));
+        let recipe = store_recipe(&[(lost_chunk.clone(), 4), (chunk.clone(), 5)]);
+        let big = store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]);
+        let served = store_blob("served\n");
+        let served_dir = store_tree(&[("served.txt", &served, DirEntryType::Normal)]);
+        let root = store_tree(&[
+            ("big", &big, DirEntryType::Tree),
+            ("inner", &inner, DirEntryType::Tree),
+            ("served", &served_dir, DirEntryType::Tree),
+        ]);
+        let held = store_parcel(&root, Vec::new());
+        set_main(&held);
+        position(None);
+        sealed_utils::append(&[(SealOp::Record, film.as_str())]).unwrap();
+
+        let heads = vec![held];
+        let mut confirmed: HashSet<String> = held_content(&heads).unwrap().into_iter().collect();
+        assert!(confirmed.remove(&film) && confirmed.remove(&lost_chunk), "both are asked");
+        let origin = RemoteHeld { heads, confirmed, ..Default::default() };
+
+        let hold = store_access();
+        let plan = super::plan_evict(&origin, &hold).unwrap();
+
+        let evicted: HashSet<&String> = plan.to_evict.iter().collect();
+        assert_eq!(evicted, [&beside, &chunk, &served, &served_dir].into_iter().collect());
+        assert_eq!(
+            plan.kept_unconfirmed, 6,
+            "film, inner, the chunk, its recipe, big and the root tree"
+        );
+
+        carry(&plan, &hold).unwrap();
+        for hash in [&film, &inner, &lost_chunk, &recipe, &big, &root] {
+            assert!(present(hash), "{} is kept", hash);
+        }
+        let recorded = sealed_utils::read_tolerated().unwrap().sealed;
+        assert!(!recorded.contains(&film), "a last copy is not recorded as the origin's");
+    }
+
+    /// The repack an eviction runs carries over what the plan kept, though no local pallet names the
+    /// history any more, with its parcel.
+    ///
+    /// Revert: give the repack nothing to carry → it drops the film as garbage → red.
+    #[test]
+    fn the_repack_carries_over_what_the_plan_kept() {
+        let _scratch = Scratch::new("carried");
+        let film = store_blob("film\n");
+        let beside = store_blob("beside\n");
+        let root = store_tree(&[
+            ("beside.txt", &beside, DirEntryType::Normal),
+            ("film.bin", &film, DirEntryType::Normal),
+        ]);
+        let held = store_parcel(&root, Vec::new());
+        let other = store_blob("other\n");
+        let other_root = store_tree(&[("other.txt", &other, DirEntryType::Normal)]);
+        set_main(&store_parcel(&other_root, Vec::new()));
+        position(None);
+        pack_utils::compact(false, false, false, &Progress::NONE).unwrap();
+
+        let heads = vec![held.clone()];
+        let mut confirmed: HashSet<String> = held_content(&heads).unwrap().into_iter().collect();
+        assert!(confirmed.remove(&film));
+        let origin = RemoteHeld { heads, confirmed, ..Default::default() };
+
+        let hold = store_access();
+        let plan = super::plan_evict(&origin, &hold).unwrap();
+        assert!(plan.repack && plan.to_evict == [beside.clone()], "{:?}", plan.to_evict);
+
+        carry(&plan, &hold).unwrap();
+        assert!(!present(&beside));
+        for hash in [&film, &root, &held] {
+            assert!(present(hash), "{} is kept", hash);
+        }
     }
 
     #[test]

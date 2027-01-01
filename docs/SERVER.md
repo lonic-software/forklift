@@ -62,9 +62,9 @@ does not parse is refused as damage, and so is a fetch scope (`.forklift/config/
 root that is not partial: a `--warehouses` server answers `503` with no `Retry-After` and the
 record's code (`fetch_scope_stray`, `sealed_damaged`, `unavailable_damaged` or `origin_damaged`),
 naming `forklift heal` where heal rebuilds the record. Clients trust a server to
-hold every object its pallet heads reach, and `scope prune`, `evict` and `remote move` rely on that,
-so such a root could lead a client to free content it can never fetch back. To serve a cloned
-copy, clone it without `--only` or `--cache`. A clone that has not finished is
+hold every object its pallet heads reach, and `remote move` relies on that (`scope prune` and `store
+evict` also ask it about each object before they free their copy), so such a root could lead a
+client to free content it can never fetch back. To serve a cloned copy, clone it without `--only` or `--cache`. A clone that has not finished is
 not served either (`503` from a `--warehouses` server) until it is resumed or deleted.
 
 A root is a warehouse only once `prepare` has marked it: its `.forklift` folder holds the
