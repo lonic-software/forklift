@@ -2982,7 +2982,14 @@ fn behind_an_applied_redaction(name: &str) -> Behind {
     std::fs::create_dir_all(owner.root.join("other")).unwrap();
     let hash = owner.redact_loaded("other/secret.env", content, "leaked token");
     owner.run_ok(&["lift"]);
-    // The server settles the apply after it answers the write, so its report may lag the lift.
+    wait_until_deleted_at(&server, &hash);
+
+    Behind { server, sparse, cache, leak, hash }
+}
+
+/// Wait until `server` reports the redaction of `hash` applied and its copy deleted: it settles the
+/// apply after it answers the write, so its report may lag the lift.
+fn wait_until_deleted_at(server: &Server, hash: &str) {
     let deleted = serde_json::json!([{ "hash": hash, "state": "deleted" }]);
     let mut info = serde_json::Value::Null;
     for _ in 0..500 {
@@ -2994,8 +3001,6 @@ fn behind_an_applied_redaction(name: &str) -> Behind {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert_eq!(info["redactions"], deleted, "{}", info);
-
-    Behind { server, sparse, cache, leak, hash }
 }
 
 /// `scope fetch` widens a sparse warehouse over history naming content its remote applied a
@@ -3135,6 +3140,59 @@ fn an_eviction_keeps_what_its_origin_redacted_until_the_copy_is_deleted() {
     assert_eq!(evicted["ok"], true, "{}", evicted);
     assert_eq!(evicted["data"]["kept_withheld"], 0, "{}", evicted);
     assert!(!cache.holds_loose(&folder), "{}", evicted);
+}
+
+/// A sparse warehouse's prune keeps a leak its remote redacted, with the folder above it, also once
+/// a lower applied the redaction but could not delete the copy; `redact apply` deletes it, and the
+/// next prune frees the folder.
+///
+/// Revert: leave the redacted content out of what the remote does not serve → the prune frees the
+/// leak → red.
+#[test]
+fn a_prune_keeps_what_its_remote_redacted_until_the_copy_is_deleted() {
+    let server = Server::start(
+        &std::env::temp_dir()
+            .join(format!("forklift-redaction-prune-server-{}", std::process::id())),
+    );
+    let content = b"TOKEN=hunter2\n";
+    let owner = Warehouse::cloned("prune-redacted-owner", &server.url);
+    owner.stack("src/keep.txt", b"keep\n", "keep");
+    owner.stack("other/keep.txt", b"other\n", "other");
+    owner.leaked("other/secret.env", content);
+    owner.run_ok(&["lift"]);
+
+    let sparse = Warehouse::cloned_with(
+        "prune-redacted-sparse",
+        &server.url,
+        &["--only", "other", "--only", "src"],
+    );
+    let hash = owner.redact_loaded("other/secret.env", content, "leaked token");
+    owner.run_ok(&["lift"]);
+    wait_until_deleted_at(&server, &hash);
+    assert!(sparse.holds_loose(&hash), "the history in scope came with the clone");
+
+    sparse.run_ok(&["scope", "narrow", "other"]);
+    let prune = || sparse.json(&["scope", "prune", "--confirm", "other"]);
+    let pruned = prune();
+    assert_eq!(pruned["ok"], true, "{}", pruned);
+    assert_eq!(pruned["data"]["kept_withheld"], 2, "the leak and its folder: {}", pruned);
+    assert!(sparse.holds_loose(&hash), "{}", pruned);
+    assert!(!sparse.holds_loose(&hash_of(b"other\n")), "a served copy is freed: {}", pruned);
+
+    {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&sparse.root);
+        let _store_access = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
+        let lowered = sparse.json(&["lower"]);
+        assert_eq!(lowered["ok"], true, "{}", lowered);
+    }
+    assert!(applied_record(&sparse).contains(&hash) && sparse.holds_loose(&hash));
+    assert_eq!(prune()["data"]["kept_withheld"], 2);
+
+    sparse.run_ok(&["redact", "apply"]);
+    assert!(!sparse.holds_loose(&hash));
+    let pruned = prune();
+    assert_eq!(pruned["ok"], true, "{}", pruned);
+    assert_eq!(pruned["data"]["kept_withheld"], 0, "{}", pruned);
 }
 
 /// A sparse clone fetches the ignore files above its scope, which are in every scope: one that
