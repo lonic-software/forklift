@@ -3335,16 +3335,6 @@ fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
     )
 }
 
-/// How long a create waits for the requests still running on the folder that was there before.
-const REPLACED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Whether the handle live for `id` is one whose folder was replaced.
-fn serves_replaced(state: &AppState, id: &str) -> bool {
-    state.warehouses.lock().is_ok_and(|registry| {
-        registry.entries.get(id).is_some_and(|entry| entry.handle.is_replaced())
-    })
-}
-
 /// The refusal of a request for a warehouse whose folder was replaced while it was served, until the
 /// server serves the folder there now: a `503` the client waits out.
 fn replaced_refusal() -> HandlerError {
@@ -3995,25 +3985,16 @@ async fn put_warehouse(
 
             // Serve it the way every request does: the registry's handle when this warehouse is
             // already served (a re-PUT stays an idempotent 200), else a locked one built under
-            // the registry mutex, so exactly one handle ever exists per
-            // warehouse. Never `serving` directly: the serve lock refuses even its own holder.
-            // A handle of the folder that was here before refuses the empty task, and is let go by
-            // a later resolve once the requests still running on it end.
-            let deadline = tokio::time::Instant::now() + REPLACED_WAIT;
-            let served = loop {
-                let served = match resolve_warehouse(&state, &params) {
-                    Ok(handle) => request_blocking(handle, || Ok(())).await,
-                    Err(error) => Err(error),
-                };
-
-                if served.is_ok()
-                    || !serves_replaced(&state, &id)
-                    || tokio::time::Instant::now() >= deadline
-                {
-                    break served;
-                }
-                tokio::time::sleep(DRAIN_POLL).await;
-            };
+            // the registry mutex, so exactly one handle ever exists per warehouse. Never `serving`
+            // directly: the serve lock refuses even its own holder. The empty task is what finds a
+            // handle of the folder that was here before; one more resolve lets that handle go,
+            // unless a request still runs on it, which is the client's to wait out.
+            let resolve_and_look =
+                async || request_blocking(resolve_warehouse(&state, &params)?, || Ok(())).await;
+            let mut served = resolve_and_look().await;
+            if served.as_ref().is_err_and(|error| *error == replaced_refusal()) {
+                served = resolve_and_look().await;
+            }
 
             match served {
                 Err(error) => error_response(error),

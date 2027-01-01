@@ -126,10 +126,10 @@ running does not notice its folder move, and a copy written over the folder in p
 at all. When a live server finds the folder deleted or replaced by another, at a request or within
 seconds by itself, it logs an `ERROR` line that names the folder. Requests are then refused with a
 `503` until those still running on the old folder end, and after that the server serves the folder
-there now, or answers `404` when there is none. A `PUT` that makes the warehouse again waits a few
-seconds for them; it can still answer `503` with the warehouse created, and the next one answers
-`200`. Under `--root`, requests are refused until the server is restarted: the one that finds the
-folder with a `503`, every other with a `409`.
+there now, or answers `404` when there is none. A `PUT` that makes the warehouse again meanwhile
+creates it and answers `503`, and the next one after those requests end answers `200`. Under
+`--root`, requests are refused until the server is restarted: the one that finds the folder with a
+`503`, every other with a `409`.
 
 One server serves a base folder at a time. A second server on the same folder is refused at
 startup; the lock is a kernel lock on `<base>/.forklift-server.lock`, so a crashed server leaves

@@ -58,13 +58,13 @@ async fn a_replaced_warehouse_is_served_afresh_under_its_own_locks() {
     let _ = forklift_core::util::file_utils::remove_dir_all(&base);
 }
 
-/// A warehouse whose folder is gone is a 404 once its handle is let go, and one made again by a
-/// `PUT` is served by it, under its own locks, once a request still on the old folder ends.
+/// A warehouse whose folder is gone is a 404 once its handle is let go. One made again by a `PUT` is
+/// served by it, under its own locks; while a request still runs on the old folder the `PUT` is a
+/// 503, and the next one after it ends a 200.
 ///
 /// Reverts: answer the create without the empty task → the lock is not held after the 201 → red.
-/// Do not wait for the old handle, or only when the create finds it itself → a 503 in place of the
-/// 201 → red.
-/// Read a missing lock file as a failed look → a 500 in place of the 503 → red.
+/// Resolve only once → a 503 in place of the 201 → red. Read a missing lock file as a failed look →
+/// a 500 in place of the 201 → red.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_warehouse_made_again_is_served_by_its_create() {
@@ -74,30 +74,30 @@ async fn a_warehouse_made_again_is_served_by_its_create() {
     assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
     settle(&state, "w1").await;
 
-    for (aside, found_before) in [("aside", false), ("aside2", true)] {
-        let old = resolve_handle(&state, &warehouse_params("w1")).unwrap();
-        forklift_core::util::file_utils::rename(base.join("w1"), base.join(aside)).unwrap();
-        if found_before {
-            assert!(old.check_folder().is_err());
-        }
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            drop(old);
-        });
-
-        let created = put_warehouse(
+    let put = || {
+        put_warehouse(
             State(Arc::clone(&state)),
             Extension(Principal::Static),
             Path(warehouse_params("w1")),
         )
-        .await;
-        assert_eq!(created.status(), StatusCode::CREATED, "{aside}");
-        assert!(serve_lock_held(&base, "w1"), "the new folder's lock is held");
-        assert!(!serve_lock_held(&base, aside), "the old folder's is free");
-        let served = handshake(&state, warehouse_params("w1")).await;
-        assert_eq!(served.status(), StatusCode::OK, "{aside}");
-        settle(&state, "w1").await;
-    }
+    };
+
+    forklift_core::util::file_utils::rename(base.join("w1"), base.join("aside")).unwrap();
+    assert_eq!(put().await.status(), StatusCode::CREATED);
+    assert!(serve_lock_held(&base, "w1"), "the new folder's lock is held");
+    assert!(!serve_lock_held(&base, "aside"), "the old folder's is free");
+    assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
+    settle(&state, "w1").await;
+
+    let old = resolve_handle(&state, &warehouse_params("w1")).unwrap();
+    forklift_core::util::file_utils::rename(base.join("w1"), base.join("aside2")).unwrap();
+    assert_eq!(put().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(base.join("w1").is_dir(), "created though not served yet");
+    drop(old);
+    assert_eq!(put().await.status(), StatusCode::OK);
+    assert!(serve_lock_held(&base, "w1"), "the new folder's lock is held");
+    assert_eq!(handshake(&state, warehouse_params("w1")).await.status(), StatusCode::OK);
+    settle(&state, "w1").await;
 
     forklift_core::util::file_utils::remove_dir_all(base.join("w1")).unwrap();
     let found = handshake(&state, warehouse_params("w1")).await;
