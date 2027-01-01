@@ -1238,6 +1238,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // presence is answered by the object store (an S3 HEAD).
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
+        // The current head the new one must be built on: any but the office head that a re-genesis
+        // adopted, which the next office lift moves away from (§8.7).
+        let built_on = request.old_head.as_deref().filter(|old_head| {
+            !is_office || anchor.as_ref().and_then(|a| a.adopts.as_deref()) != Some(*old_head)
+        });
+
         scratch.scoped(|| -> HeadResult<()> {
             let mut mirror = Mirror::default();
 
@@ -1358,7 +1364,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             .map_err(|refusal| {
                 let blames_the_lift = matches!(refusal, audit_utils::ClosureRefusal::MisKinded(_));
                 let lost_head = || {
-                    let old_head = request.old_head.as_deref().filter(|_| !blames_the_lift)?;
+                    let old_head = built_on.filter(|_| !blames_the_lift)?;
                     self.check_current_head(old_head).err()
                 };
 
@@ -1387,15 +1393,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 }
             }
 
-            // 2. Fast-forward, with the one sanctioned exception: the office lift right
-            // after a re-genesis, moving away from the anchor's adopted pin (§8.7).
-            if let Some(old_head) = &request.old_head {
-                let adopted_reset = is_office
-                    && anchor.as_ref().and_then(|a| a.adopts.as_deref()) == Some(old_head.as_str());
-
-                if !adopted_reset
-                    && !merge_utils::is_ancestor(old_head, &request.new_head)
-                        .map_err(HeadError::internal)?
+            // 2. Fast-forward.
+            if let Some(old_head) = built_on {
+                if !merge_utils::is_ancestor(old_head, &request.new_head)
+                    .map_err(HeadError::internal)?
                 {
                     return Err(HeadError::conflict(
                         "The update is not a fast-forward; the protocol has no force push. \
@@ -1404,10 +1405,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     ));
                 }
                 // The checks skip what the new history shares with the old head, so none may have
-                // noticed that it is lost. An adopted head is not part of the new history.
-                if !adopted_reset {
-                    self.check_current_head(old_head)?;
-                }
+                // noticed that it is lost.
+                self.check_current_head(old_head)?;
             }
 
             // Every head a user pallet takes can be checked out, judged against the old head or a

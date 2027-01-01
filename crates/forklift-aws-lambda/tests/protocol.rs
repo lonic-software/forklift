@@ -751,7 +751,8 @@ fn a_refusal_over_a_lost_current_head_is_the_heads_own_damage() {
 /// tree: with it lost, the update would land on a head nobody can check out. A warm scratch that
 /// still holds the current head's parcel does not make up for a store that lost it either.
 ///
-/// Revert: read the current head only when the closure is refused → both updates land → red.
+/// Revert: read the current head only when the closure is refused → over the lost tree the update
+/// lands, and over the lost parcel another check refuses it, not naming the head → red.
 #[test]
 fn an_update_over_a_lost_current_head_never_lands() {
     for lost in ["tree", "parcel"] {
@@ -773,6 +774,8 @@ fn an_update_over_a_lost_current_head_never_lands() {
         head.objects.delete_canonical(gone).expect("lose it");
         let refused = update_main(&head, Some(&old_head), &merge).expect_err(lost);
         assert_eq!(refused.status, Status::Internal, "{}: {}", lost, refused.message);
+        let named = format!("The pallet's current head {} cannot be read", old_head);
+        assert!(refused.message.contains(&named), "{}: {}", lost, refused.message);
         assert_eq!(user_head(&head, "main"), Some(old_head.clone()), "{}", lost);
 
         head.objects.put_verified(gone, &bytes).expect("restore it");
@@ -5364,7 +5367,7 @@ fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
 /// The way out of that state, in the order a lift after the re-genesis takes it: the office
 /// history the new anchor adopts, under the anchor held, then the reset, then the new office.
 // Revert: `adopts_mismatch` answers an unborn office as it answers a moved one → the refusal
-// names no lift. Revert: read an adopted head as any current one → the new office is a `500`.
+// names no lift. Revert: read an adopted head as any current one → a `500` both times.
 #[test]
 fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted() {
     let area = Area::new("stopped-first-lift");
@@ -5412,8 +5415,18 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
         head.put_trust(&Principal::Static, &reset).expect("the reset"),
         TrustResult::Established
     );
-    // The new office is not built on the one it replaces, so losing that one does not hold it back.
+    // The new office is not built on the one it replaces, so losing that one neither holds it back
+    // nor hides what the lift itself lacks.
     head.objects.delete_canonical(&old_office).expect("lose the adopted head");
+    let bytes = head.objects.get(&new_office).expect("read").expect("the new office");
+    let tree = object_utils::parse_parcel_bytes(&new_office, &bytes).expect("a parcel").tree_hash;
+    let bytes = head.objects.get(&tree).expect("read").expect("its tree");
+    head.objects.delete_canonical(&tree).expect("lose its tree");
+    let err = lift(Some(&old_office), &new_office).expect_err("the new office lacks its tree");
+    assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
+    assert_eq!(refusal_code(&err.message), Some(RefusalCode::RemoteHistoryIncomplete));
+    head.objects.put_verified(&tree, &bytes).expect("upload its tree");
+
     lift(Some(&old_office), &new_office).expect("the new office");
     assert_eq!(head.handshake().expect("handshake").pallets.get(&office_wire), Some(&new_office));
 }

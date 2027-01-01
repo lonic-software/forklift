@@ -739,7 +739,9 @@ checks every reference before building the path and sends only valid ones.
    `new_head` and `old_head` (parents, trees, blobs) are present, else `422` — a ref must
    never point at missing history. When the remote cannot read `old_head`'s parcel or root
    tree, or its own record of redacted or withheld content to judge an absence, the
-   refusal is a `503` or a `500`, never that `422`. An object whose hash is an applied
+   refusal is a `503` or a `500`, never that `422`. The serverless head makes one
+   exception, an `old_head` that a re-genesis adopted: the new office shares no history
+   with it, so what the lift lacks is still a `422`. An object whose hash is an applied
    redaction is the one absence allowed. Each present object must also be the kind the
    entry naming it needs: a blob at a file entry, a recipe at a chunked one, and a chunk
    in a recipe's list. An entry naming an object of another kind is `422` with `code`
