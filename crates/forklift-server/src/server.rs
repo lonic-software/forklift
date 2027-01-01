@@ -3983,12 +3983,9 @@ async fn put_warehouse(
                 emit_event(&state, event);
             }
 
-            // Serve it the way every request does: the registry's handle when this warehouse is
-            // already served (a re-PUT stays an idempotent 200), else a locked one built under
-            // the registry mutex, so exactly one handle ever exists per warehouse. Never `serving`
-            // directly: the serve lock refuses even its own holder. The empty task is what finds a
-            // handle of the folder that was here before; one more resolve lets that handle go,
-            // unless a request still runs on it, which is the client's to wait out.
+            // Served as every request is, through the registry, never by `serving` directly: the
+            // serve lock refuses even its own holder. The empty task finds a handle of the folder
+            // that was here before, and one more resolve lets it go unless a request runs on it.
             let resolve_and_look =
                 async || request_blocking(resolve_warehouse(&state, &params)?, || Ok(())).await;
             let mut served = resolve_and_look().await;

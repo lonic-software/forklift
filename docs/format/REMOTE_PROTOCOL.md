@@ -39,7 +39,7 @@ safe path component of at most 100 characters: lowercase ASCII letters, digits, 
 no leading `.` or `-`, no trailing `.`, and no Windows device name as its stem, the same
 portable rules a pallet-name component follows), and `409`
 when something that is not a warehouse already holds the id. Of concurrent creations of one new
-id, exactly one answers `201`.
+id, at most one answers `201`.
 
 **Authentication** is optional and out of protocol scope beyond the carrier: when a
 remote requires it, the client sends `Authorization: Bearer <token>` on every request.
@@ -70,7 +70,7 @@ unreachable, or its folder may just have been removed or replaced on the server,
 be at capacity for costly requests (ref updates, pallet deletions, trust installs and batch
 fetches). The request can be sent again after the wait. One case changes something first: a
 `PUT /warehouses/{id}` that created the warehouse but could not start serving it yet, whose retry
-answers `200`.
+answers `200` once it is served.
 
 One `503` from forklift-server has no `Retry-After`: damage only the server's operator can repair.
 It is refused, nothing changed, and waiting does not end it. `code` names the damage, `message`

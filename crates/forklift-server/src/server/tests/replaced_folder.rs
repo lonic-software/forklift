@@ -64,7 +64,7 @@ async fn a_replaced_warehouse_is_served_afresh_under_its_own_locks() {
 ///
 /// Reverts: answer the create without the empty task → the lock is not held after the 201 → red.
 /// Resolve only once → a 503 in place of the 201 → red. Read a missing lock file as a failed look →
-/// a 500 in place of the 201 → red.
+/// a 500 in place of the last 503 → red.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_warehouse_made_again_is_served_by_its_create() {

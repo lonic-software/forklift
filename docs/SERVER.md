@@ -116,7 +116,7 @@ curl -X PUT -H "Authorization: Bearer <admin-secret>" http://…/warehouses/<id>
 
 Creation requires the static token; an open server refuses it (`403`). It answers `201` when it
 created the warehouse and `200` when the warehouse already existed. Of several PUTs racing for the
-same new id, exactly one gets the `201` (and emits `warehouse_created`). A warehouse appears fully
+same new id, at most one gets the `201`, and one `warehouse_created` is emitted. A warehouse appears fully
 prepared or not at all: it is prepared in a hidden `.creating-…` folder and renamed into place. An
 empty folder at `<id>` is taken over. Anything else at `<id>` that is not a warehouse is refused
 with `409`. Leftover `.creating-…` folders from a crash are removed at the next startup.
