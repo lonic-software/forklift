@@ -86,13 +86,17 @@ mod tests {
         Blob { content }
     }
 
-    /// Put `object` in a pack of its own, whole or as a delta on `base`.
+    /// Put `object` in a pack of its own, whole or as a delta on `base`. A second object tells the
+    /// packs of two such deltas apart: a pack is named by its objects and their lengths alone.
     fn pack(object: &LooseObject, base: Option<&LooseObject>) {
         let record = match base {
             Some(base) => delta_record(&base.hash, &base.content, &object.content),
             None => full_record(&object.content),
         };
-        write_named_pack(&[(object.hash.clone(), record)]);
+        let on = base.map_or("whole", |base| &base.hash);
+        let filler = LooseObjectBuilder::build_blob(&Blob { content: on.as_bytes().to_vec() });
+        let filler_record = full_record(&filler.content);
+        write_named_pack(&[(object.hash.clone(), record), (filler.hash, filler_record)]);
     }
 
     fn put_loose(object: &LooseObject) {
