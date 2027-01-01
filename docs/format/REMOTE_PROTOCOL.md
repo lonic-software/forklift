@@ -66,8 +66,8 @@ already zstd streams (bundles, batches) are marked `identity` and never re-wrapp
 and is a refusal for now, sent before the request changed anything. The warehouse may be drained
 while content redacted or withheld from it is deleted (below), settling which redacted content it no
 longer serves (below), under maintenance, or not yet servable, or a hook it depends on may be
-unreachable, or the server may be at capacity for costly requests (ref updates, pallet deletions,
-trust installs and batch fetches). The request can be sent again after the wait.
+unreachable, or its folder may just have been removed or replaced on the server, or the server may be
+at capacity for costly requests (ref updates, pallet deletions, trust installs and batch fetches). The request can be sent again after the wait.
 
 One `503` from forklift-server has no `Retry-After`: damage only the server's operator can repair.
 It is refused, nothing changed, and waiting does not end it. `code` names the damage, `message`
@@ -110,6 +110,10 @@ its route, past the gate at its start, which may already have written: it gets a
 `Retry-After` while that lease holds, and its message says what it wrote before then stays. A
 write that finds the format record changed and changed back while it was being made is also a `503`
 without `Retry-After`, whatever the lease.
+
+A `serve --root` server whose warehouse's folder was removed or replaced while it ran answers the
+request that finds it `503` with `Retry-After`, and every later one `409` with no `code`, until its
+operator restarts it.
 
 A warehouse whose trust file a newer version of Forklift wrote, or, before it is first served, that
 file's copy, is refused when forklift-server starts serving it: `serve --root` does not start, and a

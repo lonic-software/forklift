@@ -1057,6 +1057,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   refused as the server's damage and logged, in place of telling the client to lift again. A
   warehouse it once refused to serve is checked afresh at the next request.
 
+- **`forklift-server` notices a warehouse whose folder was deleted or replaced while it ran.** It
+  went on serving the new folder while its locks were still on the old one, so a `gc`, a full repack
+  or a second server could work on the new folder at the same time and delete what a lift had just
+  sent. It now refuses the next request with a `503` and logs an error. Under `--warehouses` it then
+  serves the new folder under new locks; under `--root` it refuses every request until it is
+  restarted.
+
 - **`store compact` no longer destroys content it packs.** With `--all`, or when run automatically,
   for an eviction or for a redaction, it could store two objects each as a difference from the other
   and then remove the good copies. Without `--all` it could pack more than a thousand versions of a

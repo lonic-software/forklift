@@ -3593,8 +3593,8 @@ fn reported_request_failure(error: tokio::task::JoinError) -> HandlerError {
 }
 
 /// Run blocking storage work inside the warehouse's scope, as [`blocking`] does, unless its folder
-/// was replaced ([`WarehouseHandle::check_folder`]), handing back a task that did not finish as it is, for a caller that has state to settle before it reports it
-/// or raises it again.
+/// was replaced ([`WarehouseHandle::check_folder`]), handing back a task that did not finish as it
+/// is, for a caller that has state to settle before it reports it or raises it again.
 async fn scoped_storage_task<T: Send + 'static>(
     warehouse: Arc<WarehouseHandle>,
     work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
