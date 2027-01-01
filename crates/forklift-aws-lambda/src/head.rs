@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+use forklift_core::enums::object_type::ObjectType;
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::remote::{
@@ -2393,27 +2394,52 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// every warehouse that takes the anchor later fetches that history from here.
     ///
     /// The whole closure is walked, as the lift audit walks it: the adopted chain is an office
-    /// chain, so its parcels, trees and record blobs are mirrored into a scratch and checked
-    /// there, with the chunk and recipe seams answered by the object store. The scratch is a new
-    /// one: a [`pooled`](Self::pooled) one may still hold what the store has lost since.
+    /// chain, so its parcels, trees and record blobs are mirrored into the scratch and checked
+    /// there, with the chunk and recipe seams answered by the object store. A
+    /// [`pooled`](Self::pooled) scratch may hold what the store has lost since, so the store is
+    /// asked about everything the mirror met, in one bulk probe.
     fn require_adopted_history(&self, anchor: &TrustAnchorDto) -> Result<(), HeadError> {
         let Some(adopts) = anchor.adopts.as_deref() else {
             return Ok(());
         };
 
-        let scratch = Scratch::new().map_err(HeadError::internal)?;
+        let scratch = self.scratch().map_err(HeadError::internal)?;
 
         scratch.scoped(|| -> HeadResult<()> {
             let mut mirror = Mirror::default();
             materialize(&self.objects, adopts, true, None, &mut mirror)
                 .map_err(HeadError::internal)?;
 
+            let stored: BTreeMap<String, Option<ObjectType>> = self
+                .objects
+                .kinds(&mirror.met())
+                .map_err(HeadError::internal)?
+                .into_iter()
+                .collect();
+            let absent: Vec<&str> = stored
+                .iter()
+                .filter(|(_, kind)| kind.is_none())
+                .map(|(hash, _)| hash.as_str())
+                .collect();
+
             let verify_closure = |head: &str| {
+                if !absent.is_empty() {
+                    return Err(format!(
+                        "objects it lacks: {}, {}",
+                        absent.len(),
+                        absent[..absent.len().min(3)].join(", ")
+                    ));
+                }
+
                 audit_utils::verify_parcel_closure_with(
                     head,
                     None,
                     audit_utils::ClosureReads {
-                        probe: &|hash| self.objects.kind(hash).map(ObjectProbe::kind),
+                        // A record the mirror could not read was not met, so the store is asked.
+                        probe: &|hash| match stored.get(hash) {
+                            Some(kind) => Ok(ObjectProbe::kind(*kind)),
+                            None => self.objects.kind(hash).map(ObjectProbe::kind),
+                        },
                         chunks_probe: &|chunks| chunk_probe(&self.objects, chunks),
                         load_recipe_chunks: &|hash| {
                             let bytes = self

@@ -29,6 +29,7 @@ use forklift_aws_lambda::store::{
 };
 use forklift_aws_lambda::{AsyncBridge, BatchCut, BatchDelivery, BatchResult, Head};
 
+use forklift_core::enums::object_type::ObjectType;
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::globals::StorageRootScope;
 use forklift_core::model::remote::{
@@ -5261,8 +5262,7 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
 
 /// A re-genesis over an office whose history the head lost some of is refused before it seals, though
 /// this container mirrored that history before the loss, and lands once it is uploaded again.
-// Revert: drop the re-genesis's history check from `put_trust`, or walk it in the pooled scratch →
-// the anchor lands → red.
+// Revert: drop the re-genesis's history check from `put_trust` → the anchor lands → red.
 #[test]
 fn a_re_genesis_adopting_history_the_head_lost_is_refused_until_it_is_uploaded_again() {
     let (held, office_head) = office_history();
@@ -5951,6 +5951,71 @@ fn a_first_anchor_adopting_history_the_head_does_not_hold_is_refused() {
 
     upload_all(&head, &harvest);
     head.put_trust(&Principal::Static, &anchor).expect("adopted history held");
+}
+
+/// An anchor is refused whichever single object of the history it adopts the store lacks, a parcel,
+/// a tree or a record, whether or not this container mirrored that object before the store lost it.
+// Revert: stop asking the store about what the mirror met → the warm rows land → red. Revert: take a
+// record the mirror did not meet as present → the cold record rows land → red.
+#[test]
+fn an_anchor_adopting_history_that_lacks_any_one_object_is_refused() {
+    let area = Area::new("adopts-lacks-one");
+    prepare(&area, "wh");
+    area.forklift("wh", &["office", "enroll"]);
+    area.forklift("wh", &["office", "rotate"]);
+    let harvest = harvest(&area.path("wh"));
+    let adopts = harvest.head_of("@office").expect("office head");
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        adopts: Some(adopts.clone()),
+        boundary: Vec::new(),
+        ..harvest.trust.clone().expect("trust")
+    };
+    let store_without = |lacking: Option<&str>| {
+        let store = MemoryObjectStore::new();
+        for (hash, bytes) in &harvest.objects {
+            if Some(hash.as_str()) != lacking {
+                store.put_verified(hash, bytes).expect("seed");
+            }
+        }
+        store
+    };
+    let put = |store: MemoryObjectStore, scratch: &str| {
+        let deadline = std::time::SystemTime::now() + std::time::Duration::from_secs(600);
+        Head::pooled(store, MemoryRefStore::new(), scratch, deadline)
+            .put_trust(&Principal::Static, &anchor)
+    };
+    let run = format!("lacks-one-{}-{}", std::process::id(), unique_suffix());
+
+    let whole = store_without(None);
+    let warm = format!("{}-warm", run);
+    let mut mirror = Mirror::default();
+    Scratch::shared(&warm)
+        .expect("shared scratch")
+        .scoped(|| materialize(&whole, &adopts, true, None, &mut mirror))
+        .expect("mirror the whole history");
+    let history = mirror.met();
+    let kinds: Vec<_> = history.iter().map(|hash| whole.kind(hash).expect("kind")).collect();
+    for kind in [ObjectType::Parcel, ObjectType::Tree, ObjectType::Blob] {
+        assert!(kinds.iter().filter(|held| **held == Some(kind)).count() > 1, "{:?}", kind);
+    }
+
+    for (at, hash) in history.iter().enumerate() {
+        for scratch in [warm.clone(), format!("{}-{}", run, at)] {
+            let err = put(store_without(Some(hash)), &scratch)
+                .expect_err(&format!("{} {:?} is missing", scratch, kinds[at]));
+            assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
+            assert!(
+                err.message.contains("does not hold that history completely")
+                    && err.message.contains(&hash[2..]),
+                "{}: {}",
+                hash,
+                err.message
+            );
+        }
+    }
+
+    assert_eq!(put(whole, &warm).expect("the history is whole"), TrustResult::Established);
 }
 
 /// A first anchor's adopted history is held strictly: one naming content a redaction applied
