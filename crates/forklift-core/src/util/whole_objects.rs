@@ -10,9 +10,7 @@
 use std::collections::HashSet;
 
 use crate::globals::forklift_root;
-use crate::util::file_utils;
-use crate::util::pack_utils;
-use crate::util::taint_utils;
+use crate::util::{file_utils, pack_utils, taint_utils};
 
 /// Whether the store holds `hash` whole. Any one copy is enough, of the object and of each base.
 /// The cost is an index lookup and a record header for each delta in the object's chain.
@@ -184,6 +182,32 @@ mod tests {
 
         pack(&base, None);
         assert!(is_held_whole(&object.hash).unwrap());
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// A loose copy beside a delta that cannot be rebuilt is not vouched for while a taint stands,
+    /// as no loose copy is: the question is refused, never answered.
+    ///
+    /// Revert: drop the taint check → the loose copy counts as held → red.
+    #[test]
+    fn a_loose_copy_beside_a_broken_delta_is_not_vouched_for_under_a_taint() {
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::activate();
+        let (root, _scope) = warehouse("whole-taint");
+        let (object, base) = (version(1), version(2));
+        let record = delta_record(&base.hash, &base.content, &object.content);
+        write_named_pack(&[(object.hash.clone(), record[..20].to_vec())]);
+        put_loose(&object);
+        assert!(is_held_whole(&object.hash).unwrap());
+
+        let unrelated = forklift_root().join("objects").join("ff").join("unrelated");
+        taint_utils::record_taint(&[unrelated.as_path()]).unwrap();
+        let refused = is_held_whole(&object.hash).unwrap_err();
+        assert!(refused.contains(taint_utils::GATE_TAINT_MARKER), "{}", refused);
+
+        taint_utils::test_clear_gate(&forklift_root());
         let _ = file_utils::remove_dir_all(&root);
     }
 
