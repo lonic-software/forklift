@@ -1798,6 +1798,16 @@ fn reload_packs() -> Result<Arc<PackSet>, String> {
     Ok(packs)
 }
 
+/// Compare the cached pack set with the pack folder and reload it if the folder has changed.
+///
+/// A presence check trusts a hit in the cached set without a look at the disk, so a pack removed
+/// behind this process (a backup restored in place, a warehouse deleted and created again) still
+/// reads as held. A server calls this once per request, before it vouches for content: a client
+/// that is told an object is held does not upload it, and may free its own copy.
+pub fn refresh_cached_packs() -> Result<(), String> {
+    reloaded_if_stale(&*loaded_packs()?).map(drop)
+}
+
 /// Revalidate `cached` against the pack folder after a lookup in it missed, reloading when the
 /// folder has moved on: `Ok(Some(fresh))` when it reloaded (retry the lookup there), `Ok(None)`
 /// when `cached` is still current.
@@ -2349,7 +2359,12 @@ pub fn invalidate_cache() {
     // are only ever a delta's dictionary, so keeping them is never wrong, but it would make every
     // read built on them fail its fast attempt until they age out. Only this warehouse's entries
     // go (the key's objects-root prefix), so a reload here costs another warehouse nothing.
-    unverified_base_cache().remove_prefixed(&file_utils::read_cache_key(""));
+    unverified_base_cache().remove_prefixed(&file_utils::read_cache_prefix());
+}
+
+/// Drop the unverified delta bases whose key starts with `prefix`.
+pub(crate) fn forget_unverified_bases(prefix: &str) {
+    unverified_base_cache().remove_prefixed(prefix);
 }
 
 /// Forget everything this process holds about the current warehouse's objects: its pack set

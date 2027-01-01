@@ -1048,6 +1048,15 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`forklift-server` no longer answers from memory for content it has lost.** When a warehouse's
+  packed objects disappeared while the server ran, for example because a backup was restored in
+  place, or the warehouse was deleted and created again, the server still answered that it had them,
+  and a lift reported success without sending them. The server now checks the packs on disk before
+  it says what it holds. Before it moves a pallet, it reads what the lift changes from disk. A lift
+  on top of a head it has lost, or one it cannot judge because its own records do not read, is
+  refused as the server's damage and logged, in place of telling the client to lift again. A
+  warehouse it once refused to serve is checked afresh at the next request.
+
 - **`store compact` no longer destroys content it packs.** With `--all`, or when run automatically,
   for an eviction or for a redaction, it could store two objects each as a difference from the other
   and then remove the good copies. Without `--all` it could pack more than a thousand versions of a

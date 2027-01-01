@@ -309,9 +309,9 @@ impl WarehouseHandle {
             // not busy. By the mode alone, which says what the root holds whatever its fetch scope
             // file does: a partial root with a damaged one is still partial, not damaged. The
             // records read below without a lock are damage when they do not parse, which no wait
-            // mends: the origin and unavailable records are only ever replaced whole, and a sealed
-            // record appended to meanwhile shows at most part of one frame past its end, which
-            // reads as a torn tail, not damage.
+            // mends: the origin record is only ever replaced whole, and a sealed record appended to
+            // meanwhile shows at most part of one frame past its end, which reads as a torn tail,
+            // not damage.
             if warehouse_utils::warehouse_mode().map_err(ServingRefusal::Unreadable)?
                 != warehouse_utils::WarehouseMode::Full
             {
@@ -326,19 +326,13 @@ impl WarehouseHandle {
             if origin_utils::read_origin().map_err(ServingRefusal::Unreadable)?.is_some() {
                 return Err(ServingRefusal::Origin);
             }
-            // An entry the store holds again is no gap: only the absent ones count.
-            let unavailable = unavailable::absent_count().map_err(ServingRefusal::Unreadable)?;
-            if unavailable > 0 {
-                return Err(ServingRefusal::Unavailable(unavailable));
-            }
-
             // A trust file a newer Forklift wrote: every read of the anchor would refuse it,
             // uncoded, so a request would answer a 500 that tells the client only that the server
             // failed. So is its copy where a first serve would refuse one, uncoded
             // (`refuse_unsettled_trust`). A root served before serves beside such a copy; a trust
             // install there is refused on its own ([`refuse_newer_trust_copy`]). After the
-            // refusals that hold whatever version wrote the trust file, before the locks. A file or
-            // a served state that cannot be read is left to the reads that judge it.
+            // refusals above, which hold whatever version wrote the trust file, and before the
+            // locks. A file or a served state that cannot be read is left to the reads that judge it.
             let first = forklift_core::util::tombstone_utils::served_state().is_ok_and(|state| {
                 state == forklift_core::util::tombstone_utils::ServedState::Never
             });
@@ -355,6 +349,16 @@ impl WarehouseHandle {
             let store_access = StoreAccessLock::try_shared_or_held()
                 .map_err(ServingRefusal::Unreadable)?
                 .map_err(ServingRefusal::Busy)?;
+
+            // Until the store-access hold, another process could delete objects, so nothing cached
+            // before it is trusted, such as the pack set an earlier refused attempt loaded.
+            pack_utils::forget_warehouse();
+
+            // An entry the store holds again is no gap: only the absent ones count.
+            let unavailable = unavailable::absent_count().map_err(ServingRefusal::Unreadable)?;
+            if unavailable > 0 {
+                return Err(ServingRefusal::Unavailable(unavailable));
+            }
 
             if !forklift_core::util::tombstone_utils::mark_served(wait)
                 .map_err(ServingRefusal::Unreadable)?
@@ -3977,6 +3981,8 @@ async fn post_missing(
 
     let gate = Arc::clone(&warehouse);
     let result = request_blocking(warehouse, move || {
+        pack_utils::refresh_cached_packs().map_err(internal)?;
+
         // A chunk an owed deletion withholds is missing here, as `GET` answers it: a lift naming
         // it uploads it. Content the host withholds is never missing, held or not: this head
         // takes none of it, and its ref writes tolerate its absence.
@@ -4062,6 +4068,9 @@ async fn post_holds(
 
     let result = request_blocking(warehouse, move || {
         let _permit = permit;
+        // A prune frees history on a `held`, so the walk must not read it from a pack that is gone.
+        pack_utils::refresh_cached_packs().map_err(internal)?;
+
         let head = match pallet_utils::get_pallet_head_in(pallet_ref.namespace, &pallet_ref.name)
             .map_err(internal)?
         {
@@ -4122,6 +4131,8 @@ async fn post_upload_targets(
 
     let gate = Arc::clone(&warehouse);
     let result = request_blocking(warehouse, move || {
+        pack_utils::refresh_cached_packs().map_err(internal)?;
+
         let (applied, withheld) = (read_applied()?, read_withheld()?);
 
         // A redacted hash refuses the lift: the client checks its history against its own
@@ -4600,6 +4611,10 @@ async fn put_trust(
                         Ok(Some(event))
                     }
                     None => {
+                        // The closure check below reads the packs this lists, which must be the ones on
+                        // disk.
+                        pack_utils::refresh_cached_packs().map_err(internal)?;
+
                         // No anchor is held and nothing says one was ([`office_utils::read_trust_anchor`]
                         // refuses a lost one). The install below conditions on the office still being
                         // unborn, so a bay of this warehouse enrolling meanwhile refuses it.
@@ -4724,6 +4739,9 @@ async fn post_ref_update(
 
         let pallet_rules = if is_meta { meta_tree::meta_rules(&bare) } else { None };
 
+        // The closure check below reads the packs this lists, which must be the ones on disk.
+        pack_utils::refresh_cached_packs().map_err(internal)?;
+
         // The closure check's proof, kept from the first attempt for the ones after it.
         let mut verified_closure: Option<pallet_utils::VerifiedClosure> = None;
         let mut attempt = 0;
@@ -4815,7 +4833,10 @@ async fn post_ref_update(
                     &request.new_head,
                     request.old_head.as_deref(),
                 )
-                .map_err(|refusal| unprocessable(refusal.for_ref_update()))?,
+                .map_err(|refusal| match refusal.for_ref_update() {
+                    audit_utils::RefUpdateAnswer::Refused(message) => unprocessable(message),
+                    audit_utils::RefUpdateAnswer::StoreDamaged(message) => damage_refusal(message),
+                })?,
             };
 
             // An early refusal too, after the closure check, so its walk of the new history reads
@@ -12136,6 +12157,393 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
+    /// Pack every loose object of the current warehouse.
+    fn pack_loose_objects() {
+        pack_utils::compact(
+            false,
+            false,
+            false,
+            &forklift_core::util::progress_utils::Progress::NONE,
+        )
+        .unwrap();
+    }
+
+    /// Empty the pack folder of the warehouse at `root` behind the process's back, as restoring a
+    /// backup in its place does.
+    fn lose_the_packs(root: &std::path::Path) {
+        let folder = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").join("pack");
+        let packs: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
+        assert!(!packs.is_empty(), "there is a pack to lose");
+        for pack in packs {
+            forklift_core::util::file_utils::remove_file(pack.unwrap().path()).unwrap();
+        }
+    }
+
+    /// Delete the loose copy of `hash` in the warehouse at `root` behind the process's back.
+    fn lose_the_loose_object(root: &std::path::Path, hash: &str) {
+        let objects = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects");
+        forklift_core::util::file_utils::remove_file(objects.join(&hash[..2]).join(&hash[2..]))
+            .unwrap();
+    }
+
+    /// A parcel of the warehouse at `root` that this process has read, its tree included, from a
+    /// pack that is now gone. No part of it is loose: looking a loose object up revalidates the
+    /// cached packs, which would hide a check that does not refresh them itself.
+    fn parcel_read_from_a_lost_pack(root: &std::path::Path) -> String {
+        let _scope = StorageRootScope::enter(root);
+        let head = store_bare_parcel("read, then lost");
+        pack_loose_objects();
+        file_utils::retrieve_object_by_hash(&head).unwrap();
+        let tree = object_utils::empty_tree_hash().unwrap();
+        file_utils::retrieve_object_by_hash(&tree).unwrap();
+        object_utils::load_tree_shared(&tree).unwrap();
+        lose_the_packs(root);
+
+        head
+    }
+
+    /// An object whose pack is gone from a served warehouse is asked for again, so a lift uploads
+    /// it instead of leaving the client the only copy.
+    ///
+    /// Revert: `post_upload_targets` stops refreshing the cached packs → the object is `present` →
+    /// red.
+    #[tokio::test]
+    async fn a_lift_is_asked_for_an_object_whose_pack_is_gone() {
+        let root = scratch_dir("upload-targets-lost-pack");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let hash = {
+            let _scope = StorageRootScope::enter(&root);
+            let hash = store_bare_parcel("packed, then lost");
+            pack_loose_objects();
+            hash
+        };
+        let negotiated = || async {
+            let response = post_upload_targets(
+                State(Arc::clone(&state)),
+                Path(PathParams::new()),
+                Json(UploadTargetsRequest { session: "s".to_string(), hashes: vec![hash.clone()] }),
+            )
+            .await;
+            let answer: UploadTargetsResponse =
+                serde_json::from_str(&body_text(response).await).unwrap();
+            (answer.present, answer.direct)
+        };
+        assert_eq!(negotiated().await, (vec![hash.clone()], vec![]), "the packed object is held");
+
+        lose_the_packs(&root);
+
+        assert_eq!(negotiated().await, (vec![], vec![hash.clone()]));
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// `missing` lists an object whose pack is gone, as the upload negotiation does.
+    ///
+    /// Revert: `post_missing` stops refreshing the cached packs → nothing is missing → red.
+    #[tokio::test]
+    async fn an_object_whose_pack_is_gone_is_missing() {
+        let root = scratch_dir("missing-lost-pack");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let hash = {
+            let _scope = StorageRootScope::enter(&root);
+            let hash = store_bare_parcel("packed, then lost");
+            pack_loose_objects();
+            hash
+        };
+        let missing = || async {
+            let response = post_missing(
+                State(Arc::clone(&state)),
+                Path(PathParams::new()),
+                Json(MissingObjectsRequest { hashes: vec![hash.clone()] }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+            body["missing"].clone()
+        };
+        assert_eq!(missing().await, serde_json::json!([]), "the packed object is held");
+
+        lose_the_packs(&root);
+
+        assert_eq!(missing().await, serde_json::json!([hash]));
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// A pallet does not hold history whose pack is gone, though this process has read it: a
+    /// `scope prune` frees its own copy of what the server says it holds.
+    ///
+    /// Revert: `post_holds` stops refreshing the cached packs → the walk reads the lost head from
+    /// memory and answers `held` → red.
+    #[tokio::test]
+    async fn history_whose_pack_is_gone_is_not_answered_as_held() {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+
+        let root = scratch_dir("holds-lost-pack");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let parent = {
+            let _scope = StorageRootScope::enter(&root);
+            let parent = store_bare_parcel("the parent");
+            let mut head =
+                LooseObjectBuilder::build_parcel(&forklift_core::model::parcel::Parcel {
+                    tree_hash: object_utils::empty_tree_hash().unwrap(),
+                    parents: vec![parent.clone()],
+                    actions: Vec::new(),
+                    description: Some("the head".to_string()),
+                });
+            head.store().unwrap();
+            pallet_utils::update_pallet_head(
+                "main",
+                None,
+                &head.hash,
+                &pallet_utils::RefPreconditions::NONE,
+            )
+            .unwrap();
+            pack_loose_objects();
+            parent
+        };
+        let answer = || async {
+            let response = post_holds(
+                State(Arc::clone(&state)),
+                Path(ref_update_params("main")),
+                Json(HoldsRequest { candidates: vec![parent.clone()] }),
+            )
+            .await;
+            let holds: HoldsResponse = serde_json::from_str(&body_text(response).await).unwrap();
+            holds.holds.get(&parent).cloned()
+        };
+        assert_eq!(answer().await, Some(HoldAnswer::Held), "the packed history is held");
+
+        lose_the_packs(&root);
+
+        assert_eq!(answer().await, Some(HoldAnswer::Unknown));
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// A ref update over history whose pack is gone is refused, though this process has read that
+    /// history before: a ref must never point at content the server does not hold.
+    ///
+    /// Revert: `post_ref_update` stops refreshing the cached packs, or the closure check stops
+    /// entering `FreshReads` → the ref lands → red.
+    #[tokio::test]
+    async fn a_ref_update_over_a_pack_that_is_gone_is_refused() {
+        let root = scratch_dir("ref-lost-pack");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let head = parcel_read_from_a_lost_pack(&root);
+        let update = || {
+            post_ref_update(
+                State(Arc::clone(&state)),
+                Extension(Principal::Open),
+                Path(ref_update_params("main")),
+                Json(RefUpdateRequest { old_head: None, new_head: head.clone(), tombstone: None }),
+            )
+        };
+
+        let refused = update().await.into_response();
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(refused).await;
+        assert!(body.contains(&head[2..]), "the refusal names the lost parcel: {}", body);
+
+        // With the parcel uploaded again but not its tree, what was read of the tree before the
+        // pack was lost does not stand in for it.
+        let tree = {
+            let _scope = StorageRootScope::enter(&root);
+            store_bare_parcel("read, then lost");
+            object_utils::empty_tree_hash().unwrap()
+        };
+        lose_the_loose_object(&root, &tree);
+        let refused = update().await.into_response();
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(refused).await;
+        assert!(body.contains(&tree[2..]), "the refusal names the lost tree: {}", body);
+
+        // Uploaded whole, the same update lands.
+        {
+            let _scope = StorageRootScope::enter(&root);
+            store_bare_parcel("read, then lost");
+        }
+        assert_eq!(update().await.into_response().status(), StatusCode::OK);
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// The same for a tree that was never packed: no pack is lost with it, so nothing tells the
+    /// process that what it cached of the tree is out of date.
+    ///
+    /// Revert: the closure check stops entering `FreshReads` → the ref lands → red.
+    #[tokio::test]
+    async fn a_ref_update_over_a_loose_tree_that_is_gone_is_refused() {
+        let root = scratch_dir("ref-lost-loose-tree");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let (head, tree) = {
+            let _scope = StorageRootScope::enter(&root);
+            let head = store_bare_parcel("its tree is read, then lost");
+            let tree = object_utils::empty_tree_hash().unwrap();
+            object_utils::load_tree_shared(&tree).unwrap();
+            (head, tree)
+        };
+        lose_the_loose_object(&root, &tree);
+
+        let refused = post_ref_update(
+            State(state),
+            Extension(Principal::Open),
+            Path(ref_update_params("main")),
+            Json(RefUpdateRequest { old_head: None, new_head: head, tombstone: None }),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(refused).await;
+        assert!(body.contains(&tree[2..]), "the refusal names the lost tree: {}", body);
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// A lift on top of a head whose parcel or root tree the server has lost is refused, though
+    /// everything the lift itself brings is there: the pallet would name history no clone can
+    /// fetch. The refusal is the server's damage, for its operator: no lift can repair it, and the
+    /// client is told no path of the server's.
+    ///
+    /// Revert: the closure check trusts the old head without reading its tree → that ref lands →
+    /// red. It answers the walk's own refusal → a 422 telling the client to lift again → red.
+    #[tokio::test]
+    async fn a_ref_update_on_top_of_a_lost_head_is_refused() {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+        use forklift_core::enums::dir_entry_type::DirEntryType;
+
+        for lost_tree in [false, true] {
+            let root = scratch_dir(&format!("ref-lost-old-head-{}", lost_tree));
+            mark_warehouse(&root);
+            let state = Arc::new(single_mode_state(root.clone()));
+            let (old_head, new_head, lost) = {
+                let _scope = StorageRootScope::enter(&root);
+                let mut old_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+                old_tree.add_child(TreeItem::new(
+                    "folder".to_string(),
+                    object_utils::empty_tree_hash().unwrap(),
+                    DirEntryType::Tree,
+                ));
+                let mut old_tree = LooseObjectBuilder::build_tree(&old_tree);
+                old_tree.store().unwrap();
+                let mut old_head =
+                    LooseObjectBuilder::build_parcel(&forklift_core::model::parcel::Parcel {
+                        tree_hash: old_tree.hash.clone(),
+                        parents: Vec::new(),
+                        actions: Vec::new(),
+                        description: Some("the old head".to_string()),
+                    });
+                old_head.store().unwrap();
+                pallet_utils::update_pallet_head(
+                    "main",
+                    None,
+                    &old_head.hash,
+                    &pallet_utils::RefPreconditions::NONE,
+                )
+                .unwrap();
+
+                let new_head = store_child_parcel(&old_head.hash, "the new head");
+                let lost = if lost_tree { old_tree.hash } else { old_head.hash.clone() };
+                (old_head.hash, new_head, lost)
+            };
+            lose_the_loose_object(&root, &lost);
+
+            let refused = post_ref_update(
+                State(state),
+                Extension(Principal::Open),
+                Path(ref_update_params("main")),
+                Json(RefUpdateRequest {
+                    old_head: Some(old_head.clone()),
+                    new_head,
+                    tombstone: None,
+                }),
+            )
+            .await
+            .into_response();
+
+            assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "tree: {}", lost_tree);
+            let body = body_text(refused).await;
+            assert!(body.contains(r#""code":"object_unreadable""#), "{}", body);
+            assert!(!body.contains(&*root.to_string_lossy()), "no path of the server's: {}", body);
+            {
+                let _scope = StorageRootScope::enter(&root);
+                let stands = pallet_utils::get_pallet_head("main").unwrap();
+                assert_eq!(stands.as_deref(), Some(old_head.as_str()), "the pallet has not moved");
+            }
+
+            let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+        }
+    }
+
+    /// An incomplete history whose absence the server cannot judge, because its own record of
+    /// withheld content does not read, is the server's damage and not the lift's.
+    ///
+    /// Revert: the unreadable record is answered as the client's refusal → 422 → red.
+    #[tokio::test]
+    async fn a_ref_update_judged_by_a_damaged_record_is_the_servers_damage() {
+        let root = scratch_dir("ref-damaged-record");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let head = {
+            let _scope = StorageRootScope::enter(&root);
+            store_bare_parcel("its tree is lost")
+        };
+        lose_the_loose_object(&root, &object_utils::empty_tree_hash().unwrap());
+        std::fs::write(
+            root.join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"),
+            b"/forklift-withheld 4\n",
+        )
+        .unwrap();
+
+        let refused = post_ref_update(
+            State(state),
+            Extension(Principal::Open),
+            Path(ref_update_params("main")),
+            Json(RefUpdateRequest { old_head: None, new_head: head, tombstone: None }),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = body_text(refused).await;
+        assert!(body.contains(r#""code":"withheld_damaged""#), "{}", body);
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// What this process read of a warehouse before it held its locks decides nothing: an object
+    /// deleted since then counts as absent, so the root that lacks it is refused.
+    ///
+    /// Revert: `serving` counts the absent entries before it forgets the cached packs, or never
+    /// forgets them → the root is served → red.
+    #[test]
+    fn serving_trusts_nothing_cached_before_its_locks() {
+        let root = scratch_dir("serving-stale-packs");
+        mark_warehouse(&root);
+        {
+            let _scope = StorageRootScope::enter(&root);
+            let listed = store_bare_parcel("packed, listed, then deleted");
+            pack_loose_objects();
+            unavailable::record([(listed.clone(), "DMCA notice 5".to_string())]).unwrap();
+            assert_eq!(unavailable::absent_count().unwrap(), 0, "the packed object is held");
+        }
+
+        lose_the_packs(&root);
+
+        let refused = WarehouseHandle::serving(root.clone(), false)
+            .err()
+            .expect("a root lacking content is refused");
+        assert!(matches!(refused, ServingRefusal::Unavailable(1)), "{:?}", refused);
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
     /// Wait, up to five seconds, until nothing but the registry holds warehouse `id`'s handle and
     /// no redaction run is running for it: the tasks a request leaves behind (a download's, a
     /// redaction run's) let go of it only once they are scheduled.
@@ -15734,6 +16142,37 @@ mod tests {
         let body = body_text(response).await;
         assert!(body.contains("not office history") && body.contains(&parcel.hash), "{}", body);
         assert!(!root.join(".forklift").join("trust").exists(), "nothing is written");
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// A first anchor adopting history whose pack is gone is refused for that history, though this
+    /// process has read it before: every warehouse that adopts the anchor fetches it from here.
+    ///
+    /// Revert: `put_trust` stops refreshing the cached packs → the history reads as complete, and
+    /// the refusal is that it is not office history → red.
+    #[tokio::test]
+    async fn a_first_anchor_adopting_history_whose_pack_is_gone_is_refused() {
+        let (root, _scope) = trust_warehouse("put-trust-lost-pack");
+        let state = Arc::new(single_mode_state(root.clone()));
+        let head = parcel_read_from_a_lost_pack(&root);
+
+        let response = put_trust(
+            State(state),
+            Extension(Principal::Open),
+            Path(PathParams::new()),
+            Json(TrustAnchorDto { adopts: Some(head.clone()), ..first_anchor(Vec::new()) }),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(response).await;
+        assert!(
+            body.contains("does not hold that history completely") && body.contains(&head[2..]),
+            "{}",
+            body
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
