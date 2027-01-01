@@ -9383,6 +9383,37 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}", err.message);
 }
 
+/// A file is withheld by its recipe, whose chunks are deleted first: a refusal over those chunks
+/// says so too.
+// Revert: be about the chunks alone → red.
+#[test]
+fn a_first_anchor_adopting_a_withheld_file_says_so_once_its_chunks_are_gone() {
+    use forklift_core::enums::dir_entry_type::DirEntryType;
+
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let chunk = "9".repeat(64);
+    let recipe = gate_recipe(&head, &chunk, 5);
+    let big = gate_entry("big.bin", &recipe, DirEntryType::NormalChunked);
+    let adopts = gate_parcel(&head, &[], vec![big]);
+    plant(&head.refs, "main", &adopts);
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        enabled_at: 1_780_000_000,
+        boundary: vec![],
+        prior_genesis: None,
+        adopts: Some(adopts),
+    };
+
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the chunk is absent");
+    assert!(err.message.contains(&chunk), "{}", err.message);
+    assert!(!err.message.contains("host withholds"), "{}", err.message);
+
+    withhold(&head, &recipe);
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the chunk is absent");
+    assert!(err.message.contains(&chunk), "the recipe is still stored: {}", err.message);
+    assert!(err.message.contains(&format!("host withholds {}", recipe)), "{}", err.message);
+}
+
 /// A refusal over many lost objects names the first three, yet says the host withholds one of the
 /// others.
 // Revert: be about the objects named alone → red.

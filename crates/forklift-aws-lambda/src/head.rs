@@ -2551,7 +2551,8 @@ fn log_unread(request: &str, cause: Option<String>) {
     }
 }
 
-/// The chunk hashes of recipe `hash`, from what the object store `read` at it.
+/// The chunk hashes of recipe `hash`, from what the object store `read` at it, which no store here
+/// checks against the hash.
 fn stored_recipe_chunks(
     hash: &str,
     read: Result<Option<Vec<u8>>, String>,
@@ -2559,6 +2560,8 @@ fn stored_recipe_chunks(
     let bytes = read.map_err(|error| (error, ReadFault::Untold))?.ok_or_else(|| {
         (format!("Recipe {} is missing.", hash), ReadFault::Decided(Decided::Absent))
     })?;
+    object_utils::verify_object_bytes(hash, &bytes)
+        .map_err(|error| (error, ReadFault::Decided(Decided::Damaged)))?;
     let recipe = object_utils::parse_recipe_bytes_faulted(hash, &bytes)?;
 
     Ok(recipe.chunks.into_iter().map(|chunk| chunk.hash).collect())
@@ -2639,4 +2642,32 @@ fn noting_uncertainty(uncertain: &Cell<bool>, cause: TransientCause) -> Transien
     }
 
     cause
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::recipe::{Recipe, RecipeChunk};
+
+    /// Recipe bytes that are not the ones of their hash are damaged, whether or not they parse.
+    ///
+    /// Revert: read them without the hash check → a damaged list is taken for the file's → red.
+    #[test]
+    fn a_stored_recipe_damaged_in_place_is_never_read_as_the_recipe() {
+        let recipe = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "0".repeat(64),
+            total_size: 5,
+            chunks: vec![RecipeChunk { hash: "9".repeat(64), size: 5 }],
+        });
+        let read = |hash: &str, bytes: &[u8]| stored_recipe_chunks(hash, Ok(Some(bytes.to_vec())));
+
+        assert_eq!(read(&recipe.hash, &recipe.content).ok(), Some(vec!["9".repeat(64)]));
+        for (case, bytes) in
+            [("another recipe", recipe.content.as_slice()), ("no recipe", b"not one")]
+        {
+            let (error, fault) = read(&"1".repeat(64), bytes).expect_err(case);
+            assert!(matches!(fault, ReadFault::Decided(Decided::Damaged)), "{}: {}", case, error);
+        }
+    }
 }

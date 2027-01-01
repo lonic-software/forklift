@@ -2263,7 +2263,8 @@ pub struct WalkFailure {
     /// The whole text where a read failed, its reader's error included, which may name the store's
     /// files. `None` when `told` is all there is.
     local: Option<String>,
-    /// Every object the walk failed on: the one it asked for, or all it found absent.
+    /// Every object the walk failed on: the one it asked for, or all it found absent. Where it failed
+    /// inside a chunked file, the file's recipe too ([`verify_chunked_file`]).
     subjects: Vec<String>,
 }
 
@@ -2281,6 +2282,12 @@ impl WalkFailure {
     /// The failure, about the objects `subjects`.
     pub fn about(self, subjects: Vec<String>) -> WalkFailure {
         WalkFailure { subjects, ..self }
+    }
+
+    /// The failure, about `subject` too.
+    fn also_about(mut self, subject: &str) -> WalkFailure {
+        self.subjects.push(subject.to_string());
+        self
     }
 
     /// Object `hash` did not read as a `kind`, for the reason `fault`. A client is told only what
@@ -3880,6 +3887,9 @@ fn verify_tree_closure(
 /// is held that way cannot be assembled, so re-verify re-reads and re-hashes its present chunks
 /// instead, and its recipe's content hash goes unchecked.
 ///
+/// Any failure is about the recipe too, whatever failed: a file is withheld by that hash, and its
+/// chunks may go first. Only a chunk of another kind is answered as itself ([`MisKinded`]).
+///
 /// # Arguments
 /// * `recipe_hash` - The chunked file's tree-entry hash (a recipe).
 /// * `path`        - The chunked file's path, for a refusal naming one of its chunks.
@@ -3888,6 +3898,17 @@ fn verify_tree_closure(
 ///   the walk on a chunk of another kind) and the sealed-by-hash record (`None` on
 ///   the push gate).
 fn verify_chunked_file(
+    recipe_hash: &str,
+    path: &str,
+    reverify: bool,
+    seams: &ClosureSeams,
+) -> Result<(), WalkFailure> {
+    verify_file_content(recipe_hash, path, reverify, seams)
+        .map_err(|failure| failure.also_about(recipe_hash))
+}
+
+/// [`verify_chunked_file`], whose failures do not say which file they are in.
+fn verify_file_content(
     recipe_hash: &str,
     path: &str,
     reverify: bool,
@@ -8539,6 +8560,10 @@ pub(crate) mod tests {
             assert!(message.contains(named) && !message.contains(&at), "{}: {}", case, message);
             assert!(log.contains(&at) && !log.contains('\u{1f}'), "{}: {}", case, log);
         }
+
+        // Revert: leave the file's recipe out → a withheld file is not recognised by its chunks → red.
+        let subjects = WalkFailure::from(refused(&no_chunks, None)).subjects;
+        assert_eq!(subjects, [unread.clone(), chunked.clone()]);
 
         let adopted = crate::util::office_utils::adopted_office_chain(&treeless)
             .expect_err("its tree is absent");
