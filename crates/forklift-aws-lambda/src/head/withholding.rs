@@ -54,8 +54,8 @@ use forklift_core::util::redaction_utils::{HoldingWalk, WalkObjects, WalkProgres
 use forklift_core::util::withholding::{self, WithheldSet};
 
 use super::redaction::{
-    Budget, INVOCATION_CEILING, SWEEP_LEASE_MARGIN, UNDECIDED_RETRY_AFTER_SECONDS, WORK_VERSION,
-    WRITE_ATTEMPTS, decode_work, epoch_seconds, late_sweep_due, response_cutoff,
+    Budget, UNDECIDED_RETRY_AFTER_SECONDS, WORK_VERSION, WRITE_ATTEMPTS, decode_work,
+    epoch_seconds, late_sweep_due, response_cutoff,
 };
 use super::{Head, require_object_hash};
 use crate::error::{HeadError, HeadResult};
@@ -541,8 +541,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         budget: &mut Budget,
     ) -> HeadResult<Option<Listed>> {
         let hash = &listed.hash;
-        let until =
-            budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds) + SWEEP_LEASE_MARGIN;
+        let until = budget.lease_until(now);
         let leased = WithheldItem { lease_until: Some(until), ..listed.item.clone() };
         let leased_state = withheld::encode(&leased);
 

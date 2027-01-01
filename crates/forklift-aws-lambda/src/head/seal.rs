@@ -311,8 +311,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// Before it writes, the install must have [`SEAL_INSTALL_RESERVE`] of its invocation left.
     pub(super) fn seal_for_install(&self) -> HeadResult<String> {
-        if self.deadline.is_some_and(|deadline| SystemTime::now() + SEAL_INSTALL_RESERVE > deadline)
-        {
+        if self.deadline.as_ref().is_some_and(|deadline| deadline.left() < SEAL_INSTALL_RESERVE) {
             return Err(install_out_of_time());
         }
 

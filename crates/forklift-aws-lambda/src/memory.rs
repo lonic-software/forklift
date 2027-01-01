@@ -57,8 +57,8 @@ pub struct MemoryObjectStore {
     /// How many signature sidecars have been looked for — each one an S3 `GET` in the real
     /// backend.
     signature_reads: AtomicUsize,
-    /// How long each object read takes, standing in for a slow store.
-    read_delay: Option<std::time::Duration>,
+    /// Runs on every object read.
+    on_read: Option<Box<dyn Fn() + Send + Sync>>,
     /// Redaction work objects, keyed by name — the stand-in for the `redaction-work/{wh}/`
     /// prefix. Never objects.
     work: Mutex<HashMap<String, Vec<u8>>>,
@@ -79,10 +79,10 @@ impl MemoryObjectStore {
         MemoryObjectStore { redirect_base: Some(base.into()), ..Default::default() }
     }
 
-    /// The same store, taking `delay` over every object read — a slow store, for the tests of
-    /// what a head does as its invocation deadline nears.
-    pub fn with_read_delay(self, delay: std::time::Duration) -> MemoryObjectStore {
-        MemoryObjectStore { read_delay: Some(delay), ..self }
+    /// The same store, running `hook` on every object read: one that moves a test's clock makes the
+    /// store a slow one, for the tests of what a head does as its invocation deadline nears.
+    pub fn on_read(self, hook: impl Fn() + Send + Sync + 'static) -> MemoryObjectStore {
+        MemoryObjectStore { on_read: Some(Box::new(hook)), ..self }
     }
 
     /// Seed a *staged* upload, as if the client had `PUT` these bytes to the presigned
@@ -198,22 +198,22 @@ impl ObjectStore for MemoryObjectStore {
     fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, String> {
         self.reads.fetch_add(1, Ordering::Relaxed);
 
-        if let Some(delay) = self.read_delay {
-            std::thread::sleep(delay);
+        if let Some(hook) = &self.on_read {
+            hook();
         }
 
         Ok(self.objects.lock().unwrap().get(hash).cloned())
     }
 
-    /// Reads concurrently, as the S3 backend does: however many objects it answers for, it takes
-    /// the read delay once. Only those count as reads.
+    /// Reads concurrently, as the S3 backend does: however many objects it answers for, it
+    /// runs the read hook once. Only those count as reads.
     fn get_within(
         &self,
         hashes: &[String],
         byte_limit: u64,
     ) -> Vec<Result<Option<Vec<u8>>, String>> {
-        if let Some(delay) = self.read_delay {
-            std::thread::sleep(delay);
+        if let Some(hook) = &self.on_read {
+            hook();
         }
 
         let objects = self.objects.lock().unwrap();

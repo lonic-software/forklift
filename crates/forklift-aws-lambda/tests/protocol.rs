@@ -51,7 +51,10 @@ static AREA_COUNTER: AtomicU64 = AtomicU64::new(0);
 mod cli_binary;
 #[path = "support/seals.rs"]
 mod seals;
+#[path = "support/test_clock.rs"]
+mod test_clock;
 use cli_binary::forklift_binary;
+use test_clock::TestClock;
 
 /// The CLI is found in the profile directory from a test executable in either toolchain's layout,
 /// `deps/` (through Rust 1.99) and `build/<package>/<hash>/out/` (from 1.100), and nowhere else:
@@ -2939,14 +2942,21 @@ fn a_batch_always_carries_one_object_and_absent_ones_do_not_mark_it() {
 }
 
 /// The invocation deadline of the slow-store batch tests, and their answer reserve. The cut comes
-/// once only the reserve is left, 1 s in, a few 300 ms rounds of reads into [`SLOW_BATCH`]
+/// once only the reserve is left, 1 s in, a few rounds of [`SLOW_READ`] into [`SLOW_BATCH`]
 /// objects. All of them take at least seven rounds, over 2 s and well inside the deadline, so a
-/// head that ignores the deadline or its reserve answers whole and unmarked. The wide reserve
-/// leaves 9 s after the cut, so a loaded runner's scheduling delay is unlikely to carry the answer
-/// past the deadline; that the head stops reading at the cut is held by the store's read count,
-/// which no delay moves.
+/// head that ignores the deadline or its reserve answers whole and unmarked.
 const BATCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 const BATCH_RESERVE: std::time::Duration = std::time::Duration::from_secs(9);
+
+/// How long a round of reads from the slow store takes, by the test's own clock.
+const SLOW_READ: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// A store whose every round of reads takes [`SLOW_READ`] on `clock`.
+fn slow_store(clock: &TestClock) -> MemoryObjectStore {
+    let clock = clock.clone();
+
+    MemoryObjectStore::new().on_read(move || clock.pass(SLOW_READ))
+}
 
 /// How many objects the deadline tests ask for: more than six rounds of 64 could read.
 const SLOW_BATCH: usize = 400;
@@ -2960,16 +2970,13 @@ fn a_batch_of_absent_objects_over_a_slow_store_answers_before_the_invocation_dea
     let hashes: Vec<String> =
         synthetic_objects(SLOW_BATCH, "slow-absent").into_iter().map(|(hash, _)| hash).collect();
 
-    let head = seeded_head(
-        MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)),
-        &[],
-    );
-    let started = std::time::SystemTime::now();
-    let head =
-        head.with_batch_limits(u64::MAX, BATCH_RESERVE).with_deadline(started + BATCH_DEADLINE);
+    let clock = TestClock::new();
+    let deadline = clock.deadline_in(BATCH_DEADLINE);
+    let head = seeded_head(slow_store(&clock), &[])
+        .with_batch_limits(u64::MAX, BATCH_RESERVE)
+        .with_deadline(deadline.clone());
 
     let answer = head.batch(&hashes).expect("batch");
-    let elapsed = started.elapsed().expect("a forward clock");
 
     assert!(
         answer.cut == Some(BatchCut::Deadline),
@@ -2980,7 +2987,8 @@ fn a_batch_of_absent_objects_over_a_slow_store_answers_before_the_invocation_dea
         "it stopped looking at the cut: {} lookups",
         head.objects.reads()
     );
-    assert!(elapsed < BATCH_DEADLINE, "it answered before the deadline: {:?}", elapsed);
+    let left = deadline.left();
+    assert!(left + SLOW_READ > BATCH_RESERVE, "only a round in flight runs on: {:?} left", left);
 }
 
 /// A batch over a slow store stops mirroring when the invocation deadline nears, and answers
@@ -2993,19 +3001,17 @@ fn a_batch_over_a_slow_store_answers_before_the_invocation_deadline() {
     let objects = sized_objects(SLOW_BATCH, 1024, "slow");
     let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
 
-    let head = seeded_head(
-        MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)),
-        &objects,
-    );
-    let started = std::time::SystemTime::now();
-    let head =
-        head.with_batch_limits(u64::MAX, BATCH_RESERVE).with_deadline(started + BATCH_DEADLINE);
+    let clock = TestClock::new();
+    let deadline = clock.deadline_in(BATCH_DEADLINE);
+    let head = seeded_head(slow_store(&clock), &objects)
+        .with_batch_limits(u64::MAX, BATCH_RESERVE)
+        .with_deadline(deadline.clone());
 
     let answer = head.batch(&hashes).expect("batch");
-    let elapsed = started.elapsed().expect("a forward clock");
 
     assert!(answer.cut == Some(BatchCut::Deadline), "an answer cut at the deadline is marked so");
-    assert!(elapsed < BATCH_DEADLINE, "it answered before the deadline: {:?}", elapsed);
+    let left = deadline.left();
+    assert!(left + SLOW_READ > BATCH_RESERVE, "only a round in flight runs on: {:?} left", left);
 
     let carried = bundled(&area, "deadline", answer, &hashes);
     assert!(
@@ -3030,12 +3036,10 @@ fn a_batch_over_a_slow_store_reads_ahead() {
     let objects = sized_objects(40, 1024, "ahead");
     let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
 
-    let head = seeded_head(
-        MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)),
-        &objects,
-    )
-    .with_batch_limits(u64::MAX, std::time::Duration::from_secs(1))
-    .with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(6));
+    let clock = TestClock::new();
+    let head = seeded_head(slow_store(&clock), &objects)
+        .with_batch_limits(u64::MAX, std::time::Duration::from_secs(1))
+        .with_deadline(clock.deadline_in(std::time::Duration::from_secs(6)));
 
     let answer = head.batch(&hashes).expect("batch");
     assert_eq!(answer.cut, None, "forty reads in turn take 12 s; read ahead, they fit in 5");
@@ -5544,9 +5548,9 @@ struct TransientOnAnchorWrite {
     first: Option<TrustWriteOutcome>,
     /// Fail every attempt after the first with a fault instead.
     fault: bool,
-    /// When set, listing the heads returns only once this time has passed: the install lists them
-    /// under its seal, so this spends the install's time between sealing and the anchor write.
-    listed_at: Option<std::time::SystemTime>,
+    /// Runs as the heads are listed: the install lists them under its seal, so a hook that moves the
+    /// test's clock spends the install's time between sealing and the anchor write.
+    listing: Box<dyn Fn()>,
     tokens: std::sync::Mutex<Vec<String>>,
 }
 
@@ -5558,7 +5562,7 @@ impl TransientOnAnchorWrite {
             refusal: TrustWriteOutcome::Transient(TransientCause::Contended),
             first: None,
             fault: false,
-            listed_at: None,
+            listing: Box::new(|| {}),
             tokens: Default::default(),
         }
     }
@@ -5627,9 +5631,7 @@ impl RefStore for TransientOnAnchorWrite {
         self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)
     }
     fn list_refs(&self) -> Result<RefListing, String> {
-        if let Some(at) = self.listed_at {
-            std::thread::sleep(at.duration_since(std::time::SystemTime::now()).unwrap_or_default());
-        }
+        (self.listing)();
         self.inner.list_refs()
     }
 
@@ -6062,22 +6064,25 @@ fn a_moved_office_head_refuses_the_anchor_write_on_the_first_attempt() {
 
 /// The window check guards the anchor write as it does the commit. The install seals only with
 /// `SEAL_INSTALL_RESERVE` left, so the time runs short here while it lists the heads under its seal:
-/// 1750 ms are left of the anchor write's window, which ends `SEAL_LIFT_RESERVE` before the
-/// deadline. That affords one attempt (1 s, and 500 ms to answer) but not a re-issue after an
-/// attempt still in progress, which first waits 500 ms; each side has 250 ms to spare.
+/// 1999 ms are left of the anchor write's window, which ends `SEAL_LIFT_RESERVE` before the
+/// deadline. That affords one attempt (1 s, and 500 ms to answer) but is 1 ms short of a re-issue
+/// after an attempt still in progress, which first waits 500 ms.
 #[test]
 fn an_anchor_write_near_its_deadline_is_not_reissued() {
     let (objects, office_head) = office_history();
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
-    let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
-    let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
+    let clock = TestClock::new();
+    let deadline = clock.deadline_in(SEAL_INSTALL_RESERVE);
+    let window = deadline.sooner_by(SEAL_LIFT_RESERVE);
     let head = Head::new(
         objects,
         TransientOnAnchorWrite {
             refusal: TrustWriteOutcome::Transient(TransientCause::InProgress),
-            listed_at: Some(listed_at),
+            listing: Box::new(move || {
+                clock.pass_until(&window, std::time::Duration::from_millis(1999))
+            }),
             ..TransientOnAnchorWrite::new(store, usize::MAX)
         },
     )
@@ -9327,7 +9332,7 @@ fn the_digest_intake_records_a_withheld_recipes_digest_from_an_uploaded_copy_and
 }
 
 /// A first anchor's adopted history is held strictly over withheld content too, and the refusal
-/// says the host withholds it rather than sending the client to upload it.
+/// says the host withholds it.
 // Revert: drop the withheld note from `require_adopted_history`'s refusal → red.
 #[test]
 fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
@@ -10455,10 +10460,6 @@ enum Install {
     Regenesis,
 }
 
-/// Time for a re-genesis to walk the history it adopts before it reaches the seal's own check of the
-/// time left, on a loaded machine.
-const HISTORY_WALK_SLACK: std::time::Duration = std::time::Duration::from_millis(1500);
-
 const BOTH_INSTALLS: [Install; 2] = [Install::First, Install::Regenesis];
 
 /// A store ready for `install`, and the anchor it installs, whose boundary is `boundary`. A first
@@ -10550,7 +10551,7 @@ enum SealWriteFate {
 /// install lists under its seal, so what the hook does lands between the seal and the anchor write.
 /// `seal_write` answers the install's seal write transient, landed or not; `anchor_write_fails`
 /// answers its anchor write with a store error. `before_seal_read` runs before each read of the
-/// seal, and `gate_delay` delays the first format read after the listing.
+/// seal, and `gate_read` before each format read after the listing.
 struct InstallHooks {
     inner: Arc<MemoryRefStore>,
     listing: Box<dyn Fn(&MemoryRefStore)>,
@@ -10559,7 +10560,7 @@ struct InstallHooks {
     late_seal: RefCell<Option<String>>,
     anchor_write_fails: bool,
     before_seal_read: Box<dyn Fn(&MemoryRefStore)>,
-    gate_delay: Cell<Option<std::time::Duration>>,
+    gate_read: Box<dyn Fn()>,
 }
 
 impl InstallHooks {
@@ -10572,7 +10573,7 @@ impl InstallHooks {
             late_seal: RefCell::new(None),
             anchor_write_fails: false,
             before_seal_read: Box::new(|_| {}),
-            gate_delay: Cell::new(None),
+            gate_read: Box::new(|| {}),
         }
     }
 
@@ -10587,9 +10588,7 @@ impl InstallHooks {
 impl RefStore for InstallHooks {
     fn read_format(&self) -> Result<Option<String>, String> {
         if self.listed.get() {
-            if let Some(delay) = self.gate_delay.take() {
-                std::thread::sleep(delay);
-            }
+            (self.gate_read)();
         }
         self.inner.read_format()
     }
@@ -11174,14 +11173,16 @@ fn the_anchor_writes_format_read_does_not_spend_the_lifts_reserve() {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
         let objects = office_history().0;
-        let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
-        let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
-        let hooks = InstallHooks::listing(store.clone(), move |_| {
-            std::thread::sleep(
-                listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default(),
-            );
-        });
-        hooks.gate_delay.set(Some(std::time::Duration::from_secs(1)));
+        let clock = TestClock::new();
+        let deadline = clock.deadline_in(SEAL_INSTALL_RESERVE);
+        let window = deadline.sooner_by(SEAL_LIFT_RESERVE);
+        let gate_clock = clock.clone();
+        let hooks = InstallHooks {
+            gate_read: Box::new(move || gate_clock.pass(std::time::Duration::from_secs(1))),
+            ..InstallHooks::listing(store.clone(), move |_| {
+                clock.pass_until(&window, std::time::Duration::from_millis(1750))
+            })
+        };
         let head = Head::new(objects, hooks).with_deadline(deadline);
 
         let err = head
@@ -11245,8 +11246,8 @@ fn an_install_seals_only_with_its_reserve_left() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let seal_before = store.get_item(ItemKey::TrustSeal).expect("read");
-        let short = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE
-            - std::time::Duration::from_millis(300);
+        let clock = TestClock::new();
+        let short = clock.deadline_in(SEAL_INSTALL_RESERVE - std::time::Duration::from_millis(1));
         let head =
             Head::new(office_history().0, SharedMemoryRefs(store.clone())).with_deadline(short);
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("short of the reserve");
@@ -11266,7 +11267,7 @@ fn an_install_seals_only_with_its_reserve_left() {
         );
 
         let objects = office_history().0;
-        let enough = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
+        let enough = clock.deadline_in(SEAL_INSTALL_RESERVE);
         let head = Head::new(objects, SharedMemoryRefs(store.clone())).with_deadline(enough);
         assert_eq!(
             head.put_trust(&Principal::Static, &anchor).expect("the reserve left"),
@@ -11277,25 +11278,24 @@ fn an_install_seals_only_with_its_reserve_left() {
     }
 }
 
-/// (T6) Every step after the seal runs against the deadline less `SEAL_LIFT_RESERVE`. With 2.5 s
-/// left once the heads are listed, the anchor write (1 s, and 500 ms to answer) fits the deadline
-/// but not the shortened one, so it is skipped: `503` with Retry-After and the seal lifted. With
-/// 4.5 s left it fits both, and lands. Each side has a second to spare.
-// Revert: hand the steps after the seal the whole deadline → the 2.5 s row lands → red.
+/// (T6) Every step after the seal runs against the deadline less `SEAL_LIFT_RESERVE`, 2 s. The
+/// anchor write takes 1 s, and 500 ms to answer, so with 3.5 s left once the heads are listed it
+/// lands. With 1 ms less it still fits the deadline but not the shortened one, so it is skipped:
+/// `503` with Retry-After and the seal lifted.
+// Revert: hand the steps after the seal the whole deadline → the 3499 ms row lands → red.
 #[test]
 fn the_steps_after_the_seal_leave_the_lift_its_reserve() {
     let check = |install: Install, left_ms: u64, lands: bool| {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
         let objects = office_history().0;
-        let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
-        let listed_at = deadline - std::time::Duration::from_millis(left_ms);
+        let clock = TestClock::new();
+        let deadline = clock.deadline_in(SEAL_INSTALL_RESERVE);
+        let listed = deadline.clone();
         let head = Head::new(
             objects,
             InstallHooks::listing(store.clone(), move |_| {
-                std::thread::sleep(
-                    listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default(),
-                );
+                clock.pass_until(&listed, std::time::Duration::from_millis(left_ms))
             }),
         )
         .with_deadline(deadline);
@@ -11323,12 +11323,9 @@ fn the_steps_after_the_seal_leave_the_lift_its_reserve() {
         assert!(seal_lifted(&*store), "{:?} {} ms", install, left_ms);
     };
 
-    // Each row only waits out its own clock, so they wait together.
-    std::thread::scope(|rows| {
-        for install in BOTH_INSTALLS {
-            for (left_ms, lands) in [(2500, false), (4500, true)] {
-                rows.spawn(move || check(install, left_ms, lands));
-            }
+    for install in BOTH_INSTALLS {
+        for (left_ms, lands) in [(3499, false), (3500, true)] {
+            check(install, left_ms, lands);
         }
-    });
+    }
 }

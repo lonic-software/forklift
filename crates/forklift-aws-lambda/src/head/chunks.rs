@@ -55,8 +55,7 @@ use forklift_core::util::withholding as withholding_utils;
 
 use super::Head;
 use super::redaction::{
-    Budget, INVOCATION_CEILING, LATE_SWEEP_MARGIN, SWEEP_LEASE_MARGIN, epoch_seconds,
-    late_sweep_due,
+    Budget, INVOCATION_CEILING, LATE_SWEEP_MARGIN, epoch_seconds, late_sweep_due,
 };
 use super::withholding::DigestFill;
 use crate::error::{HeadError, HeadResult};
@@ -739,8 +738,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         return Ok(());
                     }
 
-                    let until = budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds)
-                        + SWEEP_LEASE_MARGIN;
+                    let until = budget.lease_until(now);
                     let leased = Fence { lease_until: Some(until), ..fence };
 
                     if !self.write_fence(&leased, stored.as_deref(), &mut budget)? {

@@ -386,6 +386,10 @@ machine does not tell you what Windows will take.
 - **Wait on the event, not the clock.** A `sleep` long enough to be safe on a loaded
   runner is far too long everywhere else. Poll for the condition with a short interval
   and an overall deadline, so the test ends as soon as the thing happens.
+- **Move the deadline's clock, not the real one.** A test of what the AWS head does as its
+  invocation runs out of time gives it a `Deadline` on a `TestClock`
+  (`tests/support/test_clock.rs`) and moves that clock itself. A real deadline with a second
+  to spare fails on a slow runner, before the request reaches the step the test is about.
 - **Age a file by setting its mtime.** A stat is proven only once the file is a couple of
   seconds older than the command that records it. A test that needs a proven stat moves
   the file's mtime into the past (`backdate` and `backdate_tree` in `cli.rs`) rather than

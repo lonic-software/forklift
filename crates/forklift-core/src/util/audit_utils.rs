@@ -2370,7 +2370,8 @@ pub enum ClosureRefusal {
     Incomplete(WalkFailure),
 
     /// The walk was refused over an object the remote's host withholds, where the closure names it
-    /// as a tree, a parcel or a chunk, so the client is not told to lift the history again.
+    /// as a tree, a parcel or a chunk, or as a file's content that could not be checked, so the client
+    /// is not told to lift the history again.
     Withheld(WalkFailure),
 
     /// The walk was refused over content the remote's host withholds, absent where the new history

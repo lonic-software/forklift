@@ -55,6 +55,7 @@ use forklift_core::util::redaction_utils::{
 
 use super::Head;
 use super::withholding::Withholding;
+use crate::deadline::Deadline;
 use crate::error::{HeadError, HeadResult};
 use crate::scratch::{Mirror, MirroredObjects, Scratch, forget_object, materialize_state};
 use crate::store::{ItemKey, ItemWrite, ObjectStore, RedactionWrite, RefListing, RefStore};
@@ -216,7 +217,7 @@ pub enum Verdict {
 /// the invocation's time less `REDACTION_ANSWER_RESERVE`.
 pub(super) struct Budget {
     steps: Option<usize>,
-    pub(super) deadline: Option<SystemTime>,
+    deadline: Option<Deadline>,
 
     /// How many item writes this request has lost to another, or left with their fate unknown.
     lost: usize,
@@ -225,10 +226,20 @@ pub(super) struct Budget {
 impl Budget {
     /// Whether the invocation's time, less `REDACTION_ANSWER_RESERVE`, is not yet spent.
     pub(super) fn timely(&self) -> bool {
-        self.deadline.is_none_or(|deadline| {
-            deadline.duration_since(SystemTime::now()).unwrap_or_default()
-                > super::REDACTION_ANSWER_RESERVE
-        })
+        self.deadline
+            .as_ref()
+            .is_none_or(|deadline| deadline.left() > super::REDACTION_ANSWER_RESERVE)
+    }
+
+    /// Until when a lease this request takes at `now` holds, both in seconds since the Unix epoch:
+    /// past the end of the invocation, or past the longest one where the request has no deadline.
+    pub(super) fn lease_until(&self, now: u64) -> u64 {
+        let ends = self
+            .deadline
+            .as_ref()
+            .map_or(now + INVOCATION_CEILING, |deadline| epoch_seconds(deadline.ends_at()));
+
+        ends + SWEEP_LEASE_MARGIN
     }
 
     /// Whether another step is affordable; spends it when it is.
@@ -337,7 +348,7 @@ pub(super) fn decode_work<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Option<
 }
 
 /// How long a deletion's lease runs past the request's deadline, in seconds.
-pub(super) const SWEEP_LEASE_MARGIN: u64 = 60;
+const SWEEP_LEASE_MARGIN: u64 = 60;
 
 /// A Lambda invocation's longest, in seconds: how long a deletion's lease runs from its start when
 /// the request has no deadline, and how long after a redaction applied a request that judged it
@@ -553,7 +564,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// A fresh budget for one request.
     pub(super) fn scan_budget(&self) -> Budget {
-        Budget { steps: self.scan_step_limit, deadline: self.deadline, lost: 0 }
+        Budget { steps: self.scan_step_limit, deadline: self.deadline.clone(), lost: 0 }
     }
 
     /// What `@redactions` records at its live head; nothing while it is unborn.
@@ -1318,8 +1329,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             return Ok(record.deleted);
         }
 
-        let until =
-            budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds) + SWEEP_LEASE_MARGIN;
+        let until = budget.lease_until(now);
         let leased = Record { lease_until: Some(until), ..record.clone() };
 
         if !self.write_record(hash, &leased, Some(stored), budget)? {
