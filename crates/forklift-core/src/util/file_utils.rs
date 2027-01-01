@@ -5257,9 +5257,18 @@ pub fn get_device_and_inode(path: &Path, _metadata: &Metadata) -> Result<(u64, u
     get_device_and_inode_of(&open_entry_unfollowed(path)?)
 }
 
-/// The (volume serial, 64-bit file index) identity of an entry opened by `open_entry_unfollowed`.
+/// The identity of an open file, as [`get_device_and_inode`] gives it for the entry at its path.
+#[cfg(unix)]
+pub fn get_device_and_inode_of(file: &std::fs::File) -> Result<(u64, u64), String> {
+    let metadata =
+        file.metadata().map_err(|e| format!("Error while getting file ID for file: {}", e))?;
+
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// The (volume serial, 64-bit file index) identity of an open file or entry.
 #[cfg(windows)]
-fn get_device_and_inode_of(entry: &std::fs::File) -> Result<(u64, u64), String> {
+pub fn get_device_and_inode_of(entry: &std::fs::File) -> Result<(u64, u64), String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,

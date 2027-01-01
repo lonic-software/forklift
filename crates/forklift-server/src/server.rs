@@ -109,6 +109,13 @@ struct WarehouseHandle {
     /// warehouse while it is served. `None` exactly when the two above are.
     _format_lease: Option<FormatLease>,
 
+    /// Whether the folder at `root` was found deleted or replaced by another: the three locks above
+    /// are then on files that are no longer there, so nothing keeps a `gc`, a repack or another
+    /// server off the folder there now, and this handle touches it no more. Never cleared: a
+    /// `--warehouses` server lets the handle go ([`WarehouseRegistry::live`]), and a `--root` one is
+    /// restarted.
+    replaced: std::sync::atomic::AtomicBool,
+
     /// Whether the warehouse is drained for the redaction deleter: while set, every request that
     /// resolves it is refused ([`drained_refusal`]), so no new reference to the handle is taken. Read and
     /// written only under the registry mutex, which every resolve takes.
@@ -214,6 +221,7 @@ impl WarehouseHandle {
             _serve_lock: None,
             store_access: std::sync::Mutex::new(None),
             _format_lease: None,
+            replaced: std::sync::atomic::AtomicBool::new(false),
             draining: std::sync::atomic::AtomicBool::new(false),
             retake_fault: std::sync::Mutex::new(None),
             bundle_cut: std::sync::Mutex::new(tokio_util::sync::CancellationToken::new()),
@@ -386,6 +394,53 @@ impl WarehouseHandle {
         handle.applies_owed = std::sync::atomic::AtomicU64::new(1);
         handle._format_lease = Some(format_lease);
         Ok(handle)
+    }
+
+    /// Whether the folder at `root` is known to have been replaced ([`WarehouseHandle::replaced`]),
+    /// without looking at the disk.
+    fn is_replaced(&self) -> bool {
+        self.replaced.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the folder at `root` is no longer the one this handle locked, by its serve lock's
+    /// file. The first call to find it so marks the handle and cuts its bundle downloads, which
+    /// would keep it from being let go. A test fixture's handle holds no lock and is never replaced.
+    ///
+    /// # Returns
+    /// * `Err(String)` - The lock file could not be looked at: the handle stays as it was.
+    fn look_replaced(&self) -> Result<bool, String> {
+        let Some(serve_lock) = &self._serve_lock else {
+            return Ok(false);
+        };
+        if self.is_replaced() {
+            return Ok(true);
+        }
+        if serve_lock.is_in_place()? {
+            return Ok(false);
+        }
+
+        if !self.replaced.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            tracing::error!(
+                root = %self.root.display(),
+                "the warehouse's folder was deleted or replaced while it was served, so the locks \
+                held on it protect nothing; a --warehouses server serves the folder there now once \
+                its running requests end, a --root server must be restarted"
+            );
+            cut_bundle_downloads(self);
+        }
+
+        Ok(true)
+    }
+
+    /// Refuse work on a folder this handle's locks no longer cover ([`look_replaced`]). Every
+    /// storage task starts with this, before it reads or writes anything.
+    ///
+    /// [`look_replaced`]: WarehouseHandle::look_replaced
+    fn check_folder(&self) -> Result<(), HandlerError> {
+        match self.look_replaced().map_err(server_fault)? {
+            true => Err(replaced_refusal()),
+            false => Ok(()),
+        }
     }
 
     /// Owe an apply ([`WarehouseHandle::applies_owed`]): taken just before a ref write here may
@@ -633,6 +688,25 @@ impl WarehouseRegistry {
     fn tick(&mut self) -> u64 {
         self.clock += 1;
         self.clock
+    }
+
+    /// The live handle a request for `id` is served with, or its refusal while the handle is
+    /// drained. `None` when the warehouse is not live: one whose folder was replaced is let go here
+    /// once nothing else holds it, as [`WarehouseRegistry::make_room`] lets an idle one go, and is
+    /// refused until then.
+    fn live(&mut self, id: &str) -> Option<Result<Arc<WarehouseHandle>, HandlerError>> {
+        let handle = &self.entries.get(id)?.handle;
+
+        if handle.is_replaced() {
+            if Arc::strong_count(handle) > 1 {
+                return Some(Err(replaced_refusal()));
+            }
+            let_go(self.entries.remove(id)?.handle);
+
+            return None;
+        }
+
+        self.get(id).map(undrained)
     }
 
     /// The live handle for `id`, marked as just used.
@@ -3261,10 +3335,40 @@ fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
     )
 }
 
+/// The refusal of a request for a warehouse whose folder was replaced while it was served, until the
+/// server serves the folder there now: a `503` the client waits out.
+fn replaced_refusal() -> HandlerError {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The warehouse's folder was removed or replaced on the server. Try again shortly."
+            .to_string(),
+    )
+}
+
+/// The refusal of a request to a `--root` server whose warehouse's folder was replaced: a `409`,
+/// which carries no `Retry-After`, since no wait ends it.
+fn restart_refusal() -> HandlerError {
+    (
+        StatusCode::CONFLICT,
+        "The warehouse's folder was removed or replaced while the server ran. Its operator must \
+        restart the server."
+            .to_string(),
+    )
+}
+
+/// `handle`, unless it is drained ([`drained_refusal`]).
+fn undrained(handle: Arc<WarehouseHandle>) -> Result<Arc<WarehouseHandle>, HandlerError> {
+    match handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
+        true => Err(drained_refusal(&handle)),
+        false => Ok(handle),
+    }
+}
+
 /// Resolve the warehouse a request addresses: the served one in single mode, the one
 /// named by the `warehouse` path parameter in multi mode. A warehouse that does not
 /// exist on disk is a `404` — creation is explicit (`PUT /warehouses/{id}`), never a
-/// side effect. One drained for the redaction deleter is refused ([`drained_refusal`]).
+/// side effect. One drained for the redaction deleter is refused ([`drained_refusal`]), and so is
+/// one whose folder was replaced, until its handle is let go and the folder there now is served.
 ///
 /// Every reference to a served handle is taken here, under the registry mutex, which is what
 /// lets the deleter's drain ([`drain`]) tell that nothing holds the handle but the registry and
@@ -3279,23 +3383,16 @@ fn resolve_handle(
         .map_err(|_| internal("The warehouse registry lock is poisoned.".to_string()))?;
 
     let base = match &state.mode {
-        ServeMode::Single(handle) => {
-            return match handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
-                true => Err(drained_refusal(handle)),
-                false => Ok(Arc::clone(handle)),
-            };
-        }
+        ServeMode::Single(handle) if handle.is_replaced() => return Err(restart_refusal()),
+        ServeMode::Single(handle) => return undrained(Arc::clone(handle)),
         ServeMode::Multi { base } => base,
     };
 
     let id = param(params, "warehouse")?;
     validate_warehouse_id(&id)?;
 
-    if let Some(handle) = registry.get(&id) {
-        return match handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
-            true => Err(drained_refusal(&handle)),
-            false => Ok(handle),
-        };
+    if let Some(live) = registry.live(&id) {
+        return live;
     }
 
     let root = base.join(&id);
@@ -3495,14 +3592,15 @@ fn reported_request_failure(error: tokio::task::JoinError) -> HandlerError {
     failure
 }
 
-/// Run blocking storage work inside the warehouse's scope, as [`blocking`] does, handing back a
-/// task that did not finish as it is, for a caller that has state to settle before it reports it
+/// Run blocking storage work inside the warehouse's scope, as [`blocking`] does, unless its folder
+/// was replaced ([`WarehouseHandle::check_folder`]), handing back a task that did not finish as it is, for a caller that has state to settle before it reports it
 /// or raises it again.
 async fn scoped_storage_task<T: Send + 'static>(
     warehouse: Arc<WarehouseHandle>,
     work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
 ) -> Result<Result<T, HandlerError>, tokio::task::JoinError> {
     tokio::task::spawn_blocking(move || {
+        warehouse.check_folder()?;
         let _scope = StorageRootScope::enter(&warehouse.root);
 
         tag_storage_panic(work)
@@ -3881,6 +3979,16 @@ async fn put_warehouse(
             // the registry mutex, so exactly one handle ever exists per
             // warehouse. Never `serving` directly: the serve lock refuses even its own holder.
             let served = resolve_warehouse(&state, &params);
+
+            // A handle of the folder that was here before refuses the empty task and is let go by
+            // the second resolve, so the warehouse just made is served under its own locks.
+            let served = match served {
+                Ok(handle) => match request_blocking(handle, || Ok(())).await {
+                    Ok(()) => Ok(()),
+                    Err(_) => resolve_warehouse(&state, &params).map(drop),
+                },
+                Err(error) => Err(error),
+            };
 
             // The warehouse exists from here on, served or not: a retry after a refused
             // registration finds it existing and answers 200, so a refused registration must
@@ -5745,7 +5853,8 @@ fn run_redactions(state: Arc<AppState>, warehouse: Arc<WarehouseHandle>) {
     });
 }
 
-/// The handle `weak` names, when it is still the one served for its warehouse. Taken under the
+/// The handle `weak` names, when it is still the one served for its warehouse; one whose folder was
+/// replaced is not, so the background work on it ends and it can be let go. Taken under the
 /// registry mutex, as every reference to a served handle is (see [`resolve_handle`]): a handle
 /// being let go is never taken back. With `undrained`, a handle being drained is not taken either,
 /// as no request's is ([`drain`]): it is found by the served reference alone, so no reference to
@@ -5770,7 +5879,7 @@ fn still_served(
             .find(|handle| std::ptr::eq(Arc::as_ptr(handle), weak.as_ptr())),
     };
 
-    match served {
+    match served.filter(|handle| !handle.is_replaced()) {
         None => Served::Gone,
         Some(handle) if undrained && handle.draining.load(std::sync::atomic::Ordering::SeqCst) => {
             Served::Draining
@@ -6300,6 +6409,11 @@ fn delete_drained(
     let Some(serve_lock) = warehouse._serve_lock.as_ref() else {
         return (Err(NotDeleted::Failed("The warehouse is not served.".to_string())), true);
     };
+    // Before the shared hold is let go: on another folder, the exclusive side would be granted
+    // beside whatever else works there.
+    if let Err((_, error)) = warehouse.check_folder() {
+        return (Err(NotDeleted::Failed(error)), true);
+    }
     let mut store_access =
         warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -6351,7 +6465,8 @@ fn delete_drained(
 /// would let that other process delete objects a request is relying on. The handle, with its serve
 /// lock and format lease, is kept throughout, a lock-file fault included: letting it go would let
 /// another server or an upgrade in before the deletion's round ends, and single mode has no handle
-/// to serve in its place.
+/// to serve in its place. Only a folder replaced meanwhile ends the wait without the hold: nothing
+/// more is done under the handle then.
 async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
     for attempt in 1u64.. {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -6371,6 +6486,7 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
         // is said, and it is still retried, since it may be mended while the warehouse waits.
         match retaken {
             Ok(true) => return,
+            Err(_) if warehouse.is_replaced() => return,
             Ok(false) if attempt % 60 == 1 => tracing::warn!(
                 root = %warehouse.root.display(),
                 seconds = attempt - 1,
@@ -6392,8 +6508,10 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
 /// # Returns
 /// * `Ok(true)`     - The shared hold is the handle's again.
 /// * `Ok(false)`    - Another process still holds the store exclusively.
-/// * `Err(String)`  - The sidecar could not be opened or locked.
+/// * `Err(String)`  - The sidecar could not be opened or locked, or the folder was replaced.
 fn retake_once(warehouse: &WarehouseHandle) -> Result<bool, String> {
+    warehouse.check_folder().map_err(|(_, error)| error)?;
+
     let _scope = StorageRootScope::enter(&warehouse.root);
     let mut store_access =
         warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6724,6 +6842,7 @@ async fn run_rebuild(
         // The slot moves into the build, so it stays taken until the build ends.
         let result = tokio::task::spawn_blocking(move || {
             let _slot = permit;
+            worker.check_folder().map_err(|(_, error)| error)?;
             let _scope = StorageRootScope::enter(&worker.root);
             bundle_build_test_checkpoint(&worker.root);
 
@@ -6974,13 +7093,12 @@ async fn get_bundle(
         return error_response(drained_refusal(&warehouse));
     }
 
-    // The path resolves synchronously under the scope; only the streaming is async.
-    let path = {
-        let _scope = StorageRootScope::enter(&warehouse.root);
-
-        bundle_utils::get_latest_bundle_path()
+    let path =
+        request_blocking(Arc::clone(&warehouse), || Ok(bundle_utils::get_latest_bundle_path()));
+    let path = match path.await {
+        Ok(path) => path,
+        Err(error) => return error_response(error),
     };
-
     let mut file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -15201,6 +15319,8 @@ mod tests {
         parcel_object.store().unwrap();
         parcel_object.hash
     }
+
+    mod replaced_folder;
 
     /// Deleting a pallet over the protocol, the tombstone it leaves, and what that tombstone
     /// changes for the handshake, holds and a re-creation.
