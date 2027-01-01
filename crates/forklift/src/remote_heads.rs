@@ -19,7 +19,8 @@ pub(crate) struct RemoteHistory {
     /// although its heads name it, so a copy here is never freed on the remote's account.
     withheld: HashSet<String>,
 
-    /// The content the remote reports redacted and applied, from the same handshake.
+    /// The content the remote reports redacted and applied, from the same handshake: it serves none
+    /// of it, so a copy here is never freed on the remote's account.
     redacted: HashSet<String>,
 }
 
@@ -40,13 +41,12 @@ impl RemoteHistory {
         for hash in &missing {
             confirmed.remove(hash);
         }
+        // It may still hold the bytes of these, but serves none of them.
+        for hash in &self.redacted {
+            confirmed.remove(hash);
+        }
 
-        Ok(RemoteHeld {
-            heads: self.heads,
-            withheld: self.withheld,
-            confirmed,
-            redacted: self.redacted,
-        })
+        Ok(RemoteHeld { heads: self.heads, withheld: self.withheld, confirmed })
     }
 }
 

@@ -1152,8 +1152,8 @@ pub enum ScopeAction {
                       bay) still has in its scope. It frees only history the remote holds, so it \
                       asks the remote first, and then whether it still has each object, and \
                       refuses, changing nothing, when it cannot; what the remote does not confirm \
-                      it has stays. Work never lifted keeps its content until it is lifted and the prune is run \
-                      again. What it frees is sealed by hash afterwards — fetched again from the \
+                      it has stays. Work never lifted keeps its content until it is lifted and \
+                      the prune is run again. What it frees is sealed by hash afterwards — fetched again from the \
                       origin with \"forklift scope fetch\". A full (non-sparse) warehouse has \
                       nothing to prune. If an earlier prune was interrupted before it finished \
                       freeing everything, running it again on the same path resumes and finishes \
@@ -1324,10 +1324,10 @@ pub enum StoreAction {
                       it holds first, and then whether it still has each object, and refuses, \
                       changing nothing, when the configured remote is not the origin or the origin \
                       cannot be reached. What the origin does not confirm it has stays; work never \
-                      lifted keeps its \
-                      content. It keeps every checkout's files, metadata and trust records, staged \
+                      lifted keeps its content. It keeps every checkout's files, metadata and trust records, staged \
                       work, and anything a parked or in-progress operation needs. If it is \
-                      interrupted, running it again finishes the job. Use --dry-run to see what it would free without changing anything."
+                      interrupted, running it again finishes the job. Use --dry-run to see \
+                      what it would free without changing anything."
     )]
     Evict {
         /// Report what would be freed and change nothing

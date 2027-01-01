@@ -677,12 +677,8 @@ mod tests {
         hold: &StoreAccessExclusive,
     ) -> Result<EvictPlan, String> {
         let confirmed = held_content(held_heads)?.into_iter().collect();
-        let origin = RemoteHeld {
-            heads: held_heads.to_vec(),
-            withheld: withheld.clone(),
-            confirmed,
-            ..Default::default()
-        };
+        let origin =
+            RemoteHeld { heads: held_heads.to_vec(), withheld: withheld.clone(), confirmed };
         super::plan_evict(&origin, hold)
     }
 
@@ -919,13 +915,10 @@ mod tests {
     }
 
     /// An object the origin lacks stays, with every recipe and tree above it, and is no longer
-    /// recorded as held by the origin; what the origin has beside them goes, and so does a redacted
-    /// file it rightly lacks, but for a chunk another recipe names.
+    /// recorded as held by the origin; what the origin has beside them goes.
     ///
     /// Revert: judge only the object itself, in the plan's loop → the trees are evicted → red.
     /// Revert: leave the kept objects recorded → `film` still reads as held → red.
-    /// Revert: judge a redacted file as any other → its folder is kept → red.
-    /// Revert: judge a chunk by itself → the redacted file's own chunk is kept → red.
     #[test]
     fn plan_keeps_what_the_origin_lacks_and_the_trees_above_it() {
         use crate::util::gc_utils::tests::{store_chunk, store_recipe};
@@ -940,15 +933,11 @@ mod tests {
         let (lost_chunk, chunk) = (store_chunk(b"lost"), store_chunk(b"chunk"));
         let recipe = store_recipe(&[(lost_chunk.clone(), 4), (chunk.clone(), 5)]);
         let big = store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]);
-        let own_chunk = store_chunk(b"own");
-        let leak = store_recipe(&[(lost_chunk.clone(), 4), (own_chunk.clone(), 3)]);
-        let leak_dir = store_tree(&[("leak.bin", &leak, DirEntryType::NormalChunked)]);
         let served = store_blob("served\n");
         let served_dir = store_tree(&[("served.txt", &served, DirEntryType::Normal)]);
         let root = store_tree(&[
             ("big", &big, DirEntryType::Tree),
             ("inner", &inner, DirEntryType::Tree),
-            ("leak", &leak_dir, DirEntryType::Tree),
             ("served", &served_dir, DirEntryType::Tree),
         ]);
         let held = store_parcel(&root, Vec::new());
@@ -958,22 +947,14 @@ mod tests {
 
         let heads = vec![held];
         let mut confirmed: HashSet<String> = held_content(&heads).unwrap().into_iter().collect();
-        for hash in [&film, &lost_chunk, &leak, &own_chunk] {
-            assert!(confirmed.remove(hash), "{} is asked about", hash);
-        }
-        let redacted = HashSet::from([leak.clone()]);
-        let origin = RemoteHeld { heads, confirmed, redacted, ..Default::default() };
+        assert!(confirmed.remove(&film) && confirmed.remove(&lost_chunk), "both are asked");
+        let origin = RemoteHeld { heads, confirmed, ..Default::default() };
 
         let hold = store_access();
         let plan = super::plan_evict(&origin, &hold).unwrap();
 
         let evicted: HashSet<&String> = plan.to_evict.iter().collect();
-        assert_eq!(
-            evicted,
-            [&beside, &chunk, &leak, &leak_dir, &own_chunk, &served, &served_dir]
-                .into_iter()
-                .collect()
-        );
+        assert_eq!(evicted, [&beside, &chunk, &served, &served_dir].into_iter().collect());
         assert_eq!(
             plan.kept_unconfirmed, 6,
             "film, inner, the chunk, its recipe, big and the root tree"
@@ -1711,14 +1692,9 @@ mod tests {
         let _scratch = Scratch::new("applied-present");
         let h = history();
         crate::util::applied_redactions::apply_for_test(&[&h.shared]);
-        let heads = vec![h.held.clone()];
-        let mut confirmed: HashSet<String> = held_content(&heads).unwrap().into_iter().collect();
-        assert!(confirmed.remove(&h.shared), "the origin deleted it");
-        let redacted = HashSet::from([h.shared.clone()]);
-        let origin = RemoteHeld { heads, confirmed, redacted, ..Default::default() };
         let hold = store_access();
 
-        let plan = super::plan_evict(&origin, &hold).unwrap();
+        let plan = plan_evict(std::slice::from_ref(&h.held), &HashSet::new(), &hold).unwrap();
         assert!(plan.to_evict.contains(&h.shared), "{:?}", plan.to_evict);
         assert!(
             !plan.to_record.contains(&h.shared) && plan.to_record.contains(&h.dir),

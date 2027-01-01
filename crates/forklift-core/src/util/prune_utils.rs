@@ -1261,12 +1261,8 @@ mod tests {
     ) -> Result<PrunePlan, String> {
         let confirmed =
             candidates_from(pruned_prefixes, removed_heads, &sources)?.into_iter().collect();
-        let remote = RemoteHeld {
-            heads: remote_heads.to_vec(),
-            withheld: withheld.clone(),
-            confirmed,
-            ..Default::default()
-        };
+        let remote =
+            RemoteHeld { heads: remote_heads.to_vec(), withheld: withheld.clone(), confirmed };
         super::plan_from(pruned_prefixes, post_prune, &remote, removed_heads, sources)
     }
 
@@ -1553,8 +1549,7 @@ mod tests {
 
     /// An object under the pruned path the remote lacks stays, with every recipe and tree above it,
     /// while what it has beside them goes. A packed one keeps its loose trees too, though no loose
-    /// delete could free it. One the remote was not asked about is judged the same way. A redacted
-    /// file, which the remote rightly lacks, goes with its folder.
+    /// delete could free it. One the remote was not asked about is judged the same way.
     ///
     /// Revert: judge only the object itself, in the plan's loop → the trees are freed → red.
     #[test]
@@ -1577,12 +1572,9 @@ mod tests {
 
         let served = store_blob("served\n");
         let served_dir = store_tree(&[("served.txt", &served, DirEntryType::Normal)]);
-        let leak = store_blob("leak\n");
-        let leak_dir = store_tree(&[("leak.txt", &leak, DirEntryType::Normal)]);
         let web = store_tree(&[
             ("big", &big, DirEntryType::Tree),
             ("inner", &inner, DirEntryType::Tree),
-            ("leak", &leak_dir, DirEntryType::Tree),
             ("served", &served_dir, DirEntryType::Tree),
         ]);
         let api_blob = store_blob("api\n");
@@ -1601,21 +1593,15 @@ mod tests {
         let pruned = ["web".to_string()];
         let mut confirmed: HashSet<String> =
             candidates_from(&pruned, &[], &root_sources().unwrap()).unwrap().into_iter().collect();
-        for hash in [&packed.hash, &lost_chunk, &leak] {
-            assert!(confirmed.remove(hash), "{} is asked about", hash);
-        }
-        let redacted = HashSet::from([leak.clone()]);
-        let remote = RemoteHeld { heads: lifted(), confirmed, redacted, ..Default::default() };
+        assert!(confirmed.remove(&packed.hash) && confirmed.remove(&lost_chunk), "both are asked");
+        let remote = RemoteHeld { heads: lifted(), confirmed, ..Default::default() };
 
         let hold = store_access();
         let post_prune = PathScope::from_prefixes(["api"]);
         let plan = super::plan_prune(&pruned, &post_prune, &remote, &[], &hold).unwrap();
 
         let freed: HashSet<&String> = plan.to_free.iter().collect();
-        assert_eq!(
-            freed,
-            [&beside, &chunk, &leak, &leak_dir, &served, &served_dir].into_iter().collect()
-        );
+        assert_eq!(freed, [&beside, &chunk, &served, &served_dir].into_iter().collect());
         assert_eq!(plan.kept_unconfirmed, 5, "the chunk, its recipe, big, inner and web");
         assert_eq!(plan.still_packed, 1, "the packed file");
 

@@ -449,8 +449,9 @@ impl CommandOutput for ScopePruneReport {
         if self.kept_unconfirmed > 0 {
             println!(
                 "{} object(s) were kept because the remote did not confirm that it has them, or \
-                content beneath them, though its history names them. The copies here may be the last \
-                ones: tell whoever runs the remote.",
+                content beneath them, though its history names them. If the remote redacted that \
+                content, \"forklift lower\" applies the redaction here. Otherwise the copies here may \
+                be the last ones: tell whoever runs the remote.",
                 self.kept_unconfirmed
             );
         }

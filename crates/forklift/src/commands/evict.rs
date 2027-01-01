@@ -237,8 +237,9 @@ impl CommandOutput for EvictReport {
         if self.kept_unconfirmed > 0 {
             println!(
                 "{} object(s) were kept because the origin did not confirm that it has them, or content \
-                beneath them, though its history names them. The copies here may be the last ones: \
-                tell whoever runs the origin.",
+                beneath them, though its history names them. If the origin redacted that content, \
+                \"forklift lower\" applies the redaction here. Otherwise the copies here may be the \
+                last ones: tell whoever runs the origin.",
                 self.kept_unconfirmed
             );
         }
