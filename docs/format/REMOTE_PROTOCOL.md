@@ -101,6 +101,9 @@ of the server's directory:
   `forklift heal` where heal rebuilds the record, and empty where nothing does (another version
   wrote it, a stray scope, an origin). A partial warehouse is answered `409` whatever these records
   hold.
+- `redactions_applied_damaged`: the record of the redactions the server applied does not parse.
+  `next_step` is `forklift heal`, and empty where a newer version wrote the record. The serverless
+  head keeps its applied redactions in its table, so it never answers this.
 
 A warehouse in a [format](WAREHOUSE_FORMAT.md) forklift-server does not read, or one whose upgrade
 stopped before it finished, is answered `409` with no `code` for each request, and the message
@@ -913,7 +916,7 @@ The answers:
 | `503` with `Forklift-Commit: not-ready` and `Retry-After` | Some blob is still staged, not yet verified. | Retry the identical request. |
 | `422` with code `staged_upload_discarded` | An object is in neither place, or a control-plane object was corrupt and has been discarded. Retrying can never succeed. | Stop; running the lift again uploads it afresh. |
 | `429` | Rate limited. | Retry after `Retry-After` (delta-seconds). |
-| `503` without `Retry-After`, coded as the head's damage: `tombstones_damaged`, `withheld_damaged`, `object_unreadable`, `fetch_scope_stray`, `sealed_damaged`, `unavailable_damaged`, `origin_damaged`, `bay_position_damaged`, `trust_damaged` or `signature_damaged` | The head cannot read what the commit needs; only its operator's repair mends it. | Stop, and name the remote's operator. |
+| `503` without `Retry-After`, coded as the head's damage: `tombstones_damaged`, `withheld_damaged`, `object_unreadable`, `fetch_scope_stray`, `sealed_damaged`, `unavailable_damaged`, `origin_damaged`, `redactions_applied_damaged`, `bay_position_damaged`, `trust_damaged` or `signature_damaged` | The head cannot read what the commit needs; only its operator's repair mends it. | Stop, and name the remote's operator. |
 | other `5xx` | Says nothing about the session. | Retry, after its `Retry-After` when a `503` carries one. |
 
 Apart from the head's damage, a refusal is always a `4xx`. A client classifies the answer from

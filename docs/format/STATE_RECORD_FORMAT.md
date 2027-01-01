@@ -69,7 +69,7 @@ format](WAREHOUSE_FORMAT.md)).
 | `.forklift/served` | `served` | None. Its presence marks a warehouse a `forklift-server` has served; nothing removes it. A mark that exists but cannot be read is an error, never "not served". |
 | `.forklift/tombstones` | `tombstones` | One `<head> <pallet>` per deleted pallet of a served warehouse: the head its ref held, then its name; or `<head>` alone, a head kept with no name. |
 | `.forklift/withheld` | `withheld` | One `<hash> <digest> <statement>` per object a served warehouse withholds: the object, its chunk-list digest or `-`, then the takedown's statement. |
-| `.forklift/redactions-applied` | `redactions-applied` | One redacted object hash per applied redaction, sorted. It only grows: an applied redaction is never taken back. An entry that is not an object hash is refused, like a header of another version, and such a record is never written over. |
+| `.forklift/redactions-applied` | `redactions-applied` | One redacted object hash per applied redaction, sorted. It only grows: an applied redaction is never taken back. An entry that is not an object hash is refused, like a header of another version, and no apply writes over such a record. |
 
 Bay-local files live in the bay's state folder: `.forklift/` for the main tree,
 `.forklift/bays/<name>/` for a bay. Paths in the `bay` and `bay-path` records are filesystem

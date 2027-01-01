@@ -1432,8 +1432,9 @@ fn an_applied_record_this_build_cannot_read_is_refused_loudly() {
 
     let recorded = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token");
     assert_eq!(recorded["data"]["status"]["state"], "undecided", "{}", recorded);
+    let reason = recorded["data"]["status"]["reason"].as_str().unwrap();
     assert!(
-        recorded["data"]["status"]["reason"].as_str().unwrap().contains("does not know"),
+        reason.starts_with("The record of applied redactions") && reason.contains("does not know"),
         "{}",
         recorded
     );
@@ -3427,11 +3428,11 @@ fn heal_applies_again_a_redaction_a_lost_or_damaged_applied_record_held() {
         let out = warehouse.root.with_file_name(format!("applied-damaged-{}.git", damage));
 
         if damage != "deleted" {
-            let refused = warehouse.run(&["git", "export", out.to_str().unwrap()]);
-            assert!(!refused.status.success(), "{}", damage);
-            assert!(
-                String::from_utf8_lossy(&refused.stderr).contains("\"forklift heal\" rebuilds it"),
-                "{}: {:?}",
+            let refused = warehouse.json(&["git", "export", out.to_str().unwrap()]);
+            assert_eq!(
+                (&refused["error"]["code"], &refused["error"]["next_step"]),
+                (&"redactions_applied_damaged".into(), &"forklift heal".into()),
+                "{}: {}",
                 damage,
                 refused
             );

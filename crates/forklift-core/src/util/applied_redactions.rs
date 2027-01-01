@@ -78,8 +78,9 @@ pub(crate) fn apply_for_test(hashes: &[&str]) -> AppliedSet {
 ///
 /// # Returns
 /// * `Ok(AppliedSet)` - The applied hashes.
-/// * `Err(String)`    - The record exists but cannot be read, is of a version this build does not
-///   know, or holds an entry that is not an object hash.
+/// * `Err(String)`    - The record exists but cannot be read, or is refused as
+///   `redactions_applied_damaged`: it is of a version this build does not know, does not parse, or
+///   holds an entry that is not an object hash.
 pub fn read_applied() -> Result<AppliedSet, String> {
     let path = applied_path();
     let bytes = match std::fs::read(&path) {
@@ -88,30 +89,16 @@ pub fn read_applied() -> Result<AppliedSet, String> {
         Err(e) => return Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e)),
     };
 
-    let entries =
-        record_utils::from_bytes(&bytes, APPLIED_RECORD, APPLIED_VERSION).map_err(|e| {
-            format!(
-                "The record of applied redactions \"{}\" {} {}",
-                path.to_string_lossy(),
-                e.describe(),
-                match written_by_newer(&bytes) {
-                    true => "This version of Forklift never writes over it.",
-                    false => REBUILT_BY_HEAL,
-                }
-            )
-        })?;
+    let entries = record_utils::from_bytes(&bytes, APPLIED_RECORD, APPLIED_VERSION)
+        .map_err(|e| damaged(&path, &e.describe(), written_by_newer(&bytes)))?;
 
     let mut set = AppliedSet::default();
 
     for entry in entries {
         if !object_utils::is_object_hash(&entry) {
-            return Err(format!(
-                "The record of applied redactions \"{}\" holds an entry that is not an object hash: \
-                \"{}\". {}",
-                path.to_string_lossy(),
-                entry.escape_debug(),
-                REBUILT_BY_HEAL
-            ));
+            let what =
+                format!("holds an entry that is not an object hash: \"{}\".", entry.escape_debug());
+            return Err(damaged(&path, &what, false));
         }
 
         set.hashes.insert(entry);
@@ -120,9 +107,33 @@ pub fn read_applied() -> Result<AppliedSet, String> {
     Ok(set)
 }
 
-/// What a damaged record's read error names: `heal`'s [`rebuild`].
-const REBUILT_BY_HEAL: &str = "\"forklift heal\" rebuilds it from the entries that still read, and applies again each \
-    redaction whose content is gone.";
+/// The [`RefusalCode::RedactionsAppliedDamaged`] refusal of the record at `path`, where `what` says
+/// what is wrong with it. Coded, so a server answers it as damage only its operator mends; heal is
+/// the next step only for a record [`rebuild`] mends, never one a `newer` version wrote.
+///
+/// [`RefusalCode::RedactionsAppliedDamaged`]: crate::error::RefusalCode::RedactionsAppliedDamaged
+fn damaged(path: &std::path::Path, what: &str, newer: bool) -> String {
+    let (remedy, step) = match newer {
+        true => ("This version of Forklift never writes over it.", ""),
+        false => (
+            "Heal rebuilds it from the entries that still read, and applies again each redaction \
+            whose content is gone.",
+            "forklift heal",
+        ),
+    };
+
+    crate::error::CoreError::refusal(
+        crate::error::RefusalCode::RedactionsAppliedDamaged,
+        format!(
+            "The record of applied redactions \"{}\" {} {}",
+            path.to_string_lossy(),
+            what,
+            remedy
+        ),
+        step,
+    )
+    .into()
+}
 
 /// Whether the record `bytes` opens with this record's header at a newer version.
 fn written_by_newer(bytes: &[u8]) -> bool {
@@ -702,23 +713,31 @@ mod tests {
     fn a_record_this_build_cannot_read_fails_loudly_and_no_apply_writes_over_it() {
         let _scratch = Scratch::new("applied-unknown");
 
-        for (bytes, expected) in [
+        for (bytes, expected, step) in [
             (
                 record_utils::with_digest(b"/forklift-redactions-applied 3\n".to_vec()),
                 "does not know",
+                "",
             ),
             (
                 record_utils::with_digest(
                     format!("/forklift-redactions-applied 2\n{}\n", "x".repeat(64)).into_bytes(),
                 ),
                 "not an object hash",
+                "forklift heal",
             ),
-            (b"aaaa\n".to_vec(), "no format header"),
+            (b"aaaa\n".to_vec(), "no format header", "forklift heal"),
         ] {
             std::fs::write(applied_path(), &bytes).unwrap();
 
             let error = read_applied().unwrap_err();
             assert!(error.contains(expected) && error.contains(FILE_NAME_APPLIED), "{}", error);
+            assert_eq!(
+                crate::error::deframe(&error).map(|(code, _, step)| (code, step)),
+                Some(("redactions_applied_damaged", step)),
+                "{}",
+                error
+            );
 
             let lock = RefLock::acquire().unwrap();
             assert!(add_locked(&lock, &[hash('a')]).is_err(), "never written over");

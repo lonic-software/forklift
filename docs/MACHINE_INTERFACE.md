@@ -85,7 +85,12 @@ control and may leave stdout empty. A consumer that finds no document classifies
 exit status alone. Forklift has no prompt that handles a cancellation itself, so it never
 exits 130 on its own: Ctrl-C anywhere, the passphrase prompt included, is a death by signal.
 
-**Schema 64** (current): `store evict`'s result and `scope prune`'s (and the preview a
+**Schema 65** (current): the `redactions_applied_damaged` error code exists (exit 74): the
+record of applied redactions does not parse. `next_step` is `forklift heal` where heal rebuilds the
+record, and empty where a newer version wrote it. A remote's refusal with it names the remote's
+operator and is not retried. Before, the refusal was uncoded.
+
+**Schema 64**: `store evict`'s result and `scope prune`'s (and the preview a
 `confirmation_required` refusal carries) carry `kept_unconfirmed`, the objects kept because the
 remote did not confirm it has them or content beneath them, though its history names them.
 `kept_withheld` also counts what the remote redacted, and the content beneath and folders above it.

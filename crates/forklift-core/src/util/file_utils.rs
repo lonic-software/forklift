@@ -3831,16 +3831,22 @@ fn read_absent(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<
         file_path.display(),
         std::io::Error::from(std::io::ErrorKind::NotFound)
     );
+    // Each record's reason goes in without its own next step: this refusal names the step.
+    let reason = crate::error::frames_without_steps;
     let missing = match applied {
-        Err(record) => {
-            format!("{}. Whether a redaction removed it could not be told: {}", missing, record)
-        }
+        Err(record) => format!(
+            "{}. Whether a redaction removed it could not be told: {}",
+            missing,
+            reason(&record)
+        ),
         Ok(_) => missing,
     };
     let missing = match unavailable {
-        Err(record) => {
-            format!("{}. Whether its remote withholds it could not be told: {}", missing, record)
-        }
+        Err(record) => format!(
+            "{}. Whether its remote withholds it could not be told: {}",
+            missing,
+            reason(&record)
+        ),
         Ok(_) => missing,
     };
 

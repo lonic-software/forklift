@@ -2598,6 +2598,7 @@ fn operator_remedy(code: forklift_core::error::RefusalCode, own: &str) -> String
         // the warehouse's root does not reach it.
         RefusalCode::SealedDamaged
         | RefusalCode::UnavailableDamaged
+        | RefusalCode::RedactionsAppliedDamaged
         | RefusalCode::BayPositionDamaged => own.to_string(),
         // The trust file's own next step names no path.
         RefusalCode::TrustDamaged => own.to_string(),
@@ -2622,6 +2623,8 @@ fn damage_message(code: forklift_core::error::RefusalCode) -> String {
             "The warehouse's record of the objects it holds by hash alone does not read, so which those are cannot be told, and the request was refused.".to_string(),
         RefusalCode::UnavailableDamaged =>
             "The warehouse's record of content it cannot get does not read, so what it lacks cannot be told, and the request was refused.".to_string(),
+        RefusalCode::RedactionsAppliedDamaged =>
+            "The warehouse's record of the redactions it applied does not read, so which content it removed cannot be told, and the request was refused.".to_string(),
         RefusalCode::OriginDamaged =>
             "The warehouse is recorded as full but holds an origin record, which only a partial warehouse has, so content its pallets reach may be absent; the record does not read, and the request was refused. Its operator can serve a full clone in its place.".to_string(),
         RefusalCode::BayPositionDamaged =>
@@ -11784,11 +11787,11 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
-    /// Each record the gate reads that does not parse in a full root is damage only the operator
+    /// Each record a handshake reads that does not parse in a full root is damage only the operator
     /// mends: a `503` carrying the record's code, with no `Retry-After`, no path of the server's,
     /// and `forklift heal` as the step only where heal mends that damage.
     ///
-    /// Revert: frame none of the four in their readers → a `500` with no code → red on each.
+    /// Revert: frame none of them in their readers → a `500` with no code → red on each.
     /// Revert: name `forklift heal` for every sealed or unavailable failure → the other-version
     /// records carry it → red. Revert: keep the readers' own words (`damage_message`) → their paths
     /// reach the client → red. Revert: add `Retry-After` to every 503 → red.
@@ -11800,7 +11803,7 @@ mod tests {
         let forklift = |id: &str| base.join(id).join(FOLDER_NAME_FORKLIFT_ROOT);
 
         // (warehouse, the damage, its code, whether heal is the step)
-        let cases: [(&str, &str, &str, bool); 6] = [
+        let cases: [(&str, &str, &str, bool); 8] = [
             ("stray", "a fetch scope in a full root", "fetch_scope_stray", false),
             ("sealed-cut", "a sealed record damaged past a frame", "sealed_damaged", true),
             ("sealed-newer", "a sealed record another version wrote", "sealed_damaged", false),
@@ -11817,6 +11820,18 @@ mod tests {
                 false,
             ),
             ("origin", "an origin record that does not parse", "origin_damaged", false),
+            (
+                "applied-entry",
+                "a record of applied redactions with a bad entry",
+                "redactions_applied_damaged",
+                true,
+            ),
+            (
+                "applied-newer",
+                "a record of applied redactions a newer version wrote",
+                "redactions_applied_damaged",
+                false,
+            ),
         ];
         let state = Arc::new(capped_state(&base, 8, &cases.map(|(id, ..)| id)));
 
@@ -11845,6 +11860,16 @@ mod tests {
         )
         .unwrap();
         std::fs::write(forklift("origin").join("origin"), b"not a record").unwrap();
+        for (id, text) in [
+            ("applied-entry", "/forklift-redactions-applied 2\nnot a hash\n"),
+            ("applied-newer", "/forklift-redactions-applied 999\n"),
+        ] {
+            std::fs::write(
+                forklift(id).join("redactions-applied"),
+                forklift_core::util::record_utils::with_digest(text.as_bytes().to_vec()),
+            )
+            .unwrap();
+        }
 
         for (id, what, code, heal) in cases {
             let response = get_warehouse(State(Arc::clone(&state)), Path(warehouse_params(id)))

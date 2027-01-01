@@ -965,9 +965,11 @@ impl From<&RedactionState> for StateView {
             RedactionState::Applied => view(StateName::Applied),
             RedactionState::AwaitingRemote => view(StateName::AwaitingRemote),
             RedactionState::Ready => view(StateName::Ready),
-            RedactionState::Undecided(reason) => {
-                StateView { reason: Some(reason.clone()), ..view(StateName::Undecided) }
-            }
+            // The reason may be a coded refusal, such as a damaged record of applied redactions.
+            RedactionState::Undecided(reason) => StateView {
+                reason: Some(forklift_core::error::rendered_frames(reason)),
+                ..view(StateName::Undecided)
+            },
             RedactionState::Held { heads: held, tombstones, meta_pallets } => StateView {
                 heads: heads(held),
                 tombstones: heads(tombstones),

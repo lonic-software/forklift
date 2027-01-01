@@ -469,10 +469,15 @@ revocation by more than about a day.
   `rebuild_after_lifts` set the next one is built as soon as the server's rebuild slot is free),
   and accepts lifts whose history names it
   without the content. The applied redactions are kept in `<root>/.forklift/redactions-applied`.
+  While that record does not parse, requests that read it are refused with a `503`, no `Retry-After`
+  and the code `redactions_applied_damaged`. Run `forklift heal` in the root, or, where a newer
+  version wrote the record, serve it with that version. When an apply that is owed (below) stopped
+  on this record, content requests get this answer at once until the apply is next tried, which can
+  be up to 5 minutes after the repair.
   No content is served while an apply may be owed: from just before a pallet update or deletion
   through the server until an apply after it has decided every redaction, and from startup until
   the first one has, so a redaction a server stopped before applying is never served once it is
-  back. Content requests
+  back. Unless the apply stopped on damage, content requests
   wait up to 10 seconds for it and then get `503` with `Retry-After`; a failed apply is retried
   10 seconds later, then twice as long each time up to 5 minutes.
   Right after applying, the server deletes its copy of the content in its own process. It drains
