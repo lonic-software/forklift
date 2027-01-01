@@ -752,7 +752,7 @@ fn a_refusal_over_a_lost_current_head_is_the_heads_own_damage() {
 /// still holds the current head's parcel does not make up for a store that lost it either.
 ///
 /// Revert: read the current head only when the closure is refused → over the lost tree the update
-/// lands, and over the lost parcel another check refuses it, not naming the head → red.
+/// lands, and over the lost parcel another check refuses it, not as the current head → red.
 #[test]
 fn an_update_over_a_lost_current_head_never_lands() {
     for lost in ["tree", "parcel"] {
@@ -5367,7 +5367,7 @@ fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
 /// The way out of that state, in the order a lift after the re-genesis takes it: the office
 /// history the new anchor adopts, under the anchor held, then the reset, then the new office.
 // Revert: `adopts_mismatch` answers an unborn office as it answers a moved one → the refusal
-// names no lift. Revert: read an adopted head as any current one → a `500` both times.
+// names no lift. Revert: read an adopted head as any current one → a `500`, then a `409`.
 #[test]
 fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted() {
     let area = Area::new("stopped-first-lift");
