@@ -2160,18 +2160,13 @@ fn verify_local_closure_kinded(
                 verified.insert(mis_kinded.hash.clone(), read);
             }
             // Without its bound the walk judged the old history too, so its refusal says nothing of
-            // the lift: the head this store lost is the answer.
+            // the lift: the head this store lost is the answer, and its error alone is told, since
+            // a code the walk framed would be taken for it.
             outcome => {
                 return match (outcome, current_head_read) {
-                    (Err(refusal), Err((known, error))) => {
-                        Err(ClosureRefusal::CurrentHeadUnreadable(format!(
-                            "The pallet's current head {} cannot be read: {} The new history does \
-                            not stand without it: {}",
-                            known,
-                            error,
-                            refusal.message()
-                        )))
-                    }
+                    (Err(_), Err((known, error))) => Err(ClosureRefusal::CurrentHeadUnreadable(
+                        format!("The pallet's current head {} cannot be read: {}", known, error),
+                    )),
                     (outcome, _) => outcome,
                 };
             }
@@ -2442,24 +2437,9 @@ impl ClosureRefusal {
                 }),
             ).into(),
             ClosureRefusal::Withheld(message) => message,
-            ClosureRefusal::RecordsUnreadable(message) => {
+            ClosureRefusal::RecordsUnreadable(message)
+            | ClosureRefusal::CurrentHeadUnreadable(message) => {
                 return RefUpdateAnswer::StoreDamaged(message);
-            }
-            ClosureRefusal::CurrentHeadUnreadable(message) => {
-                use crate::error::{CoreError, RefusalCode, frames_code};
-
-                // Not every failed read is framed as damage, and here it always is.
-                return RefUpdateAnswer::StoreDamaged(
-                    match frames_code(&message, RefusalCode::ObjectUnreadable) {
-                        true => message,
-                        false => CoreError::refusal(
-                            RefusalCode::ObjectUnreadable,
-                            message,
-                            "forklift heal",
-                        )
-                        .into(),
-                    },
-                );
             }
         };
 
@@ -8235,25 +8215,42 @@ pub(crate) mod tests {
         }
     }
 
-    /// A current head the store cannot read is answered as an unreadable object, whether or not the
-    /// read that failed said so itself, and a code it did frame is not framed twice.
+    /// A refused lift over a current head that does not read is answered with that read's own error:
+    /// a head that is absent carries the code whose remedy is `forklift heal`, and one that is
+    /// there but is no parcel does not, though the walk met an absent object too.
     ///
-    /// Revert: pass the message on as it is → the unframed failure carries no code → red.
+    /// Revert: add the walk's refusal to the message → the second case carries its code → red.
     #[test]
-    fn an_unreadable_current_head_is_always_answered_as_damage() {
-        use crate::error::{CoreError, RefusalCode, frames_in};
+    fn an_unreadable_current_head_is_answered_with_its_own_error() {
+        use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::error::{RefusalCode, frames_code};
 
-        let framed: String =
-            CoreError::refusal(RefusalCode::ObjectUnreadable, "It is gone.", "forklift heal")
-                .into();
+        let root = std::env::temp_dir()
+            .join(format!("forklift-unreadable-current-head-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _scope = crate::globals::StorageRootScope::enter(&root);
+        let absent = "1".repeat(64);
+        let mut blob = LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+            content: b"no parcel".to_vec(),
+        });
+        blob.store().unwrap();
 
-        for read in ["It does not parse.".to_string(), framed] {
-            let refusal = ClosureRefusal::CurrentHeadUnreadable(format!("The head: {}", read));
+        for (current, mended_by_heal) in [(&absent, true), (&blob.hash, false)] {
+            let refusal = verify_parcel_closure_for_write(&"2".repeat(64), Some(current))
+                .err()
+                .expect("the new head is absent");
             let RefUpdateAnswer::StoreDamaged(message) = refusal.for_ref_update() else {
                 panic!("blamed on the lift");
             };
-            let codes: Vec<&str> = frames_in(&message).map(|(code, _, _)| code).collect();
-            assert_eq!(codes, ["object_unreadable"], "{}", message);
+            assert_eq!(
+                frames_code(&message, RefusalCode::ObjectUnreadable),
+                mended_by_heal,
+                "{}",
+                message
+            );
         }
+
+        file_utils::remove_dir_all(&root).ok();
     }
 }
