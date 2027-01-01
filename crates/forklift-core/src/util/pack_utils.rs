@@ -7247,10 +7247,9 @@ impl Bloom {
 ///
 /// No object of `never_bases` is ever offered as a base. One that is evicted or redacted will be
 /// deleted, so a kept object encoded against it would no longer decode; one that a staying pack
-/// holds too may be read from that pack's record. Such an
-/// object is not recorded at its path at all, so the next version there takes the previous kept
-/// version as its base instead; an evicted tree is still descended, since a kept object can sit
-/// beneath it.
+/// holds too may be read from that pack's record. Such an object is not recorded at its path at
+/// all, so the next version there takes the previous kept version as its base instead; a tree among
+/// them is still descended, since a kept object can sit beneath it.
 fn compute_path_bases(never_bases: &HashSet<String>) -> Result<PathBases, String> {
     let heads: Vec<String> =
         pallet_utils::all_pallet_refs()?.into_iter().map(|(_, head)| head).collect();
@@ -11803,7 +11802,8 @@ pub(crate) mod tests {
     /// The old pack holds B -> M -> L, M is loose as well, and L is only loose, with B as the
     /// version before it. Reads find the old pack first.
     ///
-    /// Revert: drop the `unsettled` check from `true_depth` -> L becomes a delta of B, and closes a circle.
+    /// Revert: drop the `unsettled` check from `true_depth` -> L becomes a delta of B, and closes a
+    /// circle.
     #[test]
     fn a_plain_compaction_extends_no_chain_through_an_old_copy() {
         let blobs = similar_blobs(3);
