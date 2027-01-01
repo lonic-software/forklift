@@ -5285,6 +5285,14 @@ fn a_re_genesis_adopting_history_the_head_lost_is_refused_until_it_is_uploaded_a
     assert_eq!(stored_anchor(&store), Some(held_anchor), "the held anchor stands");
     assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read the seal"), seal, "no seal written");
 
+    let elsewhere = re_genesis(&anchor_v1, &"e".repeat(64), 'c');
+    let err = lost.put_trust(&Principal::Static, &elsewhere).expect_err("not the office head");
+    assert!(
+        err.message.contains("re-run the re-genesis from a warehouse in sync with this one"),
+        "a reset adopting another head is told of the mismatch: {}",
+        err.message
+    );
+
     let restored = Head::new(held, SharedMemoryRefs(store.clone()));
     assert_eq!(
         restored.put_trust(&Principal::Static, &mine).expect("the history is whole"),
