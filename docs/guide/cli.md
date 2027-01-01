@@ -1105,15 +1105,12 @@ holds for a file's content the host of a served root withholds (`forklift-server
 apart (`withheld` under `--json`), and for a file's content this warehouse's remote withholds, which
 a fetch left out and recorded unavailable (`unavailable` under `--json`).
 
-**Run `--full` periodically as your own scrub against bit-rot.** Every `lift`/push used to
-incidentally re-presence-check a pushed pallet's whole tree, chunked files included; a large
-chunked file's subtree that a push leaves untouched is now pruned from that check (it is proven
-present by the prior head it is byte-identical to, not re-walked — the cost fix behind this
-release). That is sound for the commit gate — store durability between commits was never its job
-— but it does mean push time alone no longer doubles as an incidental content scrub for
-unchanged large files. A self-hosted `forklift-server` has no audit subcommand of its own, so
-periodic `forklift audit --full` against a clone is the recommended way to catch on-disk bit-rot
-that pushing quietly stopped surfacing for you.
+**A lift is not a check of the whole store.** The remote checks what the lift adds and trusts the
+history behind the pallet's old head, so a lift still succeeds over an older file the remote has
+lost. To check a store, run `forklift heal` in the warehouse, or in the folder a `forklift-server`
+serves, from time to time: it reads every stored object, needs no office, and names each one the
+history reaches that is missing or damaged. `audit` does not replace it: without `--full` it checks
+signatures only, except in a sparse warehouse or a cache, and with `--full` it checks one pallet.
 
 ### `manifest` — signed post-metadata on parcels
 
@@ -2265,7 +2262,7 @@ nothing to lift: run `forklift heal`, which rebuilds such a pallet from its copy
 cannot. History a copy and a deleted pallet both hold counts as the copy's. Content the remote's host withholds, or
 that the remote redacted, is never freed either, nor the folders above it under the path
 (`kept_withheld`), since the remote may not serve it again. To delete redacted copies no
-pallet or checkout here still names, run `lower`, then `redact apply`, which also names what still
+pallet head or checkout here still names, run `lower`, then `redact apply`, which also names what still
 holds one; the next prune frees the folders. Before it frees anything the prune also asks the remote
 which of the objects under the path it has, in batches, and refuses if the remote does not answer.
 What the remote lacks, as a server with a damaged store can while it still lists the history, is
@@ -2343,7 +2340,7 @@ stash, an unfinished consolidation or pick needs (`kept_local`). Content the ori
 (the server lists it when asked, as for a legal takedown) stays too, since the origin may not serve
 it again: a withheld file's content, a withheld chunked file's chunks, and the folders above them
 (`kept_withheld`). Content the origin redacted stays and is counted the same way. To delete redacted
-copies no pallet or checkout here still names, run `lower`, then `redact apply`, which also names
+copies no pallet head or checkout here still names, run `lower`, then `redact apply`, which also names
 what still holds one; the next eviction frees the folders. The eviction then asks the origin which
 of the objects it has, in batches, and refuses if the origin does not answer. What the origin lacks
 though its history names it is kept, with the folders above it (`kept_unconfirmed`): the copy here

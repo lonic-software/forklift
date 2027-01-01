@@ -6010,7 +6010,7 @@ impl Drop for RemoveFileOnDrop<'_> {
 /// It still heals an interrupted earlier sync. An interruption leaves the ref where it was,
 /// so the objects it half-fetched sit *above* the bound and are re-walked exactly as before.
 /// What is no longer re-walked is history behind a ref, which was proven complete when that
-/// ref moved. (`audit` is what re-proves a whole history; this is a fetch, not an audit.)
+/// ref moved. (`heal` is what finds an object the store lost since; this is a fetch, not a check.)
 ///
 /// The old walk also re-probed the remote for the signature of every unsigned parcel on
 /// every sync, since "no signature here" is indistinguishable from "not fetched yet". Behind

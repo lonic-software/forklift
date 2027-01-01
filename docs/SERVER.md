@@ -506,6 +506,12 @@ revocation by more than about a day.
   from its pack's data file. When the data file itself is lost or damaged, `heal` refuses with
   `objects_lost`, naming what cannot be read; restore the root from a backup. An object missing
   from the store altogether, or held only in a corrupt loose file, answers the same way.
+- **Checking for lost content:** a lift checks what it adds and trusts the history behind the
+  pallet's old head, so lifts go on succeeding after the root's disk has lost an older object, and
+  the first to notice may be a clone. Run `forklift heal` in the root from time to time; it may run
+  beside the server. It reads every stored object, so it takes longer as the warehouse grows, and
+  refuses with `objects_lost`, naming each object the history reaches that is missing or damaged.
+  `forklift audit` does not do this: without `--full` it checks signatures only.
 - **Lost trust file:** a root whose trust file is missing while its office pallet is born or its
   copy (`.forklift/trust-copy`) stands, or whose trust file does not parse, names an older version,
   which this version does not read, or is not a file, answers every request that reads its trust 503

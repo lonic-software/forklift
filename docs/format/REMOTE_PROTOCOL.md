@@ -814,8 +814,11 @@ distinguishes them, and a client must not parse the message to decide.
 
 The consequence, stated plainly: a remote that has *lost* an object behind `old_head` no
 longer fails at ref-update time. It never failed on a lost tree or blob behind it either —
-that ancestry is trusted, by the same induction. The `audit` command is what re-proves a
-whole history.
+that ancestry is trusted, by the same induction. So a ref update that lands proves what it
+added, never that the remote still holds all the history behind it. On `forklift-server`, the
+operator's `forklift heal`, run in the served root, reads the whole store and names every object
+the history reaches that is lost. A client about to free its own copy of an object asks
+`POST /v1/objects/missing` about that object first.
 
 ### `DELETE /v1/pallets/{name}` (additive; heads that list `tombstones`)
 

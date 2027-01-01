@@ -2064,7 +2064,8 @@ pub fn require_adopted_history(
 /// The consequence, stated plainly: a store that has *lost* a parcel behind
 /// `known_complete` no longer fails here. It never failed on a lost tree or blob behind it
 /// either — that ancestry is trusted, by the same induction the signature audit uses. The
-/// full `audit` command (`known_complete: None`) is what proves the whole history present.
+/// walk with no bound (`known_complete: None`) proves one head's whole history present, and
+/// `forklift heal` finds what a store lost ([`crate::util::recovery_utils::find_lost_objects`]).
 ///
 /// # Arguments
 /// * `head`           - The head whose history to verify.
@@ -3510,8 +3511,7 @@ pub(crate) fn child_path(prefix: &str, name: &str) -> String {
 /// audit earlier in this same call, which is what the parents-first order guarantees.
 /// Re-checking it here would not be meaningless — it would catch bit-rot the store suffered
 /// *since* that commit — but that guarantee was never this walk's job: store durability between
-/// commits is a store property (`gc`/`audit` re-prove it independently, and a periodic
-/// `audit --full` re-reads content precisely because a push never re-scrubs it), not
+/// commits is a store property (`forklift heal` reads the whole store and names what it lost), not
 /// something the commit-gate closure check was ever chartered to
 /// re-verify on every push. This is the same induction the incremental audit already rests on (a
 /// parcel lost behind a bound does not fail this walk either), extended from parcels down

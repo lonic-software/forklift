@@ -1125,14 +1125,13 @@ deployer-supplied, out-of-repo mechanism.
   enforced by any code path: without a lifecycle expiration on `staging/*`, an abandoned or
   perpetually-paginating lift session accumulates unswept bytes forever.
 
-* **Run `forklift audit --full` periodically against a clone as your own bit-rot scrub**
-  (`docs/guide/cli.md`). The commit-gate closure check this head runs on every push is
-  deliberately *not* a content scrub — an unchanged chunked file's subtree is now pruned by hash
-  comparison rather than re-read (the fix that makes routine pushes affordable; see "Timeout
-  guidance" above), which means push time no longer incidentally re-verifies untouched large
-  files' bytes the way it once did. `forklift-server` has no `audit` subcommand of its own
-  either, so a periodic `forklift audit --full` against a clone of this head is the way to catch
-  on-disk bit-rot for a serverless deployment too.
+* **A push does not check the history behind a pallet's old head.** The closure check this head runs
+  on every push covers what the push adds (see "Timeout guidance" above), so pushes go on
+  succeeding over an older object the bucket has lost. This head has no command that looks for one,
+  as `forklift heal` does in a root `forklift-server` serves. Clone each pallet afresh from time to
+  time (`forklift clone --pallet`): the clone fetches the pallet's whole history from the bucket,
+  checks every object against its hash, and fails on one that is missing. Checking or lowering into
+  an old clone does not show this, since neither fetches what the clone already holds.
 
 * **What to alarm on:**
   * **Verifier Lambda errors or elevated duration.** A staged object that never gets promoted

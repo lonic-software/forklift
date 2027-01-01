@@ -2039,6 +2039,47 @@ fn the_holds_endpoint_answers_held_for_lifted_history_and_not_held_for_the_rest(
     assert!(status.starts_with("HTTP/1.1 422"), "{} / {}", status, body);
 }
 
+/// A lift checks what it adds and trusts the history behind the old head, so it lands over an older
+/// file the server lost. The check the docs name for that loss, `heal` in the served root, runs
+/// beside the server, needs no office, and names the lost object, where `audit` does not run.
+// Revert: judge no absent object lost (`find_lost_objects` leaves `absent` empty) → heal exits 0.
+#[test]
+fn heal_in_the_served_root_names_what_a_lift_does_not_notice_lost() {
+    let area = TestArea::new("lost-behind-old-head");
+    let server = Server::start(&area, None);
+
+    prepare_warehouse(&area, "a", &server.url);
+    area.write_file("a/kept/old.txt", "unchanged\n");
+    stack_file(&area, "a", "new.txt", "one\n");
+    assert_success(&area.forklift("a", &["lift"]));
+
+    let healthy = area.forklift("server-root", &["--json", "heal"]);
+    assert_success(&healthy);
+
+    let old_head = remote_pallet_head(&server, "main").unwrap();
+    let lost = path_object_hash(&area, "a", &old_head, "kept/old.txt");
+    forklift_core::util::file_utils::remove_file(&object_store_path(&area, "server-root", &lost))
+        .expect("the server holds the file loose");
+
+    stack_file(&area, "a", "new.txt", "two\n");
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_ne!(remote_pallet_head(&server, "main").unwrap(), old_head, "the lift landed");
+
+    let audited = area.forklift("server-root", &["audit", "--full", "main"]);
+    assert!(stderr(&audited).contains("Trust is not established"), "{}", stderr(&audited));
+
+    let healed = area.forklift("server-root", &["--json", "heal"]);
+    assert_eq!(healed.status.code(), Some(58), "{}{}", stdout(&healed), stderr(&healed));
+    let refused: serde_json::Value = serde_json::from_str(&stdout(&healed)).unwrap();
+    assert_eq!(refused["error"]["code"], "objects_lost", "{}", refused);
+    assert_eq!(
+        refused["error"]["details"]["objects_lost"]["hashes"][0]["hash"],
+        lost.as_str(),
+        "{}",
+        refused
+    );
+}
+
 /// A pallet that diverged from the remote is never overwritten: the lift refuses and names the
 /// lower, which merges the remote's head in. A merge that conflicts stops with the consolidation
 /// in progress and exits with its own code; abort abandons it, and resolving and stacking completes
