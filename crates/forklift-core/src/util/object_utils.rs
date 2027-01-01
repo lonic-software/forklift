@@ -685,8 +685,9 @@ pub fn parse_recipe_bytes(hash: &str, bytes: &[u8]) -> Result<Recipe, String> {
     parse_recipe_bytes_faulted(hash, bytes).map_err(|(error, _)| error)
 }
 
-/// [`parse_recipe_bytes`], whose error says what it tells of the recipe. Bytes over the ceiling are
-/// whole, so they too are ones this build cannot read.
+/// [`parse_recipe_bytes`], whose error says what it tells of the recipe. Bytes that do not parse are
+/// told as whole ones this build cannot read, those over the ceiling too, so the caller must have
+/// checked them against `hash`.
 pub fn parse_recipe_bytes_faulted(
     hash: &str,
     bytes: &[u8],

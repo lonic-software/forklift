@@ -9388,10 +9388,13 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
 // Revert: be about the chunks alone → red.
 #[test]
 fn a_first_anchor_adopting_a_withheld_file_says_so_once_its_chunks_are_gone() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::enums::dir_entry_type::DirEntryType;
+    use forklift_core::model::chunk::Chunk;
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let chunk = "9".repeat(64);
+    let lost = LooseObjectBuilder::build_chunk(&Chunk { content: b"piece".to_vec() });
+    let chunk = lost.hash.clone();
     let recipe = gate_recipe(&head, &chunk, 5);
     let big = gate_entry("big.bin", &recipe, DirEntryType::NormalChunked);
     let adopts = gate_parcel(&head, &[], vec![big]);
@@ -9411,7 +9414,43 @@ fn a_first_anchor_adopting_a_withheld_file_says_so_once_its_chunks_are_gone() {
     withhold(&head, &recipe);
     let err = head.put_trust(&Principal::Static, &anchor).expect_err("the chunk is absent");
     assert!(err.message.contains(&chunk), "the recipe is still stored: {}", err.message);
-    assert!(err.message.contains(&format!("host withholds {}", recipe)), "{}", err.message);
+    // Revert: say that the refusal stands while the host withholds it → the upload below → red.
+    let note = format!(" This server's host withholds {}.", recipe);
+    assert!(err.message.ends_with(&note), "{}", err.message);
+
+    put_object(&head, lost);
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("it is no office history");
+    assert!(!err.message.contains(&chunk), "the same file is whole again: {}", err.message);
+    assert!(!err.message.contains("host withholds"), "{}", err.message);
+}
+
+/// History that names an object as a kind it is not is malformed, so the refusal says that alone,
+/// though the host withholds the object.
+// Revert: be about the object → the note is added → red.
+#[test]
+fn a_first_anchor_adopting_malformed_history_says_nothing_of_what_is_withheld() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::enums::dir_entry_type::DirEntryType;
+    use forklift_core::model::blob::Blob;
+
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let blob =
+        put_object(&head, LooseObjectBuilder::build_blob(&Blob { content: b"no recipe".to_vec() }));
+    let entry = gate_entry("big.bin", &blob, DirEntryType::NormalChunked);
+    let adopts = gate_parcel(&head, &[], vec![entry]);
+    plant(&head.refs, "main", &adopts);
+    withhold(&head, &blob);
+
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        enabled_at: 1_780_000_000,
+        boundary: vec![],
+        prior_genesis: None,
+        adopts: Some(adopts),
+    };
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("a blob is no recipe");
+    assert!(err.message.contains("needs a recipe, but that object is a blob"), "{}", err.message);
+    assert!(!err.message.contains("host withholds"), "{}", err.message);
 }
 
 /// A refusal over many lost objects names the first three, yet says the host withholds one of the

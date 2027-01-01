@@ -2225,23 +2225,21 @@ pub fn verify_parcel_closure_for_write(
     Ok(pallet_utils::VerifiedClosure::new(head, PathScope::full(), known_complete))
 }
 
-/// `refusal`, a closure walk's, saying so when it names a hash this head withholds. A ref write
+/// `refusal`, a closure walk's, saying so when it is about an object this head withholds. A ref write
 /// tolerates such a hash absent only as a file's content, and the history an anchor adopts not
-/// at all, so either may still be refused over one; the plain refusal would read as history the
-/// client failed to upload, and name lifting it as the way out, when the negotiation never asks
-/// for withheld content and no upload of it is taken.
+/// at all, so either may still be refused over one, and the plain refusal would read only as history
+/// the client failed to upload.
+///
+/// It says that the host withholds the object and no more: what would clear the refusal depends on
+/// what failed, as a withheld file whose chunks alone are gone is whole again once they are back.
 ///
 /// Judged by what the walk failed on, never by the refusal's text: a reader's error can name an
 /// unrelated object (a lost delta base), and a path inside the pallet can spell any hash.
 pub fn withheld_beyond_files(refusal: WalkFailure, withheld: &WithheldSet) -> WalkFailure {
     match withheld_subject(&refusal, withheld).map(str::to_string) {
-        Some(hash) => refusal.within(|refusal| {
-            format!(
-                "{} This server's host withholds {}, so it never takes it, and the refusal stands \
-                while it does.",
-                refusal, hash
-            )
-        }),
+        Some(hash) => {
+            refusal.within(|refusal| format!("{} This server's host withholds {}.", refusal, hash))
+        }
         None => refusal,
     }
 }
@@ -2351,9 +2349,8 @@ impl From<ClosureRefusal> for WalkFailure {
         match refusal {
             ClosureRefusal::Incomplete(failure) | ClosureRefusal::Withheld(failure) => failure,
             ClosureRefusal::Uncomparable(uncomparable) => WalkFailure::told(uncomparable.message),
-            ClosureRefusal::MisKinded(mis_kinded) => {
-                WalkFailure::told(mis_kinded.message).about(vec![mis_kinded.hash])
-            }
+            // About no object: the history is malformed, whatever the host withholds.
+            ClosureRefusal::MisKinded(mis_kinded) => WalkFailure::told(mis_kinded.message),
             ClosureRefusal::RecordsUnreadable(message)
             | ClosureRefusal::CurrentHeadUnreadable(message) => WalkFailure::unread(
                 "A record or a head this warehouse needs to judge the history cannot be read."
@@ -2372,8 +2369,8 @@ pub enum ClosureRefusal {
     /// the remote applied nor content its host withholds accounts for it.
     Incomplete(WalkFailure),
 
-    /// The walk was refused over content the remote's host withholds, absent where the closure
-    /// names it as a tree or a chunk: it never takes that content, so no upload changes this.
+    /// The walk was refused over an object the remote's host withholds, where the closure names it
+    /// as a tree, a parcel or a chunk, so the client is not told to lift the history again.
     Withheld(WalkFailure),
 
     /// The walk was refused over content the remote's host withholds, absent where the new history
