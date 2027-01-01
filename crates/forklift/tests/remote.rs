@@ -2058,7 +2058,7 @@ fn heal_in_the_served_root_names_what_a_lift_does_not_notice_lost() {
 
     let old_head = remote_pallet_head(&server, "main").unwrap();
     let lost = path_object_hash(&area, "a", &old_head, "kept/old.txt");
-    forklift_core::util::file_utils::remove_file(&object_store_path(&area, "server-root", lost))
+    forklift_core::util::file_utils::remove_file(object_store_path(&area, "server-root", &lost))
         .expect("the server holds the file loose");
 
     stack_file(&area, "a", "new.txt", "two\n");
