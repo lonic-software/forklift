@@ -2264,30 +2264,30 @@ pallet's once the delete leaves the undo journal. No ref names a copy's history,
 nothing to lift: run `forklift heal`, which rebuilds such a pallet from its copy or says why it
 cannot. History a copy and a deleted pallet both hold counts as the copy's. Content the remote's host withholds, or
 that the remote redacted, is never freed either, nor the folders above it under the path
-(`kept_withheld`), since the remote may not serve it again. To delete redacted copies nothing here
-needs, run `lower`, then `redact apply`, which also names what still holds one; the next prune frees
-the folders.
-Before it frees anything the prune also asks the remote which of the objects under the path it has,
-in batches, and refuses if the remote does not answer. What the remote lacks, as a server with a
-damaged store can while it still lists the history, is kept with the folders above it
-(`kept_unconfirmed`): your copy may be the last one, so tell whoever runs the remote. So you can park edits
-under the path, narrow and prune; the parked edits survive, and `park pop` re-applies them once
-`scope fetch` has brought the path back. If any of that state cannot be read, the prune refuses
-before changing anything; so does a sealed-object record that cannot be read. The prune reads
-nothing beneath an object the warehouse holds by hash alone (see `audit`). A full (non-sparse)
-warehouse has nothing to prune. Without `--confirm` the prune only shows what it would free and
-leaves the fetch scope as it was, refusing with `confirmation_required` (exit 39, the preview in
-its `details`); with nothing to free it runs without `--confirm`. A confirmed run plans again, so
-if the remote moved in between it may free slightly more or less than the preview showed.
-(Objects already inside a pack are reported but not reclaimed yet — a scope-aware repack is future
-work.) A loose object that packed content is stored as a delta against is kept too, since that
-content would no longer read without it; the report counts it in `kept_for_deltas`, and a later prune
-does not reclaim it. A pack that cannot be read refuses a prune that would free anything, before
-anything changes: `store compact --all` salvages a damaged pack, and one it cannot salvage must be
-restored, or moved aside only if it holds nothing this warehouse needs. A prune, preview included, is **refused while a mutating command runs in another bay**, since that writer could
-reuse an object the prune is about to free; run it again once the other command finishes.
-(A `forklift-server` never serves a sparse warehouse, a cache, or a root whose sealed-object
-record holds anything, so no server is in the way.)
+(`kept_withheld`), since the remote may not serve it again. To delete redacted copies no
+pallet or checkout here still names, run `lower`, then `redact apply`, which also names what still
+holds one; the next prune frees the folders. Before it frees anything the prune also asks the remote
+which of the objects under the path it has, in batches, and refuses if the remote does not answer.
+What the remote lacks, as a server with a damaged store can while it still lists the history, is
+kept with the folders above it (`kept_unconfirmed`): your copy may be the last one, so tell whoever
+runs the remote. So you can park edits under the path, narrow and prune; the parked edits survive,
+and `park pop` re-applies them once `scope fetch` has brought the path back. If any of that state
+cannot be read, the prune refuses before changing anything; so does a sealed-object record that
+cannot be read. The prune reads nothing beneath an object the warehouse holds by hash alone (see
+`audit`). A full (non-sparse) warehouse has nothing to prune. Without `--confirm` the prune only
+shows what it would free and leaves the fetch scope as it was, refusing with `confirmation_required`
+(exit 39, the preview in its `details`); with nothing to free it runs without `--confirm`. A
+confirmed run plans again, so if the remote moved in between it may free slightly more or less than
+the preview showed. (Objects already inside a pack are reported but not reclaimed yet — a
+scope-aware repack is future work.) A loose object that packed content is stored as a delta against
+is kept too, since that content would no longer read without it; the report counts it in
+`kept_for_deltas`, and a later prune does not reclaim it. A pack that cannot be read refuses a prune
+that would free anything, before anything changes: `store compact --all` salvages a damaged pack,
+and one it cannot salvage must be restored, or moved aside only if it holds nothing this warehouse
+needs. A prune, preview included, is **refused while a mutating command runs in another bay**, since
+that writer could reuse an object the prune is about to free; run it again once the other command
+finishes. (A `forklift-server` never serves a sparse warehouse, a cache, or a root whose
+sealed-object record holds anything, so no server is in the way.)
 
 Pruning a **large (chunked) file** frees its recipe **and every chunk** it names, not just the
 recipe — chunks are content-addressed objects reachable only through the recipe, so a
@@ -2343,15 +2343,15 @@ stash, an unfinished consolidation or pick needs (`kept_local`). Content the ori
 (the server lists it when asked, as for a legal takedown) stays too, since the origin may not serve
 it again: a withheld file's content, a withheld chunked file's chunks, and the folders above them
 (`kept_withheld`). Content the origin redacted stays and is counted the same way. To delete redacted
-copies nothing here needs, run `lower`, then `redact apply`, which also names what still holds one;
-the next eviction frees the folders. The eviction then asks the origin which of the objects it has, in batches, and
-refuses if the origin does not answer. What the origin lacks though its history names it is kept,
-with the folders above it (`kept_unconfirmed`): the copy here may be the last one, so tell whoever
-runs the origin. A kept object that an
-earlier eviction recorded as held by hash and a later read fetched again has that record removed
-(`unsealed`).
-An object the origin's history reaches that is missing here without a record is damage, not an
-eviction: `store evict` refuses, changing nothing, and names it; run `heal`, then `store evict` again.
+copies no pallet or checkout here still names, run `lower`, then `redact apply`, which also names
+what still holds one; the next eviction frees the folders. The eviction then asks the origin which
+of the objects it has, in batches, and refuses if the origin does not answer. What the origin lacks
+though its history names it is kept, with the folders above it (`kept_unconfirmed`): the copy here
+may be the last one, so tell whoever runs the origin. A kept object that an earlier eviction
+recorded as held by hash and a later read fetched again has that record removed (`unsealed`). An
+object the origin's history reaches that is missing here without a record is damage, not an
+eviction: `store evict` refuses, changing nothing, and names it; run `heal`, then `store evict`
+again.
 
 Every object is recorded before it is deleted, and an object's children go before it, so an
 interrupted eviction leaves a readable warehouse, and running `store evict` again finishes the job.

@@ -19,10 +19,9 @@
 //!   own trees, not their ancestry;
 //! - every staged inventory leaf, and a chunked one's chunks: staged work must never depend on the
 //!   network, even when it shares a blob with history the origin holds;
-//! - content the origin's host withholds (its handshake's withheld list), a withheld recipe's
-//!   chunks, and every tree on the way to one: the origin may no longer serve it, so the copy here
-//!   is kept, and a tree above it with it, since a sweep only keeps what a present path from a root
-//!   reaches;
+//! - content the origin withholds or redacted (its handshake lists both), such a recipe's chunks,
+//!   and every tree on the way to one: the origin may no longer serve it, so the copy here is kept,
+//!   and a tree above it with it, since a sweep only keeps what a present path from a root reaches;
 //! - content the origin did not confirm it has, with the recipe and every tree above it: the copy
 //!   here may be the last one.
 //!

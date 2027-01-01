@@ -246,9 +246,10 @@ impl WarehouseInfo {
             .collect()
     }
 
-    /// The hashes this head may not serve, for a command that frees what it can fetch again: what its
-    /// host withholds, and every redaction it does not report pending. A state this build does not
-    /// know counts, unlike in [`WarehouseInfo::applied_redactions`]: it only keeps a copy.
+    /// The hashes this head lists as not served, for a command that frees what it can fetch again:
+    /// what its host withholds, and every redaction it does not report pending. A state this build
+    /// does not know counts, unlike in [`WarehouseInfo::applied_redactions`]: it only keeps a copy.
+    /// A pending one may apply at any time, and a head still deciding one reports it pending too.
     pub fn unserved(&self) -> std::collections::HashSet<String> {
         let withheld = self.withheld.iter().flatten().map(|item| &item.hash);
         let redacted = self

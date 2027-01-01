@@ -1054,7 +1054,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   object first, and refuse if it does not answer. What it does not have is kept, with the folders
   above it, and counted in the new `kept_unconfirmed` field (schema 64). Nor do they
   free a copy of content the remote redacted, which a pallet here may still need: `lower`, then
-  `redact apply`, deletes it. `store evict` also no
+  `redact apply`, deletes it once no pallet or checkout here names it. `store evict` also no
   longer drops packed parcels and kept content of a pallet the remote has and this warehouse
   deleted.
 

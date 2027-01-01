@@ -442,9 +442,9 @@ impl CommandOutput for ScopePruneReport {
         if self.kept_withheld > 0 {
             println!(
                 "{} object(s) were kept because the remote withholds or redacted them, or content \
-                beneath them, and may not serve it again. To delete redacted copies nothing here \
-                needs, run \"forklift lower\", then \"forklift redact apply\", which also names \
-                what still holds one.",
+                beneath them, and may not serve it again. To delete redacted copies no pallet \
+                or checkout here still names, run \"forklift lower\", then \"forklift redact \
+                apply\", which also names what still holds one.",
                 self.kept_withheld
             );
         }

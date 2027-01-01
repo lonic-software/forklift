@@ -20,8 +20,8 @@
 //! remote's heads do not reach needs: work stacked here and never lifted, and the parents its
 //! lift compares against (FORK-251, [`retain_unlifted`]).
 //!
-//! Content the remote's host withholds (its handshake's withheld list) is in the remote's history
-//! but may not come back from it, so it is kept too: a withheld file, a withheld recipe's chunks,
+//! Content the remote withholds or redacted (its handshake lists both) is in the remote's history
+//! but may not come back from it, so it is kept too: such a file, such a recipe's chunks,
 //! and every tree under the pruned path on the way to one. Keeping the trees above it means no
 //! object kept for withheld content sits under a freed tree, so a resumed prune walks to it again.
 //!
@@ -193,7 +193,7 @@ fn read_tolerated() -> Result<Tolerated, String> {
 /// * `post_prune`      - The warehouse fetch scope that will remain after the prune.
 /// * `remote`          - What the remote answered, from a handshake whose trust was checked. A
 ///   parcel its heads do not reach keeps its content under the pruned path (see
-///   [`retain_unlifted`]); what its host withholds, and what it did not confirm of
+///   [`retain_unlifted`]); what it withholds or redacted, and what it did not confirm of
 ///   [`prune_candidates`], is never freed, nor anything on the way to it.
 /// * `removed_heads`   - The heads of pallets deleted here whose delete can still be undone
 ///   (`journal_utils::removed_heads`). They join the local pallet heads, never the remote's:

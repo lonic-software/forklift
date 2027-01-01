@@ -7,7 +7,7 @@
 //! object only through those, so a freed tree would turn a last copy below it into garbage.
 //!
 //! Content the remote redacted counts as withheld: the remote serves none of it, and what names it
-//! here the remote cannot know. Only the redaction deleter frees such a copy.
+//! here the remote cannot know. No prune or eviction frees such a copy.
 
 use std::collections::HashSet;
 
