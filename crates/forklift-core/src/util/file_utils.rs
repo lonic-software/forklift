@@ -5257,7 +5257,81 @@ pub fn get_device_and_inode(path: &Path, _metadata: &Metadata) -> Result<(u64, u
     get_device_and_inode_of(&open_entry_unfollowed(path)?)
 }
 
-/// The (volume serial, 64-bit file index) identity of an entry opened by `open_entry_unfollowed`.
+/// Whether the open `file` is still the one `path` leads to, links followed. It is not once it was
+/// deleted, or another was put in its place.
+///
+/// # Returns
+/// * `Err(io::Error)` - One of the two could not be looked at, which says nothing about the file.
+#[cfg(unix)]
+pub fn is_open_file_at(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    let both = file.metadata().and_then(|held| Ok((held, std::fs::metadata(path)?)));
+
+    match both {
+        Ok((held, there)) => Ok((held.dev(), held.ino()) == (there.dev(), there.ino())),
+        Err(e) if is_gone(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the open `file` is still the one `path` leads to, links followed. It is not once it was
+/// deleted, or another was put in its place. A volume without POSIX deletes keeps the name of a
+/// deleted file until its last handle closes and refuses every open of it, so the handle is asked.
+///
+/// # Returns
+/// * `Err(io::Error)` - One of the two could not be looked at, which says nothing about the file.
+#[cfg(windows)]
+pub fn is_open_file_at(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_STANDARD_INFO, FileStandardInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    // SAFETY: the handle is open for the whole call, and `info` is a plain-data out parameter of
+    // the size passed, which the call fills in.
+    let mut info: FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileStandardInfo,
+            (&mut info as *mut FILE_STANDARD_INFO).cast(),
+            std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if info.DeletePending {
+        return Ok(false);
+    }
+
+    let there = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path);
+    let there = match there {
+        Ok(there) => there,
+        Err(e) if is_gone(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let identity = |file| get_device_and_inode_of(file).map_err(std::io::Error::other);
+
+    Ok(identity(file)? == identity(&there)?)
+}
+
+/// Whether `error` says that nothing is at a path, or that another machine deleted the file looked
+/// at on a network volume, an open one included.
+fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::StaleNetworkFileHandle
+    )
+}
+
+/// The (volume serial, 64-bit file index) identity of an open file or entry.
 #[cfg(windows)]
 fn get_device_and_inode_of(entry: &std::fs::File) -> Result<(u64, u64), String> {
     use std::os::windows::io::AsRawHandle;

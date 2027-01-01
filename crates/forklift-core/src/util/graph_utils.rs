@@ -266,6 +266,18 @@ fn cache_key(root: &Path, prefix: &str) -> String {
     format!("{:?}\u{0}{}", root, prefix)
 }
 
+/// Drop the current warehouse's resident shards (see `pack_utils::forget_warehouse`), one not
+/// written yet included: the graph is derived, so what it held is computed again when asked for.
+pub(crate) fn forget_shards() {
+    let warehouse = cache_key(&file_utils::get_path_graph_root(), "");
+
+    cache()
+        .lock()
+        .expect("the commit-graph cache lock is poisoned")
+        .shards
+        .retain(|key, _| !key.starts_with(&warehouse));
+}
+
 // ---- shard (de)serialization -------------------------------------------------------------
 
 /// Serialize a shard's records into its on-disk byte form (see the module docs for the layout).
@@ -1660,6 +1672,34 @@ mod tests {
             dirty,
             "a snapshot taken before the eviction must not mark the reloaded shard clean"
         );
+    }
+
+    /// Forgetting a warehouse drops its shards, a dirty one unwritten, and no other warehouse's.
+    ///
+    /// Revert: `pack_utils::forget_warehouse` stops calling [`forget_shards`] → the record of the
+    /// warehouse forgotten is still answered → red.
+    #[test]
+    fn forgetting_a_warehouse_drops_its_shards_alone() {
+        let dir = scratch_dir("forget");
+        let hash = "ab".repeat(32);
+        let record = Record { generation: 1, parents: vec![], filter: PathFilter::Unknown };
+        let root_of = |name: &str| {
+            let _scope = crate::globals::StorageRootScope::enter(&dir.join(name));
+            file_utils::get_path_graph_root()
+        };
+        let (forgotten, kept) = (root_of("w"), root_of("w2"));
+        for root in [&forgotten, &kept] {
+            with_shard(root, "ab", |shard| stage_records(shard, [(&hash, &record)])).unwrap();
+        }
+
+        {
+            let _scope = crate::globals::StorageRootScope::enter(&dir.join("w"));
+            crate::util::pack_utils::forget_warehouse();
+        }
+
+        assert!(stored_record(&forgotten, &hash).unwrap().is_none());
+        assert!(stored_record(&kept, &hash).unwrap().is_some());
+        let _ = file_utils::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::error::{CoreError, RefusalCode};
 use crate::globals::{bay_root, forklift_root};
+use crate::util::file_utils;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -313,7 +314,10 @@ impl StoreLock {
 /// that finds it held does not wait: it gets a `serve_locked` refusal.
 pub struct ServeLock {
     // Held only to keep the lock: closing the handle releases it.
-    _file: std::fs::File,
+    file: std::fs::File,
+
+    /// The sidecar's absolute path ([`ServeLock::is_in_place`]).
+    path: PathBuf,
 }
 
 impl ServeLock {
@@ -342,10 +346,22 @@ impl ServeLock {
         let file = open_lock_sidecar(&path)?;
 
         match file.try_lock() {
-            Ok(()) => Ok(Ok(ServeLock { _file: file })),
+            Ok(()) => Ok(Ok(ServeLock { file, path })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(Err(ServeLock::held_refusal(&path))),
             Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
         }
+    }
+
+    /// Whether the locked file is still the one at the sidecar's path. It is not once the
+    /// warehouse's folder was deleted, or moved away and made again: this lock then holds nobody
+    /// out of the folder there now.
+    ///
+    /// # Returns
+    /// * `Err(String)` - The path could not be read, which says nothing about the lock.
+    pub fn is_in_place(&self) -> Result<bool, String> {
+        file_utils::is_open_file_at(&self.file, &self.path).map_err(|e| {
+            format!("Error while checking the lock file \"{}\": {}", self.path.to_string_lossy(), e)
+        })
     }
 
     /// The `serve_locked` refusal for the sidecar at `path`.
@@ -1520,7 +1536,17 @@ mod tests {
         drop(store);
 
         drop(first);
-        ServeLock::acquire().expect("after the first is dropped the serve lock is free again");
+        let again =
+            ServeLock::acquire().expect("after the first is dropped the serve lock is free again");
+
+        // A lock on a file no longer at its path, gone or another's, is not in place.
+        let sidecar =
+            temp.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_SERVE_LOCK);
+        assert_eq!(again.is_in_place(), Ok(true));
+        crate::util::file_utils::remove_file(&sidecar).unwrap();
+        assert_eq!(again.is_in_place(), Ok(false));
+        std::fs::write(&sidecar, b"").unwrap();
+        assert_eq!(again.is_in_place(), Ok(false));
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
