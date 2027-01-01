@@ -1789,13 +1789,40 @@ impl PackPreload {
 /// Load the active warehouse's packs from disk and cache them, replacing whatever was cached.
 /// Two threads reloading at once may overwrite each other; an older set that wins carries an
 /// older stamp, so the next miss sees the folder past it and reloads again.
+///
+/// When a pack of the replaced set is gone, objects may have gone with it, so the objects and trees
+/// read from this warehouse are forgotten too: those caches also answer without a look at the disk.
 fn reload_packs() -> Result<Arc<PackSet>, String> {
     let key = file_utils::get_path_objects_root();
     let packs = Arc::new(load_packs_from_disk(&pack_folder(), IndexCheck::Lazy)?);
 
-    registry().lock().expect("the pack registry lock is poisoned").insert(key, Arc::clone(&packs));
+    let replaced = registry()
+        .lock()
+        .expect("the pack registry lock is poisoned")
+        .insert(key, Arc::clone(&packs));
+
+    if replaced.is_some_and(|replaced| has_lost_a_pack(&replaced, &packs)) {
+        forget_read_objects();
+    }
 
     Ok(packs)
+}
+
+/// Whether `before` loaded a pack that `after` did not.
+fn has_lost_a_pack(before: &PackSet, after: &PackSet) -> bool {
+    let kept: HashSet<&Path> = after.packs.iter().map(|pack| pack.data_path.as_path()).collect();
+
+    before.packs.iter().any(|pack| !kept.contains(pack.data_path.as_path()))
+}
+
+/// Compare the cached pack set with the pack folder and reload it if the folder has changed.
+///
+/// A presence check trusts a hit in the cached set without a look at the disk, so a pack removed
+/// behind this process (a backup restored in place, a warehouse deleted and created again) still
+/// reads as held. A server calls this once per request, before it vouches for content: a client
+/// that is told an object is held does not upload it, and may free its own copy.
+pub fn refresh_cached_packs() -> Result<(), String> {
+    reloaded_if_stale(&*loaded_packs()?).map(drop)
 }
 
 /// Revalidate `cached` against the pack folder after a lookup in it missed, reloading when the
@@ -2366,6 +2393,11 @@ pub fn forget_warehouse() {
         .lock()
         .expect("the pack reload lock map is poisoned")
         .remove(&file_utils::get_path_objects_root());
+    forget_read_objects();
+}
+
+/// Drop the current warehouse's entries from the verified read cache and the parsed-tree cache.
+fn forget_read_objects() {
     file_utils::forget_cached_objects();
     object_utils::forget_cached_trees();
 }

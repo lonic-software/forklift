@@ -1048,6 +1048,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`forklift-server` no longer accepts a lift of content it does not hold.** When a warehouse's
+  packed objects disappeared while the server ran, for example because a backup was restored in
+  place, or the warehouse was deleted and created again, the server still answered that it had them.
+  The lift then reported success without sending them, and `scope prune` could free a client's copy
+  of history the server had lost. The server now checks the packs on disk before it says what it
+  holds and before it moves a pallet, and a warehouse it once refused to serve is checked afresh at
+  the next request.
+
 - **`store compact` no longer destroys content it packs.** With `--all`, or when run automatically,
   for an eviction or for a redaction, it could store two objects each as a difference from the other
   and then remove the good copies. Without `--all` it could pack more than a thousand versions of a
