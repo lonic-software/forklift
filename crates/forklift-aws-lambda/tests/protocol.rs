@@ -675,6 +675,128 @@ fn a_ref_update_naming_an_object_as_another_kind_is_refused() {
     assert_eq!(user_head(&head, "main"), Some(clean));
 }
 
+/// Move user pallet `main` from `old_head` to `new_head`.
+fn update_main(
+    head: &Head<MemoryObjectStore, MemoryRefStore>,
+    old_head: Option<&str>,
+    new_head: &str,
+) -> Result<(), forklift_aws_lambda::HeadError> {
+    let request = RefUpdateRequest {
+        old_head: old_head.map(str::to_string),
+        new_head: new_head.to_string(),
+        tombstone: None,
+    };
+    head.ref_update(&Principal::Static, "main", &request)
+}
+
+/// A lift refused over a current head whose parcel or root tree the store has lost is this head's
+/// damage, not a history to lift again. With the current head whole, or for a history that is
+/// itself malformed, the lift is still told what is wrong with it.
+///
+/// Revert: answer the audit's own refusal → every lost row is a `422` → red. Read the old head
+/// through the scratch → the two warm rows are a `422` → red. Ask about a mis-kind too → the
+/// malformed row is a `500` → red.
+#[test]
+fn a_refusal_over_a_lost_current_head_is_the_heads_own_damage() {
+    use forklift_core::enums::dir_entry_type::DirEntryType::{Normal, Tree};
+
+    let damaged = (Status::Internal, None);
+    let incomplete = (Status::Unprocessable, Some(RefusalCode::RemoteHistoryIncomplete));
+    let malformed = (Status::Unprocessable, Some(RefusalCode::ObjectKindMismatch));
+    let absent = "b".repeat(64);
+
+    for (case, warm, lost, brought, (status, code)) in [
+        ("whole, a file is absent", false, "", "absent", incomplete),
+        ("the parcel is lost", false, "parcel", "whole", damaged),
+        ("the tree is lost, and moved into a folder", false, "tree", "moved", damaged),
+        ("the parcel is lost, its copy is warm", true, "parcel", "absent", damaged),
+        ("the tree is lost, its copy is warm", true, "tree", "absent", damaged),
+        ("the parcel is lost, the lift is malformed", true, "parcel", "mis-kinded", malformed),
+    ] {
+        let (objects, refs) = (MemoryObjectStore::new(), MemoryRefStore::new());
+        let head = match warm {
+            true => Head::pooled(
+                objects,
+                refs,
+                format!("lost-current-{}-{}", std::process::id(), unique_suffix()),
+                std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+            ),
+            false => Head::new(objects, refs),
+        };
+        let old_tree = gate_dir(&head, "", vec![gate_file(&head, "a.txt", "old")]).hash;
+        let old_head = gate_parcel(&head, &[], vec![gate_file(&head, "a.txt", "old")]);
+        update_main(&head, None, &old_head).expect("the current head");
+
+        let entry = match brought {
+            "whole" => gate_file(&head, "b.txt", "new"),
+            "absent" => gate_entry("b.txt", &absent, Normal),
+            "moved" => gate_entry("folder", &old_tree, Tree),
+            _ => gate_entry("b.txt", &gate_dir(&head, "d", Vec::new()).hash, Normal),
+        };
+        let new_head = gate_parcel(&head, &[&old_head], vec![entry]);
+        match lost {
+            "parcel" => head.objects.delete_canonical(&old_head).expect("lose the parcel"),
+            "tree" => head.objects.delete_canonical(&old_tree).expect("lose the tree"),
+            _ => {}
+        }
+
+        let refused = update_main(&head, Some(&old_head), &new_head).expect_err(case);
+        assert_eq!(refused.status, status, "{}: {}", case, refused.message);
+        assert_eq!(refusal_code(&refused.message), code, "{}: {}", case, refused.message);
+        assert_eq!(user_head(&head, "main"), Some(old_head), "{}", case);
+    }
+}
+
+/// The office's and a meta pallet's own checks read the current head's tree from the scratch, where
+/// a lost one is absent: that is this head's damage too, and no fault of the lift.
+///
+/// Revert: ask about the closure check's refusals alone → both are a `422` → red.
+#[test]
+fn a_lost_current_tree_of_a_meta_pallet_is_the_heads_own_damage() {
+    let area = Area::new("lost-meta-tree");
+    prepare(&area, "wh");
+    area.forklift("wh", &["office", "enroll"]);
+    let before = harvest(&area.path("wh"));
+    area.forklift("wh", &["office", "rotate"]);
+    let after = harvest(&area.path("wh"));
+    let office = [before, after].map(|at| at.head_of("@office").expect("the office head"));
+    let harvest = harvest(&area.path("wh"));
+    let trusted = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    upload_all(&trusted, &harvest);
+    trusted.put_trust(&Principal::Static, harvest.trust.as_ref().expect("trust")).expect("trust");
+    let first = RefUpdateRequest { old_head: None, new_head: office[0].clone(), tombstone: None };
+    trusted.ref_update(&Principal::Static, "@office", &first).expect("lift the office");
+
+    let (redactions, recorded) = recorded_redactions(&area, "red", &["one\n", "two\n"]);
+    let untrusted = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    upload_all(&untrusted, &recorded);
+    plant_meta(&untrusted.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
+
+    let redactions_wire = format!("@{}", REDACTIONS_PALLET_NAME);
+    for (head, wire, old, new) in [
+        (&trusted, "@office", &office[0], &office[1]),
+        (&untrusted, redactions_wire.as_str(), &redactions[0], &redactions[1]),
+    ] {
+        let parcel = head.objects.get(old).expect("read").expect("the current parcel");
+        let tree = object_utils::parse_parcel_bytes(old, &parcel).expect("a parcel").tree_hash;
+        let bytes = head.objects.get(&tree).expect("read").expect("the current tree");
+        head.objects.delete_canonical(&tree).expect("lose the tree");
+
+        let request = RefUpdateRequest {
+            old_head: Some(old.clone()),
+            new_head: new.clone(),
+            tombstone: None,
+        };
+        let refused = head.ref_update(&Principal::Static, wire, &request).expect_err(wire);
+        assert_eq!(refused.status, Status::Internal, "{}: {}", wire, refused.message);
+        let named = format!("The pallet's current head {} cannot be read", old);
+        assert!(refused.message.contains(&named), "{}: {}", wire, refused.message);
+
+        head.objects.put_verified(&tree, &bytes).expect("restore the tree");
+        head.ref_update(&Principal::Static, wire, &request).expect("the control: it lifts");
+    }
+}
+
 /// A creation that names a wedged parcel as its tombstone when none stands, and keeps its tree.
 // Revert: take the base from `request.tombstone` → the creation commits → red.
 #[test]

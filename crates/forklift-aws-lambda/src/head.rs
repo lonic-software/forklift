@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use forklift_core::enums::object_type::ObjectType;
-use forklift_core::error::{CoreError, RefusalCode};
+use forklift_core::error::{CoreError, RefusalCode, frames_code};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::remote::{
     BATCH_BYTE_BUDGET, HoldAnswer, MAX_MISSING_BATCH, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
@@ -60,7 +60,7 @@ use forklift_core::util::{
     sign_utils,
 };
 
-use crate::error::{HeadError, HeadResult};
+use crate::error::{HeadError, HeadResult, Status};
 use crate::format::fenced;
 use crate::reissue::{affords_attempt, reissue};
 use crate::scratch::{
@@ -1238,7 +1238,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // presence is answered by the object store (an S3 HEAD).
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
-        scratch.scoped(|| -> HeadResult<()> {
+        let audited = scratch.scoped(|| -> HeadResult<()> {
             let mut mirror = Mirror::default();
 
             // On a trusted warehouse the office chain must be readable (it carries the keys
@@ -1322,12 +1322,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // then turns the failures it does hit into a silent full walk, reopening on this head
             // the very asymmetry the prune closes. There is no environment class that reliably
             // catches it, which is why the rule is the seam and not a test.
-            let load_base_tree = |hash: &str| -> Result<TreeItem, String> {
-                let bytes =
-                    self.objects.get(hash)?.ok_or_else(|| format!("Tree {} is missing.", hash))?;
-
-                object_utils::parse_tree_bytes(hash, &bytes)
-            };
+            let load_base_tree = |hash: &str| self.stored_tree(hash);
             let unsettled: RefCell<Option<HeadError>> = RefCell::new(None);
             audit_utils::verify_parcel_closure_with(
                 &request.new_head,
@@ -1341,14 +1336,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     // judgement of withheld content the new history names at a chunked entry: such
                     // content is tolerated only where its digest is recorded, by settling or by the
                     // digest intake, or the expected head already names it so.
-                    load_parcel: &|hash: &str| -> Result<Parcel, String> {
-                        let bytes = self
-                            .objects
-                            .get(hash)?
-                            .ok_or_else(|| format!("Parcel {} is missing.", hash))?;
-
-                        object_utils::parse_parcel_bytes(hash, &bytes)
-                    },
+                    load_parcel: &|hash| self.stored_parcel(hash),
                 },
                 // Its applied redactions and the content its host withholds, each item settled
                 // first. Settling that does not finish within the request is its own `503`, never
@@ -1421,14 +1409,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     ExpectedHead::At(old) | ExpectedHead::Deleted(old) => Some(old),
                     ExpectedHead::Unborn => None,
                 };
-                let load_parcel = |hash: &str| -> Result<Parcel, String> {
-                    let bytes = self
-                        .objects
-                        .get(hash)?
-                        .ok_or_else(|| format!("Parcel {} is missing.", hash))?;
-
-                    object_utils::parse_parcel_bytes(hash, &bytes)
-                };
                 let load_head_tree = |hash: &str| -> Result<TreeItem, String> {
                     object_utils::load_tree(hash).or_else(|_| load_base_tree(hash))
                 };
@@ -1436,7 +1416,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 if let Some(path) = audit_utils::first_metadata_folder_path(
                     &request.new_head,
                     base,
-                    &load_parcel,
+                    &|hash| self.stored_parcel(hash),
                     &load_head_tree,
                     &load_base_tree,
                 )
@@ -1506,7 +1486,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             }
 
             Ok(())
-        })?;
+        });
+        audited.map_err(|refusal| self.refusal_over(request.old_head.as_deref(), refusal))?;
 
         // The commit conditions on the office head only when the audit above actually
         // consumed it — an untrusted warehouse's audit never reads it (both the office-chain
@@ -1619,6 +1600,46 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         unreachable!("the last attempt answers every outcome")
+    }
+
+    /// What a ref update's audit answers: `refusal`, or this head's own damage when the store cannot
+    /// give `old_head`'s parcel or root tree. Every check reads the new history against the old one,
+    /// so what it refused then says nothing of the lift, which could only send the same again.
+    ///
+    /// Only a `422` blames the lift, and a mis-kind blames it rightly whatever is lost. The store is
+    /// asked, not the scratch: a pooled one may hold what the store has lost since.
+    fn refusal_over(&self, old_head: Option<&str>, refusal: HeadError) -> HeadError {
+        let Some(old_head) = old_head.filter(|_| {
+            refusal.status == Status::Unprocessable
+                && !frames_code(&refusal.message, RefusalCode::ObjectKindMismatch)
+        }) else {
+            return refusal;
+        };
+
+        let read = self.stored_parcel(old_head).and_then(|old| self.stored_tree(&old.tree_hash));
+
+        match read {
+            Ok(_) => refusal,
+            Err(error) => HeadError::internal(format!(
+                "The pallet's current head {} cannot be read: {}",
+                old_head, error
+            )),
+        }
+    }
+
+    /// The parcel `hash`, read from the object store itself, never from a scratch.
+    fn stored_parcel(&self, hash: &str) -> Result<Parcel, String> {
+        let bytes =
+            self.objects.get(hash)?.ok_or_else(|| format!("Parcel {} is missing.", hash))?;
+
+        object_utils::parse_parcel_bytes(hash, &bytes)
+    }
+
+    /// The tree `hash`, read as [`stored_parcel`](Self::stored_parcel) reads a parcel.
+    fn stored_tree(&self, hash: &str) -> Result<TreeItem, String> {
+        let bytes = self.objects.get(hash)?.ok_or_else(|| format!("Tree {} is missing.", hash))?;
+
+        object_utils::parse_tree_bytes(hash, &bytes)
     }
 
     /// Whether this invocation's window can take another attempt that took `attempt`, with as

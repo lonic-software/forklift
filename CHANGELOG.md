@@ -1077,6 +1077,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   refused as the server's damage and logged, in place of telling the client to lift again. A
   warehouse it once refused to serve is checked afresh at the next request.
 
+- **The AWS head no longer blames a lift for a pallet head it has lost.** When its store had lost the
+  parcel or the top folder of the pallet's current head, it told the client to lift again, which
+  could never help. It now answers that the remote is damaged, and logs which head it cannot read.
+
 - **`forklift-server` notices a warehouse whose folder was deleted or replaced while it ran.** It
   went on serving the new folder while its locks were still on the old one, so a `gc`, a full repack
   or a second server could work on the new folder at the same time and delete what a lift had just
