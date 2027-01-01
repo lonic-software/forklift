@@ -2403,16 +2403,14 @@ impl ClosureRefusal {
         }
     }
 
-    /// The answer a remote's ref update gives: an incomplete history as the
-    /// [`RefusalCode::RemoteHistoryIncomplete`] refusal, which a lift answers by negotiating and
-    /// uploading again; withheld content it cannot judge as the [`RefusalCode::ContentWithheld`]
-    /// refusal, naming the way out; and a current head the remote cannot read as its own damage, as
-    /// [`RefusalCode::ObjectUnreadable`]. The match names every variant, so a new one cannot be
+    /// The answer a remote's ref update gives. An incomplete history is
+    /// [`RefusalCode::RemoteHistoryIncomplete`], which a lift answers by uploading again; withheld
+    /// content it cannot judge is [`RefusalCode::ContentWithheld`], naming the way out; a current
+    /// head it cannot read is its own damage. The match names every variant, so a new one is never
     /// blamed on the client by default.
     ///
     /// [`RefusalCode::RemoteHistoryIncomplete`]: crate::error::RefusalCode::RemoteHistoryIncomplete
     /// [`RefusalCode::ContentWithheld`]: crate::error::RefusalCode::ContentWithheld
-    /// [`RefusalCode::ObjectUnreadable`]: crate::error::RefusalCode::ObjectUnreadable
     pub fn for_ref_update(self) -> RefUpdateAnswer {
         let refused: String = match self {
             ClosureRefusal::Incomplete(message) => crate::error::CoreError::refusal(
