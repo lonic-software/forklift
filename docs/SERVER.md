@@ -511,10 +511,9 @@ revocation by more than about a day.
   the first to notice may be a clone. Run `forklift heal` in the root from time to time; it may run
   beside the server. It reads every stored object, so it takes longer as the warehouse grows. When an
   object the history reaches is missing or damaged, it refuses with `objects_lost`, which counts such
-  objects and lists up to 20. What lies beneath a lost parcel or folder is found only once that is
-  back, so run it again after a restore. `forklift audit` does not do this: it needs an office, checks
-  signatures only unless given `--full`, and even then covers one pallet and does not re-read the
-  files that are stored in one piece.
+  objects and lists up to 20. What a lost object names may be found only once that object is back, so
+  run it again after a restore. `forklift audit` does not replace it; see `audit` in the
+  [CLI guide](guide/cli.md).
 - **Lost trust file:** a root whose trust file is missing while its office pallet is born or its
   copy (`.forklift/trust-copy`) stands, or whose trust file does not parse, names an older version,
   which this version does not read, or is not a file, answers every request that reads its trust 503

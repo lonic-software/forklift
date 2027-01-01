@@ -3511,7 +3511,7 @@ pub(crate) fn child_path(prefix: &str, name: &str) -> String {
 /// audit earlier in this same call, which is what the parents-first order guarantees.
 /// Re-checking it here would not be meaningless — it would catch bit-rot the store suffered
 /// *since* that commit — but that guarantee was never this walk's job: store durability between
-/// commits is a store property (`forklift heal` reads the whole store and names what it lost), not
+/// commits is a store property (`forklift heal` checks it where the store is on disk), not
 /// something the commit-gate closure check was ever chartered to
 /// re-verify on every push. This is the same induction the incremental audit already rests on (a
 /// parcel lost behind a bound does not fail this walk either), extended from parcels down

@@ -819,7 +819,7 @@ added, never that the remote still holds all the history behind it. On `forklift
 operator's `forklift heal`, run in the served root, reads the whole store and reports objects the
 history reaches that are lost. A client about to free its own copy of an object asks
 `POST /v1/objects/missing` about that object first, and keeps whatever the handshake lists as
-withheld or redacted, since `missing` never lists a withheld hash.
+withheld or redacted.
 
 ### `DELETE /v1/pallets/{name}` (additive; heads that list `tombstones`)
 

@@ -1049,8 +1049,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 ### Fixed
 
 - **`store compact` names `heal` when it skips a damaged file.** It said to run `forklift audit`,
-  which does not find such damage. The guides now name `heal` for finding content a store or a
-  server has lost, which a lift does not notice.
+  which can miss such damage. The guides now name `heal` as the check for content a warehouse or a
+  served root has lost, which a lift does not notice.
 
 - **`scope prune` and `store evict` no longer free a copy the remote has lost.** They took the
   history the remote lists as proof that it still had every object in it, so against a server with a

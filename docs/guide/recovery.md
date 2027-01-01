@@ -659,8 +659,8 @@ it is not: a file entry naming a folder's tree or a piece of a large file, a lar
 naming a plain file's content, or a large file listing such content among its pieces. The error
 names the object, the path, and both kinds. Nothing moved. A warehouse written by forklift never
 makes such history, so the parcels were written by other tooling or damaged; lifting again sends
-the same history and is refused the same way, and `forklift audit` checks at most that objects
-are present, so it does not find this. Only history that names the path otherwise can be lifted.
+the same history and is refused the same way. Only history that names the path otherwise can be
+lifted.
 
 ### `content_withheld` (exit 51)
 

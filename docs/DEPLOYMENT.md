@@ -1128,13 +1128,9 @@ deployer-supplied, out-of-repo mechanism.
 * **A push does not check the history behind a pallet's old head.** The closure check this head runs
   on every push covers what the push adds (see "Timeout guidance" above), so pushes go on
   succeeding over an older object the bucket has lost. This head has no command that looks for one,
-  as `forklift heal` does in a root `forklift-server` serves. Clone each pallet afresh from time to
-  time (`forklift clone --pallet`): the clone fetches the pallet's whole history from the bucket,
-  checks every object against its hash, and fails on one that is missing. A Lambda container that
-  served an object before may still answer with its own copy from `/tmp`, so a loss can stay hidden
-  while such a container lives: clone when the head has been idle, or right after a deployment.
-  Checking or lowering into an old clone does not show a loss, since neither fetches what the clone
-  already holds.
+  as `forklift heal` does in a root `forklift-server` serves. A fresh clone that succeeds is not that
+  check: a Lambda container answers `batch` with its own copy of an object it has read before, for as
+  long as the container lives.
 
 * **What to alarm on:**
   * **Verifier Lambda errors or elevated duration.** A staged object that never gets promoted
