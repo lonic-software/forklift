@@ -2425,7 +2425,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             let verify_closure = |head: &str| {
                 if !absent.is_empty() {
                     return Err(format!(
-                        "objects it lacks: {}, {}",
+                        "absent objects: {}, starting with {}",
                         absent.len(),
                         absent[..absent.len().min(3)].join(", ")
                     ));
