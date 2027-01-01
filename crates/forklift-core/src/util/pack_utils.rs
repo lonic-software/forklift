@@ -4547,7 +4547,7 @@ fn compact_bounded(
 }
 
 /// A full repack for an eviction (DESIGN.html §7.6.1): [`compact`] with `all`, keeping the live set
-/// minus `evicted`, so the objects of `evicted` a pack holds are gone once the old packs are
+/// minus `evicted`, and `kept` although no local root may reach it, so the objects of `evicted` a pack holds are gone once the old packs are
 /// deleted; a loose copy of one is neither packed nor deleted, which is the caller's to do, after
 /// this returns. The caller already holds every lock a full repack takes, in the order [`compact`]
 /// takes them, from before it chose `evicted` until this returns: an eviction plans under the same
@@ -4560,6 +4560,7 @@ fn compact_bounded(
 ///
 /// # Arguments
 /// * `evicted`       - Every object the eviction deletes, packed or loose.
+/// * `kept`          - Objects kept as if live, none of them in `evicted`.
 /// * `_store_lock`   - The object-store lock, held.
 /// * `_serve_lock`   - The serve lock, held: a repack keeps no grace period.
 /// * `_store_access` - Exclusive store access, held.
@@ -4568,23 +4569,16 @@ fn compact_bounded(
 /// # Returns
 /// * `Ok(CompactStats)` - What was repacked and how many pack bytes it freed.
 /// * `Err(String)`      - As [`compact`]: no object outside `evicted` is lost on failure.
-pub fn repack_evicting(
+pub(crate) fn repack_evicting(
     evicted: &HashSet<String>,
+    kept: &HashSet<String>,
     _store_lock: &lock_utils::StoreLock,
     _serve_lock: &lock_utils::ServeLock,
     _store_access: &lock_utils::StoreAccessExclusive,
     progress: &Progress,
 ) -> Result<CompactStats, String> {
     file_utils::create_folder_if_not_exists(&pack_folder())?;
-    compact_held(
-        true,
-        false,
-        false,
-        progress,
-        signature_table::MAX_TABLE_ENTRIES,
-        evicted,
-        &HashSet::new(),
-    )
+    compact_held(true, false, false, progress, signature_table::MAX_TABLE_ENTRIES, evicted, kept)
 }
 
 /// A full repack for a redaction's deletion: [`repack_evicting`] with `redacted` as what goes, and
@@ -6660,7 +6654,7 @@ struct CollectedTargets {
 /// base is dropped. Of `applied` (every applied redaction), a repack's live set does not mark those no
 /// deletion census root names ([`redaction_deleter::unheld`]), and an incremental compaction
 /// leaves their loose copies unpacked, for a collection to delete. `kept` is added to a repack's
-/// live set (see [`repack_redacting`]).
+/// live set (see [`repack_evicting`] and [`repack_redacting`]).
 fn collect_targets(
     all: bool,
     redelta: bool,

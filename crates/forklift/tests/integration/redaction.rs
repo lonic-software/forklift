@@ -3079,6 +3079,36 @@ fn a_cache_reads_content_its_remote_applied_a_redaction_of_as_redacted() {
     assert!(!fresh.holds_loose(&behind.hash));
 }
 
+/// An eviction frees a leak its origin redacted, and the folders above it: the origin lacks it on
+/// purpose, so the copy here is not one to keep as the last.
+///
+/// Revert: take no redaction from the handshake → the leak is kept and counted as unconfirmed → red.
+#[test]
+fn an_eviction_frees_what_its_origin_redacted() {
+    let behind = behind_an_applied_redaction("evict-redacted");
+    let cache = &behind.cache;
+
+    // The refused read leaves the folders above the leak; the leak is put back as a read from before
+    // the redaction would have left it.
+    content_redacted(cache, &["show", &format!("{}:other/secret.env", behind.leak)]);
+    let folder = {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&cache.root);
+        let mut leak =
+            forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+                &forklift_core::model::blob::Blob { content: b"TOKEN=hunter2\n".to_vec() },
+            );
+        leak.store().unwrap();
+        let root = object_utils::load_parcel(&behind.leak).unwrap().tree_hash;
+        forklift_core::util::tree_utils::resolve_subtree_hash(&root, "other").unwrap().unwrap()
+    };
+    assert!(cache.holds_loose(&behind.hash) && cache.holds_loose(&folder));
+
+    let evicted = cache.json(&["store", "evict"]);
+    assert_eq!(evicted["ok"], true, "{}", evicted);
+    assert_eq!(evicted["data"]["kept_unconfirmed"], 0, "{}", evicted);
+    assert!(!cache.holds_loose(&behind.hash) && !cache.holds_loose(&folder), "{}", evicted);
+}
+
 /// A sparse clone fetches the ignore files above its scope, which are in every scope: one that
 /// history names with content the remote applied a redaction of is left out as an in-scope file
 /// is, and the clone applies the redaction and goes through. Revert: ask for every ignore file on

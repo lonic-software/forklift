@@ -18,11 +18,15 @@ pub(crate) struct RemoteHistory {
     /// The content the remote's host withholds, from the same handshake: the remote may lack it
     /// although its heads name it, so a copy here is never freed on the remote's account.
     withheld: HashSet<String>,
+
+    /// The content the remote reports redacted and applied, from the same handshake.
+    redacted: HashSet<String>,
 }
 
 impl RemoteHistory {
     /// Ask the remote which of `candidates` it has: a damaged remote lists the heads of history it
-    /// can no longer serve. Call it with no lock held, since a large history takes several requests.
+    /// can no longer serve. Call it with no hold on the store, since a large history takes several
+    /// requests.
     ///
     /// # Returns
     /// * `Err(String)` - If the remote does not answer; the message ends with `note`.
@@ -37,7 +41,12 @@ impl RemoteHistory {
             confirmed.remove(hash);
         }
 
-        Ok(RemoteHeld { heads: self.heads, withheld: self.withheld, confirmed })
+        Ok(RemoteHeld {
+            heads: self.heads,
+            withheld: self.withheld,
+            confirmed,
+            redacted: self.redacted,
+        })
     }
 }
 
@@ -83,8 +92,9 @@ pub(crate) async fn held_by_remote(note: &str) -> Result<RemoteHistory, String> 
     }
 
     let withheld = info.withheld.iter().flatten().map(|item| item.hash.clone()).collect();
+    let redacted = crate::commands::lower::reported_applied(&info);
 
     let heads = held.into_values().chain(confirmation.heads).collect();
 
-    Ok(RemoteHistory { client, heads, withheld })
+    Ok(RemoteHistory { client, heads, withheld, redacted })
 }

@@ -2267,7 +2267,8 @@ the folders above it under the path (`kept_withheld`), since the remote may not 
 Before it frees anything the prune also asks the remote which of the objects under the path it has,
 in batches, and refuses if the remote does not answer. What the remote lacks, as a server with a
 damaged store can while it still lists the history, is kept with the folders above it
-(`kept_unconfirmed`): your copy may be the last one, so tell whoever runs the remote. So you can park edits
+(`kept_unconfirmed`): your copy may be the last one, so tell whoever runs the remote. A file the
+remote lacks because it applied a redaction of it is freed like the rest. So you can park edits
 under the path, narrow and prune; the parked edits survive, and `park pop` re-applies them once
 `scope fetch` has brought the path back. If any of that state cannot be read, the prune refuses
 before changing anything; so does a sealed-object record that cannot be read. The prune reads
@@ -2342,7 +2343,8 @@ it again: a withheld file's content, a withheld chunked file's chunks, and the f
 (`kept_withheld`). The eviction then asks the origin which of the objects it has, in batches, and
 refuses if the origin does not answer. What the origin lacks though its history names it is kept,
 with the folders above it (`kept_unconfirmed`): the copy here may be the last one, so tell whoever
-runs the origin. A kept object that an
+runs the origin. A file the origin lacks because it applied a redaction of it is evicted like the
+rest. A kept object that an
 earlier eviction recorded as held by hash and a later read fetched again has that record removed
 (`unsealed`).
 An object the origin's history reaches that is missing here without a record is damage, not an

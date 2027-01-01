@@ -5,6 +5,9 @@
 //! hash, and only one the remote says it has may be freed. The rest stays, as does what its host
 //! withholds, with every recipe and tree above it: garbage collection and a resumed prune reach an
 //! object only through those, so a freed tree would turn a last copy below it into garbage.
+//!
+//! Content a redaction removed is the exception: old history still names it, and the remote rightly
+//! lacks it, so its absence there keeps nothing.
 
 use std::collections::HashSet;
 
@@ -22,6 +25,10 @@ pub struct RemoteHeld {
     /// The objects the remote said it has, each asked about by hash. An object that was not asked
     /// about is not in here, and is kept.
     pub confirmed: HashSet<String>,
+
+    /// The files the remote reports redacted and applied. That it lacks one, or a chunk only such a
+    /// recipe names, is no loss.
+    pub redacted: HashSet<String>,
 }
 
 /// The objects to keep, gathered by a walk that reports each present object after everything below
@@ -34,17 +41,26 @@ pub(crate) struct RemoteKeeps<'a> {
 
     /// Each present object the remote did not confirm, and every recipe and tree above it.
     pub unconfirmed: HashSet<String>,
+
+    /// Each present chunk the remote did not confirm, kept once a recipe no redaction removes
+    /// names it.
+    lacking_chunks: HashSet<String>,
 }
 
 impl<'a> RemoteKeeps<'a> {
     pub fn new(remote: &'a RemoteHeld) -> RemoteKeeps<'a> {
-        RemoteKeeps { remote, withheld: HashSet::new(), unconfirmed: HashSet::new() }
+        RemoteKeeps {
+            remote,
+            withheld: HashSet::new(),
+            unconfirmed: HashSet::new(),
+            lacking_chunks: HashSet::new(),
+        }
     }
 
-    /// Judge a present chunk.
+    /// Judge a present chunk, before any recipe naming it.
     pub fn chunk(&mut self, hash: &str) {
         if !self.remote.confirmed.contains(hash) {
-            self.unconfirmed.insert(hash.to_string());
+            self.lacking_chunks.insert(hash.to_string());
         }
     }
 
@@ -56,6 +72,16 @@ impl<'a> RemoteKeeps<'a> {
         if self.remote.withheld.contains(hash) {
             self.withheld.insert(hash.to_string());
             self.withheld.extend(chunks.iter().cloned());
+        }
+
+        if self.remote.redacted.contains(hash) {
+            return;
+        }
+
+        for chunk in chunks {
+            if self.lacking_chunks.contains(chunk) {
+                self.unconfirmed.insert(chunk.clone());
+            }
         }
 
         self.above(hash, chunks);
