@@ -16,8 +16,8 @@ const ASKS_ORIGIN: &str = "\"forklift store evict\" asks the origin which histor
 /// changes when the configured remote is not the origin, or the origin cannot be reached or is not
 /// trusted. Then, under exclusive store access, it plans: the content of the origin's history,
 /// minus every meta pallet, each checkout's base tree, the parcels a parked, consolidating or
-/// picking bay names, the trust pins, staged work, and content the origin's host withholds or the
-/// origin did not confirm it has (with every tree on the way to it). Every object it frees is
+/// picking bay names, the trust pins, staged work, and content the origin withholds, redacted or
+/// did not confirm it has (with every tree on the way to it). Every object it frees is
 /// recorded first, so an interrupted eviction leaves a readable warehouse and running it again
 /// finishes.
 /// Loose copies are deleted; packed objects go by a full repack that keeps everything else, so
@@ -134,9 +134,9 @@ pub(crate) struct EvictReport {
     /// picking bay, a trust pin, or staged work.
     kept_local: usize,
 
-    /// Objects kept because the origin's host withholds them or content beneath them, which the
-    /// origin may not serve again: withheld content, a withheld chunked file's chunks, and the trees
-    /// on the way to either.
+    /// Objects kept because the origin withholds or redacted them or content beneath them, which it
+    /// may not serve again: the content, a chunked file's chunks, and the trees on the way to
+    /// either.
     kept_withheld: usize,
 
     /// Objects kept because the origin did not confirm it has them or content beneath them, though
@@ -228,8 +228,10 @@ impl CommandOutput for EvictReport {
 
         if self.kept_withheld > 0 {
             println!(
-                "{} object(s) were kept because the origin withholds them, or content beneath them, and \
-                may not serve it again.",
+                "{} object(s) were kept because the origin withholds or redacted them, or content \
+                beneath them, and may not serve it again. To delete redacted copies nothing here \
+                needs, run \"forklift lower\", then \"forklift redact apply\", which also names \
+                what still holds one.",
                 self.kept_withheld
             );
         }
@@ -237,9 +239,8 @@ impl CommandOutput for EvictReport {
         if self.kept_unconfirmed > 0 {
             println!(
                 "{} object(s) were kept because the origin did not confirm that it has them, or content \
-                beneath them, though its history names them. If the origin redacted that content, \
-                \"forklift lower\" applies the redaction here. Otherwise the copies here may be the \
-                last ones: tell whoever runs the origin.",
+                beneath them, though its history names them. The copies here may be the last ones: \
+                tell whoever runs the origin.",
                 self.kept_unconfirmed
             );
         }

@@ -285,9 +285,10 @@ pub(crate) struct ScopePruneReport {
     /// design, not pending a future repack.
     retained_shared: usize,
 
-    /// Candidates kept because the remote's host withholds them, or content beneath them, which the
-    /// remote may not serve again: withheld content, a withheld chunked file's chunks, and the
-    /// trees on the way to either. A later prune frees them only once the withholding ends.
+    /// Candidates kept because the remote withholds or redacted them, or content beneath them, which
+    /// it may not serve again: the content, a chunked file's chunks, and the trees on the way to
+    /// either. A later prune frees what is withheld once the withholding ends, and the trees above
+    /// redacted content once `redact apply` deleted the copy.
     kept_withheld: usize,
 
     /// Candidates kept because the remote did not confirm it has them or content beneath them,
@@ -440,8 +441,10 @@ impl CommandOutput for ScopePruneReport {
 
         if self.kept_withheld > 0 {
             println!(
-                "{} object(s) were kept because the remote withholds them, or content beneath them, \
-                and may not serve it again.",
+                "{} object(s) were kept because the remote withholds or redacted them, or content \
+                beneath them, and may not serve it again. To delete redacted copies nothing here \
+                needs, run \"forklift lower\", then \"forklift redact apply\", which also names \
+                what still holds one.",
                 self.kept_withheld
             );
         }
@@ -449,9 +452,8 @@ impl CommandOutput for ScopePruneReport {
         if self.kept_unconfirmed > 0 {
             println!(
                 "{} object(s) were kept because the remote did not confirm that it has them, or \
-                content beneath them, though its history names them. If the remote redacted that \
-                content, \"forklift lower\" applies the redaction here. Otherwise the copies here may \
-                be the last ones: tell whoever runs the remote.",
+                content beneath them, though its history names them. The copies here may be the last \
+                ones: tell whoever runs the remote.",
                 self.kept_unconfirmed
             );
         }

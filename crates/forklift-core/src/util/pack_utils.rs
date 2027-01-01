@@ -4547,9 +4547,9 @@ fn compact_bounded(
 }
 
 /// A full repack for an eviction (DESIGN.html §7.6.1): [`compact`] with `all`, keeping the live set
-/// minus `evicted`, and `kept` although no local root may reach it, so the objects of `evicted` a pack holds are gone once the old packs are
-/// deleted; a loose copy of one is neither packed nor deleted, which is the caller's to do, after
-/// this returns. The caller already holds every lock a full repack takes, in the order [`compact`]
+/// minus `evicted`, and `kept` although no local root may reach it, so the objects of `evicted` a
+/// pack holds are gone once the old packs are deleted; a loose copy of one is neither packed nor
+/// deleted, which is the caller's to do, after this returns. The caller already holds every lock a full repack takes, in the order [`compact`]
 /// takes them, from before it chose `evicted` until this returns: an eviction plans under the same
 /// hold that deletes.
 ///

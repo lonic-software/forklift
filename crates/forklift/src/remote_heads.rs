@@ -15,13 +15,12 @@ pub(crate) struct RemoteHistory {
     /// The heads whose history the remote holds (see [`held_by_remote`]).
     pub heads: Vec<String>,
 
-    /// The content the remote's host withholds, from the same handshake: the remote may lack it
-    /// although its heads name it, so a copy here is never freed on the remote's account.
+    /// The content the remote withholds or redacted, from the same handshake
+    /// ([`WarehouseInfo::unserved`]): it may not serve it although its heads name it, so a copy here
+    /// is never freed on the remote's account.
+    ///
+    /// [`WarehouseInfo::unserved`]: forklift_core::model::remote::WarehouseInfo::unserved
     withheld: HashSet<String>,
-
-    /// The content the remote reports redacted and applied, from the same handshake: it serves none
-    /// of it, so a copy here is never freed on the remote's account.
-    redacted: HashSet<String>,
 }
 
 impl RemoteHistory {
@@ -41,25 +40,21 @@ impl RemoteHistory {
         for hash in &missing {
             confirmed.remove(hash);
         }
-        // It may still hold the bytes of these, but serves none of them.
-        for hash in &self.redacted {
-            confirmed.remove(hash);
-        }
 
         Ok(RemoteHeld { heads: self.heads, withheld: self.withheld, confirmed })
     }
 }
 
 /// The heads whose history the configured remote holds, for a command that frees what that history
-/// reaches (`scope prune`, `evict`), and the content its host withholds: its pallet heads, and for
+/// reaches (`scope prune`, `evict`), and the content it does not serve: its pallet heads, and for
 /// each pallet deleted there the head its tombstone keeps, from a handshake whose trust is judged
 /// as a lower would judge it but adopts nothing, and the earlier heads of the held-heads record
 /// that the remote confirms its pallets still reach. The caller frees only what these heads reach
 /// and the remote then confirms it has, so it never runs without them: an unreachable or untrusted
 /// remote refuses before anything changes.
 ///
-/// A handshake with no withheld list is read as withholding nothing, as for an origin move: a
-/// withholding the head does not report is one this cannot see.
+/// A handshake with no withheld or redacted list is read as listing nothing, as for an origin move:
+/// what the head does not report is something this cannot see.
 ///
 /// A recorded head counts only when the remote answers that it holds it, so the record never frees
 /// more than the current heads alone unless the remote affirms it; when the confirmation cannot be
@@ -71,7 +66,7 @@ impl RemoteHistory {
 ///
 /// # Returns
 /// * `Ok(RemoteHistory)` - The head of every pallet the remote holds or keeps a tombstone of, and the
-///   confirmed recorded heads, beside the hashes its handshake lists withheld.
+///   confirmed recorded heads, beside the hashes its handshake lists withheld or redacted.
 /// * `Err(String)`     - If no remote is configured, a partial warehouse's remote is not its
 ///   origin, it cannot be reached, its trust state is refused, or the held-heads record does not
 ///   parse; the message ends with `note`.
@@ -91,10 +86,8 @@ pub(crate) async fn held_by_remote(note: &str) -> Result<RemoteHistory, String> 
         output::warn_holds_unanswered(pallet, why);
     }
 
-    let withheld = info.withheld.iter().flatten().map(|item| item.hash.clone()).collect();
-    let redacted = crate::commands::lower::reported_applied(&info);
-
+    let withheld = info.unserved();
     let heads = held.into_values().chain(confirmation.heads).collect();
 
-    Ok(RemoteHistory { client, heads, withheld, redacted })
+    Ok(RemoteHistory { client, heads, withheld })
 }

@@ -6,8 +6,8 @@
 //! withholds, with every recipe and tree above it: garbage collection and a resumed prune reach an
 //! object only through those, so a freed tree would turn a last copy below it into garbage.
 //!
-//! Content the remote redacted stays too. That the remote applied the redaction says nothing about
-//! what names the content here; a lower applies it here, and deletes the copy nothing here holds.
+//! Content the remote redacted counts as withheld: the remote serves none of it, and what names it
+//! here the remote cannot know. Only the redaction deleter frees such a copy.
 
 use std::collections::HashSet;
 
@@ -18,13 +18,13 @@ pub struct RemoteHeld {
     /// recorded heads it confirmed.
     pub heads: Vec<String>,
 
-    /// The content the remote's host withholds. The remote never reports it missing, so a
-    /// confirmation says nothing about it.
+    /// The content the remote does not serve, since its host withholds it or a redaction removed it.
+    /// The remote may still report it present, and its chunks, so a confirmation says nothing about
+    /// either.
     pub withheld: HashSet<String>,
 
-    /// The objects the remote said it has, each asked about by hash, but for what it reports
-    /// redacted: it serves none of that, though it may still hold the bytes. An object that was not
-    /// asked about is not in here, and is kept.
+    /// The objects the remote said it has, each asked about by hash. An object that was not asked
+    /// about is not in here, and is kept.
     pub confirmed: HashSet<String>,
 }
 
@@ -55,9 +55,11 @@ impl<'a> RemoteKeeps<'a> {
     /// Judge a present file, `chunks` being what its recipe names, met before or not.
     ///
     /// A withheld recipe keeps every chunk, one another recipe names too: the host also withholds
-    /// the chunks only that recipe names, which nothing here tells from shared ones.
+    /// the chunks only that recipe names, which nothing here tells from shared ones. So does one
+    /// naming a chunk that is listed by itself.
     pub fn file(&mut self, hash: &str, chunks: &[String]) {
-        if self.remote.withheld.contains(hash) {
+        let listed = &self.remote.withheld;
+        if listed.contains(hash) || chunks.iter().any(|chunk| listed.contains(chunk)) {
             self.withheld.insert(hash.to_string());
             self.withheld.extend(chunks.iter().cloned());
         }
@@ -83,5 +85,31 @@ impl<'a> RemoteKeeps<'a> {
         {
             self.unconfirmed.insert(hash.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A listed hash that is a chunk here keeps the recipe naming it and the tree above, though the
+    /// remote says it has every one of them.
+    ///
+    /// Revert: look only for the recipe's own hash → nothing is kept → red.
+    #[test]
+    fn a_listed_chunk_keeps_what_names_it() {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let remote = RemoteHeld {
+            withheld: names(&["chunk"]).into_iter().collect(),
+            confirmed: names(&["chunk", "recipe", "tree"]).into_iter().collect(),
+            ..Default::default()
+        };
+        let mut keeps = RemoteKeeps::new(&remote);
+
+        keeps.chunk("chunk");
+        keeps.file("recipe", &names(&["chunk"]));
+        keeps.tree("tree", &names(&["recipe"]));
+
+        assert_eq!(keeps.withheld, names(&["chunk", "recipe", "tree"]).into_iter().collect());
     }
 }

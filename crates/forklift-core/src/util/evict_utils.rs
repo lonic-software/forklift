@@ -89,8 +89,8 @@ pub struct EvictPlan {
     /// picking bay, a trust pin, or staged work.
     pub kept_local: usize,
 
-    /// Objects that stay because the origin's host withholds them, or they lead to such content:
-    /// a withheld file's content, a withheld recipe's chunks, and the trees above either.
+    /// Objects that stay because the origin withholds or redacted them, or they lead to such
+    /// content: the file's content, a recipe's chunks, and the trees above either.
     pub kept_withheld: usize,
 
     /// Objects that stay because the origin did not confirm it has them, or they lead to such

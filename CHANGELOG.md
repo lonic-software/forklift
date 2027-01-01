@@ -1052,7 +1052,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   history the remote lists as proof that it still had every object in it, so against a server with a
   damaged store they could delete the last copy of a file. They now ask the remote about each
   object first, and refuse if it does not answer. What it does not have is kept, with the folders
-  above it, and counted in the new `kept_unconfirmed` field (schema 64). `store evict` also no
+  above it, and counted in the new `kept_unconfirmed` field (schema 64). Nor do they
+  free a copy of content the remote redacted, which a pallet here may still need: `lower`, then
+  `redact apply`, deletes it. `store evict` also no
   longer drops packed parcels and kept content of a pallet the remote has and this warehouse
   deleted.
 

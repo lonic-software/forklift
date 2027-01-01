@@ -3080,12 +3080,14 @@ fn a_cache_reads_content_its_remote_applied_a_redaction_of_as_redacted() {
 }
 
 /// An eviction keeps a leak its origin redacted, with the folders above it, though the origin still
-/// has the bytes: it serves none of them, and a pallet here may still name the leak. A lower then
-/// applies the redaction here and deletes the copy, and the next eviction frees the folders.
+/// has the bytes: it serves none of them, and a pallet here may still name the leak. So does one
+/// after a lower applied the redaction but could not delete the copy; `redact apply` deletes it, and
+/// the next eviction frees the folders.
 ///
-/// Revert: count what the origin has as confirmed, redacted or not → the leak is evicted → red.
+/// Revert: leave the redacted content out of what the origin does not serve → the leak is evicted →
+/// red.
 #[test]
-fn an_eviction_keeps_what_its_origin_redacted_until_a_lower() {
+fn an_eviction_keeps_what_its_origin_redacted_until_the_copy_is_deleted() {
     let behind = behind_an_applied_redaction("evict-redacted");
     let cache = &behind.cache;
 
@@ -3114,16 +3116,24 @@ fn an_eviction_keeps_what_its_origin_redacted_until_a_lower() {
 
     let evicted = cache.json(&["store", "evict"]);
     assert_eq!(evicted["ok"], true, "{}", evicted);
-    assert_eq!(evicted["data"]["kept_unconfirmed"], 3, "leak, folder and root: {}", evicted);
+    assert_eq!(evicted["data"]["kept_withheld"], 3, "leak, folder and root: {}", evicted);
     assert!(cache.holds_loose(&behind.hash) && cache.holds_loose(&folder), "{}", evicted);
 
-    let lowered = cache.json(&["lower"]);
-    assert_eq!(lowered["ok"], true, "{}", lowered);
-    assert!(!cache.holds_loose(&behind.hash) && cache.holds_loose(&folder), "{}", lowered);
+    {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&cache.root);
+        let _store_access = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
+        let lowered = cache.json(&["lower"]);
+        assert_eq!(lowered["ok"], true, "{}", lowered);
+    }
+    assert!(applied_record(cache).contains(&behind.hash) && cache.holds_loose(&behind.hash));
+    let evicted = cache.json(&["store", "evict"]);
+    assert_eq!(evicted["data"]["kept_withheld"], 3, "{}", evicted);
 
+    cache.run_ok(&["redact", "apply"]);
+    assert!(!cache.holds_loose(&behind.hash) && cache.holds_loose(&folder));
     let evicted = cache.json(&["store", "evict"]);
     assert_eq!(evicted["ok"], true, "{}", evicted);
-    assert_eq!(evicted["data"]["kept_unconfirmed"], 0, "{}", evicted);
+    assert_eq!(evicted["data"]["kept_withheld"], 0, "{}", evicted);
     assert!(!cache.holds_loose(&folder), "{}", evicted);
 }
 
