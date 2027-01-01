@@ -4631,7 +4631,7 @@ fn compact_held(
     let applied: HashSet<String> = applied_redactions::read_applied()?.hashes().cloned().collect();
     let mut never_bases = evicted.clone();
     never_bases.extend(applied.iter().cloned());
-    let never_base_bytes: HashSet<[u8; HASH_LEN]> =
+    let mut never_base_bytes: HashSet<[u8; HASH_LEN]> =
         never_bases.iter().filter_map(|hash| hash_to_bytes(hash)).collect();
 
     // The objects to pack, and the old pack files a repack supersedes.
@@ -4665,6 +4665,19 @@ fn compact_held(
             damaged_packs_skipped,
             salvage_registration,
         } = collect_targets(all, redelta, salvage, evicted, kept, &applied)?;
+
+        // Beside an old pack that stays, a read may pick that pack's record of an object and not the
+        // new one, so what stands on the object could close a circle through the old record.
+        if !all {
+            let packs = loaded_packs()?;
+            let packs: Vec<&LoadedPack> = packs.packs.iter().collect();
+            for target in &targets {
+                if locate_in_packs(&target.hash, &packs).is_some() {
+                    never_bases.insert(sign_utils::to_hex(&target.hash));
+                    never_base_bytes.insert(target.hash);
+                }
+            }
+        }
 
         // Path-aware base selection (phase 2b) is only needed to *build* new deltas — for loose
         // objects and for the rare object whose base is dropped. A repack that only copies existing
@@ -4759,8 +4772,8 @@ fn compact_held(
     // `new_pack_files` as the durable paths a failed folder sync records.
     let mut new_pack_durable: Vec<DurablePath> = Vec::new();
 
-    // The depth this run has given each object it encodes, or an upper bound of it, and the depth
-    // of each copied record looked up so far. Spans the whole run.
+    // The depth this run has given, or at most gives, each object it encodes, and the depth of each
+    // copied record looked up so far. Spans the whole run.
     let mut known_depth: HashMap<[u8; HASH_LEN], u32> = HashMap::new();
     let encoded_targets: HashSet<[u8; HASH_LEN]> = targets
         .iter()
@@ -5001,8 +5014,8 @@ fn compact_held(
             // that fell through to full (never tried the window, `window_depth` stayed 0) — a
             // future window base's depth must be *known*, and the window's own bookkeeping can
             // only guarantee that by construction if only fallback-full/window objects ever
-            // enter it (see `is_chain_target`'s doc comment above). Nor does an applied
-            // redaction's object, which `never_bases` holds: no new delta may stand on it.
+            // enter it (see `is_chain_target`'s doc comment above). Nor does an object of
+            // `never_bases`: no new delta may stand on it.
             if !path_delta
                 && prep.deltable
                 && !is_chain_target
@@ -6597,7 +6610,7 @@ struct CollectedTargets {
 /// loose objects, plus live objects in existing packs, and every existing pack file to be
 /// deleted once the live set is safely re-packed. A live packed record is **copied verbatim**
 /// when its delta base also survives (the fast path); the rare object whose base is being
-/// dropped, or whose base is repacked from a different copy than its own pack's, is
+/// dropped, or stands on one rebuilt here (see [`encode_dependents_of_encoded`]), is
 /// reconstructed and re-deltated instead. A duplicated live hash rides the same
 /// verbatim path only when every copy is byte-identical — a duplicate whose copies differ is
 /// demoted to the reconstruct path instead, so survival is decided by which bytes actually
@@ -6831,9 +6844,12 @@ fn collect_targets(
     })
 }
 
-/// Encode anew every copied delta that stands on an object this repack encodes, directly or through
+/// Encode anew every copied delta that stands on an object this repack rebuilds, directly or through
 /// other copied deltas. Copied, it could decode against other bytes than it was made from (its base
 /// may have had a corrupt copy), or close a circle with the base's new delta.
+///
+/// One on a loose object is still copied, so a corrupt loose file is skipped and not fatal. No
+/// circle follows: [`true_depth`] gives no depth for a chain that reaches an undecided object.
 ///
 /// `copied_deltas` holds each copied delta's index in `targets` and its base.
 fn encode_dependents_of_encoded(
@@ -6842,7 +6858,7 @@ fn encode_dependents_of_encoded(
 ) {
     let mut encoded: Vec<[u8; HASH_LEN]> = targets
         .iter()
-        .filter(|target| !matches!(target.source, Source::CopyRecord { .. }))
+        .filter(|target| matches!(target.source, Source::Reconstruct { .. }))
         .map(|target| target.hash)
         .collect();
     if encoded.is_empty() {
@@ -6869,6 +6885,9 @@ fn encode_dependents_of_encoded(
 /// one that runs in a circle does not. Called while every original is still in place; the new packs
 /// are removed again, so a failed compaction leaves the store as it was.
 ///
+/// Stricter than a read, which tries every copy: only the first pack holding an object is followed.
+/// Reads the header of every record in the new packs, so a full repack pays for the whole store.
+///
 /// `existing` is the packs the run started with, and `old_packs` the files it is about to delete.
 fn refuse_endless_chains(
     new_pack_files: &HashSet<PathBuf>,
@@ -6878,6 +6897,15 @@ fn refuse_endless_chains(
     invalidate_cache();
     let result = (|| {
         let after = loaded_packs()?;
+        let loaded: HashSet<PathBuf> = after
+            .packs
+            .iter()
+            .flat_map(|pack| [pack.data_path.clone(), pack.index_path()])
+            .collect();
+        if let Some(missing) = new_pack_files.iter().find(|file| !loaded.contains(*file)) {
+            return Err(format!("The new pack file {} cannot be read back.", missing.display()));
+        }
+
         let old: HashSet<&PathBuf> =
             old_packs.iter().filter(|path| !new_pack_files.contains(*path)).collect();
         let surviving: Vec<&LoadedPack> =
@@ -6902,7 +6930,10 @@ fn refuse_endless_chains(
     invalidate_cache();
 
     result.map_err(|error| {
-        for file in new_pack_files {
+        // Data files first: an index alone is ignored, but data alone is indexed by the next run.
+        let (data, indexes): (Vec<&PathBuf>, Vec<&PathBuf>) =
+            new_pack_files.iter().partition(|file| file.extension().is_some_and(|e| e == "pack"));
+        for file in data.into_iter().chain(indexes) {
             let existed =
                 existing.packs.iter().any(|p| p.data_path == *file || p.index_path() == *file);
             if !existed {
@@ -7205,7 +7236,7 @@ impl Bloom {
 /// memory is bounded (a bit budget) rather than one entry per object — what keeps it viable at
 /// kernel scale (see [`Bloom`]).
 ///
-/// No object of `never_bases` (what an eviction deletes, and every applied redaction's object) is
+/// No object of `never_bases` (see where `compact_held` fills it) is
 /// ever offered as a base: it is deleted once the repack is done, or once its redaction's copies
 /// are deleted, so a kept object encoded against it would no longer decode. An evicted
 /// object is not recorded at its path at all, so the next version there takes the previous kept
@@ -11686,6 +11717,105 @@ pub(crate) mod tests {
         file_utils::remove_dir_all(&temp).ok();
     }
 
+    /// A store that already holds a longer chain than a read follows: the repack copies it, and must
+    /// keep the old pack.
+    ///
+    /// Revert: drop the check from `compact_held` -> the repack succeeds and deletes the old pack.
+    #[test]
+    fn a_repack_that_ends_in_an_endless_chain_deletes_nothing() {
+        let first = similar_blobs(1);
+        let (temp, _scope) = stack_history("copied-long-chain", &[vec![("f", &first[0])]]);
+        let hashes: Vec<String> =
+            (0..MAX_RECONSTRUCT_DEPTH + 2).map(|i| format!("{:064x}", i)).collect();
+        let mut records = vec![(hashes[0].as_str(), full_record(b"root"))];
+        for pair in hashes.windows(2) {
+            records.push((&pair[1], delta_record(&pair[0], b"", b"")));
+        }
+        write_raw_pack(&pack_folder(), "long", &records);
+
+        let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+        for hash in &hashes {
+            tree.add_child(TreeItem::new(hash.clone(), hash.clone(), DirEntryType::Normal));
+        }
+        let mut tree = LooseObjectBuilder::build_tree(&tree);
+        tree.store().unwrap();
+        let head = pallet_utils::get_pallet_head("main").unwrap();
+        let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
+            tree_hash: tree.hash,
+            parents: head.iter().cloned().collect(),
+            actions: Vec::new(),
+            description: None,
+        });
+        parcel.store().unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            head.as_deref(),
+            &parcel.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+
+        let Err(error) = compact(true, false, false, &Progress::NONE) else {
+            panic!("the repack must be refused")
+        };
+
+        assert!(error.contains("removed nothing"), "{}", error);
+        let left = |extension| {
+            let files = std::fs::read_dir(pack_folder()).unwrap();
+            files
+                .filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|e| e == extension))
+                .count()
+        };
+        assert!(pack_folder().join("long.pack").exists());
+        assert_eq!((left("pack"), left("idx")), (1, 1), "only the old pack stays");
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The old pack holds M as a delta of L, M is loose as well, and L is only loose, with M as the
+    /// version before it. Reads find the old pack first.
+    ///
+    /// Revert: leave the packed objects out of `never_bases` -> L becomes a delta of M, and M of L.
+    #[test]
+    fn a_plain_compaction_takes_no_base_an_old_pack_also_holds() {
+        let blobs = similar_blobs(2);
+        let (m, l) = (&blobs[0], &blobs[1]);
+        let (temp, _scope) = stack_history("old-copy", &[vec![("f", m)], vec![("f", l)]]);
+        let [m_object, l_object] = [m, l].map(LooseObjectBuilder::build_blob);
+        let on_l = delta_record(&l_object.hash, &l_object.content, &m_object.content);
+        write_raw_pack(&pack_folder(), "!old", &[(&m_object.hash, on_l)]);
+
+        compact(false, false, false, &Progress::NONE).unwrap();
+
+        assert_packed_and_readable(&[m, l]);
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The only copy of a packed delta's base is a corrupt loose file.
+    ///
+    /// Revert: encode anew what stands on a loose object too -> the repack fails on the delta.
+    #[test]
+    fn a_corrupt_loose_base_does_not_stop_a_repack() {
+        let blobs = similar_blobs(2);
+        let (temp, _scope) =
+            stack_history("corrupt-base", &[vec![("f", &blobs[0])], vec![("f", &blobs[1])]]);
+        let [base, delta] = [0, 1].map(|i| LooseObjectBuilder::build_blob(&blobs[i]));
+        let on_base = delta_record(&base.hash, &base.content, &delta.content);
+        write_raw_pack(&pack_folder(), "old", &[(&delta.hash, on_base)]);
+        let loose = |object: &LooseObject| {
+            let (folder, file) = file_utils::get_path_for_object(&object.hash).unwrap();
+            Path::new(&folder).join(file)
+        };
+        file_utils::remove_file(loose(&delta)).unwrap();
+        file_utils::remove_file(loose(&base)).unwrap();
+        std::fs::write(loose(&base), b"not an object").unwrap();
+
+        let stats = compact(true, false, false, &Progress::NONE).unwrap();
+
+        assert_eq!(stats.corrupt_skipped, 1);
+        assert!(loose(&base).exists());
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
     /// Every version comes back later, newest first, and a second file changes in every parcel, so
     /// each version is met again at its path.
     ///
@@ -11768,6 +11898,12 @@ pub(crate) mod tests {
         );
         let files = |stem: &str| ["pack", "idx"].map(|e| folder.join(format!("{}.{}", stem, e)));
         let new_files: HashSet<PathBuf> = files("written").into_iter().collect();
+
+        // A new pack that does not load has not been checked.
+        let lost = new_files.iter().cloned().chain([folder.join("lost.pack")]).collect();
+        let keep = loaded_packs().unwrap();
+        assert!(refuse_endless_chains(&lost, &[], &keep).unwrap_err().contains("lost.pack"));
+        drop(keep);
 
         // With the full copy of `a` staying, the chain of `b` ends there.
         refuse_endless_chains(&new_files, &[], &existing).unwrap();

@@ -478,7 +478,8 @@ accumulate and packed garbage is never dropped. `compact --all` fixes both:
   not decompressed), so the original — already good — delta is preserved and the repack is a
   filtered byte-copy. The only objects rebuilt are the few whose delta base is being dropped
   (reconstructed and re-deltated so nothing points at the dropped base), every delta that stands
-  on one of those, directly or not, and any loose objects (packed path-aware). A repack that copies everything skips the phase-2b DAG walk entirely.
+  on one of those, directly or not, and any loose objects (packed path-aware). A repack that
+  copies everything skips the phase-2b DAG walk entirely.
 
   *Why this matters (measured):* the first cut re-deltated every object from scratch, which
   was both slow (each read reconstructed a delta chain) and — because a packed delta's size is
@@ -531,5 +532,6 @@ path base and falls back to the size window: a smaller delta, never a wrong obje
 content-address check is the real safety net. The walk's memory is now a bounded bit budget,
 and git.git delta quality did not suffer — it improved slightly (261 MB → 230 MB), partly
 because some chains then ran deeper than `MAX_DELTA_CHAIN`. Packing now checks each base's real
-depth, so they no longer do; that figure has not been measured again. `MAX_RECONSTRUCT_DEPTH` stays
+depth before it makes a new delta, and a delta copied as it is keeps its depth; that figure has not
+been measured again. `MAX_RECONSTRUCT_DEPTH` stays
 as a hard backstop against a corrupt pack.
