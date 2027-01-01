@@ -6922,7 +6922,7 @@ fn served_trust(area: &TestArea) -> (Option<String>, Option<String>) {
 /// after its anchor) is brought to that head and then takes the reset. A token that may not reset
 /// trust is refused before the office moves, though it may move the office by itself. The empty
 /// remote is here for the count alone.
-// Revert: drop the lift of `adopts` from `push_local_trust` → refused, 422.
+// Revert: drop the lift of `adopts` from `send_reset` → refused, 422.
 // Revert: lift it without setting `remote_office_head` → refused, 409.
 // Revert: lift it before the anchor is offered → the operator token's refused lift moves the office.
 #[test]
@@ -6983,6 +6983,103 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
         assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
         assert_success(&area.forklift("c", &["audit"]));
     }
+}
+
+/// A remote that lost some of the office history a reset adopts refuses the anchor, whether the lost
+/// object is a parcel, a tree or a record, and keeps the one it holds. `lift`, the step the refusal
+/// names, brings the history back and then lands the reset, so a new clone can fetch all of it. The
+/// same holds where the remote's office has to move to the adopted head first.
+// Revert: drop the re-genesis's history check from `put_trust` → the anchor lands, 201.
+// Revert: drop the upload from `send_reset` → the lift is refused.
+#[test]
+fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
+    for (lost, behind) in [("parcel", false), ("tree", false), ("record", false), ("record", true)]
+    {
+        let row = format!("{} {}", lost, if behind { "behind" } else { "in sync" });
+        let area = TestArea::new(&format!("regenesis-lost-{}", row.replace(' ', "-")));
+        let server = enrolled_over_a_remote(&area, "behind");
+        let first_office = served_trust(&area).1.unwrap();
+        assert_success(&area.forklift("a", &["lift"]));
+        if behind {
+            assert_success(&area.forklift("a", &["office", "rotate", "--offline"]));
+        }
+        forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+
+        let gone = match lost {
+            "parcel" => first_office.clone(),
+            _ => {
+                let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+                let mut hash = forklift_core::util::object_utils::load_parcel(&first_office)
+                    .unwrap()
+                    .tree_hash;
+                if lost == "record" {
+                    hash = loop {
+                        let tree = forklift_core::util::object_utils::load_tree(&hash).unwrap();
+                        if let Some((_, record)) = tree.get_files().next() {
+                            break record.hash.clone();
+                        }
+                        hash = tree.get_subtrees().next().unwrap().1.hash.clone();
+                    };
+                }
+                hash
+            }
+        };
+        lose_object_in(&area, "server-root", &gone);
+        let before = served_trust(&area);
+
+        if !behind {
+            let (status, response) = put_local_anchor(&area, &server);
+            assert!(status.contains("422"), "{}: {} {}", row, status, response);
+            assert!(
+                response.contains("does not hold that history completely"),
+                "{}: {}",
+                row,
+                response
+            );
+        }
+        assert_eq!(served_trust(&area), before, "{}: the refused reset changes nothing", row);
+
+        assert_success(&area.forklift("a", &["lift"]));
+        let new_office = area.read_file("a/.forklift/meta/office").trim().to_string();
+        assert_eq!(served_trust(&area).1, Some(new_office), "{}", row);
+
+        assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+        let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("c"));
+        assert!(
+            forklift_core::util::file_utils::does_object_exist(&gone).unwrap(),
+            "{}: the clone holds what was lost",
+            row
+        );
+    }
+}
+
+/// Where this warehouse lacks some of the history it would restore to the remote, the lift says that
+/// and what the remote refused, and the remote keeps its anchor and office.
+// Revert: report the upload's failure alone from `send_reset` → red.
+#[test]
+fn a_lift_that_cannot_restore_lost_office_history_also_says_what_the_remote_refused() {
+    let area = TestArea::new("regenesis-lost-on-both");
+    let _server = enrolled_over_a_remote(&area, "behind");
+    let first_office = served_trust(&area).1.unwrap();
+    assert_success(&area.forklift("a", &["lift"]));
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+
+    lose_object_in(&area, "server-root", &first_office);
+    lose_object_in(&area, "a", &first_office);
+    let before = served_trust(&area);
+
+    let lift = area.forklift("a", &["lift"]);
+    assert!(!lift.status.success());
+    let said = String::from_utf8_lossy(&lift.stderr);
+    assert!(
+        said.contains("The remote had refused the trust reset")
+            && said.contains("does not hold that history completely"),
+        "{}",
+        said
+    );
+    assert_eq!(served_trust(&area), before);
 }
 
 /// Stand warehouse `dir`'s bay on `pallet` with its files at parcel `base` ("" for none), by hand: no

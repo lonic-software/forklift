@@ -6,8 +6,8 @@
 //! - `upload-targets` answers it in its withheld list, `missing` never lists it, and `batch`
 //!   leaves it out.
 //! - The handshake's withheld list names each one with its statement.
-//! - A ref update tolerates its absence as a file's content, and a first anchor's adopted history
-//!   does not tolerate it at all; either refusal says the host withholds it.
+//! - A ref update tolerates its absence as a file's content, and the history an anchor adopts does
+//!   not tolerate it at all; either refusal says the host withholds it.
 //! - A lift commit naming it is refused `451`, and its staged copy deleted, never promoted.
 //!
 //! An item applies from the moment it is added. It never applies when the store holds its hash

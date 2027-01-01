@@ -1325,7 +1325,7 @@ pub enum PinAbsencePolicy {
     /// re-genesis `adopts` pin. `office regenesis` (office.rs) sets it to this warehouse's own
     /// prior office head; every other way an anchor with `adopts` arrives fetches that history
     /// before writing the anchor (`remote_utils::fetch_adopted_history`, on clone and on
-    /// `office accept-regenesis`), and a remote refuses a first anchor whose adopted history it
+    /// `office accept-regenesis`), and a remote refuses an anchor whose adopted history it
     /// does not hold. Its absence is therefore genuine local loss, reported exactly like any
     /// ordinary ref. The same holds of every office head in the anchor's `replaced`: this warehouse
     /// pinned each as `adopts` before the re-genesis that moved it there.

@@ -2009,10 +2009,9 @@ impl From<SignatureCheckError> for String {
     }
 }
 
-/// Refuse a first trust anchor whose `adopts` names history the warehouse does not completely
-/// hold. Every head that establishes an anchor runs this: a first anchor arrives over an unborn
-/// office, so nothing else ties its `adopts` to held history — yet every warehouse that adopts
-/// the anchor later fetches that history from here, and roots it with
+/// Refuse a trust anchor whose `adopts` names history the warehouse does not completely hold.
+/// Every head that takes an anchor runs this, for a first one and for a re-genesis: every
+/// warehouse that adopts the anchor later fetches that history from here, and roots it with
 /// `PinAbsencePolicy::Loss`. The head's object being present is not enough: a parcel or record
 /// lost behind it is just as unservable.
 ///
@@ -2209,7 +2208,7 @@ pub fn verify_parcel_closure_for_write(
 }
 
 /// `refusal`, a closure walk's, saying so when it names a hash this head withholds. A ref write
-/// tolerates such a hash absent only as a file's content, and a first anchor's adopted history not
+/// tolerates such a hash absent only as a file's content, and the history an anchor adopts not
 /// at all, so either may still be refused over one; the plain refusal would read as history the
 /// client failed to upload, and name lifting it as the way out, when the negotiation never asks
 /// for withheld content and no upload of it is taken. A refusal may name the hash as an object's

@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+use forklift_core::enums::object_type::ObjectType;
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::remote::{
@@ -749,6 +750,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 }
 
                 authority_utils::may_regenesis(caller).map_err(forbidden)?;
+
+                // Judged only where the office stands at the adopted head: a client that is behind
+                // has not sent that history yet, and is answered under the seal. Walked before the
+                // seal, which holds every ref update off.
+                if self.read_office_head()? == anchor.adopts {
+                    self.require_adopted_history(anchor)?;
+                }
 
                 Some(existing_bytes)
             }
@@ -2382,14 +2390,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         )
     }
 
-    /// Refuse a first anchor whose `adopts` names history this warehouse does not completely
-    /// hold. The replacement path needs no such check — it requires `adopts` to be the office
-    /// head — but a first anchor arrives over an unborn office, and every warehouse that adopts it
-    /// later fetches that history from here. The client uploads it before the anchor.
+    /// Refuse an anchor whose `adopts` names history this warehouse does not completely hold:
+    /// every warehouse that takes the anchor later fetches that history from here.
     ///
     /// The whole closure is walked, as the lift audit walks it: the adopted chain is an office
     /// chain, so its parcels, trees and record blobs are mirrored into the scratch and checked
-    /// there, with the chunk and recipe seams answered by the object store.
+    /// there, with the chunk and recipe seams answered by the object store. A
+    /// [`pooled`](Self::pooled) scratch may hold what the store has lost since, so the store is
+    /// asked about everything the mirror met, in one bulk probe.
     fn require_adopted_history(&self, anchor: &TrustAnchorDto) -> Result<(), HeadError> {
         let Some(adopts) = anchor.adopts.as_deref() else {
             return Ok(());
@@ -2402,17 +2410,49 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             materialize(&self.objects, adopts, true, None, &mut mirror)
                 .map_err(HeadError::internal)?;
 
+            let stored: BTreeMap<String, Option<ObjectType>> = self
+                .objects
+                .kinds(&mirror.met())
+                .map_err(HeadError::internal)?
+                .into_iter()
+                .collect();
+            let absent: Vec<&str> = stored
+                .iter()
+                .filter(|(_, kind)| kind.is_none())
+                .map(|(hash, _)| hash.as_str())
+                .collect();
+
+            // A store that fails to answer the walk is this head's failure, never the walk's `422`.
+            let unanswered: RefCell<Option<String>> = RefCell::new(None);
+            let note = |error: String| {
+                unanswered.replace(Some(error.clone()));
+                error
+            };
+
             let verify_closure = |head: &str| {
+                if !absent.is_empty() {
+                    return Err(format!(
+                        "absent objects: {}, starting with {}",
+                        absent.len(),
+                        absent[..absent.len().min(3)].join(", ")
+                    ));
+                }
+
                 audit_utils::verify_parcel_closure_with(
                     head,
                     None,
                     audit_utils::ClosureReads {
-                        probe: &|hash| self.objects.kind(hash).map(ObjectProbe::kind),
-                        chunks_probe: &|chunks| chunk_probe(&self.objects, chunks),
+                        // A record the mirror could not read was not met, so the store is asked.
+                        probe: &|hash| match stored.get(hash) {
+                            Some(kind) => Ok(ObjectProbe::kind(*kind)),
+                            None => self.objects.kind(hash).map(ObjectProbe::kind).map_err(note),
+                        },
+                        chunks_probe: &|chunks| chunk_probe(&self.objects, chunks).map_err(note),
                         load_recipe_chunks: &|hash| {
                             let bytes = self
                                 .objects
-                                .get(hash)?
+                                .get(hash)
+                                .map_err(note)?
                                 .ok_or_else(|| format!("Recipe {} is missing.", hash))?;
 
                             Ok(object_utils::parse_recipe_bytes(hash, &bytes)?
@@ -2449,6 +2489,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // settling: the note names what the host lists, and a listing that fails leaves the
             // plain refusal, logged, but for a damaged item, which is the answer.
             audit_utils::require_adopted_history(Some(adopts), &verify_closure).map_err(|refusal| {
+                if let Some(error) = unanswered.take() {
+                    return HeadError::internal(error);
+                }
+
                 match self.withheld_listing() {
                     Ok(listed) => HeadError::unprocessable(audit_utils::withheld_beyond_files(
                         refusal,

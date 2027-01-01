@@ -648,8 +648,11 @@ for. That vouches for nothing more. The client's own anchor may stay shorter: tw
 `genesis` may list different heads, and the identical-anchor rules below compare what was sent. Where
 `@office` is behind the adopted head, or unborn because a first lift stopped after the anchor, a
 client may lift it to that head, judged against the anchor the remote holds, and send the re-genesis
-again: only a concurrent change or a fault refuses that one, and any other refusal left the remote as
-it was.
+again.
+
+A re-genesis whose `adopts` is `@office`'s head is `422` unless the remote holds that history
+completely and it is office history, as for a first anchor. A client answers it by offering the
+whole adopted history, uploading what the remote lacks, and sending the re-genesis again.
 
 A warehouse may reset its trust again before it lifted the last reset, so the remote still holds an
 anchor from before both. The client then sends its current anchor as a direct re-genesis of the one

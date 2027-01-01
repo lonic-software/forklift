@@ -51,7 +51,7 @@
 //! warehouse. Sharing one scratch across warehouses would let a closure check pass on an
 //! object the tenant's own store never had.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -180,6 +180,17 @@ pub struct Mirror {
 
     /// Parcels mirrored body-only, below the `known_complete` bound.
     shallow: HashSet<String>,
+}
+
+impl Mirror {
+    /// Every parcel this pass met, and every tree and file blob it read, sorted. Any of them may be
+    /// in a shared scratch alone: the store may never have held it, or lost it since.
+    pub fn met(&self) -> Vec<String> {
+        let met: BTreeSet<&String> =
+            self.expanded.iter().chain(&self.shallow).chain(&self.objects).collect();
+
+        met.into_iter().cloned().collect()
+    }
 }
 
 /// Mirror into the current scratch (the caller must already be inside [`Scratch::scoped`])
