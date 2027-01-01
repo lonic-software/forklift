@@ -1108,9 +1108,10 @@ a fetch left out and recorded unavailable (`unavailable` under `--json`).
 **A lift is not a check of the whole store.** The remote checks what the lift adds and trusts the
 history behind the pallet's old head, so a lift still succeeds over an older file the remote has
 lost. To check a store, run `forklift heal` in the warehouse, or in the folder a `forklift-server`
-serves, from time to time: it reads every stored object, needs no office, and names each one the
-history reaches that is missing or damaged. `audit` does not replace it: without `--full` it checks
-signatures only, except in a sparse warehouse or a cache, and with `--full` it checks one pallet.
+serves, from time to time: it reads every stored object, needs no office, and refuses when one the
+history reaches is missing or damaged, listing up to 20 of them. `audit` does not replace it: without
+`--full` it checks signatures only, except in a sparse warehouse or a cache, and with `--full` it
+checks one pallet.
 
 ### `manifest` — signed post-metadata on parcels
 
@@ -2593,7 +2594,7 @@ single pack grows unbounded. `--json` reports
 over_ceiling_skipped}`.
 If a loose object's bytes do not decode, or decode but do not hash to the address its filename
 promises, `store compact` skips it and leaves it in place rather than packing or removing it;
-`corrupt_skipped` counts those. A nonzero count is worth investigating — run `forklift audit`
+`corrupt_skipped` counts those. A nonzero count is worth investigating — run `forklift heal`
 to check the store. A loose object larger than the 64 MiB object ceiling is skipped the same
 way, but it is not corrupt — it predates the ceiling — so it is counted separately as
 `over_ceiling_skipped` and left loose, fully readable, forever.

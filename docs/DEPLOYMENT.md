@@ -1130,8 +1130,11 @@ deployer-supplied, out-of-repo mechanism.
   succeeding over an older object the bucket has lost. This head has no command that looks for one,
   as `forklift heal` does in a root `forklift-server` serves. Clone each pallet afresh from time to
   time (`forklift clone --pallet`): the clone fetches the pallet's whole history from the bucket,
-  checks every object against its hash, and fails on one that is missing. Checking or lowering into
-  an old clone does not show this, since neither fetches what the clone already holds.
+  checks every object against its hash, and fails on one that is missing. A Lambda container that
+  served an object before may still answer with its own copy from `/tmp`, so a loss can stay hidden
+  while such a container lives: clone when the head has been idle, or right after a deployment.
+  Checking or lowering into an old clone does not show a loss, since neither fetches what the clone
+  already holds.
 
 * **What to alarm on:**
   * **Verifier Lambda errors or elevated duration.** A staged object that never gets promoted

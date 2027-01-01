@@ -162,7 +162,7 @@ impl Compacted {
     fn print_corrupt_skipped_note(&self) {
         if self.corrupt_skipped > 0 {
             println!(
-                "Skipped {} corrupt loose object{} — left in place. Run 'forklift audit' to check the store.",
+                "Skipped {} corrupt loose object{} — left in place. Run 'forklift heal' to check the store.",
                 self.corrupt_skipped,
                 if self.corrupt_skipped == 1 { "" } else { "s" },
             );

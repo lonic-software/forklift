@@ -651,7 +651,7 @@ pub struct CompactStats {
 
     /// Loose objects whose bytes did not decode, or did not hash to their own filename —
     /// skipped rather than packed, and left on disk exactly as found. Never a write, never a
-    /// delete: the file stays in its best-recoverable (loose) state for `forklift audit`/`heal`
+    /// delete: the file stays in its best-recoverable (loose) state for `forklift heal`
     /// or a future re-fetch to deal with.
     pub corrupt_skipped: usize,
 
@@ -5788,7 +5788,7 @@ enum PrepSlot {
     /// `Source::Loose` target; a duplicated hash whose loose copy is corrupt is demoted to
     /// `Reconstruct` instead and never reaches this variant. The main loop skips a sole-copy
     /// occurrence before ever fetching a writer or touching the delta window: never packed,
-    /// never deleted, left exactly as found for `forklift audit`/`heal` or a future re-fetch.
+    /// never deleted, left exactly as found for `forklift heal` or a future re-fetch.
     CorruptLoose,
     /// A loose object whose decoded size would exceed [`object_utils::MAX_OBJECT_BYTES`] — a
     /// grandfathered giant authored before that ceiling existed, not corruption (see

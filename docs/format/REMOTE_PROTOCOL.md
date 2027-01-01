@@ -816,9 +816,10 @@ The consequence, stated plainly: a remote that has *lost* an object behind `old_
 longer fails at ref-update time. It never failed on a lost tree or blob behind it either —
 that ancestry is trusted, by the same induction. So a ref update that lands proves what it
 added, never that the remote still holds all the history behind it. On `forklift-server`, the
-operator's `forklift heal`, run in the served root, reads the whole store and names every object
-the history reaches that is lost. A client about to free its own copy of an object asks
-`POST /v1/objects/missing` about that object first.
+operator's `forklift heal`, run in the served root, reads the whole store and reports objects the
+history reaches that are lost. A client about to free its own copy of an object asks
+`POST /v1/objects/missing` about that object first, and keeps whatever the handshake lists as
+withheld or redacted, since `missing` never lists a withheld hash.
 
 ### `DELETE /v1/pallets/{name}` (additive; heads that list `tombstones`)
 
