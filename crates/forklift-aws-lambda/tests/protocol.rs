@@ -5272,6 +5272,8 @@ fn a_re_genesis_adopting_history_the_head_lost_is_refused_until_it_is_uploaded_a
     let lost = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
     lost.object_put(&Principal::Static, None, &office_head, &parcel).expect("the head parcel");
 
+    let seal = store.get_item(ItemKey::TrustSeal).expect("read the seal");
+
     let err = lost.put_trust(&Principal::Static, &mine).expect_err("its tree is lost");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(
@@ -5281,6 +5283,7 @@ fn a_re_genesis_adopting_history_the_head_lost_is_refused_until_it_is_uploaded_a
         err.message
     );
     assert_eq!(stored_anchor(&store), Some(held_anchor), "the held anchor stands");
+    assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read the seal"), seal, "no seal written");
 
     let restored = Head::new(held, SharedMemoryRefs(store.clone()));
     assert_eq!(
