@@ -750,6 +750,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
                 authority_utils::may_regenesis(caller).map_err(forbidden)?;
 
+                // Judged only where the office stands at the adopted head: a client that is behind
+                // has not sent that history yet, and is answered under the seal. Walked before the
+                // seal, which holds every ref update off.
+                if self.read_office_head()? == anchor.adopts {
+                    self.require_adopted_history(anchor)?;
+                }
+
                 Some(existing_bytes)
             }
         };
@@ -2382,10 +2389,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         )
     }
 
-    /// Refuse a first anchor whose `adopts` names history this warehouse does not completely
-    /// hold. The replacement path needs no such check — it requires `adopts` to be the office
-    /// head — but a first anchor arrives over an unborn office, and every warehouse that adopts it
-    /// later fetches that history from here. The client uploads it before the anchor.
+    /// Refuse an anchor whose `adopts` names history this warehouse does not completely hold:
+    /// every warehouse that takes the anchor later fetches that history from here.
     ///
     /// The whole closure is walked, as the lift audit walks it: the adopted chain is an office
     /// chain, so its parcels, trees and record blobs are mirrored into the scratch and checked

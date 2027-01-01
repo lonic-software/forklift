@@ -1287,6 +1287,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   stored no anchor, while another install is checking or when too little of its request time was
   left. A hold that claims to end more than 80 s ahead of the serving instance's clock, as a deployment
   instance whose clock runs fast could write, is broken like a lapsed one rather than honoured.
+- **A server takes a trust reset only when it holds all the office history the reset adopts.** It
+  checked that for a first trust anchor only, so after a reset over a remote that had lost an old
+  office parcel or record, no new clone of it worked. Both servers now refuse such a reset with a
+  `422`, and `lift` uploads what the remote lost and sends the reset again.
 - **A trust reset that `lift` refuses over a remote's pallet head has a refusal code and a way on.**
   When the reset does not vouch for a pallet head the remote holds that this warehouse's pallets did
   not hold when the reset was made, or this warehouse lacks a parcel of the history and cannot tell,

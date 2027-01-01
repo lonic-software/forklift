@@ -4608,6 +4608,26 @@ async fn put_signature(
     }
 }
 
+/// Refuse an anchor whose adopted office history this warehouse does not completely hold, since
+/// every warehouse that takes the anchor fetches that history from here.
+///
+/// Strictly, nothing tolerated: a pin is served whole to every adopter, so one naming content this
+/// head withholds or redacted is a pin it can never serve.
+fn require_adopted_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> {
+    // The closure check reads the packs this lists, which must be the ones on disk.
+    pack_utils::refresh_cached_packs().map_err(internal)?;
+
+    audit_utils::require_adopted_history(anchor.adopts.as_deref(), &|head| {
+        audit_utils::verify_parcel_closure(head, None)
+    })
+    .or_else(|refusal| {
+        Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            audit_utils::withheld_beyond_files(refusal, &read_withheld()?),
+        ))
+    })
+}
+
 /// `PUT /v1/trust` — establish the trust anchor: the same one-way door it is locally.
 /// The one sanctioned way through the door is a re-genesis anchor (§8.7), and only
 /// the server's own operator authority (the static token — the authority *outside*
@@ -4675,6 +4695,16 @@ async fn put_trust(
                         authority_utils::may_regenesis(&principal).map_err(forbidden)?;
 
                         refuse_newer_trust_copy()?;
+
+                        // Judged only where the office stands at the adopted head: a client that is
+                        // behind has not sent that history yet, and the install answers it below.
+                        if pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
+                            .map_err(internal)?
+                            == anchor.adopts
+                        {
+                            require_adopted_history(&anchor)?;
+                        }
+
                         ref_write_test_checkpoint(TRUST_WRITE_SEAM);
 
                         // That the office stands where the anchor adopts it is the install's to check, and
@@ -4713,27 +4743,13 @@ async fn put_trust(
                         Ok(Some(event))
                     }
                     None => {
-                        // The closure check below reads the packs this lists, which must be the ones on
-                        // disk.
-                        pack_utils::refresh_cached_packs().map_err(internal)?;
-
                         // No anchor is held and nothing says one was ([`office_utils::read_trust_anchor`]
                         // refuses a lost one). The install below conditions on the office still being
                         // unborn, so a bay of this warehouse enrolling meanwhile refuses it.
                         // A first anchor arrives over an unborn office, so nothing above ties its
                         // `adopts` to held history — but every warehouse that adopts this anchor later
                         // fetches that history from here. The client uploads it before the anchor.
-                        // Strictly, nothing tolerated: a pin is served whole to every adopter, so one naming
-                        // content this head withholds or redacted is a pin it can never serve.
-                        audit_utils::require_adopted_history(anchor.adopts.as_deref(), &|head| {
-                            audit_utils::verify_parcel_closure(head, None)
-                        })
-                        .or_else(|refusal| {
-                            Err((
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                audit_utils::withheld_beyond_files(refusal, &read_withheld()?),
-                            ))
-                        })?;
+                        require_adopted_history(&anchor)?;
 
                         ref_write_test_checkpoint(TRUST_WRITE_SEAM);
 
@@ -15876,6 +15892,13 @@ mod tests {
             object.hash
         }
 
+        /// A stored office parcel of no users and no keys.
+        pub(super) fn office_parcel() -> String {
+            let records = vec![dir("keys", Vec::new()), dir("users", Vec::new())];
+
+            parcel(&[], vec![dir(".forklift", vec![dir("tracked", records)])])
+        }
+
         /// A served root whose bay stands on "main".
         fn served(name: &str) -> (PathBuf, StorageRootScope) {
             let (root, scope) = trust_warehouse(name);
@@ -16284,35 +16307,62 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
-    /// A first anchor adopting history whose pack is gone is refused for that history, though this
+    /// An anchor adopting history whose pack is gone is refused for that history, though this
     /// process has read it before: every warehouse that adopts the anchor fetches it from here.
     ///
-    /// Revert: `put_trust` stops refreshing the cached packs → the history reads as complete, and
-    /// the refusal is that it is not office history → red.
+    /// Revert: `require_adopted_history` stops refreshing the cached packs → the history reads as
+    /// complete, and the refusal is that it is not office history → red.
     #[tokio::test]
-    async fn a_first_anchor_adopting_history_whose_pack_is_gone_is_refused() {
-        let (root, _scope) = trust_warehouse("put-trust-lost-pack");
-        let state = Arc::new(single_mode_state(root.clone()));
-        let head = parcel_read_from_a_lost_pack(&root);
+    async fn an_anchor_adopting_history_whose_pack_is_gone_is_refused() {
+        for regenesis in [false, true] {
+            let (root, _scope) =
+                trust_warehouse(&format!("put-trust-lost-pack-regenesis-{}", regenesis));
+            let state = Arc::new(single_mode_state(root.clone()));
+            let put = |anchor| {
+                put_trust(
+                    State(Arc::clone(&state)),
+                    Extension(Principal::Open),
+                    Path(PathParams::new()),
+                    Json(anchor),
+                )
+            };
+            let held = first_anchor(Vec::new());
+            if regenesis {
+                let first = put(held.clone()).await.into_response();
+                assert_eq!(first.status(), StatusCode::CREATED);
+            }
+            let head = parcel_read_from_a_lost_pack(&root);
+            let anchor = if regenesis {
+                forklift_core::util::pallet_utils::update_meta_pallet_head(
+                    OFFICE_PALLET_NAME,
+                    None,
+                    &head,
+                    &RefPreconditions::NONE,
+                )
+                .unwrap();
+                TrustAnchorDto {
+                    genesis: "1".repeat(64),
+                    prior_genesis: Some(held.genesis.clone()),
+                    adopts: Some(head.clone()),
+                    ..held
+                }
+            } else {
+                TrustAnchorDto { adopts: Some(head.clone()), ..held }
+            };
 
-        let response = put_trust(
-            State(state),
-            Extension(Principal::Open),
-            Path(PathParams::new()),
-            Json(TrustAnchorDto { adopts: Some(head.clone()), ..first_anchor(Vec::new()) }),
-        )
-        .await
-        .into_response();
+            let response = put(anchor).await.into_response();
 
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = body_text(response).await;
-        assert!(
-            body.contains("does not hold that history completely") && body.contains(&head[2..]),
-            "{}",
-            body
-        );
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let body = body_text(response).await;
+            assert!(
+                body.contains("does not hold that history completely") && body.contains(&head[2..]),
+                "re-genesis {}: {}",
+                regenesis,
+                body
+            );
 
-        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+            let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+        }
     }
 
     /// A first lift that stopped between its anchor and its office leaves an anchor over an unborn
@@ -16494,7 +16544,7 @@ mod tests {
             )
         };
         let held = first_anchor(Vec::new());
-        let adopted = "a".repeat(64);
+        let adopted = materializable_heads::office_parcel();
         assert_eq!(put(held.clone()).await.into_response().status(), StatusCode::CREATED);
         forklift_core::util::pallet_utils::update_meta_pallet_head(
             OFFICE_PALLET_NAME,

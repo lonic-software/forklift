@@ -5445,7 +5445,8 @@ impl RemoteClient {
     }
 
     /// [`Self::put_trust`], telling a `422` from every other failure. A remote answers one to a
-    /// re-genesis whose `adopts` is not its office head, and only when nothing else refuses it.
+    /// re-genesis whose `adopts` is not its office head, when nothing else refuses it, and to one
+    /// that adopts its office head while it lacks some of that history.
     ///
     /// # Returns
     /// * `Ok(None)`          - The remote holds the anchor.
@@ -10410,57 +10411,8 @@ pub async fn push_local_trust(
             sendable(&anchor)?;
             anchor.boundary.extend(reached_unlisted(&local, info, true, client.url())?);
 
-            // Offered before any office moves: a remote answers the mismatch last, so whatever else
-            // it would refuse the reset for leaves it untouched.
-            if let Some(refusal) = client.offer_trust(&anchor).await? {
-                // The remote's office may not stand at the adopted head yet: a first lift stopped
-                // before the office, the office moved here and was not lifted before the re-genesis,
-                // or a lift of the reset the remote holds stopped between its anchor and its office,
-                // so the office still stands where that anchor adopts it. That history is lifted
-                // first, judged against the anchor the remote still holds, as it would have been then.
-                // In the last case it replaces the remote's office, which the servers allow exactly
-                // when the anchor they hold adopts the head moved away from: `adopts` is the office
-                // head that this warehouse's own reset of that anchor adopted.
-                let unfinished_reset =
-                    remote_office_head.is_some() && remote_trust.adopts == remote_office_head;
-                let behind = match (anchor.adopts.as_deref(), remote_office_head.as_deref()) {
-                    (Some(adopts), None) => Some(adopts),
-                    (Some(adopts), Some(head))
-                        if head != adopts
-                            && (unfinished_reset || merge_utils::is_ancestor(head, adopts)?) =>
-                    {
-                        Some(adopts)
-                    }
-                    _ => None,
-                };
-                let Some(adopts) = behind else { return Err(refusal.into()) };
-
-                // The remote's office moved, whatever the anchor's own upload does next.
-                if let LiftResult::Lifted(stats) = lift_pallet_inner(
-                    client,
-                    HeadLift {
-                        pallet: &office_key,
-                        local_head: adopts,
-                        remote_head: remote_office_head.as_deref(),
-                        tombstone: None,
-                        adopted_reset: unfinished_reset,
-                    },
-                    info,
-                    &Progress::NONE,
-                )
-                .await?
-                {
-                    adopted_parcels = stats.new_parcels;
-                    office_moved = Some(stats.new_parcels);
-                }
-
-                client.put_trust(&anchor).await.map_err(|why| TrustLiftFailure {
-                    why,
-                    anchor: None,
-                    office: office_moved,
-                })?;
-            }
-
+            office_moved = send_reset(client, info, &anchor, remote_trust).await?;
+            adopted_parcels = office_moved.unwrap_or(0);
             sent = Some(AnchorSent::Reset);
 
             // The remote took the anchor, so its office stood at `adopts`, wherever the handshake
@@ -10510,6 +10462,81 @@ pub async fn push_local_trust(
     }
 
     Ok(Some(TrustLift { anchor: sent, office: result }))
+}
+
+/// Send the re-genesis `anchor` over `held`, the one the remote holds, and bring the remote what it
+/// lacks of the office history the anchor adopts.
+///
+/// It is offered before any office moves: a remote answers an office that stands elsewhere last, so
+/// whatever else it would refuse the reset for leaves its office where it stood.
+///
+/// # Returns
+/// * `Ok(Option<usize>)`     - The remote took the anchor. Where its office had to move first, the
+///   new parcels of that move.
+/// * `Err(TrustLiftFailure)` - It did not, beside the office that moved before the failure.
+async fn send_reset(
+    client: &RemoteClient,
+    info: &WarehouseInfo,
+    anchor: &TrustAnchorDto,
+    held: &TrustAnchorDto,
+) -> Result<Option<usize>, TrustLiftFailure> {
+    let Some(refusal) = client.offer_trust(anchor).await? else { return Ok(None) };
+    let Some(adopts) = anchor.adopts.as_deref() else { return Err(refusal.into()) };
+
+    let office_key = office_utils::office_wire_key();
+    let remote_head = info.pallets.get(&office_key).map(String::as_str);
+    let mut office_moved = None;
+
+    if remote_head != Some(adopts) {
+        // The remote's office may not stand at the adopted head yet: a first lift stopped
+        // before the office, the office moved here and was not lifted before the re-genesis,
+        // or a lift of the reset the remote holds stopped between its anchor and its office,
+        // so the office still stands where that anchor adopts it. That history is lifted
+        // first, judged against the anchor the remote still holds, as it would have been then.
+        // In the last case it replaces the remote's office, which the servers allow exactly
+        // when the anchor they hold adopts the head moved away from: `adopts` is the office
+        // head that this warehouse's own reset of that anchor adopted.
+        let unfinished_reset = remote_head.is_some() && held.adopts.as_deref() == remote_head;
+        let behind = match remote_head {
+            Some(head) => unfinished_reset || merge_utils::is_ancestor(head, adopts)?,
+            None => true,
+        };
+        if !behind {
+            return Err(refusal.into());
+        }
+
+        // The remote's office moved, whatever the anchor's own upload does next.
+        if let LiftResult::Lifted(stats) = lift_pallet_inner(
+            client,
+            HeadLift {
+                pallet: &office_key,
+                local_head: adopts,
+                remote_head,
+                tombstone: None,
+                adopted_reset: unfinished_reset,
+            },
+            info,
+            &Progress::NONE,
+        )
+        .await?
+        {
+            office_moved = Some(stats.new_parcels);
+        }
+    }
+
+    let failed = |why: String| TrustLiftFailure { why, anchor: None, office: office_moved };
+
+    if remote_head != Some(adopts) && client.offer_trust(anchor).await.map_err(failed)?.is_none() {
+        return Ok(office_moved);
+    }
+
+    // Refused with the office at the adopted head: the remote lost some of the history behind it.
+    // A lift sends only what is new past the remote's head, so all of that history is offered
+    // again, and the remote asks for what it lacks.
+    upload_history(client, adopts, None, &[], info, &Progress::NONE).await.map_err(failed)?;
+    client.put_trust(anchor).await.map_err(failed)?;
+
+    Ok(office_moved)
 }
 
 /// The pallet heads `info` shows that `anchor`'s boundary reaches without listing them, for the anchor

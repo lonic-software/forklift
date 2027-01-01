@@ -4953,9 +4953,21 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_commit() {
 // refuses must now be refused here.
 // ---------------------------------------------------------------------------------------------
 
+/// An object store holding an office of no users and no keys, and its head: history a re-genesis can
+/// adopt.
+fn office_history() -> (MemoryObjectStore, String) {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let tracked = vec![gate_dir(&head, "users", Vec::new()), gate_dir(&head, "keys", Vec::new())];
+    let tracked = gate_dir(&head, "tracked", tracked);
+    let forklift = gate_dir(&head, ".forklift", vec![tracked]);
+    let office_head = gate_parcel(&head, &[], vec![forklift]);
+
+    (head.objects, office_head)
+}
+
 /// Seed a store with an established anchor and an office head, returning both plus the anchor's
-/// stored bytes. No fixture warehouse: this path never touches the object store, and driving it
-/// through a real audit would only add ways for the test to fail for other reasons.
+/// stored bytes. No fixture warehouse: driving it through a real audit would only add ways for the
+/// test to fail for other reasons.
 fn seeded_trust(office_head: &str) -> (Arc<MemoryRefStore>, TrustAnchorDto, String) {
     let store = Arc::new(MemoryRefStore::new());
 
@@ -5030,7 +5042,7 @@ fn re_genesis(prior: &TrustAnchorDto, office_head: &str, genesis: char) -> Trust
 /// loser's anchor wins, and nothing anywhere reports it.
 #[test]
 fn a_concurrent_re_genesis_refuses_the_second_one() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let theirs = re_genesis(&anchor_v1, &office_head, 'b');
@@ -5039,7 +5051,7 @@ fn a_concurrent_re_genesis_refuses_the_second_one() {
     // Their re-genesis lands the instant this request reads the incumbent — after the read that
     // feeds the chain-of-custody test, before the write that acts on it.
     let head = Head::new(
-        MemoryObjectStore::new(),
+        office_history().0,
         AnchorMovesAfterTheSnapshot {
             inner: store.clone(),
             move_to: theirs.to_anchor(),
@@ -5069,13 +5081,13 @@ fn a_concurrent_re_genesis_refuses_the_second_one() {
 /// that the read-side test gives for the same mismatch.
 #[test]
 fn a_concurrent_office_move_refuses_the_re_genesis() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
 
     let head = Head::new(
-        MemoryObjectStore::new(),
+        office_history().0,
         OfficeMovesAfterTheSnapshot {
             inner: store.clone(),
             move_to: "9".repeat(64),
@@ -5116,14 +5128,14 @@ fn a_concurrent_office_move_refuses_the_re_genesis() {
 /// first round of both-direction falsification.
 #[test]
 fn a_concurrent_identical_re_genesis_is_idempotent_not_a_conflict() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
 
     // Someone else plants exactly the anchor this request is asking for, inside its window.
     let head = Head::new(
-        MemoryObjectStore::new(),
+        office_history().0,
         AnchorMovesAfterTheSnapshot {
             inner: store.clone(),
             move_to: mine.to_anchor(),
@@ -5147,12 +5159,12 @@ fn a_concurrent_identical_re_genesis_is_idempotent_not_a_conflict() {
 /// conditions do.
 #[test]
 fn an_uncontended_re_genesis_still_commits() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
 
-    let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
 
     assert_eq!(
         head.put_trust(&Principal::Static, &mine).expect("nothing moved; the re-genesis must land"),
@@ -5247,13 +5259,43 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
     assert_eq!(head.handshake().expect("handshake").pallets.get(&office_wire), Some(&new_office));
 }
 
+/// A re-genesis over an office whose history the head lost some of is refused before it seals, and
+/// lands once that history is uploaded again.
+// Revert: drop the re-genesis's history check from `put_trust` → the anchor lands → red.
+#[test]
+fn a_re_genesis_adopting_history_the_head_lost_is_refused_until_it_is_uploaded_again() {
+    let (held, office_head) = office_history();
+    let (store, anchor_v1, held_anchor) = seeded_trust(&office_head);
+    let mine = re_genesis(&anchor_v1, &office_head, 'c');
+    let parcel = held.get(&office_head).expect("read").expect("the office parcel");
+
+    let lost = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    lost.object_put(&Principal::Static, None, &office_head, &parcel).expect("the head parcel");
+
+    let err = lost.put_trust(&Principal::Static, &mine).expect_err("its tree is lost");
+    assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
+    assert!(
+        err.message.contains("does not hold that history completely")
+            && err.message.contains(&office_head),
+        "{}",
+        err.message
+    );
+    assert_eq!(stored_anchor(&store), Some(held_anchor), "the held anchor stands");
+
+    let restored = Head::new(held, SharedMemoryRefs(store.clone()));
+    assert_eq!(
+        restored.put_trust(&Principal::Static, &mine).expect("the history is whole"),
+        TrustResult::Established
+    );
+}
+
 /// Falsifier 4 (over-tightened direction): a pallet moving after the incumbent was read must not
 /// refuse the re-genesis when the anchor's boundary holds the head it moved to. The anchor write
 /// conditions on the incumbent anchor, the office head and the install's own seal, never on
 /// "nothing else in the warehouse moved".
 #[test]
 fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_re_genesis() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, bytes) = seeded_trust(&office_head);
 
     // An ordinary pallet is lifted to a head the new anchor's boundary holds. The anchor write
@@ -5281,7 +5323,7 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_re_genesis() {
         boundary: vec!["e".repeat(64)],
         ..re_genesis(&anchor_v1, &office_head, 'c')
     };
-    let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
 
     assert_eq!(
         head.put_trust(&Principal::Static, &mine)
@@ -5614,14 +5656,12 @@ impl RefStore for AnchorMovedOnAnchorWrite {
 /// correct remedy is the opposite: there is nothing to re-read, and trust must be established.
 #[test]
 fn an_absent_incumbent_is_not_reported_as_an_unreadable_one() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
-    let head = Head::new(
-        MemoryObjectStore::new(),
-        AnchorMovedOnAnchorWrite { inner: store, current: None },
-    );
+    let head =
+        Head::new(office_history().0, AnchorMovedOnAnchorWrite { inner: store, current: None });
 
     let err = head.put_trust(&Principal::Static, &mine).expect_err("the incumbent is gone");
 
@@ -5661,12 +5701,12 @@ fn an_absent_incumbent_is_not_reported_as_an_unreadable_one() {
 /// remedies — this is the third.
 #[test]
 fn an_undecodable_incumbent_is_not_told_to_re_run() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
     let head = Head::new(
-        MemoryObjectStore::new(),
+        office_history().0,
         AnchorMovedOnAnchorWrite { inner: store, current: Some("{not valid json".to_string()) },
     );
 
@@ -5698,11 +5738,11 @@ fn an_undecodable_incumbent_is_not_told_to_re_run() {
 /// answered only once the same budget the commit has is spent: four attempts, one token.
 #[test]
 fn an_anchor_write_that_stays_transient_is_attempted_four_times_then_answers_503() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
-    let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite::new(store, usize::MAX));
+    let head = Head::new(office_history().0, TransientOnAnchorWrite::new(store, usize::MAX));
 
     let err = head.put_trust(&Principal::Static, &mine).expect_err("transient contention");
 
@@ -5718,7 +5758,7 @@ fn an_anchor_write_that_stays_transient_is_attempted_four_times_then_answers_503
 /// sends the operator to read the anchor first.
 #[test]
 fn an_anchor_write_of_unknown_fate_answers_503_without_claiming_nothing_changed() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
@@ -5729,7 +5769,7 @@ fn an_anchor_write_of_unknown_fate_answers_503_without_claiming_nothing_changed(
 
     for (first, then) in uncertain {
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             TransientOnAnchorWrite {
                 refusal: TrustWriteOutcome::Transient(then),
                 first: first.map(TrustWriteOutcome::Transient),
@@ -5751,7 +5791,7 @@ fn an_anchor_write_of_unknown_fate_answers_503_without_claiming_nothing_changed(
         (TransientCause::Contended, Status::Internal),
     ] {
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             TransientOnAnchorWrite {
                 first: Some(TrustWriteOutcome::Transient(first)),
                 fault: true,
@@ -5769,7 +5809,7 @@ fn an_anchor_write_of_unknown_fate_answers_503_without_claiming_nothing_changed(
         );
     }
 
-    let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite::new(store, usize::MAX));
+    let head = Head::new(office_history().0, TransientOnAnchorWrite::new(store, usize::MAX));
     let err = head
         .put_trust(&Principal::Static, &mine)
         .expect_err("contention outlasting the budget is a refusal");
@@ -5781,11 +5821,11 @@ fn an_anchor_write_of_unknown_fate_answers_503_without_claiming_nothing_changed(
 /// is re-issued and the re-genesis lands.
 #[test]
 fn an_anchor_write_refused_transiently_once_is_reissued_and_lands() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
-    let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite::new(store.clone(), 1));
+    let head = Head::new(office_history().0, TransientOnAnchorWrite::new(store.clone(), 1));
 
     assert_eq!(
         head.put_trust(&Principal::Static, &mine).expect("the re-issue lands"),
@@ -5801,12 +5841,12 @@ fn an_anchor_write_refused_transiently_once_is_reissued_and_lands() {
 /// lifts its seal.
 #[test]
 fn a_moved_office_head_refuses_the_anchor_write_on_the_first_attempt() {
-    let office_head = "0".repeat(64);
+    let office_head = office_history().1;
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
     let head = Head::new(
-        MemoryObjectStore::new(),
+        office_history().0,
         TransientOnAnchorWrite {
             refusal: TrustWriteOutcome::OfficeMoved { current: Some("1".repeat(64)) },
             ..TransientOnAnchorWrite::new(store, usize::MAX)
@@ -5832,15 +5872,14 @@ fn a_moved_office_head_refuses_the_anchor_write_on_the_first_attempt() {
 /// attempt still in progress, which first waits 500 ms; each side has 250 ms to spare.
 #[test]
 fn an_anchor_write_near_its_deadline_is_not_reissued() {
-    let office_head = "0".repeat(64);
+    let (objects, office_head) = office_history();
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
-    let deadline =
-        std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(300);
+    let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
     let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
     let head = Head::new(
-        MemoryObjectStore::new(),
+        objects,
         TransientOnAnchorWrite {
             refusal: TrustWriteOutcome::Transient(TransientCause::InProgress),
             listed_at: Some(listed_at),
@@ -9980,6 +10019,10 @@ enum Install {
     Regenesis,
 }
 
+/// Time for a re-genesis to walk the history it adopts before it reaches the seal's own check of the
+/// time left, on a loaded machine.
+const HISTORY_WALK_SLACK: std::time::Duration = std::time::Duration::from_millis(1500);
+
 const BOTH_INSTALLS: [Install; 2] = [Install::First, Install::Regenesis];
 
 /// A store ready for `install`, and the anchor it installs, whose boundary is `boundary`. A first
@@ -10001,7 +10044,7 @@ fn install_fixture(
             (Arc::new(MemoryRefStore::new()), anchor)
         }
         Install::Regenesis => {
-            let office_head = "0".repeat(64);
+            let office_head = office_history().1;
             let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
             (store, TrustAnchorDto { boundary, ..re_genesis(&anchor_v1, &office_head, 'c') })
@@ -10287,7 +10330,7 @@ fn an_install_leaving_a_live_head_outside_the_boundary_is_refused() {
             let (store, anchor) = install_fixture(install, vec![]);
             plant_head(&store, namespace, name, &outside);
             let before = stored_anchor(&store);
-            let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+            let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
 
             let err = head
                 .put_trust(&Principal::Static, &anchor)
@@ -10336,7 +10379,7 @@ fn an_install_passes_the_office_a_deleted_pallet_and_one_never_created() {
             )
             .expect("delete");
         assert_eq!(deleted, CasOutcome::Committed);
-        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+        let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
 
         assert_eq!(
             head.put_trust(&Principal::Static, &anchor).expect("nothing outside"),
@@ -10359,7 +10402,7 @@ fn the_boundary_is_checked_after_the_adopted_history_and_before_adopts() {
 
     let (store, anchor) = install_fixture(Install::First, vec![]);
     plant_head(&store, pallet_utils::PalletNamespace::User, "main", &outside);
-    let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
     let err = head
         .put_trust(&Principal::Static, &TrustAnchorDto { adopts: Some(unheld.clone()), ..anchor })
         .expect_err("adopted history not held");
@@ -10368,7 +10411,7 @@ fn the_boundary_is_checked_after_the_adopted_history_and_before_adopts() {
 
     let (store, anchor) = install_fixture(Install::Regenesis, vec![]);
     plant_head(&store, pallet_utils::PalletNamespace::User, "main", &outside);
-    let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
     let err = head
         .put_trust(
             &Principal::Static,
@@ -10396,7 +10439,7 @@ fn a_ref_update_that_read_the_seal_before_the_install_cannot_land_under_it() {
         let read_before = store.get_item(ItemKey::TrustSeal).expect("read the trust seal");
         let anchor_before = stored_anchor(&store);
         let late = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             InstallHooks::listing(store.clone(), move |refs| {
                 let outcome = refs
                     .compare_and_set_head(
@@ -10445,7 +10488,7 @@ fn a_seal_broken_under_an_install_refuses_its_anchor_write() {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             InstallHooks::listing(store.clone(), |refs| {
                 let sealed = refs.get_item(ItemKey::TrustSeal).expect("read the trust seal");
                 write_seal(
@@ -10478,7 +10521,7 @@ fn an_install_waits_out_a_live_seal() {
         let foreign = sealed_state("another installer", live_lease_end());
         write_seal(&*store, &foreign, stored.as_deref());
         let before = stored_anchor(&store);
-        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+        let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
 
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("sealed");
         assert_eq!(
@@ -10513,7 +10556,7 @@ fn an_install_breaks_a_seal_whose_lease_runs_far_ahead() {
         let foreign = sealed_state("another installer", far_ahead_lease_end());
         write_seal(&*store, &foreign, stored.as_deref());
         let before = stored_anchor(&store);
-        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+        let head = Head::new(office_history().0, SharedMemoryRefs(store.clone()));
 
         head.put_trust(&Principal::Static, &anchor)
             .unwrap_or_else(|err| panic!("{:?}: {}", install, err.message));
@@ -10531,7 +10574,7 @@ fn a_transient_seal_write_is_read_back() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             InstallHooks {
                 seal_write: Some(SealWriteFate::Landed),
                 ..InstallHooks::new(store.clone())
@@ -10548,7 +10591,7 @@ fn a_transient_seal_write_is_read_back() {
         let (before, seal_before) =
             (stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read"));
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             InstallHooks {
                 seal_write: Some(SealWriteFate::Lost),
                 ..InstallHooks::new(store.clone())
@@ -10579,7 +10622,7 @@ fn a_seal_write_landing_after_its_read_back_is_lifted() {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             InstallHooks {
                 seal_write: Some(SealWriteFate::LandsLate),
                 ..InstallHooks::new(store.clone())
@@ -10628,14 +10671,13 @@ fn an_install_raced_by_another_is_answered_from_the_anchor_stored_now() {
             // this install's reads pass through the hooks, and the racer runs once.
             let raced = Cell::new(false);
             let head = Head::new(
-                MemoryObjectStore::new(),
+                office_history().0,
                 InstallHooks {
                     before_seal_read: Box::new(move |_| {
                         if raced.replace(true) {
                             return;
                         }
-                        let racer =
-                            Head::new(MemoryObjectStore::new(), SharedMemoryRefs(other.clone()));
+                        let racer = Head::new(office_history().0, SharedMemoryRefs(other.clone()));
                         assert_eq!(
                             racer
                                 .put_trust(&Principal::Static, &theirs)
@@ -10695,9 +10737,8 @@ fn the_anchor_writes_format_read_does_not_spend_the_lifts_reserve() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
-        let deadline = std::time::SystemTime::now()
-            + SEAL_INSTALL_RESERVE
-            + std::time::Duration::from_millis(200);
+        let objects = office_history().0;
+        let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
         let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
         let hooks = InstallHooks::listing(store.clone(), move |_| {
             std::thread::sleep(
@@ -10705,7 +10746,7 @@ fn the_anchor_writes_format_read_does_not_spend_the_lifts_reserve() {
             );
         });
         hooks.gate_delay.set(Some(std::time::Duration::from_secs(1)));
-        let head = Head::new(MemoryObjectStore::new(), hooks).with_deadline(deadline);
+        let head = Head::new(objects, hooks).with_deadline(deadline);
 
         let err = head
             .put_trust(&Principal::Static, &anchor)
@@ -10731,7 +10772,7 @@ fn an_install_lifts_its_seal_on_a_store_error() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             InstallHooks { anchor_write_fails: true, ..InstallHooks::new(store.clone()) },
         );
 
@@ -10749,7 +10790,7 @@ fn a_format_moved_under_an_install_stores_no_anchor() {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
         let head = Head::new(
-            MemoryObjectStore::new(),
+            office_history().0,
             InstallHooks::listing(store.clone(), |refs| refs.set_format(Some("999"))),
         );
 
@@ -10770,8 +10811,8 @@ fn an_install_seals_only_with_its_reserve_left() {
         let seal_before = store.get_item(ItemKey::TrustSeal).expect("read");
         let short = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE
             - std::time::Duration::from_millis(300);
-        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()))
-            .with_deadline(short);
+        let head =
+            Head::new(office_history().0, SharedMemoryRefs(store.clone())).with_deadline(short);
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("short of the reserve");
         assert_eq!(
             (err.status, err.retry_after_seconds),
@@ -10788,11 +10829,9 @@ fn an_install_seals_only_with_its_reserve_left() {
             install
         );
 
-        let enough = std::time::SystemTime::now()
-            + SEAL_INSTALL_RESERVE
-            + std::time::Duration::from_millis(500);
-        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()))
-            .with_deadline(enough);
+        let objects = office_history().0;
+        let enough = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
+        let head = Head::new(objects, SharedMemoryRefs(store.clone())).with_deadline(enough);
         assert_eq!(
             head.put_trust(&Principal::Static, &anchor).expect("the reserve left"),
             TrustResult::Established,
@@ -10809,45 +10848,51 @@ fn an_install_seals_only_with_its_reserve_left() {
 // Revert: hand the steps after the seal the whole deadline → the 2.5 s row lands → red.
 #[test]
 fn the_steps_after_the_seal_leave_the_lift_its_reserve() {
-    for install in BOTH_INSTALLS {
-        for (left_ms, lands) in [(2500, false), (4500, true)] {
-            let (store, anchor) = install_fixture(install, vec![]);
-            let before = stored_anchor(&store);
-            let deadline = std::time::SystemTime::now()
-                + SEAL_INSTALL_RESERVE
-                + std::time::Duration::from_millis(200);
-            let listed_at = deadline - std::time::Duration::from_millis(left_ms);
-            let head = Head::new(
-                MemoryObjectStore::new(),
-                InstallHooks::listing(store.clone(), move |_| {
-                    std::thread::sleep(
-                        listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default(),
-                    );
-                }),
-            )
-            .with_deadline(deadline);
+    let check = |install: Install, left_ms: u64, lands: bool| {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let before = stored_anchor(&store);
+        let objects = office_history().0;
+        let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + HISTORY_WALK_SLACK;
+        let listed_at = deadline - std::time::Duration::from_millis(left_ms);
+        let head = Head::new(
+            objects,
+            InstallHooks::listing(store.clone(), move |_| {
+                std::thread::sleep(
+                    listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default(),
+                );
+            }),
+        )
+        .with_deadline(deadline);
 
-            let result = head.put_trust(&Principal::Static, &anchor);
-            if lands {
-                assert_eq!(
-                    result.expect("time for the anchor write"),
-                    TrustResult::Established,
-                    "{:?}",
-                    install
-                );
-            } else {
-                let err = result.expect_err("no time for the anchor write");
-                assert_eq!(
-                    (err.status, err.retry_after_seconds),
-                    (Status::ServiceUnavailable, Some(30)),
-                    "{:?}: {}",
-                    install,
-                    err.message
-                );
-                assert_eq!(err.message, INSTALL_OUT_OF_TIME);
-                assert_eq!(stored_anchor(&store), before, "{:?}", install);
-            }
-            assert!(seal_lifted(&*store), "{:?} {} ms", install, left_ms);
+        let result = head.put_trust(&Principal::Static, &anchor);
+        if lands {
+            assert_eq!(
+                result.expect("time for the anchor write"),
+                TrustResult::Established,
+                "{:?}",
+                install
+            );
+        } else {
+            let err = result.expect_err("no time for the anchor write");
+            assert_eq!(
+                (err.status, err.retry_after_seconds),
+                (Status::ServiceUnavailable, Some(30)),
+                "{:?}: {}",
+                install,
+                err.message
+            );
+            assert_eq!(err.message, INSTALL_OUT_OF_TIME);
+            assert_eq!(stored_anchor(&store), before, "{:?}", install);
         }
-    }
+        assert!(seal_lifted(&*store), "{:?} {} ms", install, left_ms);
+    };
+
+    // Each row only waits out its own clock, so they wait together.
+    std::thread::scope(|rows| {
+        for install in BOTH_INSTALLS {
+            for (left_ms, lands) in [(2500, false), (4500, true)] {
+                rows.spawn(move || check(install, left_ms, lands));
+            }
+        }
+    });
 }
