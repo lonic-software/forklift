@@ -747,6 +747,39 @@ fn a_refusal_over_a_lost_current_head_is_the_heads_own_damage() {
     }
 }
 
+/// A merge may leave its first parent's tree as it is, so no check of the new history reads that
+/// tree: with it lost, the update would land on a head nobody can check out. A warm scratch that
+/// still holds the current head's parcel does not make up for a store that lost it either.
+///
+/// Revert: read the current head only over a refusal → both updates land → red.
+#[test]
+fn an_update_over_a_lost_current_head_never_lands() {
+    for lost in ["tree", "parcel"] {
+        let head = Head::pooled(
+            MemoryObjectStore::new(),
+            MemoryRefStore::new(),
+            format!("lost-unread-{}-{}", std::process::id(), unique_suffix()),
+            std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+        );
+        let children = || vec![gate_file(&head, "a.txt", "old")];
+        let tree = gate_dir(&head, "", children()).hash;
+        let side = gate_parcel(&head, &[], vec![gate_file(&head, "b.txt", "side")]);
+        let old_head = gate_parcel(&head, &[], children());
+        update_main(&head, None, &old_head).expect("the current head");
+        let merge = gate_parcel(&head, &[&old_head, &side], children());
+
+        let gone = if lost == "tree" { &tree } else { &old_head };
+        let bytes = head.objects.get(gone).expect("read").expect("what is lost");
+        head.objects.delete_canonical(gone).expect("lose it");
+        let refused = update_main(&head, Some(&old_head), &merge).expect_err(lost);
+        assert_eq!(refused.status, Status::Internal, "{}: {}", lost, refused.message);
+        assert_eq!(user_head(&head, "main"), Some(old_head.clone()), "{}", lost);
+
+        head.objects.put_verified(gone, &bytes).expect("restore it");
+        update_main(&head, Some(&old_head), &merge).expect("the control: it lands");
+    }
+}
+
 /// The office's and a meta pallet's own checks read the current head's tree from the scratch, where
 /// a lost one is absent: that is this head's damage too, and no fault of the lift.
 ///
@@ -5330,7 +5363,7 @@ fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
 /// The way out of that state, in the order a lift after the re-genesis takes it: the office
 /// history the new anchor adopts, under the anchor held, then the reset, then the new office.
 // Revert: `adopts_mismatch` answers an unborn office as it answers a moved one → the refusal
-// names no lift.
+// names no lift. Revert: read an adopted head as any current one → the new office is a `500`.
 #[test]
 fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted() {
     let area = Area::new("stopped-first-lift");
@@ -5378,6 +5411,8 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
         head.put_trust(&Principal::Static, &reset).expect("the reset"),
         TrustResult::Established
     );
+    // The new office is not built on the one it replaces, so losing that one does not hold it back.
+    head.objects.delete_canonical(&old_office).expect("lose the adopted head");
     lift(Some(&old_office), &new_office).expect("the new office");
     assert_eq!(head.handshake().expect("handshake").pallets.get(&office_wire), Some(&new_office));
 }

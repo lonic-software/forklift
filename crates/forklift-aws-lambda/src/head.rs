@@ -1395,6 +1395,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             .to_string(),
                     ));
                 }
+                // The checks skip what the new history shares with the old head, so none may have
+                // noticed that it is lost. An adopted head is not part of the new history.
+                if !adopted_reset {
+                    self.check_current_head(old_head)?;
+                }
             }
 
             // Every head a user pallet takes can be checked out, judged against the old head or a
@@ -1616,15 +1621,20 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             return refusal;
         };
 
+        self.check_current_head(old_head).err().unwrap_or(refusal)
+    }
+
+    /// Refuse, as this head's own damage, when the store cannot give `old_head`'s parcel or root
+    /// tree.
+    fn check_current_head(&self, old_head: &str) -> HeadResult<()> {
         let read = self.stored_parcel(old_head).and_then(|old| self.stored_tree(&old.tree_hash));
 
-        match read {
-            Ok(_) => refusal,
-            Err(error) => HeadError::internal(format!(
+        read.map(|_| ()).map_err(|error| {
+            HeadError::internal(format!(
                 "The pallet's current head {} cannot be read: {}",
                 old_head, error
-            )),
-        }
+            ))
+        })
     }
 
     /// The parcel `hash`, read from the object store itself, never from a scratch.

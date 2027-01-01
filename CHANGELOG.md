@@ -1079,7 +1079,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 - **The AWS head no longer blames a lift for a pallet head it has lost.** When its store had lost the
   parcel or the top folder of the pallet's current head, it told the client to lift again, which
-  could never help. It now answers that the remote is damaged, and logs which head it cannot read.
+  could never help. A merge that kept that folder as it was even landed without it. Both are now
+  refused as an internal error, and the log names the head that cannot be read.
 
 - **`forklift-server` notices a warehouse whose folder was deleted or replaced while it ran.** It
   went on serving the new folder while its locks were still on the old one, so a `gc`, a full repack
