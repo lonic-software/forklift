@@ -1,6 +1,6 @@
 use crate::enums::object_type::ObjectType;
 use crate::util::taint_utils::DurablePath;
-use crate::util::{file_utils, object_utils};
+use crate::util::{file_utils, object_utils, whole_objects};
 use std::path::PathBuf;
 
 /// A loose object.
@@ -28,7 +28,7 @@ impl LooseObject {
     /// * `Ok(PathBuf, bool)`:
     ///    * `PathBuf`: The object's loose path, under the forklift root: the path written when
     ///      this call writes it.
-    ///    * `bool`: True if a new object was stored, false if the object already existed.
+    ///    * `bool`: True if a new object was stored, false if it was already held whole.
     /// * `Err(String)`- The error message, if the operation failed.
     pub fn store(&mut self) -> Result<(PathBuf, bool), String> {
         // The whole-object ceiling, on the way in from local authorship (`stack`, `git import`, a
@@ -38,7 +38,7 @@ impl LooseObject {
         object_utils::check_object_ceiling(&self.object_type, self.content.len())?;
 
         let durable = DurablePath::loose_object(&self.hash)?;
-        let does_exist = file_utils::does_object_exist(&self.hash)?;
+        let does_exist = whole_objects::is_held_whole(&self.hash)?;
 
         if !does_exist {
             let compressed = self.compress()?;
@@ -53,7 +53,7 @@ impl LooseObject {
     /// where [`file_utils::BulkStoreSession`] cannot safely be shared (see its doc comment).
     ///
     /// Dedupes against writes staged earlier in *this same batch*, not just what is already
-    /// durable on disk (DESIGN.html §5.0 D item 10, finding #2): [`file_utils::does_object_exist`]
+    /// durable on disk (DESIGN.html §5.0 D item 10, finding #2): [`whole_objects::is_held_whole`]
     /// cannot see a staged-but-not-yet-renamed temp (it has no final name until `batch.finish()`
     /// runs), so without this every repeated occurrence of the same content hash in one batched
     /// walk (many copies of the same vendored asset, say) would independently compress and stage
@@ -67,7 +67,7 @@ impl LooseObject {
     /// * `Ok((PathBuf, bool))`:
     ///    * `PathBuf`: The object's loose path, under the forklift root: the path written once
     ///      `batch.finish()` runs, when this call stages it.
-    ///    * `bool`: True if a write was staged, false if the object already existed (or was
+    ///    * `bool`: True if a write was staged, false if it was already held whole (or was
     ///      already staged earlier in this batch) and nothing was staged here.
     /// * `Err(String)` - The error message, if the operation failed.
     pub fn store_deferred(
@@ -78,7 +78,7 @@ impl LooseObject {
 
         let final_path = DurablePath::loose_object(&self.hash)?;
 
-        if file_utils::does_object_exist(&self.hash)? {
+        if whole_objects::is_held_whole(&self.hash)? {
             return Ok((final_path.as_path().to_path_buf(), false));
         }
 

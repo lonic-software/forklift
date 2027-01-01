@@ -45,6 +45,7 @@ use crate::util::taint_utils::DurablePath;
 use crate::util::{
     applied_redactions, audit_utils, bundle_utils, byte_utils, delta_utils, fanout_utils,
     file_utils, graph_utils, lock_utils, object_utils, pallet_utils, redaction_deleter, sign_utils,
+    whole_objects,
 };
 
 /// The folder under the object store that holds packs.
@@ -4357,6 +4358,35 @@ fn located_in(packs: &PackSet, hash_bytes: &[u8; HASH_LEN]) -> bool {
     packs.packs.iter().any(|pack| matches!(pack.locate(hash_bytes), Located::Found(..)))
 }
 
+/// The bases of the packed records of `hash`, when every one of them is a delta: what one of them
+/// needs to be rebuilt. `None` when a record stands alone, or no loaded pack holds the object. A
+/// record too damaged to name its base adds none.
+///
+/// # Returns
+/// * `Err(String)` - The pack registry could not be loaded.
+pub(crate) fn bases_of_packed(hash: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(hash_bytes) = hash_to_bytes(hash) else {
+        return Ok(None);
+    };
+    let packs = loaded_packs()?;
+    let mut bases = Vec::new();
+    let mut is_packed = false;
+
+    for pack in packs.packs.iter() {
+        let Some((offset, length)) = pack.locate(&hash_bytes).found() else { continue };
+        is_packed = true;
+        match read_record_header(pack, offset, length) {
+            Ok(header) => match header.base {
+                Some(base) => bases.push(sign_utils::to_hex(&base)),
+                None => return Ok(None),
+            },
+            Err(_) => continue,
+        }
+    }
+
+    Ok(is_packed.then_some(bases))
+}
+
 /// Where an object to pack comes from, and how to pack it.
 enum Source {
     /// A loose file: read it, delta it (path-aware / window), and delete it once packed.
@@ -5329,7 +5359,7 @@ const HELD_PARALLEL_THRESHOLD: usize = 1024;
 /// and into a store that holds few of them each check stats a loose path that is not there; for
 /// a full pack of [`PACK_ROLLOVER_OBJECTS`] that was the slowest step of the import.
 fn objects_already_held(hashes: &[[u8; HASH_LEN]]) -> Result<usize, String> {
-    let held = |hash: &[u8; HASH_LEN]| file_utils::does_object_exist(&sign_utils::to_hex(hash));
+    let held = |hash: &[u8; HASH_LEN]| whole_objects::is_held_whole(&sign_utils::to_hex(hash));
     let answers: Vec<Result<bool, String>> = if hashes.len() < HELD_PARALLEL_THRESHOLD {
         hashes.iter().map(held).collect()
     } else {
@@ -8084,7 +8114,8 @@ impl TransportPackBuilder {
 /// How a [`StoreIngest`] recorded one object.
 #[derive(Debug, PartialEq, Eq)]
 pub enum IngestStored {
-    /// The object was already in the store (or already appended this ingest) — nothing written.
+    /// The store already held the object whole (or it was already appended this ingest) —
+    /// nothing written.
     AlreadyPresent,
     /// Stored as a full record.
     Full,
@@ -8124,6 +8155,9 @@ pub struct StoreIngest {
     /// of the loose store's exists-check, so convergent inputs (e.g. two git trees differing
     /// only by a skipped submodule) never append the same object twice.
     appended: HashSet<[u8; HASH_LEN]>,
+    /// The appended objects an older pack still holds a delta of that cannot be rebuilt. None is a
+    /// delta base: a read may follow the older record, and a delta on it could close a circle.
+    restored: HashSet<[u8; HASH_LEN]>,
     objects: usize,
     deltas: usize,
     packs: usize,
@@ -8144,6 +8178,7 @@ impl StoreIngest {
             folder,
             writer: None,
             appended: HashSet::new(),
+            restored: HashSet::new(),
             objects: 0,
             deltas: 0,
             packs: 0,
@@ -8189,7 +8224,7 @@ impl StoreIngest {
                 })?;
                 let delta = delta_utils::compress_delta(base.bytes, &object.content)?;
 
-                if delta.len() < object.content.len() {
+                if delta.len() < object.content.len() && !self.restored.contains(&base_hash) {
                     self.writer_mut()?.append_delta(
                         hash_bytes,
                         base_hash,
@@ -8252,8 +8287,11 @@ impl StoreIngest {
             format!("Cannot pack \"{}\": not a 64-character object hash.", object.hash)
         })?;
 
-        if self.appended.contains(&hash_bytes) || file_utils::does_object_exist(&object.hash)? {
+        if self.appended.contains(&hash_bytes) || whole_objects::is_held_whole(&object.hash)? {
             return Ok(None);
+        }
+        if is_in_cached_packs(&object.hash)? {
+            self.restored.insert(hash_bytes);
         }
 
         Ok(Some(hash_bytes))
@@ -11553,7 +11591,10 @@ pub(crate) mod tests {
 
     /// A full warehouse at a fresh root whose `main` holds one parcel per entry of `parcels`, oldest
     /// first, each naming its files and their contents.
-    fn stack_history(name: &str, parcels: &[Vec<(&str, &Blob)>]) -> (PathBuf, StorageRootScope) {
+    pub(crate) fn stack_history(
+        name: &str,
+        parcels: &[Vec<(&str, &Blob)>],
+    ) -> (PathBuf, StorageRootScope) {
         let temp = fresh_root(name);
         let scope = StorageRootScope::enter(&temp);
         pallet_utils::create_position_if_not_exists().unwrap();
