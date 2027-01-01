@@ -2139,9 +2139,12 @@ fn verify_local_closure_kinded(
             kinds.borrow_mut().insert(hash.to_string(), kind);
             Ok(kind)
         };
-        let chunks_probe = |chunks: &[String]| -> Result<ChunkProbe, String> {
-            let kinds = chunks.iter().map(|chunk| kind_of(chunk).map(|kind| (chunk.clone(), kind)));
-            Ok(ChunkProbe::from_kinds(kinds.collect::<Result<Vec<_>, String>>()?))
+        let chunks_probe = |chunks: &[String]| -> Result<ChunkProbe, (Option<String>, String)> {
+            let kinds = chunks.iter().map(|chunk| match kind_of(chunk) {
+                Ok(kind) => Ok((chunk.clone(), kind)),
+                Err(error) => Err((Some(chunk.clone()), error)),
+            });
+            Ok(ChunkProbe::from_kinds(kinds.collect::<Result<Vec<_>, _>>()?))
         };
 
         verify_parcel_closure_with(
@@ -2226,12 +2229,12 @@ pub fn verify_parcel_closure_for_write(
 /// tolerates such a hash absent only as a file's content, and the history an anchor adopts not
 /// at all, so either may still be refused over one; the plain refusal would read as history the
 /// client failed to upload, and name lifting it as the way out, when the negotiation never asks
-/// for withheld content and no upload of it is taken. A refusal may name the hash as an object's
-/// path, `<2 hex>/<62 hex>`, so the hash is found by its tail.
+/// for withheld content and no upload of it is taken.
 ///
-/// The whole text is searched, since a client is not told every hash a failed read names.
+/// Judged by what the walk failed on, never by the refusal's text: a reader's error can name an
+/// unrelated object (a lost delta base), and a path inside the pallet can spell any hash.
 pub fn withheld_beyond_files(refusal: WalkFailure, withheld: &WithheldSet) -> WalkFailure {
-    match withheld_named(refusal.text(), withheld) {
+    match withheld_subject(&refusal, withheld).map(str::to_string) {
         Some(hash) => refusal.within(|refusal| {
             format!(
                 "{} This server's host withholds {}, so it never takes it, and the refusal stands \
@@ -2243,12 +2246,9 @@ pub fn withheld_beyond_files(refusal: WalkFailure, withheld: &WithheldSet) -> Wa
     }
 }
 
-/// The hash of `withheld` that `refusal` names, if any ([`withheld_beyond_files`]).
-fn withheld_named<'a>(refusal: &str, withheld: &'a WithheldSet) -> Option<&'a str> {
-    withheld
-        .entries()
-        .find(|(hash, _)| hash.get(2..).is_some_and(|tail| refusal.contains(tail)))
-        .map(|(hash, _)| hash.as_str())
+/// The first object `refusal` is about that `withheld` lists, if any ([`withheld_beyond_files`]).
+fn withheld_subject<'a>(refusal: &'a WalkFailure, withheld: &WithheldSet) -> Option<&'a str> {
+    refusal.subjects.iter().map(String::as_str).find(|hash| withheld.contains(hash))
 }
 
 /// Why a walk over the store's history failed, worded for each of its two readers: a remote's
@@ -2263,34 +2263,49 @@ pub struct WalkFailure {
     /// The whole text where a read failed, its reader's error included, which may name the store's
     /// files. `None` when `told` is all there is.
     local: Option<String>,
+    /// Every object the walk failed on: the one it asked for, or all it found absent.
+    subjects: Vec<String>,
 }
 
 impl WalkFailure {
     /// A failure worded by the caller itself, with no reader's error in it.
     pub fn told(told: String) -> WalkFailure {
-        WalkFailure { told, local: None }
+        WalkFailure { told, local: None, subjects: Vec::new() }
     }
 
     /// A read that failed: what a client is told, and the whole text with the reader's error.
     pub(crate) fn unread(told: String, local: String) -> WalkFailure {
-        WalkFailure { told, local: Some(local) }
+        WalkFailure { told, local: Some(local), subjects: Vec::new() }
     }
 
-    /// An object that did not read, for the reason `fault`. Where the store gave it whole, `local`
-    /// judges its bytes and names no file, so a client is told that; else only `told`.
+    /// The failure, about the objects `subjects`.
+    pub fn about(self, subjects: Vec<String>) -> WalkFailure {
+        WalkFailure { subjects, ..self }
+    }
+
+    /// Object `hash` did not read as a `kind`, for the reason `fault`. A client is told only what
+    /// these say; the reader's words are in `local`.
     pub(crate) fn of_read(
-        told: String,
+        kind: &str,
+        hash: &str,
         local: String,
         fault: file_utils::ReadFault,
     ) -> WalkFailure {
         use file_utils::{Decided, ReadFault};
 
-        match fault {
-            ReadFault::Newer | ReadFault::Decided(Decided::OtherKind) => WalkFailure::told(local),
-            ReadFault::Untold | ReadFault::Decided(Decided::Absent | Decided::Damaged) => {
-                WalkFailure::unread(told, local)
+        let told = match fault {
+            ReadFault::Newer => {
+                format!("{} {} is whole, but this server's Forklift cannot read it.", kind, hash)
             }
-        }
+            ReadFault::Decided(Decided::OtherKind) => {
+                format!("Object {} is not a {}.", hash, kind.to_lowercase())
+            }
+            ReadFault::Untold | ReadFault::Decided(Decided::Absent | Decided::Damaged) => {
+                format!("{} {} is missing or unreadable.", kind, hash)
+            }
+        };
+
+        WalkFailure::unread(told, local).about(vec![hash.to_string()])
     }
 
     /// What a client is told.
@@ -2309,8 +2324,12 @@ impl WalkFailure {
     }
 
     /// Both texts put into a caller's own words.
-    fn within(self, words: impl Fn(&str) -> String) -> WalkFailure {
-        WalkFailure { told: words(&self.told), local: self.local.as_deref().map(words) }
+    pub(crate) fn within(self, words: impl Fn(&str) -> String) -> WalkFailure {
+        WalkFailure {
+            told: words(&self.told),
+            local: self.local.as_deref().map(words),
+            subjects: self.subjects,
+        }
     }
 }
 
@@ -2325,7 +2344,9 @@ impl From<ClosureRefusal> for WalkFailure {
         match refusal {
             ClosureRefusal::Incomplete(failure) | ClosureRefusal::Withheld(failure) => failure,
             ClosureRefusal::Uncomparable(uncomparable) => WalkFailure::told(uncomparable.message),
-            ClosureRefusal::MisKinded(mis_kinded) => WalkFailure::told(mis_kinded.message),
+            ClosureRefusal::MisKinded(mis_kinded) => {
+                WalkFailure::told(mis_kinded.message).about(vec![mis_kinded.hash])
+            }
             ClosureRefusal::RecordsUnreadable(message)
             | ClosureRefusal::CurrentHeadUnreadable(message) => WalkFailure::unread(
                 "A record or a head this warehouse needs to judge the history cannot be read."
@@ -2682,8 +2703,8 @@ pub struct ClosureReads<'a> {
     /// local head answers it with a serial filesystem scan; the AWS head answers it with a
     /// bounded-concurrency batch of S3 `HEAD`s, so a changed multi-gigabyte file's thousands of
     /// chunks verify in a second or two rather than one slow round trip apiece under API Gateway's
-    /// hard timeout.
-    pub chunks_probe: &'a dyn Fn(&[String]) -> Result<ChunkProbe, String>,
+    /// hard timeout. The error is beside the chunk it came from, where the probe knows which.
+    pub chunks_probe: &'a ChunksProbe<'a>,
 
     /// Returns the ordered chunk hashes of a recipe (the list `chunks_probe` probes). The local
     /// path reads the recipe from the object store; so does the AWS head, which is why the read is
@@ -2799,7 +2820,7 @@ pub fn verify_parcel_closure_with(
     if let Some(mis_kinded) = mis_kinded.take() {
         return Err(ClosureRefusal::MisKinded(mis_kinded));
     }
-    walked.map_err(|failure| match withheld_named(failure.text(), &tolerated.withheld) {
+    walked.map_err(|failure| match withheld_subject(&failure, &tolerated.withheld) {
         Some(_) => ClosureRefusal::Withheld(withheld_beyond_files(failure, &tolerated.withheld)),
         None => ClosureRefusal::Incomplete(failure),
     })?;
@@ -2907,7 +2928,7 @@ fn chunked_named(
 #[derive(Clone, Copy)]
 struct ClosureSeams<'a> {
     probe: &'a dyn Fn(&str) -> Result<ObjectProbe, String>,
-    chunks_probe: &'a dyn Fn(&[String]) -> Result<ChunkProbe, String>,
+    chunks_probe: &'a ChunksProbe<'a>,
     load_recipe_chunks: &'a RecipeChunks<'a>,
     load_base_tree: &'a dyn Fn(&str) -> Result<TreeItem, String>,
     /// The sealed-by-hash record, the applied redactions and the withheld content, for the audit
@@ -2924,7 +2945,7 @@ impl ClosureSeams<'_> {
     /// kind and it is not the kind the entry needs: a recipe at a chunked entry, a blob at any
     /// other. Checked before anything tolerated is consulted, as no record tolerates a mis-kind.
     fn probe_file(&self, file: &TreeItem, path: &str) -> Result<ObjectProbe, WalkFailure> {
-        let probed = (self.probe)(&file.hash).map_err(|error| unasked(&file.hash, error))?;
+        let probed = (self.probe)(&file.hash).map_err(|error| unchecked(&file.hash, error))?;
         let expected =
             if file.item_type.is_chunked() { ObjectType::Recipe } else { ObjectType::Blob };
 
@@ -2939,11 +2960,16 @@ impl ClosureSeams<'_> {
     /// Probe a recipe's chunks, failing the walk at the first one the probe found of another kind.
     /// `path` is the path of the recipe's file. Returns the absent chunks.
     fn probe_chunks(&self, chunks: &[String], path: &str) -> Result<Vec<String>, WalkFailure> {
-        let probed = (self.chunks_probe)(chunks).map_err(|error| {
-            WalkFailure::unread(
-                format!("The store could not be asked for the chunks of \"{}\".", path),
+        let probed = (self.chunks_probe)(chunks).map_err(|(chunk, error)| match chunk {
+            Some(chunk) => WalkFailure::unread(
+                format!("Chunk {} of \"{}\" could not be checked.", chunk, path),
                 error,
             )
+            .about(vec![chunk]),
+            None => WalkFailure::unread(
+                format!("The chunks of \"{}\" could not be checked.", path),
+                error,
+            ),
         })?;
 
         if let Some((hash, found)) = probed.mis_kinded.into_iter().min_by(|a, b| a.0.cmp(&b.0)) {
@@ -2961,9 +2987,10 @@ impl ClosureSeams<'_> {
     }
 }
 
-/// A probe of object `hash` that the store did not answer.
-fn unasked(hash: &str, error: String) -> WalkFailure {
-    WalkFailure::unread(format!("The store could not be asked for object {}.", hash), error)
+/// A probe of object `hash` that failed: the store did not answer, or what it gave does not parse.
+fn unchecked(hash: &str, error: String) -> WalkFailure {
+    WalkFailure::unread(format!("Object {} could not be checked.", hash), error)
+        .about(vec![hash.to_string()])
 }
 
 /// The `kind` object `hash`, missing or unreadable, as its read found.
@@ -2972,9 +2999,9 @@ pub(crate) fn unread_object(
     hash: &str,
     (error, fault): (String, file_utils::ReadFault),
 ) -> WalkFailure {
-    let told = format!("{} {} is missing or unreadable", kind, hash);
+    let local = format!("{} {} is missing or unreadable: {}", kind, hash, error);
 
-    WalkFailure::of_read(format!("{}.", told), format!("{}: {}", told, error), fault)
+    WalkFailure::of_read(kind, hash, local, fault)
 }
 
 /// The history behind `head` that could not be walked.
@@ -2985,11 +3012,9 @@ fn unwalked_history(head: &str, error: graph_utils::GraphError) -> WalkFailure {
 
     match error {
         GraphError::Cycle(message) => WalkFailure::told(incomplete(&message)),
-        GraphError::Unread { parcel, error, fault } => WalkFailure::of_read(
-            incomplete(&format!("parcel {} is missing or unreadable.", parcel)),
-            incomplete(&error),
-            fault,
-        ),
+        GraphError::Unread { parcel, error, fault } => {
+            WalkFailure::of_read("Parcel", &parcel, error, fault).within(incomplete)
+        }
         GraphError::Records(error) => WalkFailure::unread(
             incomplete("its parcels' ancestry could not be read."),
             incomplete(&error),
@@ -3573,7 +3598,8 @@ fn verify_tree_closure_scoped(
             return Err(WalkFailure::told(format!(
                 "Blob {} (\"{}\" in tree {}) is missing.",
                 file.hash, file.name, tree_hash
-            )));
+            ))
+            .about(vec![file.hash.clone()]));
         }
 
         // An in-scope chunked file on the spine: its recipe is present (checked just above), so
@@ -3799,7 +3825,8 @@ fn verify_tree_closure(
                 return Err(WalkFailure::told(format!(
                     "Blob {} (\"{}\" in tree {}) is missing.",
                     file.hash, file.name, tree_hash
-                )));
+                ))
+                .about(vec![file.hash.clone()]));
             }
 
             // A *changed* chunked file's tree-entry hash names a recipe; its chunks are reachable only
@@ -3919,6 +3946,7 @@ fn verify_chunked_file(
                 format!("Chunk {} of recipe {} is corrupt or unreadable", chunk, recipe_hash);
 
             WalkFailure::unread(format!("{}.", told), format!("{}: {}", told, error))
+                .about(vec![chunk.clone()])
         })?;
     }
 
@@ -3937,7 +3965,7 @@ fn sealed_absent(
     else {
         return Ok(false);
     };
-    let probed = probe(tree_hash).map_err(|error| unasked(tree_hash, error))?;
+    let probed = probe(tree_hash).map_err(|error| unchecked(tree_hash, error))?;
 
     Ok(probed.is_absent() && sealed.holds_absent(tree_hash, At::Tree))
 }
@@ -3954,11 +3982,11 @@ const MAX_NAMED_MISSING_CHUNKS: usize = 32;
 /// bounded-concurrency batch of S3 `HEAD`s ([`crate`]-external: `ObjectStore::objects_missing`),
 /// where a probe is a network round trip and a large recipe lists thousands of chunks — the whole
 /// reason the seam is a bulk `&[hash] -> missing` call rather than a per-hash existence check.
-fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, String> {
+fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, (Option<String>, String)> {
     let mut missing = Vec::new();
 
     for chunk in chunks {
-        if !file_utils::does_object_exist(chunk)? {
+        if !file_utils::does_object_exist(chunk).map_err(|error| (Some(chunk.clone()), error))? {
             missing.push(chunk.clone());
         }
     }
@@ -3973,9 +4001,12 @@ fn local_presence(hash: &str) -> Result<ObjectProbe, String> {
 }
 
 /// [`local_chunks_missing`] as a bulk chunk probe that reads no kinds.
-fn local_chunks_presence(chunks: &[String]) -> Result<ChunkProbe, String> {
+fn local_chunks_presence(chunks: &[String]) -> Result<ChunkProbe, (Option<String>, String)> {
     Ok(ChunkProbe { missing: local_chunks_missing(chunks)?, mis_kinded: Vec::new() })
 }
+
+/// Probes a recipe's chunks; the error is beside the chunk it came from, where that is known.
+pub type ChunksProbe<'a> = dyn Fn(&[String]) -> Result<ChunkProbe, (Option<String>, String)> + 'a;
 
 /// Reads a recipe's ordered chunk hashes; the error says what it tells of the recipe.
 pub type RecipeChunks<'a> =
@@ -4051,7 +4082,8 @@ pub(crate) fn report_missing_chunks(
         chunks.len(),
         shown.join(", "),
         and_more,
-    )))
+    ))
+    .about(missing))
 }
 
 #[cfg(test)]
@@ -4925,6 +4957,9 @@ pub(crate) mod tests {
 
         let err = verify_recipe_chunks_present(&recipe, &load_recipe_chunks, &all_missing)
             .expect_err("every chunk missing must fail");
+        // Revert: be about the chunks named alone → a withheld one past them reads as one to
+        // upload → red.
+        assert_eq!(err.subjects, chunks);
         let err = err.for_client();
 
         assert!(err.contains(&format!("missing {} of its {} chunk(s)", total, total)), "{}", err);
@@ -8401,12 +8436,13 @@ pub(crate) mod tests {
     /// Whatever read fails in the closure walk, a client is told the whole hash of what does not
     /// read and nothing of the reader's own error, which goes to the log and to a local caller.
     ///
-    /// An object that read whole but is of another kind is no failed read: a client is told so.
+    /// An object that read whole but is of another kind, or does not parse, is no failed read: a
+    /// client is told so. The host's withholding is the answer only for an object the walk failed on.
     ///
     /// Revert: put any one read's error into the words for a client → its row names the file → red.
-    /// Name the head in place of the parcel that does not read → the ancestor's row → red. Look for
-    /// withheld content in the client's text alone → the withheld chunk reads as one to upload → red.
-    /// Answer an object of another kind as one that did not read → its row → red.
+    /// Name the head in place of the parcel that does not read → the ancestor's row → red. Answer an
+    /// object of another kind as one that did not read → its row → red. Look for withheld content in
+    /// the refusal's text → the delta base and the file's name → red.
     #[test]
     fn a_client_is_told_what_does_not_read_and_never_the_readers_error() {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -8441,6 +8477,7 @@ pub(crate) mod tests {
 
         let (gone, asked, recipe) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
         let (unread, chunked, newer) = ("4".repeat(64), "5".repeat(64), "6".repeat(64));
+        let absent = "7".repeat(64);
         let empty = tree(&[]);
         let orphan = parcel(&empty, Some(&gone));
         let ancestor = parcel(&empty, Some(&orphan));
@@ -8455,11 +8492,13 @@ pub(crate) mod tests {
                 head,
                 known,
                 ClosureReads {
-                    probe: &|hash| match hash == asked {
-                        true => Err(reader(hash)),
-                        false => Ok(ObjectProbe::Present),
+                    probe: &|hash| match hash {
+                        _ if hash == asked => {
+                            Err(format!("{}: its delta base {} is lost", reader(hash), unread))
+                        }
+                        _ => Ok(ObjectProbe::presence(hash != absent)),
                     },
-                    chunks_probe: &|_| Err(reader(&unread)),
+                    chunks_probe: &|chunks| Err((Some(chunks[0].clone()), reader(&chunks[0]))),
                     load_recipe_chunks: &|hash| match hash {
                         _ if hash == recipe => Err((reader(hash), file_utils::ReadFault::Untold)),
                         _ if hash == newer => {
@@ -8486,7 +8525,7 @@ pub(crate) mod tests {
             ("a tree", &treeless, None, &gone),
             ("a file the store is asked for", &unasked, None, &asked),
             ("a recipe", &no_recipe, None, &recipe),
-            ("a recipe's chunks", &no_chunks, None, "big.bin"),
+            ("a recipe's chunks", &no_chunks, None, &unread),
         ] {
             let refusal = refused(head, known);
             assert!(refusal.message().contains(&at), "{}: {}", case, refusal.message());
@@ -8513,25 +8552,40 @@ pub(crate) mod tests {
         let after_odd = parcel(&empty, Some(&empty));
         let odd_recipe = parcel(&tree(&[("c", &newer, DirEntryType::NormalChunked)]), None);
         for (head, verdict) in [
-            (&empty, format!("Object {} is a tree, not a parcel.", empty)),
-            (&after_odd, format!("Object {} is a tree, not a parcel.", empty)),
-            (&odd_tree, format!("Object {} is a blob, not a tree.", blob.hash)),
-            (&odd_recipe, format!("Object {} could not be read by this Forklift", newer)),
+            (&empty, format!("Object {} is not a parcel.", empty)),
+            (&after_odd, format!("Object {} is not a parcel.", empty)),
+            (&odd_tree, format!("Object {} is not a tree.", blob.hash)),
+            (
+                &odd_recipe,
+                format!("Recipe {} is whole, but this server's Forklift cannot read it.", newer),
+            ),
         ] {
             let RefUpdateAnswer::Refused { message, log } = refused(head, None).for_ref_update()
             else {
                 panic!("the store read its own records");
             };
-            assert!(message.contains(&verdict), "{}", message);
-            assert_eq!(log, None, "the client was told all of it");
+            assert!(
+                message.contains(&verdict) && !message.contains("missing or unreadable"),
+                "{}",
+                message
+            );
+            assert!(log.is_some(), "the reader's own words are logged");
         }
 
-        // The client is not told the chunk that did not read, yet the host withholds it.
+        let spelled = tree(&[(&unread, &absent, DirEntryType::Normal)]);
+        let spelled = parcel(&spelled, None);
         crate::util::withholding::withhold(&unread, "court order 11").unwrap();
         let withheld = Tolerated::removed_only(
             Default::default(),
             crate::util::withholding::read_withheld().unwrap(),
         );
+        for (case, head) in
+            [("a lost delta base of the file", &unasked), ("the name of the file", &spelled)]
+        {
+            let refusal = refused_under(head, None, &withheld);
+            assert!(refusal.message().contains(&unread), "{}: {}", case, refusal.message());
+            assert!(matches!(refusal, ClosureRefusal::Incomplete(_)), "{}: {:?}", case, refusal);
+        }
         let refusal = refused_under(&no_chunks, None, &withheld);
         assert!(matches!(refusal, ClosureRefusal::Withheld(_)), "{:?}", refusal);
         let RefUpdateAnswer::Refused { message, .. } = refusal.for_ref_update() else {

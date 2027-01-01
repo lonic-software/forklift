@@ -2494,12 +2494,12 @@ mod tests {
         file_utils::remove_dir_all(&root).ok();
     }
 
-    /// A closure refusal naming a withheld hash, bare or as an object's path, says the host
-    /// withholds it; one naming none is left as it is.
+    /// A closure refusal about a withheld object says the host withholds it, whatever its text names;
+    /// one that only names it is left as it is.
     ///
-    /// Revert: match the whole hash → the path form gets no note → red.
+    /// Revert: search the refusal's text → the one that only names it gets the note → red.
     #[test]
-    fn a_refusal_naming_a_withheld_hash_says_the_host_withholds_it() {
+    fn a_refusal_about_a_withheld_object_says_the_host_withholds_it() {
         use crate::util::audit_utils::{WalkFailure, withheld_beyond_files};
 
         let (root, _scope) = scratch("withheld-note");
@@ -2508,21 +2508,15 @@ mod tests {
         let set = withholding::read_withheld().unwrap();
         let note = format!("This server's host withholds {}", withheld);
 
-        let bare = format!("The history behind x is incomplete: {} is missing.", withheld);
-        let path = format!(
-            "Error while reading \"objects/{}/{}\": not found",
-            &withheld[..2],
-            &withheld[2..]
-        );
-        let told = |refusal: &str| {
-            let refusal = WalkFailure::told(refusal.to_string());
+        let other = "8".repeat(64);
+        let told = |text: &str, subjects: &[&String]| {
+            let refusal = WalkFailure::told(text.to_string())
+                .about(subjects.iter().map(|hash| hash.to_string()).collect());
             withheld_beyond_files(refusal, &set).for_client().to_string()
         };
-        for refusal in [bare, path] {
-            assert!(told(&refusal).contains(&note), "{}", refusal);
-        }
-        let other = format!("{} is missing.", "8".repeat(64));
-        assert_eq!(told(&other), other);
+        assert!(told("Objects are missing.", &[&other, &withheld]).contains(&note));
+        let naming = format!("{} is missing: its delta base {} is lost.", other, withheld);
+        assert_eq!(told(&naming, &[&other]), naming);
 
         file_utils::remove_dir_all(&root).ok();
     }

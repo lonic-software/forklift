@@ -314,19 +314,12 @@ pub(crate) fn load_parcel_faulted(hash: &str) -> Result<Parcel, (String, file_ut
     })
 }
 
-/// Parse the bytes the store gave for `hash`, which it verified against it: bytes this build
+/// Parse object bytes the store gave, which it verified against their address: bytes this build
 /// cannot parse are no damage, so their refusal is [`file_utils::ReadFault::Newer`], never a
 /// verdict.
-fn parse_verified(
-    hash: &str,
-    bytes: &[u8],
-) -> Result<ParsedObject, (String, file_utils::ReadFault)> {
-    parser::object::loose_object_parser::parse(bytes).map_err(|error| {
-        (
-            format!("Object {} could not be read by this Forklift: {}", hash, error),
-            file_utils::ReadFault::Newer,
-        )
-    })
+fn parse_verified(bytes: &[u8]) -> Result<ParsedObject, (String, file_utils::ReadFault)> {
+    parser::object::loose_object_parser::parse(bytes)
+        .map_err(|error| (error, file_utils::ReadFault::Newer))
 }
 
 /// The refusal of a whole object of a kind this build knows that is not the kind asked for: the
@@ -453,7 +446,7 @@ fn parse_tree_uncached_faulted(
     // clone under its lock, not a copy of the whole tree object.
     let bytes = file_utils::retrieve_object_by_hash_shared_classified(hash)
         .map_err(|(error, cause)| (error, file_utils::ReadFault::of(cause)))?;
-    let tree = match parse_verified(hash, &bytes)? {
+    let tree = match parse_verified(&bytes)? {
         ParsedObject::Tree(tree) => tree,
         other => {
             return Err(other_kind(format!(
@@ -553,7 +546,7 @@ pub(crate) fn load_blob_faulted(hash: &str) -> Result<Blob, (String, file_utils:
     // reconstruction-heavy walk (`blame`/`diff`/`export`) that reloads the same blobs and bases.
     let bytes = file_utils::retrieve_object_by_hash_shared_classified(hash)
         .map_err(|(error, cause)| (error, file_utils::ReadFault::of(cause)))?;
-    match parse_verified(hash, &bytes)? {
+    match parse_verified(&bytes)? {
         ParsedObject::Blob(blob) => Ok(blob),
         other => Err(other_kind(format!("Object {} is a {}, not a blob.", hash, other.get_type()))),
     }
@@ -643,7 +636,7 @@ fn parse_recipe_verified(
     hash: &str,
     bytes: &[u8],
 ) -> Result<Recipe, (String, file_utils::ReadFault)> {
-    match parse_verified(hash, bytes)? {
+    match parse_verified(bytes)? {
         ParsedObject::Recipe(recipe) => Ok(recipe),
         other => {
             Err(other_kind(format!("Object {} is a {}, not a recipe.", hash, other.get_type())))

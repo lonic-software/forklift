@@ -1454,16 +1454,14 @@ pub(crate) enum OfficeShapeError {
 }
 
 impl OfficeShapeError {
-    /// The `kind` object `hash`, which the store did not give as one, as its read found.
+    /// Object `hash`, which the store did not give as a `kind`, as its read found.
     fn unread(
         kind: &str,
         hash: &str,
         (error, fault): (String, crate::util::file_utils::ReadFault),
     ) -> OfficeShapeError {
-        let told = format!("{} {} is missing or unreadable.", kind, hash);
-
         OfficeShapeError::Unread(
-            crate::util::audit_utils::WalkFailure::of_read(told, error, fault),
+            crate::util::audit_utils::WalkFailure::of_read(kind, hash, error, fault),
             fault,
         )
     }
@@ -3797,11 +3795,8 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
                 };
 
                 OfficeShapeError::Unread(
-                    crate::util::audit_utils::WalkFailure::of_read(
-                        unread(&format!("object {} is missing or unreadable.", hash)),
-                        unread(&error),
-                        fault,
-                    ),
+                    crate::util::audit_utils::WalkFailure::of_read("Record", hash, error, fault)
+                        .within(unread),
                     fault,
                 )
             };
@@ -6387,8 +6382,8 @@ pub(crate) mod tests {
         assert_eq!(
             refused.for_client(),
             format!(
-                "The office parcel {} holds a record keys/x.toml that cannot be read: object {} is \
-                missing or unreadable.",
+                "The office parcel {} holds a record keys/x.toml that cannot be read: Record {} \
+                is missing or unreadable.",
                 planted, absent
             )
         );

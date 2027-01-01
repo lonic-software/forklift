@@ -6353,11 +6353,7 @@ fn a_first_anchor_adopting_anything_but_office_history_is_refused() {
     let anchor = TrustAnchorDto { adopts: Some(tree.clone()), ..anchor };
     let err = head.put_trust(&Principal::Static, &anchor).expect_err("a tree is no history");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
-    assert!(
-        err.message.contains(&format!("Object {} is a tree, not a parcel", tree)),
-        "{}",
-        err.message
-    );
+    assert!(err.message.contains(&format!("Object {} is not a parcel", tree)), "{}", err.message);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -9385,6 +9381,46 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     let err =
         head.put_trust(&Principal::Static, &anchor).expect_err("the withheld items do not read");
     assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}", err.message);
+}
+
+/// A refusal over many lost objects names the first three, yet says the host withholds one of the
+/// others.
+// Revert: be about the objects named alone → red.
+#[test]
+fn a_first_anchor_adopting_lost_history_says_what_is_withheld_past_the_objects_it_names() {
+    let held = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let files: Vec<_> = ["a", "b", "c", "d"].map(|name| gate_file(&held, name, name)).into();
+    let withheld = files.iter().map(|file| file.hash.clone()).max().expect("a file");
+    let adopts = gate_parcel(&held, &[], files);
+
+    let warehouse = format!("lost-withheld-{}-{}", std::process::id(), unique_suffix());
+    Scratch::shared(&warehouse)
+        .expect("shared scratch")
+        .scoped(|| materialize(&held.objects, &adopts, true, None, &mut Mirror::default()))
+        .expect("mirror the whole history");
+    let lost = Head::pooled(
+        MemoryObjectStore::new(),
+        MemoryRefStore::new(),
+        &warehouse,
+        std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+    );
+    plant(&lost.refs, "main", &adopts);
+    withhold(&lost, &withheld);
+
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        enabled_at: 1_780_000_000,
+        boundary: vec![],
+        prior_genesis: None,
+        adopts: Some(adopts),
+    };
+    let err = lost.put_trust(&Principal::Static, &anchor).expect_err("the history is lost");
+    assert!(
+        err.message.contains("absent objects: 6")
+            && err.message.contains(&format!("host withholds {}", withheld)),
+        "{}",
+        err.message
+    );
 }
 
 /// The withheld item of `hash`, as listed.

@@ -1051,7 +1051,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **The refusal of an incomplete history no longer shows where the server keeps its files.** When a
   server could not read an object of the history a lift or a trust anchor names, its `422` carried
   the read's own error, which could name a file on the server. It now names the object by its hash,
-  or a chunked file's chunks by the file's path, and the error goes to the server's log. This holds
+  or a chunked file by its path, and the error goes to the server's log. This holds
   for both server heads.
 
 - **A damaged record of applied redactions refuses with its own code.** A server with such a record

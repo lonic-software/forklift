@@ -1289,7 +1289,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // of HeadObjects. Walked serially (one HEAD per chunk), a 1–2 GiB file's ~1–2k chunks
             // already crowd API Gateway's 29 s integration ceiling; in parallel they clear in a
             // second or two. Still non-tolerant: any missing chunk refuses the ref.
-            let chunks_probe = |chunks: &[String]| chunk_probe(&self.objects, chunks);
+            let chunks_probe = |chunks: &[String]| {
+                chunk_probe(&self.objects, chunks).map_err(|error| (None, error))
+            };
             let load_recipe_chunks =
                 |hash: &str| stored_recipe_chunks(hash, self.objects.get(hash));
             // The subtree prune (§9.4b W1) reads a candidate base's trees to skip subtrees some
@@ -2448,7 +2450,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         "absent objects: {}, starting with {}",
                         absent.len(),
                         absent[..absent.len().min(3)].join(", ")
-                    )));
+                    ))
+                    .about(absent.iter().map(|hash| hash.to_string()).collect()));
                 }
 
                 audit_utils::verify_parcel_closure_with(
@@ -2460,7 +2463,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             Some(kind) => Ok(ObjectProbe::kind(*kind)),
                             None => self.objects.kind(hash).map(ObjectProbe::kind).map_err(note),
                         },
-                        chunks_probe: &|chunks| chunk_probe(&self.objects, chunks).map_err(note),
+                        chunks_probe: &|chunks| {
+                            chunk_probe(&self.objects, chunks).map_err(|error| (None, note(error)))
+                        },
                         load_recipe_chunks: &|hash| {
                             stored_recipe_chunks(hash, self.objects.get(hash).map_err(note))
                         },
