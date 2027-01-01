@@ -1445,27 +1445,47 @@ pub(crate) enum OfficeShapeError {
     /// What the store gave is not of office shape: a verdict on the parcel.
     NotOffice(String),
 
-    /// An object could not be read, with what the store's answer says of it. The text may name the
-    /// store's files.
-    Unread(String, crate::util::file_utils::ReadFault),
+    /// An object could not be read, with what the store's answer says of it.
+    Unread(crate::util::audit_utils::WalkFailure, crate::util::file_utils::ReadFault),
 
     /// A record the store gave whole does not parse: this build cannot read it, which is never
     /// damage. The text names the record, and no file of the store's.
     Unparsed(String),
 }
 
-impl From<(String, crate::util::file_utils::ReadFault)> for OfficeShapeError {
-    fn from((message, fault): (String, crate::util::file_utils::ReadFault)) -> OfficeShapeError {
-        OfficeShapeError::Unread(message, fault)
+impl OfficeShapeError {
+    /// The `kind` object `hash`, which the store did not give as one, as its read found.
+    fn unread(
+        kind: &str,
+        hash: &str,
+        (error, fault): (String, crate::util::file_utils::ReadFault),
+    ) -> OfficeShapeError {
+        let told = format!("{} {} is missing or unreadable.", kind, hash);
+
+        OfficeShapeError::Unread(
+            crate::util::audit_utils::WalkFailure::of_read(told, error, fault),
+            fault,
+        )
     }
+}
+
+/// Load a parcel of the office's own history.
+fn load_office_parcel(hash: &str) -> Result<Parcel, OfficeShapeError> {
+    object_utils::load_parcel_faulted(hash)
+        .map_err(|error| OfficeShapeError::unread("Parcel", hash, error))
+}
+
+/// Load a tree of an office parcel.
+fn load_office_tree(hash: &str) -> Result<TreeItem, OfficeShapeError> {
+    object_utils::load_tree_faulted(hash)
+        .map_err(|error| OfficeShapeError::unread("Tree", hash, error))
 }
 
 impl From<OfficeShapeError> for String {
     fn from(error: OfficeShapeError) -> String {
         match error {
-            OfficeShapeError::NotOffice(message)
-            | OfficeShapeError::Unread(message, _)
-            | OfficeShapeError::Unparsed(message) => message,
+            OfficeShapeError::NotOffice(message) | OfficeShapeError::Unparsed(message) => message,
+            OfficeShapeError::Unread(failure, _) => failure.into(),
         }
     }
 }
@@ -1477,7 +1497,7 @@ pub(crate) fn check_office_parcel_shape_faulted(
 ) -> Result<(Parcel, OfficeState), OfficeShapeError> {
     use OfficeShapeError::NotOffice;
 
-    let parcel = object_utils::load_parcel_faulted(office_parcel_hash)?;
+    let parcel = load_office_parcel(office_parcel_hash)?;
 
     if parcel.parents.len() > 1 {
         return Err(NotOffice(not_office_shape(
@@ -1493,7 +1513,7 @@ pub(crate) fn check_office_parcel_shape_faulted(
         (TREE_NAME_FORKLIFT, &[TREE_NAME_TRACKED][..]),
         (TREE_NAME_TRACKED, &[TREE_NAME_USERS, TREE_NAME_KEYS][..]),
     ] {
-        let tree = object_utils::load_tree_faulted(&tree_hash)?;
+        let tree = load_office_tree(&tree_hash)?;
 
         if let Some((file, _)) = tree.get_files().next() {
             return Err(NotOffice(not_office_shape(
@@ -1565,14 +1585,7 @@ pub(crate) fn adopted_office_chain(
             OfficeShapeError::NotOffice(message) | OfficeShapeError::Unparsed(message) => {
                 WalkFailure::told(message)
             }
-            OfficeShapeError::Unread(message, _) => WalkFailure::unread(
-                format!(
-                    "Office parcel {} could not be checked: it, or an object it names, is missing \
-                    or unreadable.",
-                    cursor
-                ),
-                message,
-            ),
+            OfficeShapeError::Unread(failure, _) => failure,
         })?;
 
         match checked.0.parents.into_iter().next() {
@@ -3731,7 +3744,7 @@ pub fn read_office_state_of(office_parcel_hash: &str) -> Result<OfficeState, Str
 fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState, OfficeShapeError> {
     use OfficeShapeError::NotOffice;
 
-    let tree_hash = object_utils::load_parcel_faulted(office_parcel_hash)?.tree_hash;
+    let tree_hash = load_office_parcel(office_parcel_hash)?.tree_hash;
 
     let mut users: Vec<UserRecord> = Vec::new();
     let mut keys: Vec<KeyRecord> = Vec::new();
@@ -3758,7 +3771,7 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
     }
 
     for (name, item) in tracked.get_subtrees() {
-        let subtree = object_utils::load_tree_faulted(&item.hash)?;
+        let subtree = load_office_tree(&item.hash)?;
 
         if name == TREE_NAME_USERS || name == TREE_NAME_KEYS {
             if let Some((nested, _)) = subtree.get_subtrees().next() {
@@ -3773,11 +3786,21 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
         // A record that cannot be loaded or does not parse is named by parcel and file, as a
         // misfiled one is; one the store could not give keeps what its read said.
         let unreadable =
-            |file_name: &str, (error, fault): (String, crate::util::file_utils::ReadFault)| {
-                OfficeShapeError::Unread(
+            |file_name: &str,
+             hash: &str,
+             (error, fault): (String, crate::util::file_utils::ReadFault)| {
+                let unread = |why: &str| {
                     format!(
                         "The office parcel {} holds a record {}/{} that cannot be read: {}",
-                        office_parcel_hash, name, file_name, error
+                        office_parcel_hash, name, file_name, why
+                    )
+                };
+
+                OfficeShapeError::Unread(
+                    crate::util::audit_utils::WalkFailure::of_read(
+                        unread(&format!("object {} is missing or unreadable.", hash)),
+                        unread(&error),
+                        fault,
                     ),
                     fault,
                 )
@@ -3794,8 +3817,8 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
         match name.as_str() {
             TREE_NAME_USERS => {
                 for (file_name, file) in subtree.get_files() {
-                    let toml =
-                        load_record_faulted(&file.hash).map_err(|e| unreadable(file_name, e))?;
+                    let toml = load_record_faulted(&file.hash)
+                        .map_err(|e| unreadable(file_name, &file.hash, e))?;
                     let user = parse_user_record(&toml).map_err(|e| unparseable(file_name, e))?;
                     verify_record_file_name(
                         office_parcel_hash,
@@ -3810,8 +3833,8 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
             }
             TREE_NAME_KEYS => {
                 for (file_name, file) in subtree.get_files() {
-                    let toml =
-                        load_record_faulted(&file.hash).map_err(|e| unreadable(file_name, e))?;
+                    let toml = load_record_faulted(&file.hash)
+                        .map_err(|e| unreadable(file_name, &file.hash, e))?;
                     let key = parse_key_record(&toml).map_err(|e| unparseable(file_name, e))?;
                     verify_record_file_name(
                         office_parcel_hash,
@@ -4042,7 +4065,7 @@ fn resolve_subtree_faulted(
     root_tree_hash: &str,
     path: &[&str],
 ) -> Result<Option<TreeItem>, OfficeShapeError> {
-    let mut current = object_utils::load_tree_faulted(root_tree_hash)?;
+    let mut current = load_office_tree(root_tree_hash)?;
 
     for (depth, component) in path.iter().enumerate() {
         if current.get_files().any(|(name, _)| name == component) {
@@ -4058,7 +4081,7 @@ fn resolve_subtree_faulted(
             .map(|(_, item)| item.hash.clone());
 
         match subtree_hash {
-            Some(hash) => current = object_utils::load_tree_faulted(&hash)?,
+            Some(hash) => current = load_office_tree(&hash)?,
             None => return Ok(None),
         }
     }
@@ -6322,8 +6345,8 @@ pub(crate) mod tests {
 
     /// A record that does not parse is named by its parcel and file, to a client too: no read failed.
     ///
-    /// Revert: answer it from `adopted_office_chain` as a failed read → the client is not told the
-    /// record → red.
+    /// Revert: answer it from `adopted_office_chain` as a failed read → the client is told less than
+    /// a local caller → red.
     #[test]
     fn an_unreadable_record_is_named_by_parcel_and_file() {
         let (scope, dir) = enter_scratch_warehouse("unreadable-record");
@@ -6341,6 +6364,35 @@ pub(crate) mod tests {
         );
         let refused = adopted_office_chain(&planted).expect_err("not a chain a client can read");
         assert_eq!(refused.for_client(), error);
+
+        // A record the store does not give is named the same way, with its object, and the client is
+        // told nothing of the read. Revert: tell it the read's own error → a path → red.
+        let absent = "7".repeat(64);
+        let mut tracked =
+            TreeItem::new(TREE_NAME_TRACKED.to_string(), String::new(), DirEntryType::Tree);
+        for (folder, record) in [(TREE_NAME_USERS, None), (TREE_NAME_KEYS, Some(&absent))] {
+            let mut tree = TreeItem::new(folder.to_string(), String::new(), DirEntryType::Tree);
+            if let Some(hash) = record {
+                tree.add_child(TreeItem::new(
+                    "x.toml".to_string(),
+                    hash.clone(),
+                    DirEntryType::Normal,
+                ));
+            }
+            store_subtree(&mut tree).unwrap();
+            tracked.add_child(tree);
+        }
+        let planted = plant_tracked(tracked, Vec::new(), None);
+        let refused = adopted_office_chain(&planted).expect_err("its record is absent");
+        assert_eq!(
+            refused.for_client(),
+            format!(
+                "The office parcel {} holds a record keys/x.toml that cannot be read: object {} is \
+                missing or unreadable.",
+                planted, absent
+            )
+        );
+        assert!(refused.text().contains(&absent[2..]) && refused.for_log().is_some());
 
         drop(scope);
         file_utils::remove_dir_all(&dir).ok();

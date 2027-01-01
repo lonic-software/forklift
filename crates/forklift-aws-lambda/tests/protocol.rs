@@ -6346,16 +6346,15 @@ fn a_first_anchor_adopting_anything_but_office_history_is_refused() {
         err.message
     );
 
-    // A tree the head holds does not read as a parcel, and the client is told only its hash.
-    // Revert: send the refusal's whole text from `require_adopted_history` → it names the scratch's
-    // file → red.
+    // A tree the head holds read whole, so the client is told what it is, not that it is missing.
+    // Revert: answer it as an object that did not read → red.
     let bytes = head.objects.get(&user_head).expect("read").expect("the user head");
     let tree = object_utils::parse_parcel_bytes(&user_head, &bytes).expect("a parcel").tree_hash;
     let anchor = TrustAnchorDto { adopts: Some(tree.clone()), ..anchor };
     let err = head.put_trust(&Principal::Static, &anchor).expect_err("a tree is no history");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(
-        err.message.contains(&format!("parcel {} is missing or unreadable", tree)),
+        err.message.contains(&format!("Object {} is a tree, not a parcel", tree)),
         "{}",
         err.message
     );

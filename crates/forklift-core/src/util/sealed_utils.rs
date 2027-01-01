@@ -2500,6 +2500,8 @@ mod tests {
     /// Revert: match the whole hash → the path form gets no note → red.
     #[test]
     fn a_refusal_naming_a_withheld_hash_says_the_host_withholds_it() {
+        use crate::util::audit_utils::{WalkFailure, withheld_beyond_files};
+
         let (root, _scope) = scratch("withheld-note");
         let withheld = "7".repeat(64);
         withholding::withhold(&withheld, "court order 8").unwrap();
@@ -2512,16 +2514,15 @@ mod tests {
             &withheld[..2],
             &withheld[2..]
         );
+        let told = |refusal: &str| {
+            let refusal = WalkFailure::told(refusal.to_string());
+            withheld_beyond_files(refusal, &set).for_client().to_string()
+        };
         for refusal in [bare, path] {
-            assert!(
-                crate::util::audit_utils::withheld_beyond_files(refusal.clone(), &set)
-                    .contains(&note),
-                "{}",
-                refusal
-            );
+            assert!(told(&refusal).contains(&note), "{}", refusal);
         }
         let other = format!("{} is missing.", "8".repeat(64));
-        assert_eq!(crate::util::audit_utils::withheld_beyond_files(other.clone(), &set), other);
+        assert_eq!(told(&other), other);
 
         file_utils::remove_dir_all(&root).ok();
     }

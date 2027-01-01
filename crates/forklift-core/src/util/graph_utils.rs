@@ -627,8 +627,9 @@ fn mark_clean(root: &Path, prefix: &str, version: u64) -> Result<(), String> {
 /// ancestor of the one asked for.
 #[derive(Debug)]
 pub(crate) enum GraphError {
-    /// `parcel` could not be read, for the reason `error`, the reader's own.
-    Unread { parcel: String, error: String },
+    /// `parcel` could not be read, for the reason `error`, the reader's own, which tells of it what
+    /// `fault` says.
+    Unread { parcel: String, error: String, fault: crate::util::file_utils::ReadFault },
     /// The graph has a cycle: the whole refusal.
     Cycle(String),
     /// The graph's own records could not be used: the reason.
@@ -646,9 +647,12 @@ impl From<GraphError> for String {
 }
 
 /// Read a parcel, naming it if it does not read.
-fn load_named(hash: &str) -> Result<crate::model::parcel::Parcel, GraphError> {
-    object_utils::load_parcel(hash)
-        .map_err(|error| GraphError::Unread { parcel: hash.to_string(), error })
+pub(crate) fn load_named(hash: &str) -> Result<crate::model::parcel::Parcel, GraphError> {
+    object_utils::load_parcel_faulted(hash).map_err(|(error, fault)| GraphError::Unread {
+        parcel: hash.to_string(),
+        error,
+        fault,
+    })
 }
 
 // ---- generation computation (iterative — survives 85k-deep chains) ------------------------

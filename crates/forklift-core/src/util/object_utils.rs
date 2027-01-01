@@ -314,12 +314,19 @@ pub(crate) fn load_parcel_faulted(hash: &str) -> Result<Parcel, (String, file_ut
     })
 }
 
-/// Parse object bytes the store gave, which it verified against their address: bytes this build
+/// Parse the bytes the store gave for `hash`, which it verified against it: bytes this build
 /// cannot parse are no damage, so their refusal is [`file_utils::ReadFault::Newer`], never a
 /// verdict.
-fn parse_verified(bytes: &[u8]) -> Result<ParsedObject, (String, file_utils::ReadFault)> {
-    parser::object::loose_object_parser::parse(bytes)
-        .map_err(|error| (error, file_utils::ReadFault::Newer))
+fn parse_verified(
+    hash: &str,
+    bytes: &[u8],
+) -> Result<ParsedObject, (String, file_utils::ReadFault)> {
+    parser::object::loose_object_parser::parse(bytes).map_err(|error| {
+        (
+            format!("Object {} could not be read by this Forklift: {}", hash, error),
+            file_utils::ReadFault::Newer,
+        )
+    })
 }
 
 /// The refusal of a whole object of a kind this build knows that is not the kind asked for: the
@@ -446,7 +453,7 @@ fn parse_tree_uncached_faulted(
     // clone under its lock, not a copy of the whole tree object.
     let bytes = file_utils::retrieve_object_by_hash_shared_classified(hash)
         .map_err(|(error, cause)| (error, file_utils::ReadFault::of(cause)))?;
-    let tree = match parse_verified(&bytes)? {
+    let tree = match parse_verified(hash, &bytes)? {
         ParsedObject::Tree(tree) => tree,
         other => {
             return Err(other_kind(format!(
@@ -546,7 +553,7 @@ pub(crate) fn load_blob_faulted(hash: &str) -> Result<Blob, (String, file_utils:
     // reconstruction-heavy walk (`blame`/`diff`/`export`) that reloads the same blobs and bases.
     let bytes = file_utils::retrieve_object_by_hash_shared_classified(hash)
         .map_err(|(error, cause)| (error, file_utils::ReadFault::of(cause)))?;
-    match parse_verified(&bytes)? {
+    match parse_verified(hash, &bytes)? {
         ParsedObject::Blob(blob) => Ok(blob),
         other => Err(other_kind(format!("Object {} is a {}, not a blob.", hash, other.get_type()))),
     }
@@ -617,13 +624,30 @@ pub(crate) fn parse_local_blob_bytes(hash: &str, bytes: &[u8]) -> Result<Blob, S
 /// * `Ok(Recipe)` - The parsed, structurally valid recipe.
 /// * `Err(String)` - If the object does not exist, is not a recipe, or is structurally invalid.
 pub fn load_recipe(hash: &str) -> Result<Recipe, String> {
+    load_recipe_faulted(hash).map_err(|(error, _)| error)
+}
+
+/// [`load_recipe`], whose error says what it tells of the recipe, as
+/// [`parse_tree_uncached_faulted`]'s.
+fn load_recipe_faulted(hash: &str) -> Result<Recipe, (String, file_utils::ReadFault)> {
     // Borrow-only (the parse), so share the cached `Arc` — a recipe is re-read on every
     // materialization, diff, and gc/audit descent of the same chunked file.
-    let bytes = file_utils::retrieve_object_by_hash_shared(hash)?;
+    let bytes = file_utils::retrieve_object_by_hash_shared_classified(hash)
+        .map_err(|(error, cause)| (error, file_utils::ReadFault::of(cause)))?;
 
-    match parser::object::loose_object_parser::parse(&bytes)? {
+    parse_recipe_verified(hash, &bytes)
+}
+
+/// Parse a recipe from the verified bytes of object `hash`.
+fn parse_recipe_verified(
+    hash: &str,
+    bytes: &[u8],
+) -> Result<Recipe, (String, file_utils::ReadFault)> {
+    match parse_verified(hash, bytes)? {
         ParsedObject::Recipe(recipe) => Ok(recipe),
-        other => Err(format!("Object {} is a {}, not a recipe.", hash, other.get_type())),
+        other => {
+            Err(other_kind(format!("Object {} is a {}, not a recipe.", hash, other.get_type())))
+        }
     }
 }
 
@@ -638,7 +662,14 @@ pub fn load_recipe(hash: &str) -> Result<Recipe, String> {
 /// * `Ok(Vec<String>)` - The recipe's chunk hashes, in order.
 /// * `Err(String)`     - If the recipe is absent, not a recipe, or structurally invalid.
 pub fn recipe_chunk_hashes(hash: &str) -> Result<Vec<String>, String> {
-    Ok(load_recipe(hash)?.chunks.into_iter().map(|chunk| chunk.hash).collect())
+    recipe_chunk_hashes_faulted(hash).map_err(|(error, _)| error)
+}
+
+/// [`recipe_chunk_hashes`], whose error says what it tells of the recipe.
+pub fn recipe_chunk_hashes_faulted(
+    hash: &str,
+) -> Result<Vec<String>, (String, file_utils::ReadFault)> {
+    Ok(load_recipe_faulted(hash)?.chunks.into_iter().map(|chunk| chunk.hash).collect())
 }
 
 /// Parse a recipe from raw object bytes the caller already holds (rather than reading it from the
@@ -658,12 +689,18 @@ pub fn recipe_chunk_hashes(hash: &str) -> Result<Vec<String>, String> {
 /// * `Ok(Recipe)`  - The parsed, structurally valid recipe.
 /// * `Err(String)` - If the bytes exceed the ceiling, are not a recipe, or are structurally invalid.
 pub fn parse_recipe_bytes(hash: &str, bytes: &[u8]) -> Result<Recipe, String> {
-    enforce_object_ceiling(bytes)?;
+    parse_recipe_bytes_faulted(hash, bytes).map_err(|(error, _)| error)
+}
 
-    match parser::object::loose_object_parser::parse(bytes)? {
-        ParsedObject::Recipe(recipe) => Ok(recipe),
-        other => Err(format!("Object {} is a {}, not a recipe.", hash, other.get_type())),
-    }
+/// [`parse_recipe_bytes`], whose error says what it tells of the recipe. Bytes over the ceiling are
+/// whole, so they too are ones this build cannot read.
+pub fn parse_recipe_bytes_faulted(
+    hash: &str,
+    bytes: &[u8],
+) -> Result<Recipe, (String, file_utils::ReadFault)> {
+    enforce_object_ceiling(bytes).map_err(|error| (error, file_utils::ReadFault::Newer))?;
+
+    parse_recipe_verified(hash, bytes)
 }
 
 /// Parse a tree from raw object bytes the caller already holds (rather than reading it from the
