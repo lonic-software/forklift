@@ -4068,7 +4068,7 @@ async fn post_holds(
 
     let result = request_blocking(warehouse, move || {
         let _permit = permit;
-        // A prune frees history on a `held`, so history in a pack that is gone must not answer it.
+        // A prune frees history on a `held`, so the walk must not read it from a pack that is gone.
         pack_utils::refresh_cached_packs().map_err(internal)?;
 
         let head = match pallet_utils::get_pallet_head_in(pallet_ref.namespace, &pallet_ref.name)
@@ -4611,7 +4611,8 @@ async fn put_trust(
                         Ok(Some(event))
                     }
                     None => {
-                        // The adopted history below must be found on disk, not in a pack that is gone.
+                        // The closure check below reads the packs this lists, which must be the ones on
+                        // disk.
                         pack_utils::refresh_cached_packs().map_err(internal)?;
 
                         // No anchor is held and nothing says one was ([`office_utils::read_trust_anchor`]
@@ -4738,7 +4739,7 @@ async fn post_ref_update(
 
         let pallet_rules = if is_meta { meta_tree::meta_rules(&bare) } else { None };
 
-        // The closure check below must find the history on disk, not in a pack that is gone.
+        // The closure check below reads the packs this lists, which must be the ones on disk.
         pack_utils::refresh_cached_packs().map_err(internal)?;
 
         // The closure check's proof, kept from the first attempt for the ones after it.
@@ -12175,6 +12176,13 @@ mod tests {
         }
     }
 
+    /// Delete the loose copy of `hash` in the warehouse at `root` behind the process's back.
+    fn lose_the_loose_object(root: &std::path::Path, hash: &str) {
+        let objects = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects");
+        forklift_core::util::file_utils::remove_file(objects.join(&hash[..2]).join(&hash[2..]))
+            .unwrap();
+    }
+
     /// A parcel of the warehouse at `root` that this process has read, its tree included, from a
     /// pack that is now gone. No part of it is loose: looking a loose object up revalidates the
     /// cached packs, which would hide a check that does not refresh them itself.
@@ -12316,8 +12324,8 @@ mod tests {
     /// A ref update over history whose pack is gone is refused, though this process has read that
     /// history before: a ref must never point at content the server does not hold.
     ///
-    /// Revert: `post_ref_update` stops refreshing the cached packs, or `reload_packs` stops
-    /// forgetting what was read from a pack that is gone → the ref lands → red.
+    /// Revert: `post_ref_update` stops refreshing the cached packs, or the closure check stops
+    /// entering `FreshReads` → the ref lands → red.
     #[tokio::test]
     async fn a_ref_update_over_a_pack_that_is_gone_is_refused() {
         let root = scratch_dir("ref-lost-pack");
@@ -12345,9 +12353,7 @@ mod tests {
             store_bare_parcel("read, then lost");
             object_utils::empty_tree_hash().unwrap()
         };
-        let objects = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects");
-        let loose_tree = objects.join(&tree[..2]).join(&tree[2..]);
-        forklift_core::util::file_utils::remove_file(&loose_tree).unwrap();
+        lose_the_loose_object(&root, &tree);
         let refused = update().await.into_response();
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = body_text(refused).await;
@@ -12361,6 +12367,104 @@ mod tests {
         assert_eq!(update().await.into_response().status(), StatusCode::OK);
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// The same for a tree that was never packed: no pack is lost with it, so nothing tells the
+    /// process that what it cached of the tree is out of date.
+    ///
+    /// Revert: the closure check stops entering `FreshReads` → the ref lands → red.
+    #[tokio::test]
+    async fn a_ref_update_over_a_loose_tree_that_is_gone_is_refused() {
+        let root = scratch_dir("ref-lost-loose-tree");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let (head, tree) = {
+            let _scope = StorageRootScope::enter(&root);
+            let head = store_bare_parcel("its tree is read, then lost");
+            let tree = object_utils::empty_tree_hash().unwrap();
+            object_utils::load_tree_shared(&tree).unwrap();
+            (head, tree)
+        };
+        lose_the_loose_object(&root, &tree);
+
+        let refused = post_ref_update(
+            State(state),
+            Extension(Principal::Open),
+            Path(ref_update_params("main")),
+            Json(RefUpdateRequest { old_head: None, new_head: head, tombstone: None }),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(refused).await;
+        assert!(body.contains(&tree[2..]), "the refusal names the lost tree: {}", body);
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// A lift on top of a head whose parcel or root tree the server has lost is refused, though
+    /// everything the lift itself brings is there: the pallet would name history no clone can
+    /// fetch.
+    ///
+    /// Revert: the closure check trusts the old head without reading its parcel, or without
+    /// reading its tree → that ref lands → red.
+    #[tokio::test]
+    async fn a_ref_update_on_top_of_a_lost_head_is_refused() {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+        use forklift_core::enums::dir_entry_type::DirEntryType;
+
+        for lost_tree in [false, true] {
+            let root = scratch_dir(&format!("ref-lost-old-head-{}", lost_tree));
+            mark_warehouse(&root);
+            let state = Arc::new(single_mode_state(root.clone()));
+            let (old_head, new_head, lost) = {
+                let _scope = StorageRootScope::enter(&root);
+                let mut old_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+                old_tree.add_child(TreeItem::new(
+                    "folder".to_string(),
+                    object_utils::empty_tree_hash().unwrap(),
+                    DirEntryType::Tree,
+                ));
+                let mut old_tree = LooseObjectBuilder::build_tree(&old_tree);
+                old_tree.store().unwrap();
+                let mut old_head =
+                    LooseObjectBuilder::build_parcel(&forklift_core::model::parcel::Parcel {
+                        tree_hash: old_tree.hash.clone(),
+                        parents: Vec::new(),
+                        actions: Vec::new(),
+                        description: Some("the old head".to_string()),
+                    });
+                old_head.store().unwrap();
+                pallet_utils::update_pallet_head(
+                    "main",
+                    None,
+                    &old_head.hash,
+                    &pallet_utils::RefPreconditions::NONE,
+                )
+                .unwrap();
+
+                let new_head = store_child_parcel(&old_head.hash, "the new head");
+                let lost = if lost_tree { old_tree.hash } else { old_head.hash.clone() };
+                (old_head.hash, new_head, lost)
+            };
+            lose_the_loose_object(&root, &lost);
+
+            let refused = post_ref_update(
+                State(state),
+                Extension(Principal::Open),
+                Path(ref_update_params("main")),
+                Json(RefUpdateRequest { old_head: Some(old_head), new_head, tombstone: None }),
+            )
+            .await
+            .into_response();
+
+            assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "tree: {}", lost_tree);
+            let body = body_text(refused).await;
+            assert!(body.contains(&lost[2..]), "the refusal names what is lost: {}", body);
+
+            let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+        }
     }
 
     /// What this process read of a warehouse before it held its locks decides nothing: an object

@@ -2088,11 +2088,22 @@ pub fn verify_parcel_closure(head: &str, known_complete: Option<&str>) -> Result
 ///
 /// The kinds are memoized for the one walk, so an object named many times is read once, and each
 /// costs a header peek, a delta record a whole read ([`file_utils::object_type_of`]).
+///
+/// The walk reads the store, never what this process cached of it before
+/// ([`file_utils::FreshReads`]). `known_complete` bounds it only while its parcel and root tree are
+/// still there: history known complete once may have been lost since, and is then walked too.
 fn verify_local_closure_kinded(
     head: &str,
     known_complete: Option<&str>,
     removed: &dyn Fn() -> Result<Tolerated, String>,
 ) -> Result<(), ClosureRefusal> {
+    let _fresh = file_utils::FreshReads::enter();
+    let known_complete = known_complete.filter(|known| {
+        object_utils::load_parcel(known)
+            .and_then(|parcel| object_utils::load_tree(&parcel.tree_hash))
+            .is_ok()
+    });
+
     // The hashes whose peeked kind the whole read did not confirm, each beside what that read
     // found: a damaged copy, read whole from then on.
     let mut verified: HashMap<String, Result<Option<ObjectType>, String>> = HashMap::new();

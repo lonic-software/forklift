@@ -412,7 +412,12 @@ fn tree_parse_cache_get(hash: &str) -> Option<std::sync::Arc<TreeItem>> {
 /// Drop the current warehouse's entries from the parsed-tree cache (see
 /// `pack_utils::forget_warehouse`).
 pub(crate) fn forget_cached_trees() {
-    tree_parse_cache().remove_prefixed(&file_utils::read_cache_key(""));
+    forget_trees_prefixed(&file_utils::read_cache_prefix());
+}
+
+/// Drop the parsed trees whose key starts with `prefix`.
+pub(crate) fn forget_trees_prefixed(prefix: &str) {
+    tree_parse_cache().remove_prefixed(prefix);
 }
 
 fn tree_parse_cache_put(hash: &str, tree: std::sync::Arc<TreeItem>, weight: usize) {

@@ -3983,7 +3983,63 @@ fn read_cache() -> &'static super::two_gen_cache::TwoGenCache<Vec<u8>> {
 /// The root is spelled by its debug form, which escapes every byte that is not UTF-8, so two
 /// roots whose names differ only there never share a key.
 pub(crate) fn read_cache_key(hash: &str) -> String {
-    format!("{:?}\u{0}{}", get_path_objects_root(), hash)
+    match FRESH_READS.get() {
+        Some(walk) => format!("{}{}", fresh_reads_prefix(walk), hash),
+        None => format!("{}{}", read_cache_prefix(), hash),
+    }
+}
+
+/// What every [`read_cache_key`] of the current warehouse starts with, [`FreshReads`] included.
+pub(crate) fn read_cache_prefix() -> String {
+    format!("{:?}\u{0}", get_path_objects_root())
+}
+
+/// What the keys of the [`FreshReads`] numbered `walk` start with.
+fn fresh_reads_prefix(walk: u64) -> String {
+    format!("{}{}\u{0}", read_cache_prefix(), walk)
+}
+
+thread_local! {
+    /// The [`FreshReads`] this thread is inside, if any.
+    static FRESH_READS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// While held, this thread's reads are answered by the store: an object, parsed tree or delta base
+/// cached before the guard, or by another thread, is not used. For a walk that must learn what the
+/// store holds now, since a cached copy outlives the object it was read from.
+///
+/// The walk still caches what it reads itself, under keys of its own that are dropped with the
+/// guard, so trees and delta bases it meets again are read once. It trusts the cached pack set:
+/// call `pack_utils::refresh_cached_packs` first.
+pub(crate) struct FreshReads {
+    walk: u64,
+    outer: Option<u64>,
+    /// The guard belongs to the thread that entered it.
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl FreshReads {
+    pub(crate) fn enter() -> FreshReads {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let walk = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        FreshReads {
+            walk,
+            outer: FRESH_READS.replace(Some(walk)),
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for FreshReads {
+    fn drop(&mut self) {
+        FRESH_READS.set(self.outer);
+
+        let prefix = fresh_reads_prefix(self.walk);
+        read_cache().remove_prefixed(&prefix);
+        super::object_utils::forget_trees_prefixed(&prefix);
+        super::pack_utils::forget_unverified_bases(&prefix);
+    }
 }
 
 /// The read cache's copy of `hash`, if it holds one. Every entry hashed to its key before it was
@@ -3994,7 +4050,7 @@ pub(crate) fn read_cache_get(hash: &str) -> Option<std::sync::Arc<Vec<u8>>> {
 
 /// Drop the current warehouse's entries from the read cache (see `pack_utils::forget_warehouse`).
 pub(crate) fn forget_cached_objects() {
-    read_cache().remove_prefixed(&read_cache_key(""));
+    read_cache().remove_prefixed(&read_cache_prefix());
 }
 
 fn read_cache_put(hash: &str, bytes: std::sync::Arc<Vec<u8>>) {
@@ -8934,6 +8990,43 @@ pub(crate) mod tests {
         });
 
         remove_dir_all(&temp).ok();
+    }
+
+    /// Inside [`FreshReads`] neither a cached object, nor a parsed tree, nor an unverified delta
+    /// base is found under its key, so a deleted object does not read. What was cached outside is
+    /// untouched after it, and forgetting the warehouse inside it forgets that too.
+    ///
+    /// Revert: `read_cache_key` ignores the guard → the deleted tree reads inside it → red. The
+    /// forgetting uses the guard's own prefix → the tree still reads after it → red.
+    #[test]
+    fn fresh_reads_see_only_what_the_store_holds() {
+        use crate::util::{object_utils, pack_utils};
+
+        let root =
+            std::env::temp_dir().join(format!("forklift-fresh-reads-{}", std::process::id()));
+        let _ = remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _scope = StorageRootScope::enter(&root);
+        let tree = object_utils::empty_tree_hash().unwrap();
+        object_utils::load_tree_shared(&tree).unwrap();
+        remove_file(get_path_for_object_file(&tree).unwrap()).unwrap();
+        let outside = read_cache_key(&tree);
+
+        {
+            let _fresh = FreshReads::enter();
+            assert_ne!(read_cache_key(&tree), outside, "every cache is keyed apart");
+            assert!(object_utils::load_tree_shared(&tree).is_err());
+            assert!(retrieve_object_by_hash_shared(&tree).is_err());
+        }
+        object_utils::load_tree_shared(&tree).expect("the guard leaves what was cached outside it");
+
+        {
+            let _fresh = FreshReads::enter();
+            pack_utils::forget_warehouse();
+        }
+        assert!(object_utils::load_tree_shared(&tree).is_err(), "the warehouse was forgotten");
+
+        remove_dir_all(&root).ok();
     }
 
     #[test]

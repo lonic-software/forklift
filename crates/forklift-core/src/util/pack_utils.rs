@@ -1789,30 +1789,13 @@ impl PackPreload {
 /// Load the active warehouse's packs from disk and cache them, replacing whatever was cached.
 /// Two threads reloading at once may overwrite each other; an older set that wins carries an
 /// older stamp, so the next miss sees the folder past it and reloads again.
-///
-/// When a pack of the replaced set is gone, objects may have gone with it, so the objects and trees
-/// read from this warehouse are forgotten too: those caches also answer without a look at the disk.
 fn reload_packs() -> Result<Arc<PackSet>, String> {
     let key = file_utils::get_path_objects_root();
     let packs = Arc::new(load_packs_from_disk(&pack_folder(), IndexCheck::Lazy)?);
 
-    let replaced = registry()
-        .lock()
-        .expect("the pack registry lock is poisoned")
-        .insert(key, Arc::clone(&packs));
-
-    if replaced.is_some_and(|replaced| has_lost_a_pack(&replaced, &packs)) {
-        forget_read_objects();
-    }
+    registry().lock().expect("the pack registry lock is poisoned").insert(key, Arc::clone(&packs));
 
     Ok(packs)
-}
-
-/// Whether `before` loaded a pack that `after` did not.
-fn has_lost_a_pack(before: &PackSet, after: &PackSet) -> bool {
-    let kept: HashSet<&Path> = after.packs.iter().map(|pack| pack.data_path.as_path()).collect();
-
-    before.packs.iter().any(|pack| !kept.contains(pack.data_path.as_path()))
 }
 
 /// Compare the cached pack set with the pack folder and reload it if the folder has changed.
@@ -2376,7 +2359,12 @@ pub fn invalidate_cache() {
     // are only ever a delta's dictionary, so keeping them is never wrong, but it would make every
     // read built on them fail its fast attempt until they age out. Only this warehouse's entries
     // go (the key's objects-root prefix), so a reload here costs another warehouse nothing.
-    unverified_base_cache().remove_prefixed(&file_utils::read_cache_key(""));
+    unverified_base_cache().remove_prefixed(&file_utils::read_cache_prefix());
+}
+
+/// Drop the unverified delta bases whose key starts with `prefix`.
+pub(crate) fn forget_unverified_bases(prefix: &str) {
+    unverified_base_cache().remove_prefixed(prefix);
 }
 
 /// Forget everything this process holds about the current warehouse's objects: its pack set
@@ -2393,11 +2381,6 @@ pub fn forget_warehouse() {
         .lock()
         .expect("the pack reload lock map is poisoned")
         .remove(&file_utils::get_path_objects_root());
-    forget_read_objects();
-}
-
-/// Drop the current warehouse's entries from the verified read cache and the parsed-tree cache.
-fn forget_read_objects() {
     file_utils::forget_cached_objects();
     object_utils::forget_cached_trees();
 }
