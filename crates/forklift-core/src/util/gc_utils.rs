@@ -335,9 +335,8 @@ fn walk_live_set(excluded: &HashSet<String>) -> Result<LiveWalk, String> {
         // Its hash was inserted into `live` on the line above, *before* this check, so the seal
         // is never collected; we simply cannot descend into bytes we do not hold. The tolerance
         // is presence-based only: gc cannot tell a deliberately-unfetched object apart from one
-        // whose file was lost — both are absent — and does not try to. `audit` is what re-proves
-        // integrity (it re-hashes the trees it holds and flags an object that should be present
-        // but is not); gc's job is to free provably-unreachable garbage without ever touching a
+        // whose file was lost — both are absent — and does not try to. `heal` names what was lost;
+        // gc's job is to free provably-unreachable garbage without ever touching a
         // live hash, and it stays correct whichever kind of absence this is.
         //
         // The store invariant that makes skipping the descent safe: an object present beneath an
