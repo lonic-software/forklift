@@ -11589,16 +11589,17 @@ pub(crate) mod tests {
     fn a_failure_beneath_a_base_that_then_reads_is_forgotten() {
         let temp = fresh_root("failure-beneath");
         let _scope = StorageRootScope::enter(&temp);
-        let contents: Vec<Vec<u8>> = (0..4).map(numbered_content).collect();
+        let contents: Vec<Vec<u8>> = (0..5).map(numbered_content).collect();
         let hashes: Vec<String> =
             contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
-        let [top, forked, base, beneath] = [0, 1, 2, 3];
+        let [top, forked, base, beneath, whole] = [0, 1, 2, 3, 4];
         let on = |i: usize, base: usize, content: &[u8]| {
             (hashes[i].as_str(), delta_record(&hashes[base], &contents[base], content))
         };
 
         // Packs are read in the order of their names. The damaged copy of `forked` has `base` read,
-        // whose first copy stands on `beneath`, which stands on `base`.
+        // whose first copy stands on `beneath`, which stands on `base`. The second copy of `base` is
+        // a delta too: a whole one would serve `beneath` at once.
         let first = [
             on(top, forked, &contents[top]),
             on(forked, base, b"damaged"),
@@ -11608,7 +11609,8 @@ pub(crate) mod tests {
         write_raw_pack(&pack_folder(), "first", &first);
         let second = [
             on(forked, beneath, &contents[forked]),
-            (hashes[base].as_str(), full_record(&contents[base])),
+            on(base, whole, &contents[base]),
+            (hashes[whole].as_str(), full_record(&contents[whole])),
         ];
         write_raw_pack(&pack_folder(), "second", &second);
 
