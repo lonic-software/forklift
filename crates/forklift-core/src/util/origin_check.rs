@@ -7,8 +7,8 @@
 //! sealed-object record), a sparse warehouse left it out of scope; either way the walk from the
 //! roots a sweep keeps meets it ([`sealed_utils::walk`]), and an absence the record should hold
 //! and does not is checked like any other, since the move needs only that the new server holds it.
-//! A recorded object that is here only as a delta whose base is lost is leaned on too, since this
-//! warehouse cannot read it.
+//! A recorded object that something present here references, and that is here only as a delta whose
+//! base is lost, is leaned on too, since this warehouse cannot read it.
 //! An object absent because a redaction this warehouse applied names it is not leaned on: only
 //! history names it, and this warehouse holds it absent whichever server it leans on. So the new
 //! server is never asked for one, not even read from it while looking for the rest.
@@ -40,7 +40,7 @@ use crate::util::applied_redactions::AppliedSet;
 use crate::util::progress_utils::Progress;
 use crate::util::remote_utils::{self, RemoteClient};
 use crate::util::sealed_utils::{self, At, Held, StoreAccessHold, Unrecorded};
-use crate::util::{audit_utils, object_utils, whole_objects};
+use crate::util::{audit_utils, object_utils};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The most missing objects a refusal's message names.
@@ -57,7 +57,8 @@ pub struct Checked {
     /// The parcels and signatures it fetched, and stored.
     pub fetched_objects: usize,
     pub fetched_signatures: usize,
-    /// The absent objects this warehouse leans on its origin for, each found on the new server.
+    /// The objects this warehouse lacks or cannot read and leans on its origin for, each found on
+    /// the new server.
     pub absent_objects: usize,
     /// The trees and recipes read from the new server into memory to find them.
     pub read_objects: usize,
@@ -306,10 +307,10 @@ fn answered_recipes(asked: &HashMap<String, Vec<String>>, missing: &[String]) ->
 }
 
 /// Whether this warehouse may lack the withheld content `hash`, so the walk seeks it: it does not
-/// hold it, holds it only as a delta whose base is lost, or holds it as a recipe some of whose
-/// chunks it does not hold.
+/// hold it, or holds it as a recipe some of whose chunks it does not hold. One it cannot read fails
+/// the check.
 fn lacks_withheld(hash: &str) -> Result<bool, String> {
-    if !sealed_utils::is_present(hash)? || !whole_objects::is_held_whole_raw(hash)? {
+    if !sealed_utils::is_present(hash)? {
         return Ok(true);
     }
 
@@ -588,12 +589,12 @@ mod tests {
     use crate::enums::dir_entry_type::DirEntryType;
     use crate::globals::{self, StorageRootScope};
 
-    /// Withheld content that is here only as a delta whose base is lost is lacking, and content
-    /// held whole is not.
+    /// Withheld content that is here only as a delta whose base is lost fails the check, which could
+    /// not tell what the move would lose; content held whole is not lacking.
     ///
-    /// Revert: `lacks_withheld` asks presence alone → reading the broken one fails the check → red.
+    /// Revert: answer for the broken one, either way, instead of reading it → red.
     #[test]
-    fn withheld_content_whose_delta_base_is_lost_is_lacking() {
+    fn withheld_content_whose_delta_base_is_lost_fails_the_check() {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::blob::Blob;
 
@@ -605,10 +606,10 @@ mod tests {
 
         let [broken, whole] = [&b"broken"[..], b"whole"]
             .map(|content| LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() }));
-        whole_objects::tests::put_on_a_lost_base(&broken);
+        crate::util::whole_objects::tests::put_on_a_lost_base(&broken);
         object_utils::store_object_bytes(&whole.hash, &whole.content).unwrap();
 
-        assert!(lacks_withheld(&broken.hash).unwrap());
+        assert!(lacks_withheld(&broken.hash).unwrap_err().contains(&broken.hash));
         assert!(!lacks_withheld(&whole.hash).unwrap());
 
         crate::util::file_utils::remove_dir_all(&root).ok();

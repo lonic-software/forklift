@@ -2435,7 +2435,8 @@ forklift remote abort                                         # abandon a move t
 A sparse or cache warehouse talks only to its origin (above), because it never verified the content
 it lacks anywhere else. `remote move` is the one way to change that origin, for example when a
 warehouse has been copied to a new server: it checks that the new server holds every tree, file and
-chunk that something here references and this warehouse does not hold, and only then rewrites the
+chunk that something here references and this warehouse does not hold, or has recorded as held by
+its origin and cannot read, and only then rewrites the
 origin record and `remote.url` (and `remote.token`, given `--token`; without it the new server is dialed with
 `FORKLIFT_REMOTE_TOKEN`, else the current `remote.token`). The URL is recorded as given, less a trailing `/`. A full warehouse
 has no origin to move and is refused: point it at another remote with
