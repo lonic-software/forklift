@@ -12154,11 +12154,12 @@ fn a_cache_shift_to_a_pallet_lowered_elsewhere_fetches_its_head() {
 }
 
 /// A cache lowers a pallet whose head has a tree the cache already holds, over a file it holds only
-/// as a delta whose base is lost: the file is recorded, so the ref may land, and a read fetches it.
+/// as a delta whose base is lost: the lower fetches the file, so any read of it works after.
 ///
-/// Revert: judge the file held by presence while recording → the lower is refused as incomplete.
+/// Revert: judge the file held by presence while recording → the lower is refused as incomplete;
+/// record it without fetching it → `diff` cannot read it.
 #[test]
-fn a_cache_lower_records_a_file_whose_delta_base_is_lost() {
+fn a_cache_lower_replaces_a_file_whose_delta_base_is_lost() {
     let area = TestArea::new("cache-lower-lost-base");
     let (server, _) = three_signed_parcels(&area);
     let stack = |content: &str, message: &str| {
@@ -12180,7 +12181,11 @@ fn a_cache_lower_records_a_file_whose_delta_base_is_lost() {
 
     assert_success(&area.forklift("cached", &["lower", "feature"]));
     assert_eq!(pallet_head(&area, "cached", "feature"), feature);
-    assert!(recorded(&area, "cached", &file), "the unreadable file is recorded");
+    assert!(!recorded(&area, "cached", &file), "the file is held, not recorded");
+    let shortened = history_with_roots(&area, "a", &feature)[1].0.clone();
+    let diff = area.forklift("cached", &["diff", &shortened, &feature]);
+    assert_success(&diff);
+    assert!(stdout(&diff).contains("as first stacked"), "{}", stdout(&diff));
     assert_success(&area.forklift("cached", &["audit"]));
     std::fs::remove_file(area.path("cached/long.txt")).unwrap();
     assert_success(&area.forklift("cached", &["restore", "long.txt"]));

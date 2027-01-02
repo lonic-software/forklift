@@ -6272,8 +6272,9 @@ async fn fetch_tree_closures(
 /// [`fetch_history`] bounds them, and none of their content. Every root tree the walk reaches is
 /// recorded in the sealed-object record ([`sealed_utils`]) where it is absent, and where it is
 /// present so is every absent object beneath it, synced, before this returns, so before any
-/// caller moves a ref onto the head: the ref gate finds each absence recorded. A bay that checks
-/// the head out fetches its content with [`fetch_head_content`] first.
+/// caller moves a ref onto the head: the ref gate finds each absence recorded. What the store holds
+/// there and cannot rebuild is fetched ([`record_skipped_content`]). A bay that checks the head out
+/// fetches its content with [`fetch_head_content`] first.
 ///
 /// The record's readers take no lock, and one may read while this appends. Every object a local
 /// ref reaches is present or already recorded, so what this appends, absent and unrecorded, no
@@ -6292,12 +6293,48 @@ pub async fn fetch_cache(
     head: &str,
     progress: &Progress,
 ) -> Result<FetchStats, String> {
-    let (stats, skipped_roots) =
+    let (mut stats, skipped_roots) =
         walk_history(client, head, &all_ref_heads()?, false, &HashSet::new(), progress).await?;
 
-    sealed_utils::record_absences_under(&skipped_roots)?;
+    stats.fetched_objects += record_skipped_content(client, &skipped_roots).await?;
 
     Ok(stats)
+}
+
+/// Record what is absent beneath `roots`, the root trees a cache's fetch skipped, after fetching
+/// what the store holds there only as a delta whose base is lost. That object cannot be left to its
+/// record as an absent one is: a sweep finds it present and has to read it.
+///
+/// # Returns
+/// * `Ok(usize)`   - How many objects were fetched.
+/// * `Err(String)` - If one could not be fetched, a closure could not be walked, or the record
+///   could not be written. The record is then as it was.
+async fn record_skipped_content(client: &RemoteClient, roots: &[String]) -> Result<usize, String> {
+    let skip = client.skip_set(true)?;
+    let mut asked: HashSet<String> = HashSet::new();
+
+    loop {
+        let absent = sealed_utils::absences_under(roots)?;
+        let mut broken: Vec<String> = Vec::new();
+
+        for hash in &absent {
+            if !skip.contains(hash)
+                && file_utils::raw_object_present(hash)?
+                && asked.insert(hash.clone())
+            {
+                broken.push(hash.clone());
+            }
+        }
+
+        if broken.is_empty() {
+            sealed_utils::record_absences(&absent)?;
+            return Ok(asked.len());
+        }
+
+        // One by one, since a batch answer carries no chunk. A tree or recipe among them may stand
+        // over more, so the walk is taken again.
+        fetch_loose_objects(client, &broken).await?;
+    }
 }
 
 /// In a cache warehouse, fetch the whole closure of `head`'s root tree, for a bay about to check
@@ -23978,6 +24015,64 @@ mod tests {
         let client = RemoteClient::new(&remote.url, None).unwrap();
         assert_eq!(runtime.block_on(fetch_recipe_chunks(&client, &[recipe.hash])).unwrap(), 1);
         assert!(is_readable(&chunk));
+    }
+
+    /// A cache's fetch replaces a tree, the recipe in it and that recipe's chunk, each held only as
+    /// a delta whose base is lost. It records what is absent, and what it may not ask for, without
+    /// asking.
+    ///
+    /// Revert: record without fetching → the tree is unreadable and recorded; drop `skip` → the
+    /// withheld file is asked for and the fetch fails.
+    #[test]
+    fn a_cache_fetch_replaces_what_it_cannot_rebuild_beneath_a_skipped_root() {
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::util::gc_utils::tests::store_tree;
+        use crate::util::whole_objects::tests::{is_readable, put_on_a_lost_base};
+
+        let _scratch = Scratch::new("cache-skipped-lost-base");
+        crate::util::origin_utils::write_for_tests("http://origin.test");
+        let blob = |content: &[u8]| {
+            LooseObjectBuilder::build_blob(&crate::model::blob::Blob { content: content.to_vec() })
+        };
+        let (recipe, chunk) = recipe_of_one_chunk();
+        let (absent, withheld) = (blob(b"absent"), blob(b"withheld"));
+        let tree_hash = store_tree(&[
+            ("absent.txt", &absent.hash, DirEntryType::Normal),
+            ("big.bin", &recipe.hash, DirEntryType::NormalChunked),
+            ("withheld.txt", &withheld.hash, DirEntryType::Normal),
+        ]);
+        let tree = crate::model::object::loose_object::LooseObject {
+            content: file_utils::retrieve_object_by_hash(&tree_hash).unwrap(),
+            object_type: crate::enums::object_type::ObjectType::Tree,
+            hash: tree_hash.clone(),
+        };
+        file_utils::remove_file(file_utils::get_path_for_object_file(&tree_hash).unwrap()).unwrap();
+        [&tree, &recipe, &chunk, &withheld].into_iter().for_each(put_on_a_lost_base);
+        let served =
+            [&tree, &recipe, &chunk].map(|object| (object.hash.clone(), object.content.clone()));
+        let remote = FakeOffloadingRemote::start(303, Vec::new(), HashMap::from(served));
+        let client = RemoteClient::new(&remote.url, None).unwrap();
+        client.skip_files(HashSet::from([withheld.hash.clone()]));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+
+        let fetched = runtime.block_on(record_skipped_content(&client, &[tree_hash])).unwrap();
+
+        assert_eq!(fetched, 3);
+        for object in [&tree, &recipe, &chunk] {
+            assert!(is_readable(object));
+        }
+        let recorded = sealed_utils::read_sealed().unwrap();
+        for (object, asked, is_recorded) in [
+            (&tree, 1, false),
+            (&recipe, 1, false),
+            (&chunk, 1, false),
+            (&absent, 0, true),
+            (&withheld, 0, true),
+        ] {
+            let path = format!("/v1/objects/{}", object.hash);
+            assert_eq!(remote.hits_for(&path), asked, "{}", object.hash);
+            assert_eq!(recorded.contains(&object.hash), is_recorded, "{}", object.hash);
+        }
     }
 
     /// A recipe and its only chunk, neither stored.

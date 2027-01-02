@@ -259,7 +259,7 @@ use crate::util::{
     haul_utils, heal_utils, inventory_utils, load_guard_utils, merge_state_heal, merge_utils,
     mirror_utils, object_utils, office_utils, operation_utils, pack_utils, pallet_utils,
     park_utils, record_utils, remote_utils, scope_utils, sealed_utils, sign_utils, signature_table,
-    tag_utils, taint_utils, tombstone_utils, whole_objects,
+    tag_utils, taint_utils, tombstone_utils,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -4195,7 +4195,7 @@ pub(crate) fn enumerate_absent_reachable(
     // Only a note reads these counts, so a presence check that fails counts nothing rather than
     // failing the rescan the walk itself completed.
     let absent_count = |hashes: &mut dyn Iterator<Item = &String>| {
-        hashes.filter(|hash| matches!(whole_objects::is_held_whole_raw(hash), Ok(false))).count()
+        hashes.filter(|hash| matches!(file_utils::raw_object_present(hash), Ok(false))).count()
     };
     let redacted_absent = absent_count(&mut sealed.applied.hashes());
     // A hash both lists is counted as redacted only, as the walk holds it.

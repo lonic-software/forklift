@@ -41,7 +41,7 @@ pub fn is_held_whole(hash: &str) -> Result<bool, String> {
 /// [`is_held_whole`] without the taint check, for a walk that may run while a taint stands: what
 /// [`file_utils::raw_object_present`] is to presence, and under the same limits.
 pub(crate) fn is_held_whole_raw(hash: &str) -> Result<bool, String> {
-    HeldWhole { skips_taint_check: true, ..HeldWhole::default() }.is_held(hash)
+    HeldWhole::raw().is_held(hash)
 }
 
 /// [`is_held_whole`] for a walk over a whole history. It remembers the deltas it found whole, so a
@@ -54,6 +54,11 @@ pub struct HeldWhole {
 }
 
 impl HeldWhole {
+    /// One that answers as [`is_held_whole_raw`] does.
+    pub(crate) fn raw() -> HeldWhole {
+        HeldWhole { skips_taint_check: true, ..HeldWhole::default() }
+    }
+
     /// [`is_held_whole`], from what this walk already found where it can.
     pub fn is_held(&self, hash: &str) -> Result<bool, String> {
         let is_present = match self.skips_taint_check {

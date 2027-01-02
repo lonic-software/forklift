@@ -128,7 +128,8 @@ use crate::util::unavailable::{self, UnavailableSet};
 use crate::util::withholding::{self, WithheldSet};
 use crate::util::{
     applied_redactions, audit_utils, bay_utils, file_utils, object_utils, office_utils,
-    origin_move, origin_utils, pack_utils, record_utils, recovery_utils, sign_utils, whole_objects,
+    origin_move, origin_utils, pack_utils, record_utils, recovery_utils, sign_utils,
+    whole_objects::{self, HeldWhole},
 };
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io::{Seek, Write};
@@ -754,20 +755,32 @@ pub fn append_locked(lock: &RefLock, ops: &[(SealOp, &str)]) -> Result<SealedSet
 /// * `Ok(())`      - Every absence is recorded.
 /// * `Err(String)` - If a present closure cannot be walked, or as [`append_locked`].
 pub fn record_absences_under(roots: &[String]) -> Result<(), String> {
+    record_absences(&absences_under(roots)?)
+}
+
+/// The absences [`record_absences_under`] records, unrecorded: what the closures of `roots` reach
+/// that the store does not hold whole, recorded already or not.
+pub(crate) fn absences_under(roots: &[String]) -> Result<Vec<String>, String> {
+    let held = HeldWhole::raw();
     let mut absent: Vec<String> = Vec::new();
     let mut closed: HashSet<String> = HashSet::new();
 
     for root in roots {
-        if !is_held(root)? {
+        if !is_held(&held, root)? {
             absent.push(root.clone());
         } else if !closed.contains(root) {
-            let walk = closure_absences(root, &closed)
+            let walk = closure_absences(root, &closed, &held)
                 .map_err(|why| format!("Could not walk the content of {}: {}", root, why))?;
             absent.extend(walk.absent);
             closed.extend(walk.walked);
         }
     }
 
+    Ok(absent)
+}
+
+/// Record those of `absent`, as [`absences_under`] found them, that the record does not hold yet.
+pub(crate) fn record_absences(absent: &[String]) -> Result<(), String> {
     if absent.is_empty() {
         return Ok(());
     }
@@ -1358,12 +1371,12 @@ pub struct Unsealed {
     pub kept: Vec<(String, String)>,
 }
 
-/// The recorded objects the store holds whole ([`whole_objects`]), sorted. Each seals nothing while it is present, and
-/// [`unseal`] removes its record.
+/// The recorded objects the store holds whole ([`whole_objects`]), sorted. Each seals nothing while
+/// it is held, and [`unseal`] removes its record.
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` - The recorded hashes held whole, loose or packed. One held only as a delta
-///   whose base is lost is left out: its record is what gets it fetched again.
+///   whose base is lost is left out: the ref gate misses it, so it needs its record.
 /// * `Err(String)`     - If the store could not be checked.
 pub fn present_recorded(record: &SealedSet) -> Result<Vec<String>, String> {
     let mut present = Vec::new();
@@ -1412,9 +1425,10 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
     let mut absent: BTreeSet<String> = BTreeSet::new();
     let mut walked: Vec<String> = Vec::new();
     let mut kept: Vec<(String, String)> = Vec::new();
+    let held = HeldWhole::raw();
 
     for hash in hashes {
-        match closure_absences(hash, &closed) {
+        match closure_absences(hash, &closed, &held) {
             Ok(closure) => {
                 closed.extend(closure.walked);
                 absent.extend(closure.absent);
@@ -1528,12 +1542,13 @@ pub(crate) fn refill_all(
 
     let mut closed: HashSet<String> = HashSet::new();
     let mut absent: Vec<String> = Vec::new();
+    let held = HeldWhole::raw();
 
     for child in &walked {
-        if !is_held(child)? {
+        if !is_held(&held, child)? {
             absent.push(child.clone());
         } else if !closed.contains(child) {
-            let walk = closure_absences(child, &closed)
+            let walk = closure_absences(child, &closed, &held)
                 .map_err(|why| format!("Could not walk the content of {}: {}", child, why))?;
             absent.extend(walk.absent);
             closed.extend(walk.walked);
@@ -1541,7 +1556,7 @@ pub(crate) fn refill_all(
     }
 
     for leaf in leaves {
-        if !is_held(&leaf)? {
+        if !is_held(&held, &leaf)? {
             absent.push(leaf);
         }
     }
@@ -1589,17 +1604,21 @@ struct ClosureAbsences {
 
 /// Walk the present closure of `hash`, collecting every absent object it reaches. An absent object
 /// is not descended: whatever lies beneath it is held by its own record. A tree or recipe in
-/// `closed` is not walked again.
+/// `closed` is not walked again. `held` is the caller's memory of what the store holds whole.
 ///
 /// # Returns
 /// * `Ok(ClosureAbsences)` - What the walk went through and what it found absent.
 /// * `Err(String)`         - Why the closure could not be walked: `hash` is not in the store, or
 ///   an object beneath it could not be read or may be in a pack index
 ///   that cannot be read.
-fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsences, String> {
+fn closure_absences(
+    hash: &str,
+    closed: &HashSet<String>,
+    held: &HeldWhole,
+) -> Result<ClosureAbsences, String> {
     let mut walk = ClosureAbsences { walked: HashSet::new(), absent: Vec::new() };
 
-    if !is_held(hash)? {
+    if !is_held(held, hash)? {
         return Err("it is not in the store".to_string());
     }
 
@@ -1608,7 +1627,7 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
 
     match object_utils::peek_object_header(&bytes)?.0 {
         ObjectType::Tree => trees.push_back(hash.to_string()),
-        ObjectType::Recipe => recipe_absences(hash, closed, &mut walk)?,
+        ObjectType::Recipe => recipe_absences(hash, closed, held, &mut walk)?,
         ObjectType::Blob | ObjectType::Chunk => {}
         // A parcel names its tree and its parents, a history this walk does not follow, so its
         // record is not removed on a push-down that would miss them.
@@ -1625,15 +1644,15 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
         let tree = object_utils::load_tree_shared(&tree_hash)?;
 
         for (_, file) in tree.get_files() {
-            if !is_held(&file.hash)? {
+            if !is_held(held, &file.hash)? {
                 walk.absent.push(file.hash.clone());
             } else if file.item_type.is_chunked() {
-                recipe_absences(&file.hash, closed, &mut walk)?;
+                recipe_absences(&file.hash, closed, held, &mut walk)?;
             }
         }
 
         for (_, subtree) in tree.get_subtrees() {
-            if is_held(&subtree.hash)? {
+            if is_held(held, &subtree.hash)? {
                 trees.push_back(subtree.hash.clone());
             } else {
                 walk.absent.push(subtree.hash.clone());
@@ -1649,6 +1668,7 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
 fn recipe_absences(
     hash: &str,
     closed: &HashSet<String>,
+    held: &HeldWhole,
     walk: &mut ClosureAbsences,
 ) -> Result<(), String> {
     if closed.contains(hash) || !walk.walked.insert(hash.to_string()) {
@@ -1656,7 +1676,7 @@ fn recipe_absences(
     }
 
     for chunk in object_utils::recipe_chunk_hashes(hash)? {
-        if !is_held(&chunk)? {
+        if !is_held(held, &chunk)? {
             walk.absent.push(chunk);
         }
     }
@@ -1665,10 +1685,15 @@ fn recipe_absences(
 }
 
 /// Whether the store holds `hash` whole, for what records absences: an object held only as a delta
-/// whose base is lost is recorded as an absent one is, so the ref gate finds it held and a read
-/// fetches it. The walks that decide what to drop or evict ask [`is_present`].
-fn is_held(hash: &str) -> Result<bool, String> {
-    Ok(is_present(hash)? && whole_objects::is_held_whole_raw(hash)?)
+/// whose base is lost is recorded as an absent one is, since the ref gate misses it all the same.
+/// The walks that decide what to drop or evict ask [`is_present`].
+fn is_held(held: &HeldWhole, hash: &str) -> Result<bool, String> {
+    if held.is_held(hash)? {
+        return Ok(true);
+    }
+
+    is_present(hash)?;
+    Ok(false)
 }
 
 /// Whether the store holds `hash`. An object only an unreadable pack index might hold is neither:

@@ -1051,10 +1051,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **`lower` fetches an object again when the local copy cannot be rebuilt.** A packed object can
   be recorded as a change to another one. When the pack holding that other object was lost,
   `lower` still counted the first as held, moved the pallet to history it could not read, and
-  failed or left the damage for later. It now fetches the object again and stores it. `audit
-  --full` reports such an object as missing, `stack` does for a file it stacks, a cache warehouse
-  records it as one to fetch from its origin, and `forklift-server` answers that it lacks it
-  instead of failing the request.
+  failed or left the damage for later. It now fetches the object again and stores it, in a cache
+  warehouse too. `audit --full` reports such an object as missing, `stack` does for a file it
+  stacks, and `forklift-server` answers that it lacks it instead of failing the request.
 
 - **A read of a damaged packed object ends soon.** Packed objects can be recorded as a chain of
   changes. Where two packs held the same chain and its first object was damaged, a read of a later one
