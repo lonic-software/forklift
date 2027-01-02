@@ -2,15 +2,24 @@
 //! from. A packed delta whose base is lost is present, as `file_utils::does_object_exist` answers,
 //! and yet no read can serve it.
 //!
-//! This is the question for a write about to be skipped, and for a server telling a client what to
-//! upload. The two ask it here, so what a server asks for is what its store then takes. Code that
-//! must not lose sight of bytes on disk, such as a sweep or a redaction, asks for presence instead.
-//! Nothing here reads an object's content, so a copy damaged past its first bytes counts as held.
+//! This is the question for a write about to be skipped. Code that must not lose sight of bytes on
+//! disk, such as a sweep or a redaction, asks for presence instead.
+//!
+//! [`is_held_whole`] reads no content, so a copy damaged past its first bytes counts as held. It
+//! is what local writes ask, once for every unchanged file of a `load`; damage there is `heal`'s.
+//! [`held_intact`] reads the content too. A server asks it before telling a client what to upload,
+//! and [`is_held_intact`] is what the store asks before it skips bytes that came from elsewhere.
+//! Both are one check, so what a server asks for is what its store then takes.
 
 use std::collections::HashSet;
 
+use crate::enums::object_type::ObjectType;
 use crate::globals::forklift_root;
-use crate::util::{file_utils, pack_utils, taint_utils};
+use crate::util::{file_utils, object_utils, pack_utils, taint_utils};
+
+/// File content longer than this is judged by its header alone in [`held_intact`], so that a batch
+/// of a thousand hashes reads at most about 1 GiB of it.
+const MAX_CONTENT_READ_BYTES: u64 = 1024 * 1024;
 
 /// Whether the store holds `hash` whole. Any one copy is enough, of the object and of each base.
 /// The cost is an index lookup and a record header for each delta in the object's chain.
@@ -48,6 +57,52 @@ pub fn is_held_whole(hash: &str) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Those of `hashes` the store holds whole and can still read. File content over
+/// [`MAX_CONTENT_READ_BYTES`] is judged by its header, which is all the closure check of a ref
+/// update reads of it; every other object is read and hashed, past the caches of this process.
+/// Call `pack_utils::refresh_cached_packs` first.
+///
+/// # Returns
+/// * `Err(String)` - As [`is_held_whole`]. A copy that cannot be read is not held, never an error.
+pub fn held_intact<'a>(
+    hashes: impl IntoIterator<Item = &'a String>,
+) -> Result<HashSet<String>, String> {
+    let _fresh = file_utils::FreshReads::enter();
+    let mut held = HashSet::new();
+
+    for hash in hashes {
+        if !held.contains(hash) && is_held_whole(hash)? && is_readable(hash) {
+            held.insert(hash.clone());
+        }
+    }
+    Ok(held)
+}
+
+/// [`held_intact`] for one object.
+pub fn is_held_intact(hash: &str) -> Result<bool, String> {
+    if !is_held_whole(hash)? {
+        return Ok(false);
+    }
+    let _fresh = file_utils::FreshReads::enter();
+    Ok(is_readable(hash))
+}
+
+/// Whether some copy of `hash` reads. Any failure is a no: the answer then costs one more upload,
+/// which the store verifies before it writes.
+fn is_readable(hash: &str) -> bool {
+    let header = file_utils::stored_header(hash);
+    let declared = header.and_then(|header| object_utils::peek_type_and_length(&header));
+    let is_long_content = matches!(declared, Some((ObjectType::Blob | ObjectType::Chunk, length))
+        if length > MAX_CONTENT_READ_BYTES);
+    if is_long_content {
+        return true;
+    }
+    matches!(
+        file_utils::read_object_classified(hash),
+        Ok(file_utils::StoreReadOutcome::Verified(_))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,7 +110,6 @@ mod tests {
     use crate::globals::StorageRootScope;
     use crate::model::blob::Blob;
     use crate::model::object::loose_object::LooseObject;
-    use crate::util::object_utils;
     use crate::util::pack_utils::tests::{
         delta_record, full_record, stack_history, write_named_pack,
     };
@@ -178,6 +232,137 @@ mod tests {
             assert_eq!(is_readable(&target), *is_held, "a read of {}", shape);
             let _ = file_utils::remove_dir_all(&root);
         }
+    }
+
+    /// Put a loose copy at `hash` that decompresses to `content`, whatever that hashes to.
+    fn put_loose_as(hash: &str, content: &[u8]) {
+        let path = file_utils::get_path_for_object_file(hash).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, zstd::encode_all(content, 0).unwrap()).unwrap();
+    }
+
+    /// `object`'s bytes with a middle one changed: its header still reads, and a delta on it takes
+    /// the changed byte over.
+    fn damaged(object: &LooseObject) -> Vec<u8> {
+        let mut bytes = object.content.clone();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        bytes
+    }
+
+    fn pack_damaged(object: &LooseObject) {
+        write_named_pack(&[(object.hash.clone(), full_record(&damaged(object)))]);
+    }
+
+    /// An object is held intact exactly when one of its copies reads back to its hash, wherever the
+    /// damage is, and where none does, both ways of storing bytes from elsewhere replace it.
+    ///
+    /// Revert: `held_intact` or `is_held_intact` drops `is_readable` → a damaged row is held → red.
+    /// Revert: a store asks `is_held_whole` → it skips the write → red.
+    #[test]
+    fn a_damaged_object_is_not_held_intact_and_a_store_replaces_it() {
+        type Arrange = fn(&LooseObject, &LooseObject);
+        let shapes: &[(&str, bool, Arrange)] = &[
+            ("absent", false, |_, _| {}),
+            ("loose", true, |target, _| put_loose(target)),
+            ("packed whole", true, |target, _| pack(target, None)),
+            ("a delta on a packed base", true, |target, base| {
+                pack(target, Some(base));
+                pack(base, None);
+            }),
+            ("a damaged loose copy", false, |t, _| put_loose_as(&t.hash, &damaged(t))),
+            ("a loose copy that is not zstd", false, |target, _| {
+                put_loose(target);
+                let path = file_utils::get_path_for_object_file(&target.hash).unwrap();
+                std::fs::write(path, b"not zstd at all").unwrap();
+            }),
+            ("a damaged packed copy", false, |target, _| pack_damaged(target)),
+            ("a delta on a damaged base", false, |target, base| {
+                pack(target, Some(base));
+                pack_damaged(base);
+            }),
+            ("a damaged packed copy beside a whole loose one", true, |target, _| {
+                pack_damaged(target);
+                put_loose(target);
+            }),
+        ];
+        type Store = fn(&LooseObject) -> bool;
+        let stores: &[(&str, Store)] = &[
+            ("bytes", |o| object_utils::store_object_bytes(&o.hash, &o.content).unwrap()),
+            ("stream", |o| {
+                let length = o.content.len() as u64;
+                object_utils::store_object_stream(&o.hash, &mut &o.content[..], length).unwrap()
+            }),
+        ];
+
+        for (i, (shape, is_intact, arrange)) in shapes.iter().enumerate() {
+            for (name, store) in stores {
+                let (root, _scope) = warehouse(&format!("intact-{}-{}", i, name));
+                let (target, base) = (version(1), version(2));
+                arrange(&target, &base);
+
+                let held = held_intact([&target.hash]).unwrap();
+                assert_eq!(held.contains(&target.hash), *is_intact, "{}", shape);
+                assert_eq!(is_held_intact(&target.hash).unwrap(), *is_intact, "{}", shape);
+                assert_eq!(is_readable(&target), *is_intact, "a read of {}", shape);
+
+                assert_eq!(store(&target), !is_intact, "{} stored over {}", name, shape);
+                assert!(is_readable(&target), "{} left {} unreadable", name, shape);
+                assert!(!store(&target), "{} stored {} twice", name, shape);
+                let _ = file_utils::remove_dir_all(&root);
+            }
+        }
+    }
+
+    /// Only file content over the limit is judged by its header: at the limit it is read, and an
+    /// object of another kind is read whatever its length.
+    ///
+    /// Revert: judge every kind by its header → the tree is held → red. Raise or drop the limit →
+    /// the longer blob is not held, or the shorter one is → red.
+    #[test]
+    fn only_file_content_over_the_limit_is_judged_by_its_header() {
+        let (root, _scope) = warehouse("intact-limit");
+        let blob = |length: u64| {
+            // The body of a blob is its own version byte and then the file's content.
+            let content = vec![7; length as usize - 1];
+            LooseObjectBuilder::build_blob(&Blob { content })
+        };
+        let (at_limit, over) = (blob(MAX_CONTENT_READ_BYTES), blob(MAX_CONTENT_READ_BYTES + 1));
+        let length = |bytes: &[u8]| object_utils::peek_type_and_length(bytes).unwrap();
+        assert_eq!(length(&at_limit.content), (ObjectType::Blob, MAX_CONTENT_READ_BYTES));
+
+        for object in [&at_limit, &over] {
+            put_loose_as(&object.hash, &damaged(object));
+        }
+        assert!(!is_held_intact(&at_limit.hash).unwrap());
+        assert!(is_held_intact(&over.hash).unwrap());
+
+        // The same bytes under a tree's type code, the second byte of the header.
+        let mut tree = over.content.clone();
+        tree[1] = ObjectType::Tree.get_code() as u8;
+        assert_eq!(length(&tree).0, ObjectType::Tree);
+        put_loose_as(&over.hash, &tree);
+        assert!(!is_held_intact(&over.hash).unwrap());
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// A base this process read before it was damaged does not vouch for the delta on it.
+    ///
+    /// Revert: drop `FreshReads` from either function → the cached base rebuilds the object → red.
+    #[test]
+    fn a_base_read_before_it_was_damaged_does_not_keep_a_delta_intact() {
+        let (root, _scope) = warehouse("intact-cached-base");
+        let (target, base) = (version(1), version(2));
+        pack(&target, Some(&base));
+        put_loose(&base);
+        file_utils::retrieve_object_by_hash(&base.hash).unwrap();
+        assert!(is_readable(&target) && is_held_intact(&target.hash).unwrap());
+
+        put_loose_as(&base.hash, &damaged(&base));
+        assert!(is_readable(&target), "the cached base still answers an ordinary read");
+        assert!(!is_held_intact(&target.hash).unwrap());
+        assert!(held_intact([&target.hash]).unwrap().is_empty());
+        let _ = file_utils::remove_dir_all(&root);
     }
 
     /// Two deltas on each other end nowhere, so neither is held until one has another copy. Not

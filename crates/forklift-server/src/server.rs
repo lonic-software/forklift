@@ -4259,20 +4259,16 @@ async fn post_missing(
         let host_withheld = read_withheld()?;
         let removed = withholding::removed_from(&read_applied()?, &host_withheld);
         let owed_chunks = withheld_among(&gate, &removed, &request.hashes)?;
-        let mut missing: Vec<String> = Vec::new();
+        let judged = request
+            .hashes
+            .iter()
+            .filter(|hash| !host_withheld.contains(hash) && !owed_chunks.contains(*hash));
+        let held = whole_objects::held_intact(judged).map_err(internal)?;
+        let is_missing = |hash: &String| !host_withheld.contains(hash) && !held.contains(hash);
 
-        for hash in request.hashes {
-            if host_withheld.contains(&hash) {
-                continue;
-            }
-            if owed_chunks.contains(&hash)
-                || !whole_objects::is_held_whole(&hash).map_err(internal)?
-            {
-                missing.push(hash);
-            }
-        }
-
-        Ok(MissingObjectsResponse { missing })
+        Ok(MissingObjectsResponse {
+            missing: request.hashes.into_iter().filter(is_missing).collect(),
+        })
     })
     .await;
 
@@ -4422,6 +4418,12 @@ async fn post_upload_targets(
             &request.hashes,
         )?;
 
+        let judged = request
+            .hashes
+            .iter()
+            .filter(|hash| !withheld.contains(hash) && !owed_chunks.contains(*hash));
+        let held = whole_objects::held_intact(judged).map_err(unprocessable)?;
+
         let mut response = UploadTargetsResponse {
             present: Vec::new(),
             targets: std::collections::BTreeMap::new(),
@@ -4440,9 +4442,7 @@ async fn post_upload_targets(
             // tolerates the absence. So it is answered apart rather than refusing the lift.
             if withheld.contains(&hash) {
                 response.withheld.push(hash);
-            } else if !owed_chunks.contains(&hash)
-                && whole_objects::is_held_whole(&hash).map_err(unprocessable)?
-            {
+            } else if held.contains(&hash) {
                 response.present.push(hash);
             } else {
                 // No staging prefix here — the client PUTs the body and the head verifies it
@@ -12695,17 +12695,40 @@ mod tests {
         }
     }
 
-    /// An object stored as a delta whose base is lost is asked for again by both negotiations, and
-    /// the upload is stored, so a lift gives the server a copy it can read.
+    /// A parcel whose loose file holds other bytes, in the warehouse at `root`. Returns
+    /// its hash and its true bytes.
+    fn damaged_parcel(root: &std::path::Path) -> (String, Vec<u8>) {
+        let _scope = StorageRootScope::enter(root);
+        let hash = store_bare_parcel("damaged on disk");
+        let bytes = file_utils::retrieve_object_by_hash_uncached(&hash).unwrap();
+        let path = file_utils::get_path_for_object_file(&hash).unwrap();
+        std::fs::write(path, b"not what was stored").unwrap();
+        assert!(file_utils::retrieve_object_by_hash_uncached(&hash).is_err());
+        (hash, bytes)
+    }
+
+    /// An object the server holds and cannot read, for its delta base is lost or its bytes are
+    /// damaged, is asked for again by both negotiations, and the upload is stored, so a lift gives
+    /// the server a copy it can read.
     ///
-    /// Revert: either handler asks `does_object_exist` → its answer says held → red. The store
-    /// does → the upload answers 200 and the object stays unreadable → red.
+    /// Revert: either handler or the store asks `is_held_whole` → the damaged parcel is answered
+    /// held, or its upload answers 200 and it stays unreadable → red. With `does_object_exist`, so
+    /// is the delta.
     #[tokio::test]
-    async fn a_lift_repairs_an_object_whose_delta_base_is_lost() {
-        let root = scratch_dir("lost-delta-base");
+    async fn a_lift_repairs_an_object_the_server_cannot_read() {
+        type Broken = fn(&std::path::Path) -> (String, Vec<u8>);
+        let shapes: [(&str, Broken); 2] =
+            [("lost-delta-base", delta_on_a_lost_base), ("damaged-parcel", damaged_parcel)];
+        for (name, broken) in shapes {
+            a_lift_repairs(name, broken).await;
+        }
+    }
+
+    async fn a_lift_repairs(name: &str, broken: fn(&std::path::Path) -> (String, Vec<u8>)) {
+        let root = scratch_dir(name);
         mark_warehouse(&root);
         let state = Arc::new(single_mode_state(root.clone()));
-        let (hash, bytes) = delta_on_a_lost_base(&root);
+        let (hash, bytes) = broken(&root);
         let negotiated = || async {
             let response = post_missing(
                 State(Arc::clone(&state)),
@@ -12726,7 +12749,7 @@ mod tests {
             (missing.missing, targets.present, targets.direct)
         };
         let asked_for = (vec![hash.clone()], vec![], vec![hash.clone()]);
-        assert_eq!(negotiated().await, asked_for);
+        assert_eq!(negotiated().await, asked_for, "{}", name);
 
         let params = PathParams::from([("hash".to_string(), hash.clone())]);
         let response = put_object(

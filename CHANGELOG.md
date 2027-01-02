@@ -1048,6 +1048,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A lift repairs a damaged object on `forklift-server`.** The server told a lift it already held an
+  object whose stored bytes were damaged, and skipped an upload of it, so a push or a trust reset
+  refused over such history stayed refused. It now reads what it is asked about, answers a damaged
+  object as missing, and replaces it with the upload. File content over 1 MiB is judged by its
+  header alone, so damage deeper in such a file is not found this way.
+
 - **A push to the AWS head no longer times out while it copies a long office history.** For every
   push to a warehouse with trust set up, a fresh function instance copied the whole office history
   from S3 one object at a time, and never looked at how much time was left, so a long history could
