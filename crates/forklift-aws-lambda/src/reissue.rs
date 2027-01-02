@@ -34,10 +34,11 @@
 //! of unknown fate when an earlier attempt under the token was of unknown fate, since that attempt
 //! may still land (`head.rs`'s `settled_as_transient`), and as the fault itself otherwise.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use forklift_core::util::config_utils::mint_uuid_v4;
 
+use crate::deadline::Deadline;
 use crate::store::{TRANSACTION_ATTEMPT_TIMEOUT, TransientCause};
 
 /// The most attempts one request makes at its transaction: the first plus three re-issues.
@@ -96,30 +97,22 @@ fn wait_before(reissue: u32, cause: TransientCause, elapsed: Duration, jitter: f
 }
 
 /// Whether a re-issue that waits `wait` from now, `elapsed` after the first attempt, can still
-/// finish both within the arm's own limit and before the invocation deadline, with
-/// [`ANSWER_RESERVE`] still left for answering.
-fn affordable(
-    elapsed: Duration,
-    wait: Duration,
-    now: SystemTime,
-    deadline: Option<SystemTime>,
-) -> bool {
+/// finish both within the arm's own limit and in the time `left` of the invocation, with
+/// [`ANSWER_RESERVE`] still left for answering. `None`, no deadline, leaves only the arm's limit.
+fn affordable(elapsed: Duration, wait: Duration, left: Option<Duration>) -> bool {
     let finish = wait + TRANSACTION_ATTEMPT_TIMEOUT;
 
     if elapsed + finish > ARM_LIMIT {
         return false;
     }
 
-    match deadline {
-        None => true,
-        Some(deadline) => now + finish + ANSWER_RESERVE <= deadline,
-    }
+    left.is_none_or(|left| finish + ANSWER_RESERVE <= left)
 }
 
 /// Whether a first attempt started now can finish before `deadline` with [`ANSWER_RESERVE`] still
 /// left, as [`reissue`] judges every later one. `None`, no deadline, always can.
-pub fn affords_attempt(deadline: Option<SystemTime>) -> bool {
-    affordable(Duration::ZERO, Duration::ZERO, SystemTime::now(), deadline)
+pub fn affords_attempt(deadline: Option<&Deadline>) -> bool {
+    affordable(Duration::ZERO, Duration::ZERO, deadline.map(Deadline::left))
 }
 
 /// A jitter fraction in `[0, 1)` derived from the request token and the re-issue number — no
@@ -141,7 +134,7 @@ fn jitter(token: &str, reissue: u32) -> f64 {
 /// Sleeps the calling thread between attempts, which is sound only because every `Head` method
 /// runs on a blocking thread (see `blocking.rs`).
 pub fn reissue<T>(
-    deadline: Option<SystemTime>,
+    deadline: Option<&Deadline>,
     mut attempt: impl FnMut(&str) -> Result<T, String>,
     transient: impl Fn(&T) -> Option<TransientCause>,
 ) -> Result<T, String> {
@@ -163,7 +156,7 @@ pub fn reissue<T>(
         let elapsed = first.elapsed();
         let wait = wait_before(attempts, cause, elapsed, jitter(&token, attempts));
 
-        if !affordable(elapsed, wait, SystemTime::now(), deadline) {
+        if !affordable(elapsed, wait, deadline.map(Deadline::left)) {
             return Ok(outcome);
         }
 
@@ -174,6 +167,8 @@ pub fn reissue<T>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
     const ZERO: Duration = Duration::ZERO;
@@ -211,14 +206,13 @@ mod tests {
     /// deadline with time left to answer — both counting the wait plus one whole attempt.
     #[test]
     fn a_reissue_is_affordable_only_if_it_can_finish_before_both_limits() {
-        let now = SystemTime::now();
         let wait = Duration::from_millis(200);
-        let enough = now + wait + TRANSACTION_ATTEMPT_TIMEOUT + ANSWER_RESERVE;
+        let enough = wait + TRANSACTION_ATTEMPT_TIMEOUT + ANSWER_RESERVE;
 
-        assert!(affordable(ZERO, wait, now, None));
-        assert!(affordable(ZERO, wait, now, Some(enough)));
-        assert!(!affordable(ZERO, wait, now, Some(enough - Duration::from_millis(1))));
-        assert!(!affordable(ARM_LIMIT - TRANSACTION_ATTEMPT_TIMEOUT, wait, now, None));
+        assert!(affordable(ZERO, wait, None));
+        assert!(affordable(ZERO, wait, Some(enough)));
+        assert!(!affordable(ZERO, wait, Some(enough - Duration::from_millis(1))));
+        assert!(!affordable(ARM_LIMIT - TRANSACTION_ATTEMPT_TIMEOUT, wait, None));
     }
 
     /// Request tokens are distinct across calls and fit DynamoDB's 1–36 character limit.
@@ -305,15 +299,15 @@ mod tests {
         let mut calls = 0;
         let started = Instant::now();
         let _ = reissue(
-            Some(SystemTime::now() + Duration::from_millis(500)),
+            Some(&Deadline::from(SystemTime::now() + Duration::from_millis(500))),
             |_| {
                 calls += 1;
                 Ok(())
             },
-            |_| Some(TransientCause::Contended),
+            |_| Some(TransientCause::InProgress),
         );
 
         assert_eq!(calls, 1);
-        assert!(started.elapsed() < Duration::from_millis(20));
+        assert!(started.elapsed() < IN_PROGRESS_BASE, "it did not wait first");
     }
 }

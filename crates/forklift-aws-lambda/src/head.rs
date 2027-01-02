@@ -61,6 +61,7 @@ use forklift_core::util::{
     sign_utils,
 };
 
+use crate::deadline::Deadline;
 use crate::error::{HeadError, HeadResult};
 use crate::format::fenced;
 use crate::reissue::{affords_attempt, reissue};
@@ -218,7 +219,7 @@ pub struct Head<O: ObjectStore, R: RefStore> {
     /// When the invocation this head serves must have answered by. A transient refusal is
     /// re-issued only while what remains covers the wait and one more attempt (see
     /// `reissue.rs`); `None` keeps the attempt cap and skips that check.
-    deadline: Option<SystemTime>,
+    deadline: Option<Deadline>,
     /// When a `batch` answer stops: past this many object bytes, or this close to `deadline`.
     batch_byte_budget: u64,
     batch_answer_reserve: std::time::Duration,
@@ -269,7 +270,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             objects,
             refs,
             scratch: ScratchSource::Pooled(warehouse_id.into()),
-            deadline: Some(deadline),
+            deadline: Some(deadline.into()),
             batch_byte_budget: BATCH_BYTE_BUDGET,
             batch_answer_reserve: BATCH_ANSWER_RESERVE,
             scan_step_limit: None,
@@ -278,8 +279,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// The same head, bounded by an invocation deadline.
-    pub fn with_deadline(self, deadline: SystemTime) -> Head<O, R> {
-        Head { deadline: Some(deadline), ..self }
+    pub fn with_deadline(self, deadline: impl Into<Deadline>) -> Head<O, R> {
+        Head { deadline: Some(deadline.into()), ..self }
     }
 
     /// The same head, with its `batch` answers bounded by `byte_budget` object bytes and stopping
@@ -499,8 +500,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             RefHead::Absent => None,
         };
 
-        let deadline = self.deadline.map(|deadline| {
-            let left = deadline.duration_since(SystemTime::now()).unwrap_or_default();
+        let deadline = self.deadline.as_ref().map(|deadline| {
+            let left = deadline.left();
 
             std::time::Instant::now() + left.saturating_sub(HOLDS_ANSWER_RESERVE)
         });
@@ -796,9 +797,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         existing_bytes: Option<&str>,
         sealed: &str,
     ) -> HeadResult<(TrustResult, bool)> {
-        let deadline = self.deadline.map(|deadline| {
-            deadline.checked_sub(SEAL_LIFT_RESERVE).unwrap_or(SystemTime::UNIX_EPOCH)
-        });
+        let deadline = self.deadline.as_ref().map(|deadline| deadline.sooner_by(SEAL_LIFT_RESERVE));
+        let deadline = deadline.as_ref();
 
         // Another install may have written its anchor between `put_trust`'s read and this seal,
         // and that anchor may not reach the heads listed now. So the anchor is read again first and
@@ -1641,10 +1641,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// losing to new redactions answers its `409`, and a lift commit promoting large objects its
     /// not-ready, rather than run out of time with no answer. Without a deadline, always.
     fn affords_another(&self, attempt: std::time::Duration) -> bool {
-        self.deadline.is_none_or(|deadline| {
-            deadline.duration_since(SystemTime::now()).unwrap_or_default()
-                > attempt * 2 + REDACTION_ANSWER_RESERVE
-        })
+        self.deadline
+            .as_ref()
+            .is_none_or(|deadline| deadline.left() > attempt * 2 + REDACTION_ANSWER_RESERVE)
     }
 
     /// A ref update's commit: one DynamoDB transaction conditioned on every movable input the
@@ -1674,7 +1673,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             &self.refs,
             |fence| {
                 reissue(
-                    self.deadline,
+                    self.deadline.as_ref(),
                     |token| {
                         self.refs.compare_and_set_head(
                             namespace,
@@ -1783,7 +1782,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 &self.refs,
                 |fence| {
                     reissue(
-                        self.deadline,
+                        self.deadline.as_ref(),
                         |token| {
                             self.refs.delete_head(
                                 PalletNamespace::User,
@@ -2042,10 +2041,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         bundle: &bundle_utils::BundleWriter,
         needs_read: bool,
     ) -> Option<BatchCut> {
-        let short_of_time = self.deadline.is_some_and(|deadline| {
-            deadline.duration_since(SystemTime::now()).unwrap_or_default()
-                < self.batch_answer_reserve
-        });
+        let short_of_time = self
+            .deadline
+            .as_ref()
+            .is_some_and(|deadline| deadline.left() < self.batch_answer_reserve);
 
         match (bundle.is_full(self.batch_byte_budget), short_of_time) {
             (true, false) => Some(BatchCut::Budget),

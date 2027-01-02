@@ -44,6 +44,7 @@
 
 pub mod aws;
 pub mod blocking;
+pub mod deadline;
 pub mod entrypoint;
 pub mod error;
 pub mod format;
@@ -56,6 +57,7 @@ pub mod withheld;
 
 pub use aws::{AwsConfig, DynamoRefStore, S3ObjectStore};
 pub use blocking::AsyncBridge;
+pub use deadline::Deadline;
 pub use entrypoint::{
     AuthConfig, Routing, auth_from_env, check_auth_fits_routing, config_from_env, handle,
 };
