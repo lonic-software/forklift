@@ -107,9 +107,8 @@ pub(crate) fn refill_recorded(hash: &str) -> Result<bool, String> {
 
 /// A mutation's presence phase: in a cache warehouse, fetch every one of `hashes` that is absent,
 /// or a delta whose base is lost, and recorded, in one batch, so the reads that follow find them
-/// held. Run before the mutation
-/// changes anything, so an origin that cannot be reached refuses it with nothing changed. Anything
-/// else absent is left for the read to report. Elsewhere, nothing.
+/// held. Run before the mutation changes anything, so an origin that cannot be reached refuses it
+/// with nothing changed. Anything else absent is left for the read to report. Elsewhere, nothing.
 ///
 /// # Returns
 /// * `Ok(())`      - None of `hashes` is absent and recorded.
