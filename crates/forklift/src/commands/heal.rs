@@ -1102,30 +1102,7 @@ pub async fn handle_command(
         }
     }
     if let Ok(lost) = &lost {
-        if lost.damaged_unreached > 0 {
-            notes.push(format!(
-                "{} damaged loose object file(s) that no history needs are left in place; storing the same content again would keep the damaged file.",
-                lost.damaged_unreached
-            ));
-        }
-        if lost.damaged_held > 0 {
-            notes.push(format!(
-                "{} damaged loose object file(s) sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; they are left in place, and a read of one fails until the file is removed.",
-                lost.damaged_held
-            ));
-        }
-        if lost.damaged_records_unreached > 0 {
-            notes.push(format!(
-                "{} object(s) with damaged pack records that no history needs are left in place; storing the same content again would keep the damaged records.",
-                lost.damaged_records_unreached
-            ));
-        }
-        if lost.damaged_records_held > 0 {
-            notes.push(format!(
-                "{} object(s) with damaged pack records sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; the records are left in place, and a read of one fails.",
-                lost.damaged_records_held
-            ));
-        }
+        notes.extend(damaged_left_notes(lost));
         // A refusal lists them among the reasons its check may be short.
         if lost.is_empty() {
             for unchecked in &lost.unchecked {
@@ -1314,6 +1291,44 @@ pub async fn handle_command(
     }
 
     Err(ref_refusal(&report, None).into())
+}
+
+/// What heal says of the damaged copies it leaves in place without counting them lost, one sentence
+/// per kind. The walk stops at a lost object and passes over a source it cannot read, so a copy it
+/// did not meet is one it did not find in any history, never one that no history needs.
+fn damaged_left_notes(lost: &recovery_utils::LostObjects) -> Vec<String> {
+    let unseen = match lost.is_empty() && lost.degraded_sources.is_empty() {
+        true => "",
+        false => {
+            " History may still need them: the check does not see past a lost object or a source it could not read."
+        }
+    };
+    let mut notes = Vec::new();
+    if lost.damaged_unreached > 0 {
+        notes.push(format!(
+            "{} damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file.{}",
+            lost.damaged_unreached, unseen
+        ));
+    }
+    if lost.damaged_held > 0 {
+        notes.push(format!(
+            "{} damaged loose object file(s) sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; they are left in place, and a read of one fails until the file is removed.",
+            lost.damaged_held
+        ));
+    }
+    if lost.damaged_records_unreached > 0 {
+        notes.push(format!(
+            "{} object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records.{}",
+            lost.damaged_records_unreached, unseen
+        ));
+    }
+    if lost.damaged_records_held > 0 {
+        notes.push(format!(
+            "{} object(s) with damaged pack records sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; the records are left in place, and a read of one fails.",
+            lost.damaged_records_held
+        ));
+    }
+    notes
 }
 
 /// Refuse the specs of one flag that name a meta pallet, each named once in the order given (by
@@ -2900,11 +2915,11 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 mod tests {
     use super::{
         LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet, append_notes,
-        deferred_sentences, index_rebuild_failed_line, ref_heal, taint_sentence, trust_after_said,
-        unjudged_sentences, unload_step_when,
+        damaged_left_notes, deferred_sentences, index_rebuild_failed_line, ref_heal,
+        taint_sentence, trust_after_said, unjudged_sentences, unload_step_when,
     };
     use forklift_core::util::office_utils::{TrustFileWritten, TrustRestored};
-    use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun};
+    use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun, LostObjects};
 
     // Only a failed rebuild adds a line to a refusal another step leads, and it names the failure.
     #[test]
@@ -2921,6 +2936,38 @@ mod tests {
                 then run \"forklift heal\"; it failed with: the lock file is a folder"
             ),
         );
+    }
+
+    // Both notes on damaged copies the check did not meet say that history may still need them when
+    // the check could not see all of it, whatever it lost or could not read, and only then.
+    #[test]
+    fn a_damaged_copy_the_check_did_not_meet_may_be_needed_when_it_could_not_see_everything() {
+        let damaged = || LostObjects {
+            damaged_unreached: 2,
+            damaged_records_unreached: 3,
+            ..Default::default()
+        };
+        let hash = || "abc".to_string();
+        let why = || "its pack index is damaged".to_string();
+        let files = "2 damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file.";
+        let records = "3 object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records.";
+        let unseen = " History may still need them: the check does not see past a lost object or a source it could not read.";
+
+        assert_eq!(damaged_left_notes(&LostObjects::default()), Vec::<String>::new());
+        assert_eq!(damaged_left_notes(&damaged()), [files, records]);
+        for (short, lost) in [
+            ("absent", LostObjects { absent: [hash()].into(), ..damaged() }),
+            ("unreadable", LostObjects { unreadable: [(hash(), why())].into(), ..damaged() }),
+            ("corrupt", LostObjects { corrupt: [(hash(), why())].into(), ..damaged() }),
+            ("a source unread", LostObjects { degraded_sources: vec![why()], ..damaged() }),
+        ] {
+            assert_eq!(
+                damaged_left_notes(&lost),
+                [format!("{}{}", files, unseen), format!("{}{}", records, unseen)],
+                "{}",
+                short
+            );
+        }
     }
 
     // A failure after the taint recovery says the taint it cleared, with the paths it restaged and
