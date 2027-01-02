@@ -8679,6 +8679,8 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
 /// An object damaged before its redaction applies is deleted as what the signed redaction says it
 /// is, never as what its bytes say: a recipe goes to the chunk ledger and its chunks are withheld,
 /// and a blob is deleted at once. Neither is left undecided.
+// Revert: type the object by its header alone → red. Revert: take damaged bytes for a blob → the
+// recipe's rows → red.
 #[test]
 fn an_object_damaged_before_its_redaction_applies_is_deleted_as_what_the_redaction_says() {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -9364,10 +9366,10 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     assert_eq!(delete(&kept), AppliedCopies::Unapplied);
     assert_eq!(
         delete(&recipe.hash),
-        AppliedCopies::RecipeKept,
+        AppliedCopies::CanonicalKept,
         "an applied recipe is applied, though it is kept"
     );
-    assert!(AppliedCopies::RecipeKept.applied());
+    assert!(AppliedCopies::CanonicalKept.applied());
     assert_eq!(delete(&"e".repeat(64)), AppliedCopies::Unapplied, "no item: nothing to delete");
 
     assert!(!objects.exists(&gone).expect("exists"));
@@ -9383,7 +9385,7 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     plant_item(&refs, &done.hash, &applied);
     assert_eq!(
         delete(&done.hash),
-        AppliedCopies::RecipeKept,
+        AppliedCopies::CanonicalKept,
         "off the ledger, its late sweep journals it"
     );
     assert!(objects.exists(&done.hash).expect("exists"));
@@ -9400,10 +9402,10 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     for (damaged, over) in [("6".repeat(64), &swept), ("7".repeat(64), &finished)] {
         objects.damage(&damaged, b"not what its hash names");
         plant_item(&refs, &damaged, &applied);
-        assert_eq!(delete(&damaged), AppliedCopies::RecipeKept, "the late sweep decides");
+        assert_eq!(delete(&damaged), AppliedCopies::CanonicalKept, "the late sweep decides");
         assert!(objects.exists(&damaged).expect("exists"));
         plant_item(&refs, &damaged, over);
-        assert_eq!(delete(&damaged), AppliedCopies::Deleted, "nothing will look again: {}", over);
+        assert_eq!(delete(&damaged), AppliedCopies::Deleted, "its chunks are done: {}", over);
         assert!(!objects.exists(&damaged).expect("exists"));
     }
 }

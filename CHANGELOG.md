@@ -1142,7 +1142,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   damaged or unreadable object could answer wrongly or not at all, so the content stayed stored and
   served, or a large file's chunks were kept and served after the redaction said `deleted`. The
   redaction's own record now decides for such an object. A large file's chunks are deleted once its
-  list is mended, and until then no chunk of any large file is served.
+  list is mended, and until then no chunk of any large file is served, unless the file's chunks were
+  deleted once already.
 
 - **`scope prune` and `store evict` keep a chunk a serverless remote has not decided.** While that
   head works out whether a redacted or withheld file's chunks are still needed, it does not serve

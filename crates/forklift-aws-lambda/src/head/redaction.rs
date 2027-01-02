@@ -142,16 +142,16 @@ struct Record {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     swept: bool,
 
-    /// Whether the content was a recipe when it applied or was swept, by the stored object or, where
-    /// that tells no type, by [`recorded_kind`]. A recipe's object is its chunk list, so it is kept
+    /// Whether the content was a recipe when it applied or was swept: by the stored object, by
+    /// [`recorded_kind`] where that tells no type, or because the chunk ledger held it. A recipe's object is its chunk list, so it is kept
     /// until the chunk ledger has deleted its chunks (`chunks.rs`); every write that sets this
     /// journals it there in the same transaction. Written only once true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     recipe: bool,
 
     /// Whether the recipe's object has been deleted, after its chunks. The ledger may have set it
-    /// for a withhold before the redaction applied, so every write that journals the recipe clears
-    /// it, and the ledger sets it again. Written only while true.
+    /// for a withhold before the redaction applied, so every write of this item that journals the
+    /// recipe clears it, and the ledger sets it again. Written only while true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     recipe_deleted: bool,
 
@@ -426,7 +426,8 @@ fn stored_type<O: ObjectStore + ?Sized>(objects: &O, hash: &str) -> Result<Store
 /// What to take the content of `redaction`, whose item says `record`, for when the stored bytes
 /// tell no type: a recipe where the redaction records a chunk list, else a blob. Once the chunk
 /// ledger has finished with the recipe it is a blob too, so damaged bytes stored since are deleted:
-/// journaled again, they would withhold every chunk for a recipe already done.
+/// journaled again, they would withhold every chunk for a recipe already done. Chunks stored again
+/// with them stay, and are served.
 fn recorded_kind(redaction: &Redaction, record: &Record) -> ObjectType {
     match redaction.chunks.is_some() && !record.recipe_deleted {
         true => ObjectType::Recipe,
@@ -446,7 +447,7 @@ pub enum AppliedCopies {
     /// deletes a recipe after its chunks, or to a sweep still owed: that one journals a recipe the
     /// ledger lacks, and decides what becomes of bytes that tell no type. Only the session's staged
     /// copy was deleted.
-    RecipeKept,
+    CanonicalKept,
     /// No redaction has applied, and the host withholds the content: only the session's staged
     /// copy was deleted. The canonical object is the withheld item's deletion's to take.
     Withheld,
@@ -462,7 +463,7 @@ impl AppliedCopies {
 
 /// If the redaction of `hash` has applied, delete the copies a promotion from `session` may have
 /// left or be about to promote: that session's staged copy, and the canonical object unless it is
-/// left to the chunk ledger or a sweep ([`AppliedCopies::RecipeKept`]). What the staging verifier
+/// left to the chunk ledger or a sweep ([`AppliedCopies::CanonicalKept`]). What the staging verifier
 /// and a lift commit check before they promote, and again after: a redaction that applied between the
 /// first check and the promotion's write may already have been swept, finding no canonical object
 /// to delete. This reads the items of `hash` alone, and the ledger once it has applied, so a client
@@ -502,20 +503,21 @@ pub(super) fn delete_if_applied<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
 
     objects.delete_staged_copy(session, hash)?;
 
-    // A recipe is the list its chunks are found by, so the ledger deletes it once they are done; a
-    // copy promoted after its deletion is deleted as a blob's is. One the ledger has never held, as
-    // when it lands after a redaction that applied without it, is kept for the late sweep, which
-    // journals it; landed after that sweep, it is deleted as a blob's is. Bytes that tell no type
-    // may be that recipe, damaged: the item does not say, and the sweep has the redaction that does.
-    let finished = record.deleted || record.recipe_deleted;
-    if super::chunks::holds(refs, hash)?
-        || (!finished
-            && matches!(
-                stored_type(objects, hash)?,
-                Stored::Whole(ObjectType::Recipe) | Stored::Untyped
-            ))
-    {
-        return Ok(AppliedCopies::RecipeKept);
+    // A recipe is the list its chunks are found by, so the ledger deletes it once they are done. One
+    // off the ledger, as when it lands after a redaction that applied without it or after the ledger
+    // finished with an earlier copy, is left for the late sweep, which journals it; landed after that
+    // sweep, it is deleted as a blob's is. Bytes that tell no type may be that recipe, damaged: the
+    // item does not say, and the sweep has the redaction that does. Once the ledger has finished
+    // with the recipe, the sweep deletes them too ([`recorded_kind`]).
+    let left = super::chunks::holds(refs, hash)?
+        || (!record.deleted
+            && match stored_type(objects, hash)? {
+                Stored::Whole(kind) => kind == ObjectType::Recipe,
+                Stored::Untyped => !record.recipe_deleted,
+                Stored::Absent => false,
+            });
+    if left {
+        return Ok(AppliedCopies::CanonicalKept);
     }
 
     objects.delete_canonical(hash)?;
@@ -775,7 +777,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 AppliedCopies::Withheld => {
                     withheld.get_or_insert(hash);
                 }
-                AppliedCopies::Deleted | AppliedCopies::RecipeKept => {
+                AppliedCopies::Deleted | AppliedCopies::CanonicalKept => {
                     self.evict(hash)?;
                     redacted.get_or_insert(hash);
                 }
@@ -1595,12 +1597,13 @@ mod tests {
 
     /// What the late sweep does with a recipe or bytes that tell no type, by what the redaction
     /// records, what its item says and whether the chunk ledger holds the hash. A hash the ledger
-    /// holds is kept whatever the rest says, by a lift commit's step too. Off it, a whole recipe is
+    /// holds is kept whatever the rest says. Off it, a whole recipe is
     /// journaled, again where the ledger had finished with it, and damaged bytes are what the
     /// redaction records, or deleted where the ledger had finished. Whatever is kept is journaled,
-    /// withholds its chunks, and leaves the deletion owed.
+    /// withholds its chunks, and leaves the deletion owed; and a lift commit's step before the sweep
+    /// leaves it too.
     // Revert: sweep by the header → row 1 is deleted → red. Revert: judge the lift commit's step by
-    // the header → red. Revert: take damaged bytes for a blob → row 2 → red; for a recipe → row 3 →
+    // the header → red; by `recipe_deleted` alone → row 4 → red. Revert: take damaged bytes for a blob → row 2 → red; for a recipe → row 3 →
     // red. Revert: leave `recipe_deleted` standing → rows 4 and 6 → red. Revert: take damaged bytes
     // for the recipe after the ledger finished → row 5 → red.
     #[test]
@@ -1646,8 +1649,10 @@ mod tests {
                 let (_, ledger) =
                     super::super::chunks::journal(&head.refs, &recipe.hash, 1).expect("a ledger");
                 head.refs.edit_row("chunk-ledger", Some(&ledger));
+            }
+            if kept {
                 let left = delete_if_applied(&head.objects, &head.refs, "lift-1", &recipe.hash);
-                assert_eq!(left, Ok(AppliedCopies::RecipeKept), "{}", case);
+                assert_eq!(left, Ok(AppliedCopies::CanonicalKept), "{}", case);
             }
 
             let redaction = Redaction {

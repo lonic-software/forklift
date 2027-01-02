@@ -184,7 +184,7 @@ async fn handler(event: LambdaEvent<S3Event>) -> Result<(), Error> {
                 );
                 continue;
             }
-            Err(Refused::Applied(AppliedCopies::RecipeKept)) => {
+            Err(Refused::Applied(AppliedCopies::CanonicalKept)) => {
                 eprintln!(
                     "verifier: deleted staged object {}: its content is redacted, and any canonical copy is left to the sweep or the chunk ledger, which deletes a recipe after its chunks",
                     key

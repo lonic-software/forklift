@@ -452,11 +452,11 @@ pub(super) fn journal<R: RefStore + ?Sized>(
 
 /// Whether the ledger holds the applied recipe `hash`, its chunks done or not. Then no other caller
 /// deletes it: the ledger does, once a withheld recipe's digest is recorded. Off the ledger, a
-/// promotion that writes it again has it deleted, as a blob's is.
+/// promotion that writes it again has it deleted, as a blob's is, or left to a late sweep still owed.
 ///
 /// A copy written after the ledger's own deletion of the object would be left with nothing to
-/// delete it: until the next upload of `hash` if it is redacted, for good if it is only withheld
-/// and its item is settled as a recipe.
+/// delete it: until its late sweep, or after that the next upload of `hash`, if it is redacted, for
+/// good if it is only withheld and its item is settled as a recipe.
 /// While the content stays refused, no promotion writes one: each checks within its own
 /// invocation, and every one that checked before the content was refused has ended by
 /// [`late_sweep_due`], which comes before a recipe is `recipe_deleting`. A withheld item lost with
