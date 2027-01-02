@@ -216,7 +216,7 @@ pub enum ServedRedactionState {
     Pending,
 
     /// Not applied as far as the head can tell, and it may apply as soon as the head can: until
-    /// then the head does not serve the content, and nobody can count on fetching it again.
+    /// then the head may refuse the content, and nobody can count on fetching it again.
     Undecided,
 
     /// Applied: the head refuses the content, and has not deleted every copy of it yet.

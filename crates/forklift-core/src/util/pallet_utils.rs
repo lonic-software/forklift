@@ -1965,7 +1965,7 @@ pub fn update_meta_pallet_head_served(
 
 /// [`update_pallet_head`] for a client adopting `served`, what the remote served for this user
 /// pallet in the same command: a lower or clone taking the remote's head. When `new` is exactly
-/// that head and this root has never been served, the redactions the remote reports pending do
+/// that head and this root has never been served, the redactions the remote reports unapplied do
 /// not refuse it (see
 /// [`redaction_utils::check_head_write`](crate::util::redaction_utils::check_head_write));
 /// otherwise the write is checked like any other. Never for a write a remote sends this

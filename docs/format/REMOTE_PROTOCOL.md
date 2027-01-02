@@ -275,7 +275,7 @@ entry per redacted object hash, with the state the remote holds it in:
   history on the remote still names the content, and the remote keeps serving it until none
   does.
 - `undecided`: recorded, and the remote has not decided whether it applies. Until it has, it
-  does not serve the content, and it may apply the redaction as soon as it can decide.
+  may refuse the content, and it may apply the redaction as soon as it can decide.
 - `deletion_owed`: applied. The remote refuses the content on every route (below), and its copy,
   or a chunk only that content named, is still to be deleted.
 - `deleted`: applied, and the remote holds no copy of the content, nor a chunk only it named,

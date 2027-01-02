@@ -2647,7 +2647,7 @@ fn a_lower_applies_what_the_remote_reports_applied_and_deletes_the_copy_here() {
 
     // Once the server's main no longer names the content, the server applies the redaction.
     holder.run_ok(&["lift"]);
-    let (_, info) = http(&server.url, "GET", "/v1/warehouse", b"");
+    let (_, info) = past_503(&server, "/v1/warehouse");
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
     let state = &info["redactions"][0]["state"];
     assert!(state == "deletion_owed" || state == "deleted", "{}", info);

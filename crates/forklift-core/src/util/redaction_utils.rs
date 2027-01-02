@@ -1480,7 +1480,7 @@ pub struct Served<'a> {
     pub head: &'a str,
 
     /// The `@redactions` head the remote served in the same handshake, `None` when it served
-    /// none. What it holds is what the remote may report pending; read for a user pallet only.
+    /// none. What it holds is what the remote may report unapplied; read for a user pallet only.
     pub redactions: Option<&'a str>,
 
     /// Where the remote reports each of those redactions stands, `None` when its handshake carries
@@ -1509,7 +1509,7 @@ impl<'a> Served<'a> {
 
     /// Whether the remote reports the redaction of `hash` pending or undecided: with no report,
     /// every one it holds is pending; with one, only those it lists in such a state.
-    fn reports_pending(&self, hash: &str) -> bool {
+    fn reports_unapplied(&self, hash: &str) -> bool {
         match self.report {
             None => true,
             Some(report) => report
@@ -1543,7 +1543,7 @@ impl<'a> Served<'a> {
 ///   out (see [`fresh_clone_next_step`]).
 /// - `served`, for a user pallet, exempts one write: adopting exactly the head the remote served
 ///   (a lower or clone taking it), into a root that has never been served. It exempts only the
-///   redactions the remote reports pending, those at the `@redactions` head it served, and only
+///   redactions the remote reports unapplied, those at the `@redactions` head it served, and only
 ///   once this warehouse's own `@redactions` reaches that head, so it was verified and taken here;
 ///   one recorded only here still refuses. The remote's heads naming that content can only shrink, so
 ///   adopting one adds none that anyone is served, and the owner can still fetch the pallet they
@@ -1776,7 +1776,7 @@ struct Exemption {
     /// The redactions it is exempt from.
     exempted: HashSet<String>,
 
-    /// The redactions the remote holds pending that it would be exempt from but for this warehouse
+    /// The redactions the remote has not applied that it would be exempt from but for this warehouse
     /// having applied them.
     withheld: RedactedSet,
 }
@@ -1785,7 +1785,7 @@ struct Exemption {
 /// pallet's write of `new` is exempt from, and whether it is an adoption. It is one when `new` is
 /// the head the remote served beside `served`, and this root has never been served; it is then
 /// exempt from the redactions at the `@redactions` head the remote served that the remote reports
-/// pending. Only once `local` reaches that head: this warehouse verified and took it, so a
+/// unapplied. Only once `local` reaches that head: this warehouse verified and took it, so a
 /// set the remote merely sent, or one it never served, exempts nothing. Nor is any redaction in
 /// `applied`, those this warehouse has applied, exempt.
 fn exempt_adoption(
@@ -1818,7 +1818,7 @@ fn exempt_adoption(
 
     let pending = RedactedSet::at(pending)?;
     let exempt =
-        pending.filtered(|hash| !applied.hashes.contains(hash) && served.reports_pending(hash));
+        pending.filtered(|hash| !applied.hashes.contains(hash) && served.reports_unapplied(hash));
     let withheld = pending.filtered(|hash| applied.hashes.contains(hash));
     let exempted = exempt.hashes.clone();
 
