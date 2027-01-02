@@ -6278,7 +6278,7 @@ async fn fetch_tree_closures(
 ///
 /// The record's readers take no lock, and one may read while this appends. Every object a local
 /// ref reaches is present or already recorded, so what this appends, absent and unrecorded, no
-/// local ref reaches yet: a reader that misses the append judges nothing that leans on it.
+/// local ref reaches yet, except beneath a tree this replaced and no reader could read: a reader that misses the append judges nothing that leans on it.
 ///
 /// # Arguments
 /// * `client` - The remote.
@@ -6303,18 +6303,23 @@ pub async fn fetch_cache(
 
 /// Record what is absent beneath `roots`, the root trees a cache's fetch skipped, after fetching
 /// what the store holds there only as a delta whose base is lost. That object cannot be left to its
-/// record as an absent one is: a sweep finds it present and has to read it.
+/// record as an absent one is: a sweep finds it present and has to read it. Such a file the walk
+/// leaves out is recorded unavailable where the host withholds it, as any fetch does.
 ///
 /// # Returns
 /// * `Ok(usize)`   - How many objects were fetched.
 /// * `Err(String)` - If one could not be fetched, a closure could not be walked, or the record
 ///   could not be written. A tree fetched before the failure may stand over absent objects, so what
-///   is absent is recorded then too.
+///   is absent is recorded then too. What could not be fetched is not.
 async fn record_skipped_content(client: &RemoteClient, roots: &[String]) -> Result<usize, String> {
     match fetch_broken_under(client, roots).await {
         Ok((fetched, absent)) => {
+            client.record_withheld_skips()?;
             sealed_utils::record_absences(&absent)?;
-            Ok(fetched)
+            if !fetched.is_empty() {
+                sealed_utils::forget_filled(fetched.iter())?;
+            }
+            Ok(fetched.len())
         }
         Err(why) => Err(match sealed_utils::record_absences_under(roots) {
             Ok(()) => why,
@@ -6326,11 +6331,11 @@ async fn record_skipped_content(client: &RemoteClient, roots: &[String]) -> Resu
 }
 
 /// Fetch what the store holds beneath `roots` only as a delta whose base is lost, except what a
-/// walk leaves out ([`RemoteClient::skip_set`]). Returns how many it fetched and what is absent.
+/// walk leaves out ([`RemoteClient::skip_set`]). Returns what it fetched and what is absent.
 async fn fetch_broken_under(
     client: &RemoteClient,
     roots: &[String],
-) -> Result<(usize, Vec<String>), String> {
+) -> Result<(HashSet<String>, Vec<String>), String> {
     let skip = client.skip_set(true)?;
     let mut asked: HashSet<String> = HashSet::new();
 
@@ -6339,7 +6344,10 @@ async fn fetch_broken_under(
         let broken: HashSet<String> = found.broken.into_iter().collect();
 
         if broken.is_empty() {
-            return Ok((asked.len(), found.absent));
+            for hash in &found.left_out {
+                client.skips_file(&skip, hash);
+            }
+            return Ok((asked, found.absent));
         }
         if let Some(hash) = broken.intersection(&asked).next() {
             return Err(format!("Object {} was fetched, and still cannot be rebuilt.", hash));
@@ -7273,10 +7281,12 @@ async fn fetch_missing_objects_in_chunks(
     chunk_size: usize,
 ) -> Result<usize, String> {
     let mut missing: Vec<String> = Vec::new();
-
-    for hash in hashes {
-        if !crate::util::whole_objects::is_held_whole(hash)? {
-            missing.push(hash.clone());
+    {
+        let held = crate::util::whole_objects::HeldWhole::default();
+        for hash in hashes {
+            if !held.is_held(hash)? {
+                missing.push(hash.clone());
+            }
         }
     }
 
@@ -24034,13 +24044,16 @@ mod tests {
     }
 
     /// A cache's fetch replaces a tree, the recipe in it and that recipe's chunk, each held only as
-    /// a delta whose base is lost. It records what is absent, and what it may not ask for, without
-    /// asking: a withheld file, and a chunk that only a withheld recipe names. When the last fetch
-    /// fails, what is absent beneath the tree it did replace is recorded all the same.
+    /// a delta whose base is lost, and removes the tree's record. It records what is absent, and does
+    /// not ask for a file it skips, nor for a chunk that only a skipped recipe names. Neither goes
+    /// into the record of what the origin holds; the one the host withholds is recorded unavailable.
+    /// When the last fetch fails, what is absent beneath the tree it did replace is recorded all the
+    /// same, and the object it was refused is not.
     ///
-    /// Revert: record without fetching → the tree is unreadable and recorded; judge a chunk or a
-    /// file without `skip` → the withheld one is asked for and the fetch fails; return the error
-    /// without recording → nothing is recorded in the second round.
+    /// Revert: record without fetching → the tree is unreadable; judge a chunk or a file without
+    /// `skip` → the skipped one is asked for and the fetch fails; return the error without
+    /// recording → the absent file is not recorded in the second round; put broken objects with the
+    /// absent ones → the refused chunk is recorded; keep the filled records → the tree's stays.
     #[test]
     fn a_cache_fetch_replaces_what_it_cannot_rebuild_beneath_a_skipped_root() {
         use crate::enums::dir_entry_type::DirEntryType;
@@ -24056,14 +24069,15 @@ mod tests {
             let _scratch = Scratch::new(&format!("cache-skipped-lost-base-{}", is_chunk_served));
             crate::util::origin_utils::write_for_tests("http://origin.test");
             let (recipe, chunk) = recipe_of_one_chunk();
-            let [absent, withheld, withheld_chunk] =
-                [&b"absent"[..], b"withheld", b"a withheld chunk"].map(blob);
-            let withheld_recipe =
-                store_recipe(&[(withheld_chunk.hash.clone(), 16), (chunk.hash.clone(), 14)]);
+            let [absent, skipped, skipped_chunk, withheld] =
+                [&b"absent"[..], b"skipped", b"a skipped chunk", b"withheld"].map(blob);
+            let skipped_recipe =
+                store_recipe(&[(skipped_chunk.hash.clone(), 15), (chunk.hash.clone(), 14)]);
             let tree_hash = store_tree(&[
                 ("absent.txt", &absent.hash, DirEntryType::Normal),
                 ("big.bin", &recipe.hash, DirEntryType::NormalChunked),
-                ("withheld.bin", &withheld_recipe, DirEntryType::NormalChunked),
+                ("skipped.bin", &skipped_recipe, DirEntryType::NormalChunked),
+                ("skipped.txt", &skipped.hash, DirEntryType::Normal),
                 ("withheld.txt", &withheld.hash, DirEntryType::Normal),
             ]);
             let tree = crate::model::object::loose_object::LooseObject {
@@ -24073,7 +24087,8 @@ mod tests {
             };
             file_utils::remove_file(file_utils::get_path_for_object_file(&tree_hash).unwrap())
                 .unwrap();
-            [&tree, &recipe, &chunk, &withheld, &withheld_chunk]
+            sealed_utils::append(&[(sealed_utils::SealOp::Record, &tree_hash)]).unwrap();
+            [&tree, &recipe, &chunk, &skipped, &skipped_chunk, &withheld]
                 .into_iter()
                 .for_each(put_on_a_lost_base);
             let mut served = HashMap::from(
@@ -24085,24 +24100,30 @@ mod tests {
             }
             let remote = FakeOffloadingRemote::start(303, Vec::new(), served);
             let client = RemoteClient::new(&remote.url, None).unwrap();
-            client.skip_files(HashSet::from([withheld.hash.clone(), withheld_recipe.clone()]));
+            client.skip_files(HashSet::from([skipped.hash.clone(), skipped_recipe.clone()]));
+            let statement = ("a takedown".to_string(), None);
+            *client.withheld.write().unwrap() =
+                Arc::new(BTreeMap::from([(withheld.hash.clone(), statement)]));
 
             let fetched = runtime.block_on(record_skipped_content(&client, &[tree_hash]));
 
             assert_eq!(fetched.ok(), is_chunk_served.then_some(3));
             let recorded = sealed_utils::read_sealed().unwrap();
-            for (object, asked, is_recorded) in [
-                (&tree, true, false),
-                (&recipe, true, false),
-                (&chunk, true, !is_chunk_served),
-                (&absent, false, true),
-                (&withheld, false, true),
-                (&withheld_chunk, false, true),
+            let unavailable = crate::util::unavailable::read_unavailable().unwrap();
+            assert_eq!(unavailable.lacks(&withheld.hash).unwrap(), is_chunk_served);
+            for (object, asked, is_recorded, is_whole) in [
+                (&tree, true, !is_chunk_served, true),
+                (&recipe, true, false, true),
+                (&chunk, true, false, is_chunk_served),
+                (&absent, false, true, false),
+                (&skipped, false, false, false),
+                (&skipped_chunk, false, false, false),
+                (&withheld, false, false, false),
             ] {
                 let path = format!("/v1/objects/{}", object.hash);
                 assert_eq!(remote.hits_for(&path) > 0, asked, "{}", object.hash);
                 assert_eq!(recorded.contains(&object.hash), is_recorded, "{}", object.hash);
-                assert_eq!(is_readable(object), !is_recorded, "{}", object.hash);
+                assert_eq!(is_readable(object), is_whole, "{}", object.hash);
             }
         }
     }
