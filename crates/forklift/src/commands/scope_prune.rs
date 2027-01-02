@@ -285,10 +285,11 @@ pub(crate) struct ScopePruneReport {
     /// design, not pending a future repack.
     retained_shared: usize,
 
-    /// Candidates kept because the remote withholds or redacted them, or content beneath them, which
-    /// it may not serve again: the content, a chunked file's chunks, and the trees on the way to
-    /// either. A later prune frees what is withheld once the withholding ends, and the trees above
-    /// redacted content once `redact apply` deleted the copy.
+    /// Candidates kept because the remote withholds or redacted them or content beneath them, or has
+    /// not decided a redaction of it, so it may not serve it again: the content, a chunked
+    /// file's chunks, and the trees on the way to either. A later prune frees what is withheld once
+    /// the withholding ends, and the trees above redacted content once `redact apply` deleted the
+    /// copy.
     kept_withheld: usize,
 
     /// Candidates kept because the remote did not confirm it has them or content beneath them,
@@ -441,10 +442,10 @@ impl CommandOutput for ScopePruneReport {
 
         if self.kept_withheld > 0 {
             println!(
-                "{} object(s) were kept because the remote withholds or redacted them, or content \
-                beneath them, and may not serve it again. To delete redacted copies no pallet \
-                head or checkout here still names, run \"forklift lower\", then \"forklift \
-                redact apply\", which also names what still holds one.",
+                "{} object(s) were kept because the remote withholds or redacted them or content \
+                beneath them, or is still settling whether it does, and may not serve it again. To \
+                delete redacted copies no pallet head or checkout here still names, run \"forklift \
+                lower\", then \"forklift redact apply\", which also names what still holds one.",
                 self.kept_withheld
             );
         }

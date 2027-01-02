@@ -134,9 +134,9 @@ pub(crate) struct EvictReport {
     /// picking bay, a trust pin, or staged work.
     kept_local: usize,
 
-    /// Objects kept because the origin withholds or redacted them or content beneath them, which it
-    /// may not serve again: the content, a chunked file's chunks, and the trees on the way to
-    /// either.
+    /// Objects kept because the origin withholds or redacted them or content beneath them, or has
+    /// not decided a redaction of it, so it may not serve it again: the content, a chunked
+    /// file's chunks, and the trees on the way to either.
     kept_withheld: usize,
 
     /// Objects kept because the origin did not confirm it has them or content beneath them, though
@@ -228,10 +228,10 @@ impl CommandOutput for EvictReport {
 
         if self.kept_withheld > 0 {
             println!(
-                "{} object(s) were kept because the origin withholds or redacted them, or content \
-                beneath them, and may not serve it again. To delete redacted copies no pallet \
-                head or checkout here still names, run \"forklift lower\", then \"forklift \
-                redact apply\", which also names what still holds one.",
+                "{} object(s) were kept because the origin withholds or redacted them or content \
+                beneath them, or is still settling whether it does, and may not serve it again. To \
+                delete redacted copies no pallet head or checkout here still names, run \"forklift \
+                lower\", then \"forklift redact apply\", which also names what still holds one.",
                 self.kept_withheld
             );
         }

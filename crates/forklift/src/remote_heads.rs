@@ -15,7 +15,7 @@ pub(crate) struct RemoteHistory {
     /// The heads whose history the remote holds (see [`held_by_remote`]).
     pub heads: Vec<String>,
 
-    /// The content the remote withholds or redacted, from the same handshake
+    /// The content the remote withholds, redacted or has not decided, from the same handshake
     /// ([`WarehouseInfo::unserved`]): it may not serve it although its heads name it, so a copy here
     /// is never freed on the remote's account.
     ///

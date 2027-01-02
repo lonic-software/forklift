@@ -7492,9 +7492,10 @@ fn an_applied_redaction_reads_as_applied_after_the_deadline() {
     assert_eq!(state, Some(ServedRedactionState::DeletionOwed));
 }
 
-/// A request whose time is spent starts no scan: the redaction answers `503`, and its item is left
-/// for a request with time to start it.
-// Revert: start the scan whatever the time → the item is written → red.
+/// A request whose time is spent starts no scan: the redaction answers `503`, the handshake lists it
+/// `undecided`, and its item is left for a request with time to start it.
+// Revert: start the scan whatever the time → the item is written → red. Revert: list an undecided
+// redaction `pending` → red.
 #[test]
 fn a_request_out_of_time_starts_no_scan() {
     let (_area, head, redactions, leak) = unplanted_redaction("redaction-no-start", "leaked\n");
@@ -7503,6 +7504,11 @@ fn a_request_out_of_time_starts_no_scan() {
     let late = head.with_deadline(std::time::SystemTime::now());
     let err = late.object_get(&leak).expect_err("undecided");
     assert_eq!(err.status, Status::ServiceUnavailable, "{}", err.message);
+    assert_eq!(
+        served_state(&late, &leak),
+        Some(ServedRedactionState::Undecided),
+        "the handshake never calls content it refuses pending"
+    );
     assert_eq!(late.refs.get_redaction(&leak).expect("item"), None, "no scan was started");
 }
 

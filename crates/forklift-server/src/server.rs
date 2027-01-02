@@ -2405,7 +2405,15 @@ fn log_trust_copy(copy: office_utils::TrustCopyLevel) {
 /// warehouse, or keeps a copy a bay here still holds. Nothing is walked: what holds a pending one
 /// is the scan's business after each ref write, not every handshake's. A cell this build cannot
 /// read is not reported.
-fn served_redactions() -> Result<Vec<ServedRedaction>, HandlerError> {
+///
+/// While an apply is owed, `warehouse` serves no content ([`await_applies`]), and that apply may
+/// still apply any unapplied one: each is reported undecided.
+fn served_redactions(warehouse: &WarehouseHandle) -> Result<Vec<ServedRedaction>, HandlerError> {
+    // Read before the applied record: an apply that ends between the two then shows in the record.
+    let unapplied = match warehouse.applies_closed() {
+        true => ServedRedactionState::Undecided,
+        false => ServedRedactionState::Pending,
+    };
     let applied = read_applied()?;
     // Deleted is claimed only on seeing the object and its owed chunks absent: a journal or a store
     // that cannot be read reports the deletion owed, as a handshake must not fail over one object.
@@ -2418,7 +2426,7 @@ fn served_redactions() -> Result<Vec<ServedRedaction>, HandlerError> {
         .map(|attributed| {
             let hash = attributed.redaction.hash.clone();
             let state = match applied.contains(&hash) {
-                false => ServedRedactionState::Pending,
+                false => unapplied,
                 true => match (file_utils::does_object_exist(&hash), &owing_chunks) {
                     (Ok(false), Ok(owing)) if !owing.contains(&hash) => {
                         ServedRedactionState::Deleted
@@ -4163,6 +4171,7 @@ async fn get_warehouse(
         Err(error) => return error_response(error),
     };
 
+    let applying = Arc::clone(&warehouse);
     let result = request_blocking(warehouse, move || {
         let mut pallets = std::collections::BTreeMap::new();
 
@@ -4194,7 +4203,7 @@ async fn get_warehouse(
                     .map_err(damage_refusal)?
                     .named,
             ),
-            redactions: Some(served_redactions()?),
+            redactions: Some(served_redactions(&applying)?),
             withheld: Some(served_withheld()?),
             // `PUT /v1/withheld/{hash}/recipe` records the digest of a withheld recipe this head
             // never held a copy of.

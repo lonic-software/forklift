@@ -87,10 +87,10 @@ pub struct PrunePlan {
     /// can tell the two apart instead of leaving the reason unstated.
     pub retained_shared: usize,
 
-    /// Candidates kept because the remote withholds or redacted them, or they lead to such content:
-    /// the file's content, a recipe's chunks, and the trees on the way to either under the pruned
-    /// path. The remote may not serve it again, so the copy here stays; neither lifting nor a later
-    /// prune frees it while the remote lists it.
+    /// Candidates kept because the remote withholds or redacted them, or has not decided a
+    /// redaction of them, or they lead to such content: the file's content, a recipe's chunks, and
+    /// the trees on the way to either under the pruned path. The remote may not serve it again, so
+    /// the copy here stays; neither lifting nor a later prune frees it while the remote lists it so.
     pub kept_withheld: usize,
 
     /// Candidates kept because the remote did not confirm it has them, or they lead to such

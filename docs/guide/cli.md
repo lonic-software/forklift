@@ -2261,9 +2261,10 @@ since reopening proposes the same head), the mirror's once the remote holds it a
 pallet's once the delete leaves the undo journal. No ref names a copy's history, so there is
 nothing to lift: run `forklift heal`, which rebuilds such a pallet from its copy or says why it
 cannot. History a copy and a deleted pallet both hold counts as the copy's. Content the remote's host withholds, or
-that the remote redacted, is never freed either, nor the folders above it under the path
-(`kept_withheld`), since the remote may not serve it again. To delete redacted copies no
-pallet head or checkout here still names, run `lower`, then `redact apply`, which also names what still
+that the remote redacted or is still deciding whether to redact, is never freed either, nor the
+folders above it under the path (`kept_withheld`), since the remote may not serve it again.
+To delete redacted copies no pallet head or checkout here still names, run `lower`, then
+`redact apply`, which also names what still
 holds one; the next prune frees the folders. Before it frees anything the prune also asks the remote
 which of the objects under the path it has, in batches, and refuses if the remote does not answer.
 What the remote lacks, as a server with a damaged store can while it still lists the history, is
@@ -2340,8 +2341,9 @@ It keeps every checkout's files (the base tree of the main checkout and of each 
 stash, an unfinished consolidation or pick needs (`kept_local`). Content the origin's host withholds
 (the server lists it when asked, as for a legal takedown) stays too, since the origin may not serve
 it again: a withheld file's content, a withheld chunked file's chunks, and the folders above them
-(`kept_withheld`). Content the origin redacted stays and is counted the same way. To delete redacted
-copies no pallet head or checkout here still names, run `lower`, then `redact apply`, which also names
+(`kept_withheld`). Content the origin redacted, or is still deciding whether to redact, stays
+and is counted the same way. To delete redacted copies no pallet head or checkout here still names,
+run `lower`, then `redact apply`, which also names
 what still holds one; the next eviction frees the folders. The eviction then asks the origin which
 of the objects it has, in batches, and refuses if the origin does not answer. What the origin lacks
 though its history names it is kept, with the folders above it (`kept_unconfirmed`): the copy here

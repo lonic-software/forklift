@@ -274,6 +274,8 @@ entry per redacted object hash, with the state the remote holds it in:
 - `pending`: recorded, not applied. A pallet head, a deleted pallet's tombstone or metadata
   history on the remote still names the content, and the remote keeps serving it until none
   does.
+- `undecided`: recorded, and the remote has not decided whether it applies. Until it has, it
+  does not serve the content, and it may apply the redaction as soon as it can decide.
 - `deletion_owed`: applied. The remote refuses the content on every route (below), and its copy,
   or a chunk only that content named, is still to be deleted.
 - `deleted`: applied, and the remote holds no copy of the content, nor a chunk only it named,
@@ -284,12 +286,13 @@ names the content, after each ref update or `DELETE`. Applying is permanent: an 
 pending again. forklift-server applies before it answers the write, so a client that lifted and
 then reads the handshake sees what its lift let apply. The deletion that follows is not waited
 for. An apply that fails is logged and the write is answered all the same: the ref is written, and
-what the apply found stays pending, its content unserved (below), until a later write, or the
-server's retry, applies it.
+what the apply found stays unapplied, listed `undecided` and its content unserved (below), until
+a later write, or the server's retry, applies it.
 
 forklift-server serves no content while an apply may be owed: from just before a ref update or
 `DELETE` it takes may land until an apply that began after it returned has decided every
-redaction, and, when it serves a warehouse anew, until its first apply has. The content routes
+redaction, and, when it serves a warehouse anew, until its first apply has. Meanwhile its
+handshake lists every redaction it has not applied as `undecided`. The content routes
 (`GET` of an object, `objects/batch` and `bundle`) wait for that, up to 10 seconds, and
 then answer `503`; a request refused for what it asks is refused first. An apply that fails, or
 cannot tell whether a head still names a redaction, leaves it owed, and the server retries it
@@ -307,8 +310,9 @@ all the same. The first judge of a redaction reads every pallet's tree and every
 history, which may take several requests. What it found is kept, so later judges read the pallet
 heads, plus the parents of a metadata pallet seen naming the content whose head has moved. A
 redaction it cannot decide within the request is not served: `GET`, `PUT` and `upload-targets`
-answer `503` with `Retry-After`, and `batch` leaves the object out. A lift commit naming
-an applied redaction's hash is refused with `410`, and its staged copy is dropped, never
+answer `503` with `Retry-After`, `batch` leaves the object out, and the handshake lists it
+`undecided`. A lift commit naming an applied redaction's hash is refused with `410`, and its
+staged copy is dropped, never
 promoted; so does the staging verifier. Both check before they promote and again after it, so
 a copy whose promotion was under way when the redaction applied is deleted once written. The
 first request that finds a redaction applied deletes the copies the store keeps of a blob: its
@@ -339,9 +343,14 @@ the content and serves the warehouse again. A deletion it cannot carry out (the 
 end in time, or a command run on the server's machine holds the warehouse) stays owed. The server
 retries it later, waiting longer each time, at the next write, and whenever it serves the warehouse
 anew, including at startup. A copy that a bay on the server's machine still holds is kept, and the
-redaction stays `deletion_owed`. A client reads a state it does not know as neither pending nor applied: it still
-uploads the content when a lift needs it, and refuses to take a head that names it. A head that
-does not apply redactions sends `null` or omits the field; a client then treats every redaction
+redaction stays `deletion_owed`.
+
+A client takes a head naming an `undecided` redaction's content as it takes one naming a `pending`
+one's, but keeps its own copy, which `store evict` and `scope prune` free for a `pending` one. It
+reads a state it does not know as neither pending nor applied: it still uploads the content when a
+lift needs it, and refuses to take a head that names it.
+
+A head that does not apply redactions sends `null` or omits the field; a client then treats every redaction
 the remote's `@redactions` pallet holds as pending.
 
 `withheld` (additive) lists the content this remote's host withholds: a takedown, the host's act

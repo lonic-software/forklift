@@ -779,7 +779,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 let state = match verdicts.get(&hash) {
                     Some(Verdict::Applied { deleted: true }) => ServedRedactionState::Deleted,
                     Some(Verdict::Applied { deleted: false }) => ServedRedactionState::DeletionOwed,
-                    _ => ServedRedactionState::Pending,
+                    Some(Verdict::Undecided(_)) => ServedRedactionState::Undecided,
+                    Some(Verdict::Pending) | None => ServedRedactionState::Pending,
                 };
 
                 ServedRedaction { hash, state }

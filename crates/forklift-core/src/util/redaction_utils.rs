@@ -1507,15 +1507,14 @@ impl<'a> Served<'a> {
         }
     }
 
-    /// Whether the remote reports the redaction of `hash` pending: with no report, every one it
-    /// holds is; with one, only those it lists in that state.
+    /// Whether the remote reports the redaction of `hash` pending or undecided: with no report,
+    /// every one it holds is pending; with one, only those it lists in such a state.
     fn reports_pending(&self, hash: &str) -> bool {
         match self.report {
             None => true,
-            Some(report) => report.iter().any(|redaction| {
-                redaction.hash == hash
-                    && redaction.state == crate::model::remote::ServedRedactionState::Pending
-            }),
+            Some(report) => report
+                .iter()
+                .any(|redaction| redaction.hash == hash && redaction.state.is_unapplied()),
         }
     }
 }
