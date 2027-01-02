@@ -1083,6 +1083,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   for it and stores it. A lift offers only what its new parcels change, so `heal` is still what
   finds the loss. A local warehouse also stores such a version again when it next writes it.
 
+- **`scope prune` and `store evict` keep a chunk a serverless remote has not decided.** While that
+  head works out whether a redacted or withheld file's chunks are still needed, it does not serve
+  them, but it told a client about to free its own copies that it had them. It now lists them as
+  missing, so the copies are kept. `remote move` also no longer misses that the new server withholds
+  such a file.
+
 - **`store compact` names `heal` when it skips a damaged file.** It said to run `forklift audit`,
   which can miss such damage. The guides now name `heal` as the check for content a warehouse or a
   served root has lost, which a lift does not notice.

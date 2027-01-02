@@ -2409,8 +2409,9 @@ fn log_trust_copy(copy: office_utils::TrustCopyLevel) {
 /// While an apply is owed, `warehouse` serves no content ([`await_applies`]), and that apply may
 /// still apply any unapplied one: each is reported undecided.
 fn served_redactions(warehouse: &WarehouseHandle) -> Result<Vec<ServedRedaction>, HandlerError> {
-    // The order matters. A redaction listed here was owed its apply before it was recorded, so the
-    // apply still shows as owed below, or has ended and shows in the applied record read after it.
+    // The order matters. For a redaction pushed through this server, or recorded before it started,
+    // an apply that has not decided it shows as owed below; one that applied it shows in the record
+    // read after.
     let recorded = redaction_utils::read_redactions().map_err(internal)?;
     ref_write_test_checkpoint(HANDSHAKE_LISTED_SEAM);
     let unapplied = match warehouse.applies_closed() {
@@ -13469,8 +13470,9 @@ mod tests {
     /// being answered: one recorded after the list was read is left out, and one applied after the
     /// handshake saw the apply owed is listed applied.
     ///
-    /// Revert: look at whether an apply is owed before reading the list → the first is `pending` →
-    /// red. Read the applied record before looking → the second is `pending` → red.
+    /// Revert: swap the list and the look at whether an apply is owed, around the checkpoint between
+    /// them → the first is `pending` → red. Read the applied record before looking → the second is
+    /// `undecided` → red.
     #[test]
     fn a_handshake_lists_no_redaction_pending_that_moved_meanwhile() {
         use forklift_core::util::redaction_utils::{Redaction, record_redaction};

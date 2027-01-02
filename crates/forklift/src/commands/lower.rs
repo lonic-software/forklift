@@ -397,7 +397,7 @@ async fn lower_working_pallet(
         &shift_utils::collect_collisions(&ops, &removed_dirs)?,
     )?;
     shift_utils::ensure_writes_present(&ops)?;
-    // The head is the remote's as it served it, so a redaction the remote holds pending does not
+    // The head is the remote's as it served it, so a redaction the remote has not applied does not
     // refuse it, in a root never served.
     let served = redaction_utils::Served::adopting(remote_head, info);
     redaction_utils::refuse_redacted_writes(
@@ -974,7 +974,7 @@ async fn lower_named_pallet(
 /// Move the ref of `pallet`, which no bay here is lowering, from `expected` to `new` (the head
 /// `served` carries, or a repair of it), recording `moved` as the outcome and the served head as a
 /// held head once the ref holds `new`. The write adopts what the remote served, so writing its
-/// head as it is is exempt from the redactions it holds pending, in a root never served; a repair
+/// head as it is is exempt from the redactions it has not applied, in a root never served; a repair
 /// is checked in full. A write that reported an error can still have landed, so the ref read back
 /// decides.
 fn write_named_head(

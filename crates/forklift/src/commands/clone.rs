@@ -892,7 +892,7 @@ async fn franchise_into_prepared_target(
 
     // A clone fills a fresh warehouse (a resume discarded every ref), so the pallet is unborn
     // here. The write stands only on the trust the history was verified against. It adopts the
-    // remote's head, so a redaction the remote holds pending does not refuse it; a repair is a
+    // remote's head, so a redaction the remote has not applied does not refuse it; a repair is a
     // new parcel, and is checked in full.
     let served = forklift_core::util::redaction_utils::Served::adopting(&remote_head, &info);
     pallet_utils::adopt_pallet_head(

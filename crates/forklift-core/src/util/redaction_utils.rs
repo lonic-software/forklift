@@ -1230,7 +1230,7 @@ impl StagingGuard {
 /// redaction removed, before the bay is touched: the head write it leads to would be refused too,
 /// but only once the content had reached the bay. Judged after the presence phase, which makes
 /// every recipe they write readable. `adopting` is what the remote served when the checkout takes
-/// its head as it is, which the head write then adopts: the redactions it holds pending are not
+/// its head as it is, which the head write then adopts: the redactions it has not applied are not
 /// judged here either, while this root has never been served (see [`check_head_write`]). `doing`
 /// names the operation; `next_step` is given the path.
 pub fn refuse_redacted_writes(
@@ -1317,7 +1317,7 @@ pub struct RedactionCheck {
     /// What a partial warehouse's walk skipped as absent.
     skipped: HashSet<String>,
 
-    /// Whether the check exempted what the remote holds pending, as an adoption into a root never
+    /// Whether the check exempted what the remote has not applied, as an adoption into a root never
     /// served (see [`check_head_write`]).
     adopted: bool,
 
