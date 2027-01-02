@@ -9,7 +9,7 @@
 //! storage, no S3 or DynamoDB required.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -38,7 +38,9 @@ use forklift_core::model::remote::{
 use forklift_core::util::authority_utils::Principal;
 use forklift_core::util::office_utils::{self, OFFICE_PALLET_NAME};
 use forklift_core::util::pallet_utils;
-use forklift_core::util::redaction_utils::{REDACTIONS_PALLET_NAME, WalkObjects};
+use forklift_core::util::redaction_utils::{
+    LocalObjects, REDACTIONS_PALLET_NAME, WalkObjects, walk_files,
+};
 use forklift_core::util::{bundle_utils, file_utils, object_utils, sign_utils};
 
 // ---------------------------------------------------------------------------------------
@@ -955,6 +957,8 @@ fn recorded_redactions(area: &Area, dir: &str, contents: &[&str]) -> (Vec<String
 /// Plant `new` on meta pallet `name` past every check, as `plant` does a user pallet.
 fn plant_meta(refs: &MemoryRefStore, name: &str, expected: Option<&str>, new: &str) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
+    let anchor = refs.get_trust().expect("read trust").map(|(_, bytes)| bytes);
+    let seal = refs.get_item(ItemKey::TrustSeal).expect("read the seal");
     let outcome = refs
         .compare_and_set_head(
             pallet_utils::PalletNamespace::Meta,
@@ -963,9 +967,9 @@ fn plant_meta(refs: &MemoryRefStore, name: &str, expected: Option<&str>, new: &s
             new,
             OfficePrecondition::NotConsumed,
             RedactionsPrecondition::NotConsumed,
+            anchor.as_deref(),
             None,
-            None,
-            None,
+            seal.as_deref(),
             &fence,
             &request_token(),
         )
@@ -2847,7 +2851,7 @@ fn bundled(area: &Area, name: &str, answer: BatchResult, requested: &[String]) -
 
     prepare(area, name);
     let _scope = StorageRootScope::enter(&area.path(name));
-    let admission: std::collections::HashSet<String> = requested.iter().cloned().collect();
+    let admission: HashSet<String> = requested.iter().cloned().collect();
     bundle_utils::import_streamed_bundle(&bundle[..], admission).expect("the bundle imports");
 
     requested
@@ -6256,38 +6260,82 @@ fn an_anchor_adopting_history_that_lacks_any_one_object_is_refused() {
     forget(&warm);
 }
 
-/// A first anchor's adopted history is held strictly: one naming content a redaction applied
-/// here took away is refused, as on the served root, since every warehouse that adopts the pin
-/// fetches it whole from here and the head can never serve it.
-// Revert: tolerate the applied redactions in `require_adopted_history` → the anchor lands → red.
-#[test]
-fn a_first_anchor_adopting_history_naming_redacted_content_is_refused() {
-    let area = Area::new("first-anchor-adopts-redacted");
-    prepare(&area, "wh");
+/// The office of a fresh warehouse in `area`, its head, and the content hash of one of its records.
+fn office_with_a_record(area: &Area) -> (Harvest, String, String) {
+    prepare(area, "wh");
     area.forklift("wh", &["office", "enroll"]);
-    area.write_file("wh/app.txt", "v1\n");
-    area.forklift("wh", &["load", "."]);
-    area.forklift("wh", &["stack", "-m", "signed"]);
 
     let office = harvest(&area.path("wh"));
     let office_head = office.head_of(&format!("@{}", OFFICE_PALLET_NAME)).expect("office head");
-    let (record, content) = {
-        let _scope = StorageRootScope::enter(&area.path("wh"));
-        let mut tree = object_utils::load_tree(
-            &object_utils::load_parcel(&office_head).expect("parcel").tree_hash,
+    let _scope = StorageRootScope::enter(&area.path("wh"));
+    let root = object_utils::load_parcel(&office_head).expect("parcel").tree_hash;
+    let record = walk_files(&root, &LocalObjects::default(), &mut HashSet::new(), &mut |file| {
+        Some(file.to_string())
+    })
+    .expect("the office tree")
+    .expect("the office tree names a record");
+
+    (office, office_head, record)
+}
+
+/// Assert that `head`, which holds `office` but never serves `record`, refuses a first anchor
+/// adopting it with a message ending in `why`, and still takes one that adopts nothing and then a
+/// re-genesis over that office.
+fn assert_unserved_record_refuses_only_a_first_anchor(
+    head: &Head<MemoryObjectStore, MemoryRefStore>,
+    office: &Harvest,
+    office_head: &str,
+    record: &str,
+    why: &str,
+) {
+    head.objects.put_verified(record, &office.objects[record]).expect("store the record");
+    let boundary: Vec<String> =
+        head.refs.list_refs().expect("heads").live.into_iter().map(|(_, head)| head).collect();
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        boundary: boundary.clone(),
+        adopts: Some(office_head.to_string()),
+        ..office.trust.clone().expect("trust")
+    };
+
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("no clone could fetch it");
+    assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
+    assert_eq!(
+        err.message,
+        format!(
+            "The trust anchor adopts office head {}, but no warehouse could fetch that history \
+            from this server. {}",
+            office_head, why
         )
-        .expect("the office tree");
-        let record = loop {
-            if let Some((_, file)) = tree.get_files().next() {
-                break file.hash.clone();
-            }
-            let (_, subtree) = tree.get_subtrees().next().expect("the office tree names a record");
-            tree = object_utils::load_tree(&subtree.hash).expect("a subtree");
-        };
-        let content =
-            String::from_utf8(object_utils::load_blob(&record).expect("the record").content)
-                .expect("text");
-        (record, content)
+    );
+    assert!(head.refs.get_trust().expect("read trust").is_none(), "no anchor is written");
+
+    let first = TrustAnchorDto { adopts: None, ..anchor };
+    assert_eq!(
+        head.put_trust(&Principal::Static, &first).expect("it adopts nothing"),
+        TrustResult::Established
+    );
+    plant_meta(&head.refs, OFFICE_PALLET_NAME, None, office_head);
+    let reset = TrustAnchorDto { boundary, ..re_genesis(&first, office_head, 'c') };
+    assert_eq!(
+        head.put_trust(&Principal::Static, &reset).expect("the office is held already"),
+        TrustResult::Established
+    );
+    assert!(head.objects.exists(record).expect("exists"), "the record was stored throughout");
+}
+
+/// A first anchor whose adopted history names content a redaction applied here covers is refused,
+/// whether the content is gone or still stored, since this head never serves it.
+// Revert: tolerate the applied redactions in `require_adopted_history` → the anchor lands → red.
+// Revert: judge only what is withheld in `unserved_adopted_history` → the stored half lands → red.
+#[test]
+fn a_first_anchor_adopting_history_naming_redacted_content_is_refused() {
+    let area = Area::new("first-anchor-adopts-redacted");
+    let (office, office_head, record) = office_with_a_record(&area);
+    let content = {
+        let _scope = StorageRootScope::enter(&area.path("wh"));
+        String::from_utf8(object_utils::load_blob(&record).expect("the record").content)
+            .expect("text")
     };
 
     // A meta pallet's content is never redacted where its history names it, so the redaction is
@@ -6322,6 +6370,14 @@ fn a_first_anchor_adopting_history_naming_redacted_content_is_refused() {
         head.put_trust(&Principal::Static, &anchor).expect_err("the pin names redacted content");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains(&record), "the refusal names the content: {}", err.message);
+
+    assert_unserved_record_refuses_only_a_first_anchor(
+        &head,
+        &office,
+        &office_head,
+        &record,
+        &format!("An applied redaction names {}.", record),
+    );
 }
 
 /// A first anchor adopting a head that is not office history is refused even with its history
@@ -8097,7 +8153,7 @@ fn chunked_leak(area: &Area) -> (Harvest, String, String, Vec<String>, Vec<Strin
                 .expect("the file")
         };
         let recipe = file_hash(&leaked, "big.bin");
-        let named: std::collections::HashSet<String> =
+        let named: HashSet<String> =
             object_utils::recipe_chunk_hashes(&file_hash(&main, "kept.bin"))
                 .expect("chunks")
                 .into_iter()
@@ -9475,34 +9531,14 @@ fn the_digest_intake_records_a_withheld_recipes_digest_from_an_uploaded_copy_and
     head.ref_update(&Principal::Static, "main", &update).expect("the host can judge the file now");
 }
 
-/// A first anchor's adopted history is held strictly over withheld content too, and the refusal
-/// says the host withholds it.
+/// A first anchor whose adopted history names content the host withholds is refused, whether the
+/// content is gone or still stored, and the refusal says the host withholds it.
 // Revert: drop the withheld note from `require_adopted_history`'s refusal → red.
+// Revert: judge only applied redactions in `unserved_adopted_history` → the stored half lands → red.
 #[test]
 fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     let area = Area::new("first-anchor-adopts-withheld");
-    prepare(&area, "wh");
-    area.forklift("wh", &["office", "enroll"]);
-    area.write_file("wh/app.txt", "v1\n");
-    area.forklift("wh", &["load", "."]);
-    area.forklift("wh", &["stack", "-m", "signed"]);
-
-    let office = harvest(&area.path("wh"));
-    let office_head = office.head_of(&format!("@{}", OFFICE_PALLET_NAME)).expect("office head");
-    let record = {
-        let _scope = StorageRootScope::enter(&area.path("wh"));
-        let mut tree = object_utils::load_tree(
-            &object_utils::load_parcel(&office_head).expect("parcel").tree_hash,
-        )
-        .expect("the office tree");
-        loop {
-            if let Some((_, file)) = tree.get_files().next() {
-                break file.hash.clone();
-            }
-            let (_, subtree) = tree.get_subtrees().next().expect("the office tree names a record");
-            tree = object_utils::load_tree(&subtree.hash).expect("a subtree");
-        }
-    };
+    let (office, office_head, record) = office_with_a_record(&area);
     let anchor = TrustAnchorDto {
         genesis: "e".repeat(64),
         adopts: Some(office_head.clone()),
@@ -9525,11 +9561,66 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains("host withholds"), "{}", err.message);
 
-    // FORK-486: a withheld item that does not read is the answer, not a plain refusal.
-    rewrite_withheld(&head.refs, &record, |item| item["version"] = serde_json::json!(2));
-    let err =
-        head.put_trust(&Principal::Static, &anchor).expect_err("the withheld items do not read");
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}", err.message);
+    // A withheld item that does not read is the answer, whether the content is gone or stored.
+    let mut version = serde_json::Value::Null;
+    rewrite_withheld(&head.refs, &record, |item| {
+        version = std::mem::replace(&mut item["version"], serde_json::json!(2));
+    });
+    for stored in [false, true] {
+        if stored {
+            head.objects.put_verified(&record, &office.objects[&record]).expect("store the record");
+        }
+        let err = head
+            .put_trust(&Principal::Static, &anchor)
+            .expect_err("the withheld items do not read");
+        assert_eq!(
+            refusal_code(&err.message),
+            Some(RefusalCode::WithheldDamaged),
+            "stored {}: {}",
+            stored,
+            err.message
+        );
+    }
+    rewrite_withheld(&head.refs, &record, |item| item["version"] = version);
+
+    assert_unserved_record_refuses_only_a_first_anchor(
+        &head,
+        &office,
+        &office_head,
+        &record,
+        &format!("This server's host withholds {}.", record),
+    );
+}
+
+/// A withheld hash that names a tree refuses no first anchor: a tree is no file's content, so this
+/// head serves it, though no request has settled the item yet.
+// Revert: read the withheld items without settling them → refused → red.
+#[test]
+fn a_first_anchor_adopting_history_whose_tree_a_host_withheld_lands() {
+    let area = Area::new("first-anchor-adopts-withheld-tree");
+    let (office, office_head, _) = office_with_a_record(&area);
+    let bytes = &office.objects[&office_head];
+    let tree = object_utils::parse_parcel_bytes(&office_head, bytes).expect("parcel").tree_hash;
+
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    for (hash, bytes) in &office.objects {
+        head.object_put(&Principal::Static, None, hash, bytes).expect("upload object");
+    }
+    plant(&head.refs, "main", &office_head);
+    withhold(&head, &tree);
+    assert!(!withheld_item(&head, &tree).settled, "no request has settled it");
+
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        boundary: vec![office_head.clone()],
+        adopts: Some(office_head),
+        ..office.trust.clone().expect("trust")
+    };
+    assert_eq!(
+        head.put_trust(&Principal::Static, &anchor).expect("a tree is served all the same"),
+        TrustResult::Established
+    );
+    assert!(served(&head, &tree), "a clone fetches it");
 }
 
 /// A file is withheld by its recipe, whose chunks are deleted first: a refusal over those chunks
@@ -9876,9 +9967,9 @@ fn a_withheld_format_marker_is_kept_from_settling() {
 }
 
 /// Every file content hash a parcel's tree names, read from the warehouse at `root`.
-fn tree_files(root: &Path, parcel: &str) -> std::collections::HashSet<String> {
+fn tree_files(root: &Path, parcel: &str) -> HashSet<String> {
     let _scope = StorageRootScope::enter(root);
-    let mut files = std::collections::HashSet::new();
+    let mut files = HashSet::new();
     let mut pending = vec![object_utils::load_parcel(parcel).expect("parcel").tree_hash];
     while let Some(hash) = pending.pop() {
         let tree = object_utils::load_tree(&hash).expect("tree");

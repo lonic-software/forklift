@@ -4779,8 +4779,8 @@ async fn put_signature(
 /// Refuse an anchor whose adopted office history this warehouse does not completely hold, since
 /// every warehouse that takes the anchor fetches that history from here.
 ///
-/// Strictly, nothing tolerated: a pin is served whole to every adopter, so one naming content this
-/// head withholds or redacted is a pin it can never serve.
+/// Strictly, nothing tolerated: content this head withholds or redacted has to be stored too. A
+/// first anchor naming any is refused even so ([`require_served_history`]).
 fn require_adopted_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> {
     // The closure check reads the packs this lists, which must be the ones on disk.
     pack_utils::refresh_cached_packs().map_err(internal)?;
@@ -4797,6 +4797,27 @@ fn require_adopted_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> 
 
         Err(unprocessable(refusal.for_client().to_string()))
     })
+}
+
+/// Refuse a first anchor whose adopted history, checked by [`require_adopted_history`], names
+/// content this head withholds or redacted: the head never serves it, so no clone could complete.
+///
+/// A re-genesis is not held to it. It adopts the office this head holds already, which no clone can
+/// fetch whether the reset lands or not, and a takedown is never lifted, so refusing would take away
+/// the reset for good. An anchor that adopts nothing passes without a read.
+fn require_served_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> {
+    if anchor.adopts.is_none() {
+        return Ok(());
+    }
+
+    let refusal = audit_utils::unserved_adopted_history(
+        anchor.adopts.as_deref(),
+        &read_applied()?,
+        &read_withheld()?,
+    )
+    .map_err(internal)?;
+
+    refusal.map_or(Ok(()), |refusal| Err(unprocessable(refusal)))
 }
 
 /// `PUT /v1/trust` — establish the trust anchor: the same one-way door it is locally.
@@ -4916,6 +4937,7 @@ async fn put_trust(
                 // `adopts` to held history — but every warehouse that adopts this anchor later
                 // fetches that history from here. The client uploads it before the anchor.
                 require_adopted_history(&anchor)?;
+                require_served_history(&anchor)?;
 
                 ref_write_test_checkpoint(TRUST_WRITE_SEAM);
 
@@ -16777,6 +16799,155 @@ mod tests {
         assert!(!root.join(".forklift").join("trust").exists(), "nothing is written");
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// A first anchor whose adopted history names content this head holds but never serves is
+    /// refused, for a record only a parcel behind the adopted head names too. A re-genesis over the
+    /// same office lands, and so does a first anchor while nothing is removed or adopted.
+    // Revert: drop `require_served_history` from the first anchor → the anchor lands → red.
+    // Revert: run it on the re-genesis too → the reset is refused → red.
+    // Revert: judge only one of the two sets in `unserved_adopted_history` → red.
+    // Revert: stop `unserved_adopted_history` at the adopted head → red.
+    #[tokio::test]
+    async fn a_first_anchor_adopting_history_this_head_never_serves_is_refused() {
+        let fixture = OfficeFixture::genesis("put-trust-unserved-keys");
+        let without_bob = office_utils::read_office_state().unwrap();
+        fixture.admit("bob", Role::Writer, Vec::new(), IdentityClass::Human, None);
+        let with_bob = office_utils::read_office_state().unwrap();
+
+        for case in ["nothing", "withheld", "applied"] {
+            let (root, _scope) = trust_warehouse(&format!("put-trust-unserved-{}", case));
+            let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
+            let stack = |state: &OfficeState, parents: Vec<String>| {
+                office_utils::build_and_sign_office_parcel(
+                    state,
+                    &fixture.admin,
+                    case.to_string(),
+                    &fixture.admin_key_id,
+                    parents,
+                )
+                .unwrap()
+            };
+            let older = stack(&with_bob, Vec::new());
+            let head = stack(&without_bob, vec![older.clone()]);
+            let records = |parcel: &str| {
+                let mut files = std::collections::BTreeSet::new();
+                redaction_utils::walk_files(
+                    &object_utils::load_parcel(parcel).unwrap().tree_hash,
+                    &redaction_utils::LocalObjects::default(),
+                    &mut std::collections::HashSet::new(),
+                    &mut |file| {
+                        files.insert(file.to_string());
+                        None::<()>
+                    },
+                )
+                .unwrap();
+                files
+            };
+            let record = records(&older).difference(&records(&head)).next().unwrap().clone();
+
+            let why = match case {
+                "nothing" => None,
+                "withheld" => {
+                    withholding::withhold(&record, "statement").unwrap();
+                    Some(format!("This server's host withholds {}.", record))
+                }
+                _ => {
+                    let applied = forklift_core::util::record_utils::to_bytes(
+                        "redactions-applied",
+                        2,
+                        [&record],
+                    );
+                    std::fs::write(forklift.join("redactions-applied"), applied).unwrap();
+                    Some(format!("An applied redaction names {}.", record))
+                }
+            };
+
+            let state = Arc::new(single_mode_state(root.clone()));
+            let put = |anchor| {
+                put_trust(
+                    State(Arc::clone(&state)),
+                    Extension(Principal::Open),
+                    Path(PathParams::new()),
+                    Json(anchor),
+                )
+            };
+            let adopting =
+                TrustAnchorDto { adopts: Some(head.clone()), ..first_anchor(Vec::new()) };
+
+            let Some(why) = why else {
+                let tree = object_utils::load_parcel(&older).unwrap().tree_hash;
+                for hash in [&older, &tree] {
+                    let withheld = withholding::WithheldSet::of([(
+                        hash.clone(),
+                        "statement".to_string(),
+                        withholding::ChunkDigest::Unknown,
+                    )]);
+                    let refusal = audit_utils::unserved_adopted_history(
+                        Some(&head),
+                        &AppliedSet::default(),
+                        &withheld,
+                    )
+                    .unwrap()
+                    .expect("a parcel or a tree withheld before it was stored counts too");
+                    assert!(
+                        refusal.ends_with(&format!("This server's host withholds {}.", hash)),
+                        "{}",
+                        refusal
+                    );
+                }
+
+                let response = put(adopting).await.into_response();
+                assert_eq!(response.status(), StatusCode::CREATED, "nothing is removed");
+                let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+                continue;
+            };
+
+            let response = put(adopting.clone()).await.into_response();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{}", case);
+            let body = body_text(response).await;
+            let refusal = format!(
+                "The trust anchor adopts office head {}, but no warehouse could fetch that \
+                history from this server. {}",
+                head, why
+            );
+            assert!(body.contains(&refusal), "{}: {}", case, body);
+            assert!(!forklift.join("trust").exists(), "{}: nothing is written", case);
+
+            // A record of what is removed that does not read is no pass either.
+            let removed = forklift.join(match case {
+                "withheld" => "withheld",
+                _ => "redactions-applied",
+            });
+            let held = std::fs::read(&removed).unwrap();
+            std::fs::write(&removed, "damaged").unwrap();
+            let refused = require_served_history(&adopting).expect_err("the record does not read");
+            assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", case, refused.1);
+            require_served_history(&first_anchor(Vec::new())).expect("it adopts nothing");
+            std::fs::write(&removed, held).unwrap();
+
+            let first = first_anchor(Vec::new());
+            let response = put(first.clone()).await.into_response();
+            assert_eq!(response.status(), StatusCode::CREATED, "{}: it adopts nothing", case);
+            forklift_core::util::pallet_utils::update_meta_pallet_head(
+                OFFICE_PALLET_NAME,
+                None,
+                &head,
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
+            let reset = TrustAnchorDto {
+                genesis: "1".repeat(64),
+                prior_genesis: Some(first.genesis),
+                ..adopting
+            };
+            let response = put(reset).await.into_response();
+            assert_eq!(response.status(), StatusCode::CREATED, "{}: the reset lands", case);
+            assert!(object_utils::load_blob(&record).is_ok(), "{}: stored throughout", case);
+
+            drop(state);
+            let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+        }
     }
 
     /// Log this thread's events to the file at `path`, until the guard is dropped.

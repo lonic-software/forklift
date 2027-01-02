@@ -170,6 +170,19 @@ pub enum TrustResult {
     Unchanged,
 }
 
+/// What adopts the office history an anchor names ([`Head::require_adopted_history`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Adopting {
+    /// A first anchor: every clone of this warehouse fetches that history from here, so each record
+    /// of it has to be one this head serves.
+    FirstAnchor,
+
+    /// A re-genesis over the office this head holds already, which no clone can fetch whether the
+    /// reset lands or not where a record of it was taken down. A takedown is never lifted, so
+    /// refusing would take away the reset for good.
+    Regenesis,
+}
+
 /// Where a request's scratch warehouse comes from.
 enum ScratchSource {
     /// A fresh directory per request, removed when the request ends.
@@ -733,7 +746,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 if self.read_office_head()?.is_some() {
                     return Err(Self::anchor_lost());
                 }
-                self.require_adopted_history(anchor)?;
+                self.require_adopted_history(anchor, Adopting::FirstAnchor)?;
 
                 None
             }
@@ -755,7 +768,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 // has not sent that history yet, and is answered under the seal. Walked before the
                 // seal, which holds every ref update off.
                 if self.read_office_head()? == anchor.adopts {
-                    self.require_adopted_history(anchor)?;
+                    self.require_adopted_history(anchor, Adopting::Regenesis)?;
                 }
 
                 Some(existing_bytes)
@@ -2410,7 +2423,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// there, with the chunk and recipe seams answered by the object store. A
     /// [`pooled`](Self::pooled) scratch may hold what the store has lost since, so the store is
     /// asked about everything the mirror met, in one bulk probe.
-    fn require_adopted_history(&self, anchor: &TrustAnchorDto) -> Result<(), HeadError> {
+    ///
+    /// A first anchor is refused too where that history names content this head redacted or
+    /// withholds, stored or not ([`Adopting`]).
+    fn require_adopted_history(
+        &self,
+        anchor: &TrustAnchorDto,
+        adopting: Adopting,
+    ) -> Result<(), HeadError> {
         let Some(adopts) = anchor.adopts.as_deref() else {
             return Ok(());
         };
@@ -2482,9 +2502,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             ))
                         },
                     },
-                    // Strictly, nothing tolerated, as on the served root: a pin is served whole to
-                    // every adopter, so one naming content this head redacted or withholds is a pin
-                    // it can never serve.
+                    // Strictly, nothing tolerated, as on the served root: content this head
+                    // redacted or withholds has to be stored too.
                     &|| Ok(Tolerated::default()),
                 )
                 .map_err(audit_utils::WalkFailure::from)
@@ -2493,31 +2512,48 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // A refusal naming withheld content says so. Listed only on the refusal, without
             // settling: the note names what the host lists, and a listing that fails leaves the
             // plain refusal, logged, but for a damaged item, which is the answer.
-            audit_utils::require_adopted_history(Some(adopts), &verify_closure).map_err(|refusal| {
-                if let Some(error) = unanswered.take() {
-                    return HeadError::internal(error);
-                }
-
-                log_unread("trust", refusal.for_log());
-                let told = |refusal: audit_utils::WalkFailure| {
-                    HeadError::unprocessable(refusal.for_client().to_string())
-                };
-
-                match self.withheld_listing() {
-                    Ok(listed) => told(audit_utils::withheld_beyond_files(
-                        refusal,
-                        &withholding::applying(&listed),
-                    )),
-                    Err(error) if is_withheld_damage(&error.message) => error,
-                    Err(error) => {
-                        eprintln!(
-                            "trust: the withheld items could not be listed for a refusal: {}",
-                            error
-                        );
-                        told(refusal)
+            audit_utils::require_adopted_history(Some(adopts), &verify_closure).map_err(
+                |refusal| {
+                    if let Some(error) = unanswered.take() {
+                        return HeadError::internal(error);
                     }
-                }
-            })
+
+                    log_unread("trust", refusal.for_log());
+                    let told = |refusal: audit_utils::WalkFailure| {
+                        HeadError::unprocessable(refusal.for_client().to_string())
+                    };
+
+                    match self.withheld_listing() {
+                        Ok(listed) => told(audit_utils::withheld_beyond_files(
+                            refusal,
+                            &withholding::applying(&listed),
+                        )),
+                        Err(error) if is_withheld_damage(&error.message) => error,
+                        Err(error) => {
+                            eprintln!(
+                                "trust: the withheld items could not be listed for a refusal: {}",
+                                error
+                            );
+                            told(refusal)
+                        }
+                    }
+                },
+            )?;
+
+            if adopting == Adopting::Regenesis {
+                return Ok(());
+            }
+
+            // In the scratch the walk above filled, and read after it. Settled, as a `GET` reads it:
+            // one that names a tree or a parcel held when it was settled never applies.
+            let refusal = audit_utils::unserved_adopted_history(
+                Some(adopts),
+                &self.applied_set().map_err(HeadError::internal)?,
+                &self.settled_withholding(&mut self.scan_budget())?.applying(),
+            )
+            .map_err(HeadError::internal)?;
+
+            refusal.map_or(Ok(()), |refusal| Err(HeadError::unprocessable(refusal)))
         })
     }
 

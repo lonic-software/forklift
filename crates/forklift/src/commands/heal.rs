@@ -1294,9 +1294,10 @@ pub async fn handle_command(
 }
 
 /// What heal says of the damaged copies it leaves in place without counting them lost, one note per
-/// kind. Nothing tells whether history needs a copy the walk did not meet: the walk also passes by
-/// what is out of the fetch scope, beneath an object held by hash alone or under a ref heal could
-/// not rebuild, and reports none of these. So both notes on such copies always say it may.
+/// kind. Nothing tells whether history needs a copy the walk did not meet: the walk stops at a lost
+/// object, and it passes by, without reporting it, what is out of the fetch scope, beneath an object
+/// held by hash alone, or under a lost ref whose copy heal did not rebuild it from. So both notes on
+/// such copies always say it may.
 fn damaged_left_notes(lost: &recovery_utils::LostObjects) -> Vec<String> {
     let mut notes = Vec::new();
     if lost.damaged_unreached > 0 {
