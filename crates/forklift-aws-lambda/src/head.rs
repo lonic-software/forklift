@@ -1971,8 +1971,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 matches!(
                     verdicts.get(*hash),
                     Some(redaction::Verdict::Applied { .. } | redaction::Verdict::Undecided(_))
-                ) || host_withheld.contains(*hash)
-                    || chunks_withheld.contains_key(hash)
+                ) || host_withheld.contains(hash)
+                    || chunks_withheld.contains_key(*hash)
             })
             .collect())
     }
