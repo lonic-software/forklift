@@ -12,8 +12,16 @@
 //!
 //! An item applies from the moment it is added. It never applies when the store holds its hash
 //! as no file's content (a tree, a parcel or a chunk); a request learns which by settling it
-//! ([`Head::withholding`]), reading the object once and recording what it is; one whose header
-//! this build cannot read is never recorded, so it applies and is read again by every request.
+//! ([`Head::withholding`]), reading the object once and recording what it is.
+//!
+//! Only bytes that hash to the withheld hash, under a header this build reads, tell what it is. For
+//! any others the record does: a format marker is kept, a hash the chunk ledger holds is a recipe,
+//! one whose item says its recipe was deleted is settled as if the object were gone, and one whose
+//! item has a chunk-list digest is a recipe. Where nothing tells, the item stays unsettled: it
+//! applies, deletes nothing, and is read again by every request until the object is restored or
+//! removed, or a record of the kind appears. A guess would either delete the only copy of a
+//! recipe, whose chunks then stay served, or withhold every chunk of the warehouse.
+//!
 //! Settling a recipe records its chunk-list digest, from the bytes it read, and journals it in the
 //! chunk ledger in the same transaction, which is what gates its chunks (the chunk gate reads only
 //! the ledger, and a chunk request names no recipe). A recipe withheld before the store held it
@@ -54,8 +62,8 @@ use forklift_core::util::redaction_utils::{HoldingWalk, WalkObjects, WalkProgres
 use forklift_core::util::withholding::{self, WithheldSet};
 
 use super::redaction::{
-    Budget, UNDECIDED_RETRY_AFTER_SECONDS, WORK_VERSION, WRITE_ATTEMPTS, decode_work,
-    epoch_seconds, late_sweep_due, response_cutoff,
+    Budget, Stored, UNDECIDED_RETRY_AFTER_SECONDS, WORK_VERSION, WRITE_ATTEMPTS, decode_work,
+    epoch_seconds, late_sweep_due, response_cutoff, stored_as,
 };
 use super::{Head, require_object_hash};
 use crate::error::{HeadError, HeadResult};
@@ -63,8 +71,8 @@ use crate::scratch::MirroredObjects;
 use crate::store::{IntakeCopy, ItemKey, ItemWrite, ObjectStore, RefStore};
 use crate::withheld::{self, Damage, Listed, WithheldItem};
 
-/// Every withheld item of a warehouse, each settled but for one whose object's header cannot be
-/// read: what one request read.
+/// Every withheld item of a warehouse, each settled but for one whose kind nothing tells: what one
+/// request read.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Withholding {
     items: Vec<Listed>,
@@ -204,8 +212,9 @@ enum Copies {
 
     /// The item was settled as a blob, or while the store lacked the object, and the canonical copy
     /// the late step was about to delete is a recipe, which landed through a race with the
-    /// withhold, or one the chunk ledger holds: its digest, if its bytes give one. The item is
-    /// settled again as a recipe, and the copy goes on the recipe's path, after its chunks.
+    /// withhold, or one the chunk ledger holds or whose digest the item has: its digest, if its
+    /// bytes give one. The item is settled again as a recipe, and the copy goes on the recipe's
+    /// path, after its chunks.
     Recipe(Option<String>),
 
     /// As [`Copies::Recipe`], but the copy that landed is a tree, a parcel or a chunk, which is
@@ -216,12 +225,45 @@ enum Copies {
 /// What the canonical copy of an item settled while the store lacked the object turned out to be
 /// ([`Head::landed_copy`]).
 enum Landed {
-    /// Still absent, or a blob (or of a header this build cannot read): the item stands.
+    /// Still absent, or a blob: the item stands.
     Stands,
     /// A recipe, with its digest if its bytes give one.
     Recipe(Option<String>),
     /// A tree, a parcel or a chunk.
     NoFile,
+    /// Bytes that tell no type ([`Stored::Untyped`]).
+    Untyped,
+}
+
+/// What an item is settled as.
+enum Content {
+    /// A blob: whether it is settled without a good copy ([`WithheldItem::absent`]).
+    Blob { absent: bool },
+    /// A recipe.
+    Recipe,
+    /// A tree, a parcel or a chunk.
+    NoFile,
+}
+
+/// What a withheld item itself says of content whose stored bytes tell no type ([`recorded`]).
+enum Recorded {
+    /// A recipe the chunk ledger has finished with.
+    Finished,
+    /// A recipe.
+    Recipe,
+    /// Nothing.
+    Unknown,
+}
+
+/// What `item` says of its content. An item whose recipe is finished usually keeps its digest, so
+/// that is asked first: journaled again, damaged bytes would withhold every chunk for a recipe
+/// whose chunks are done.
+fn recorded(item: &WithheldItem) -> Recorded {
+    match (item.recipe_deleted, &item.chunks) {
+        (true, _) => Recorded::Finished,
+        (false, Some(_)) => Recorded::Recipe,
+        (false, None) => Recorded::Unknown,
+    }
 }
 
 /// What came of recording a recipe's digest before the chunk ledger deletes it
@@ -255,13 +297,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         withheld::list(&self.refs).map_err(HeadError::internal)
     }
 
-    /// Every withheld item, each settled first but for one whose object's header cannot be read:
-    /// what a request that serves or takes objects reads before it answers.
+    /// Every withheld item, each settled first but for one whose kind nothing tells: what a request
+    /// that serves or takes objects reads before it answers.
     ///
     /// # Returns
-    /// * `Ok(Withholding)` - Every item, settled, but for one whose object's header cannot be
-    ///   read: that one stays unsettled and applies, refusing only its own
-    ///   hash, and journals no recipe.
+    /// * `Ok(Withholding)` - Every item, settled, but for one whose kind nothing tells: that one
+    ///   stays unsettled and applies, refusing only its own hash, and journals no recipe.
     /// * `Err(HeadError)`  - The items could not be listed (`500`), or one does not read or is lost
     ///   (a `withheld_damaged` refusal, answered `503`), or one was not settled
     ///   within this request (`503`, with `Retry-After`).
@@ -333,7 +374,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// Settle `listed`: read what the store holds its hash as, and record it, a recipe journaled
-    /// in the chunk ledger in the same transaction.
+    /// in the chunk ledger in the same transaction. One whose kind nothing tells is returned as it
+    /// is, unsettled ([`content_of`](Self::content_of)).
     fn settle(&self, mut listed: Listed, budget: &mut Budget) -> HeadResult<Settled> {
         for _ in 0..WRITE_ATTEMPTS {
             if listed.item.settled {
@@ -350,16 +392,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 )));
             }
 
-            // A store that cannot be read leaves the item for a later request. One that lacks the
-            // object cannot tell what it is, so the item applies, whatever it names, as a
-            // redaction's does: a tree or a chunk of that hash a lift uploads later is refused, and
-            // the lift fails rather than landing without it. A header this build cannot read is
-            // never guessed at: the item stays unsettled, so it applies and only its own hash is
-            // refused, and each request reads and logs it again. The verifier checks only that an
-            // object's bytes hash to its key, so this is content no client of this build writes,
-            // and it stays loud rather than cheap. Only one that lands after its item was settled
-            // as a blob without it is read as a blob's, since that item's late step is owed
-            // ([`Head::landed_copy`]).
+            // A store that cannot be read leaves the item for a later request.
             let bytes = match self.objects.get(&hash) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -370,33 +403,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     )));
                 }
             };
-            let kind = match bytes.as_deref() {
-                Some(bytes) => match object_utils::peek_object_header(bytes) {
-                    Ok((object_type, _)) => Some(object_type),
-                    Err(error) => {
-                        eprintln!(
-                            "forklift-aws-lambda: object {} has a header this build cannot read ({:?}), so \
-                            whether its host withholds it as a file's content cannot be settled; it is \
-                            refused until it can be.",
-                            hash, error
-                        );
-                        return Ok(Settled::Item(listed));
-                    }
-                },
-                None => None,
-            };
 
-            let next = match kind {
+            let next = match self.content_of(&listed, bytes.as_deref())? {
                 // A format marker is named by every parcel of its kind, so it is kept from the
                 // start, with no walk: no deletion may leave a kind uncreatable.
-                None | Some(ObjectType::Blob) => WithheldItem {
+                Some(Content::Blob { absent }) => WithheldItem {
                     settled: true,
-                    absent: kind.is_none(),
+                    absent,
                     kept: listed.item.kept || meta_tree::format_marker_hashes().contains(&hash),
                     ..listed.item.clone()
                 },
                 // The ledger may have deleted an earlier copy of it before the item was settled.
-                Some(ObjectType::Recipe) => WithheldItem {
+                Some(Content::Recipe) => WithheldItem {
                     settled: true,
                     recipe: true,
                     recipe_deleted: false,
@@ -407,8 +425,17 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         .or_else(|| bytes.as_deref().and_then(|bytes| digest_of(&hash, bytes))),
                     ..listed.item.clone()
                 },
-                Some(_) => {
+                Some(Content::NoFile) => {
                     WithheldItem { settled: true, never_applies: true, ..listed.item.clone() }
+                }
+                None => {
+                    eprintln!(
+                        "forklift-aws-lambda: withheld object {} is damaged, or in a form this build \
+                        cannot read, and nothing recorded says what it was. It is refused and kept \
+                        until it is restored or removed.",
+                        hash
+                    );
+                    return Ok(Settled::Item(listed));
                 }
             };
 
@@ -454,6 +481,39 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         )))
     }
 
+    /// What to settle `listed` as, whose hash the store holds `bytes` under; `None` where nothing
+    /// tells. An absent object cannot tell what it was, so its item applies whatever it names, as a
+    /// redaction's does: a tree of that hash a lift uploads later is refused, rather than landing
+    /// without it. For bytes that tell no type, the record does, in the order the module's comment
+    /// gives.
+    fn content_of(&self, listed: &Listed, bytes: Option<&[u8]>) -> HeadResult<Option<Content>> {
+        let hash = &listed.hash;
+
+        match stored_as(hash, bytes) {
+            Stored::Absent => return Ok(Some(Content::Blob { absent: true })),
+            Stored::Whole(ObjectType::Blob) => return Ok(Some(Content::Blob { absent: false })),
+            Stored::Whole(ObjectType::Recipe) => return Ok(Some(Content::Recipe)),
+            Stored::Whole(_) => return Ok(Some(Content::NoFile)),
+            Stored::Untyped => {}
+        }
+
+        if meta_tree::format_marker_hashes().contains(hash) {
+            return Ok(Some(Content::Blob { absent: false }));
+        }
+
+        // Asked only now that the bytes were read: the ledger finishes a recipe in a write that
+        // changes this item too, so an answer it has overtaken is never recorded.
+        if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
+            return Ok(Some(Content::Recipe));
+        }
+
+        Ok(match recorded(&listed.item) {
+            Recorded::Finished => Some(Content::Blob { absent: true }),
+            Recorded::Recipe => Some(Content::Recipe),
+            Recorded::Unknown => None,
+        })
+    }
+
     /// Run one owed deletion step, for one item of `withholding` owed one, within `budget`:
     /// best effort, as redaction's judge sweeps, so a failure is logged and never answered, and a
     /// request without time to spare skips it.
@@ -492,7 +552,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///   kept, walk every meta pallet's history and the adopted history for one naming it, saving
     ///   the walk between requests. Named, it is kept; otherwise its canonical copy is deleted.
     ///   But a hash the chunk ledger holds, or a recipe that landed after the item was settled, is
-    ///   settled again as a recipe, whatever names it: its digest, if its bytes give one, and its
+    ///   settled again as a recipe, whatever names it: its digest, if it has one, and its
     ///   chunk ledger entry go in the same write, and the next step takes the recipe's path.
     ///   Either is for good: a meta ref update never comes to name content that is neither
     ///   ([`Head::refuse_meta_naming_withheld`]). Then delete every staged copy again, every response
@@ -596,7 +656,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// A hash the chunk ledger holds goes down the recipe's path, whatever its bytes say.
     ///
-    /// For an item settled while the store lacked the object, it reads the canonical copy's type
+    /// For an item settled as [`absent`](WithheldItem::absent), it reads the canonical copy's type
     /// before the walk for its keepers and again once the walk is done, whatever it found: a recipe
     /// that a racing upload landed since is never kept or deleted as a blob, so its chunks are
     /// gated and its digest is recorded before any deleter takes its last copy
@@ -607,6 +667,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// item the type is read before the staged copies are deleted, so a tree, a parcel or a chunk
     /// that landed before the step began is left to the lift that staged it; one landing during
     /// the walk is found only after the staged copies are gone.
+    ///
+    /// A copy whose bytes tell no type is what the item records: a recipe where it has a digest, or
+    /// deleted as a blob where the recipe was finished once already. Where it records neither, the
+    /// step fails and the copy stays, until it is restored or removed.
     ///
     /// # Returns
     /// * `Ok(Copies)`     - What the step came to.
@@ -628,16 +692,23 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // Whatever its bytes say: a damaged recipe deleted as a blob would read as lost, which
             // withholds no chunk.
             if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
-                return Ok(Some(Copies::Recipe(self.canonical_recipe(hash)?.flatten())));
+                return Ok(Some(Copies::Recipe(self.canonical_recipe(hash)?)));
             }
             if !item.absent {
                 return Ok(None);
             }
-            Ok(match self.landed_copy(hash)? {
-                Landed::Stands => None,
-                Landed::Recipe(digest) => Some(Copies::Recipe(digest)),
-                Landed::NoFile => Some(Copies::NeverApplies),
-            })
+            match (self.landed_copy(hash)?, recorded(item)) {
+                (Landed::Stands, _) | (Landed::Untyped, Recorded::Finished) => Ok(None),
+                (Landed::Recipe(digest), _) => Ok(Some(Copies::Recipe(digest))),
+                (Landed::NoFile, _) => Ok(Some(Copies::NeverApplies)),
+                (Landed::Untyped, Recorded::Recipe) => Ok(Some(Copies::Recipe(None))),
+                (Landed::Untyped, Recorded::Unknown) => Err(HeadError::internal(format!(
+                    "The copy of {} the store holds is damaged, or in a form this build cannot \
+                    read, and nothing recorded says what it was. It is kept until it is restored \
+                    or removed.",
+                    hash
+                ))),
+            }
         };
 
         if !item.kept && !item.recipe {
@@ -680,45 +751,41 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         Ok(Copies::Done(kept))
     }
 
-    /// What the canonical copy of `hash` is now. Unlike settling, which leaves an unreadable header
-    /// unsettled and refused for good, this reads one as no recipe's (logged). For an item
-    /// settled as a blob while the store lacked it, that leaves the blob's late step to run; for
-    /// the chunk ledger's fill ([`Head::canonical_recipe`]), it leaves the digest not known.
+    /// What the canonical copy of `hash` is now.
     ///
     /// # Returns
-    /// * `Ok(Landed)`     - What it is.
     /// * `Err(HeadError)` - It could not be read: nothing is deleted.
     fn landed_copy(&self, hash: &str) -> HeadResult<Landed> {
-        let Some(bytes) = self.objects.get(hash).map_err(HeadError::internal)? else {
-            return Ok(Landed::Stands);
-        };
+        let bytes = self.objects.get(hash).map_err(HeadError::internal)?;
 
-        Ok(match object_utils::peek_object_header(&bytes) {
-            Ok((ObjectType::Recipe, _)) => Landed::Recipe(digest_of(hash, &bytes)),
-            Ok((ObjectType::Blob, _)) => Landed::Stands,
-            Ok(_) => Landed::NoFile,
-            Err(error) => {
-                eprintln!(
-                    "forklift-aws-lambda: withheld object {} has a header this build cannot read ({:?}); \
-                    it is read as no recipe's",
-                    hash, error
-                );
-                Landed::Stands
+        Ok(match stored_as(hash, bytes.as_deref()) {
+            Stored::Absent | Stored::Whole(ObjectType::Blob) => Landed::Stands,
+            Stored::Whole(ObjectType::Recipe) => {
+                Landed::Recipe(bytes.and_then(|bytes| digest_of(hash, &bytes)))
             }
+            Stored::Whole(_) => Landed::NoFile,
+            Stored::Untyped => Landed::Untyped,
         })
     }
 
-    /// Whether the canonical copy of `hash` is a recipe, and its digest if its bytes give one.
+    /// The digest of the recipe `hash` from its canonical copy, if that is a recipe whose bytes
+    /// give one. A damaged copy gives none, and is no error: the chunk ledger must still finish a
+    /// damaged recipe.
     ///
     /// # Returns
-    /// * `Ok(Some(digest))` - It is a recipe.
-    /// * `Ok(None)`         - It is absent, or of another type, or its header cannot be read
-    ///   (logged).
-    /// * `Err(HeadError)`   - It could not be read.
-    fn canonical_recipe(&self, hash: &str) -> HeadResult<Option<Option<String>>> {
+    /// * `Err(HeadError)` - The copy could not be read.
+    fn canonical_recipe(&self, hash: &str) -> HeadResult<Option<String>> {
         Ok(match self.landed_copy(hash)? {
-            Landed::Recipe(digest) => Some(digest),
+            Landed::Recipe(digest) => digest,
             Landed::Stands | Landed::NoFile => None,
+            Landed::Untyped => {
+                eprintln!(
+                    "forklift-aws-lambda: withheld recipe {} is damaged, or in a form this build \
+                    cannot read, so it gives no chunk-list digest",
+                    hash
+                );
+                None
+            }
         })
     }
 
@@ -746,17 +813,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ) -> HeadResult<DigestFill> {
         let Some(Listed { stored, item, .. }) = self.withheld_item(hash)? else {
             self.require_redaction_of_recipe(hash)?;
-            return Ok(DigestFill::MayGo {
-                withheld: false,
-                digest: self.canonical_recipe(hash)?.flatten(),
-            });
+            return Ok(DigestFill::MayGo { withheld: false, digest: self.canonical_recipe(hash)? });
         };
 
         if !digest_owed(&item) {
             return Ok(DigestFill::MayGo { withheld: true, digest: None });
         }
 
-        let Some(digest) = self.canonical_recipe(hash)?.flatten() else {
+        let Some(digest) = self.canonical_recipe(hash)? else {
             return Ok(DigestFill::MayGo { withheld: true, digest: None });
         };
 
@@ -1460,6 +1524,160 @@ mod tests {
             assert_eq!(head.objects.exists(&hash).expect("exists"), held);
             assert_eq!((stepped.recipe, stepped.deleted), (held, !held));
             assert_eq!(stepped.chunks, chunks);
+        }
+    }
+
+    /// Bytes that are not the ones a hash names: one reads as a blob, one as nothing.
+    fn damaged() -> [Vec<u8>; 2] {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+        use forklift_core::model::blob::Blob;
+
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() }).content;
+        [blob, b"no header at all".to_vec()]
+    }
+
+    /// The one item `head` lists, settled as far as it can be.
+    fn settled(head: &Head<MemoryObjectStore, MemoryRefStore>) -> Listed {
+        let listed = head.withheld_listing().expect("a listing").remove(0);
+        match head.settle(listed, &mut head.scan_budget()).expect("settles") {
+            Settled::Item(listed) => listed,
+            Settled::Unsettled(why) => panic!("{}", why),
+        }
+    }
+
+    /// Whether the chunk ledger of `head` holds `hash`.
+    fn journaled(head: &Head<MemoryObjectStore, MemoryRefStore>, hash: &str) -> bool {
+        crate::head::chunks::holds(&head.refs, hash).expect("the ledger")
+    }
+
+    /// A damaged object is settled as what is recorded of its hash: a format marker is kept, one the
+    /// chunk ledger holds is a recipe whatever the item says, one whose recipe was finished is
+    /// absent, and one with a digest is a recipe. One nothing is recorded of stays as it is, until
+    /// the object is removed.
+    // Revert: do not ask for a marker → red. Revert: do not ask the ledger → red. Revert: ask the
+    // item before the ledger → red. Revert: ask for the digest before `recipe_deleted` → red.
+    // Revert: do not ask for the digest → red.
+    #[test]
+    fn a_damaged_object_is_settled_as_what_is_recorded_of_its_hash() {
+        let (recipe, _) = a_recipe();
+        let marker = meta_tree::format_marker_hashes()[0].clone();
+        let plain = WithheldItem::new("s", 1);
+        let known = WithheldItem { chunks: Some("e".repeat(64)), ..plain.clone() };
+        let finished = WithheldItem { recipe_deleted: true, ..known.clone() };
+        let as_recipe = |item: &WithheldItem| WithheldItem {
+            settled: true,
+            recipe: true,
+            recipe_deleted: false,
+            ..item.clone()
+        };
+        let kept = WithheldItem { settled: true, kept: true, ..plain.clone() };
+        let gone = WithheldItem { settled: true, absent: true, ..finished.clone() };
+
+        // The hash, its item, whether the ledger holds it, what it is settled as, and whether the
+        // ledger holds it then.
+        for (case, hash, item, held, expected, holds) in [
+            ("a format marker", &marker, &plain, false, kept, false),
+            ("on the ledger", &recipe, &plain, true, as_recipe(&plain), true),
+            ("on the ledger again", &recipe, &finished, true, as_recipe(&finished), true),
+            ("its recipe finished", &recipe, &finished, false, gone, false),
+            ("its digest known", &recipe, &known, false, as_recipe(&known), true),
+            ("nothing recorded", &recipe, &plain, false, plain.clone(), false),
+        ] {
+            for bytes in damaged() {
+                let head = head_with(hash, Some(&withheld::encode(item)), Some(WITNESS));
+                head.objects.damage(hash, &bytes);
+                if held {
+                    deleting(&head, hash, false);
+                }
+
+                assert_eq!(settled(&head).item, expected, "{}", case);
+                let stored = head.withheld_listing().expect("a listing").remove(0);
+                assert_eq!(stored.item, expected, "{}", case);
+                assert_eq!(journaled(&head, hash), holds, "{}", case);
+                assert!(head.objects.exists(hash).expect("exists"), "{}", case);
+
+                if !expected.settled {
+                    head.objects.delete_canonical(hash).expect("removed by the operator");
+                    let item = settled(&head).item;
+                    assert!(item.settled && item.absent && !item.recipe, "{:?}", item);
+                }
+            }
+        }
+    }
+
+    /// The late step of an item settled as absent takes a damaged copy for what the item records:
+    /// one of a finished recipe is deleted and journals nothing, and one with a digest is settled
+    /// again as a recipe. One nothing is recorded of fails the step before the walk for its keepers,
+    /// and stays. A finished recipe restored before the step is journaled again.
+    // Revert: take a damaged copy for a blob → the last two rows are deleted → red. Revert: settle a
+    // finished recipe as present → the restored one is deleted → red. Revert: ask for the digest
+    // before `recipe_deleted` → red. Revert: type the copy by its header → red.
+    #[test]
+    fn the_late_step_takes_a_damaged_copy_for_what_its_item_records() {
+        let (hash, intact) = a_recipe();
+        let [blob, _] = damaged();
+        let plain = WithheldItem::new("s", 1);
+        let known = WithheldItem { chunks: Some("e".repeat(64)), ..plain.clone() };
+        let finished = WithheldItem { recipe_deleted: true, ..known.clone() };
+
+        // A walk for its keepers would fail on `@office`'s lost head, so none may be taken there.
+        // The item, what the store holds as it is settled and as the step runs, whether the step
+        // fails, whether the item is a recipe after it, and whether the copy stays.
+        for (case, pallet, item, first, then, fails, recipe, stays) in [
+            ("finished", "main", &finished, Some(&blob), &blob, false, false, false),
+            ("finished, restored", "@office", &finished, Some(&blob), &intact, false, true, true),
+            ("its digest known since", "@office", &known, None, &blob, false, true, true),
+            ("nothing recorded", "@office", &plain, None, &blob, true, false, true),
+        ] {
+            let head = head_over(pallet, &hash, Some(&withheld::encode(item)), Some(WITNESS));
+            if let Some(bytes) = first {
+                head.objects.damage(&hash, bytes);
+            }
+            let listed = settled(&head);
+            assert!(listed.item.absent, "{}: {:?}", case, listed.item);
+            head.objects.damage(&hash, then);
+
+            let now = epoch_seconds(SystemTime::now());
+            let stepped = head.withheld_deletion_step(&listed, now, &mut head.scan_budget());
+            let after = head.withheld_listing().expect("a listing").remove(0).item;
+
+            assert_eq!((after.recipe, after.deleted), (recipe, !stays), "{}: {:?}", case, after);
+            assert_eq!(after.recipe_deleted, !recipe && item.recipe_deleted, "{}", case);
+            assert_eq!(after.chunks, item.chunks, "{}", case);
+            assert_eq!(journaled(&head, &hash), recipe, "{}", case);
+            assert_eq!(head.objects.exists(&hash).expect("exists"), stays, "{}", case);
+            match stepped {
+                Ok(written) => assert!(!fails && written.is_some(), "{}", case),
+                Err(error) => {
+                    assert!(
+                        fails && error.message.contains("nothing recorded"),
+                        "{}",
+                        error.message
+                    );
+                    assert!(after.lease_until.is_some_and(|until| until > now), "{:?}", after);
+                }
+            }
+        }
+    }
+
+    /// The chunk ledger finishes a damaged withheld recipe: its object goes, its item says so with
+    /// no digest, and its entry leaves.
+    // Revert: make a damaged copy an error in `canonical_recipe` → it backs off → red.
+    #[test]
+    fn the_chunk_ledger_finishes_a_damaged_recipe() {
+        let (hash, _) = a_recipe();
+
+        for bytes in damaged() {
+            let head = head_with(&hash, Some(ITEM), Some(WITNESS));
+            head.objects.damage(&hash, &bytes);
+            deleting(&head, &hash, false);
+
+            head.advance_round().expect("a round");
+
+            assert!(!head.objects.exists(&hash).expect("exists"));
+            assert!(!journaled(&head, &hash));
+            let item = head.withheld_listing().expect("a listing").remove(0).item;
+            assert!(item.recipe_deleted && item.chunks.is_none(), "{:?}", item);
         }
     }
 

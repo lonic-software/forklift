@@ -426,6 +426,9 @@ unreadable one the redaction's record says it. A recipe goes into `chunk-ledger`
 chunks and object were deleted once already, as for a withhold before: then the damaged object is
 deleted at once, as a small file's is.
 
+A withheld object that was already damaged has no such record: see
+[When a withheld object is damaged](#when-a-withheld-object-is-damaged).
+
 ### Event notification wiring
 
 Configure S3 Event Notifications (bucket-level, or EventBridge if you prefer) for
@@ -843,6 +846,33 @@ in the handshake. For a chunked file it records the digest of the file's chunk l
 from its own copy of the recipe, and then deletes the chunks only that file names, and then the
 recipe. A plain file's staged copies go at once, and its stored copy once the late sweep is due,
 unless metadata or adopted history names it.
+
+#### When a withheld object is damaged
+
+The head learns what a withheld hash names from the stored object, and trusts it only when its bytes
+match the hash. For a damaged object, or one in a form this build cannot read, it goes by what it has
+recorded: a hash in `chunk-ledger`, or one whose item has a `chunks` digest, is a chunked file's
+recipe, and a copy of a recipe it has deleted once already is deleted again. When nothing is
+recorded, the item waits for you. The hash is refused with `451` and its deletion stays owed, nothing
+is deleted, every other object is served, and the function logs the hash on each request that serves
+or takes objects. `list` keeps showing the item as `recorded`. If the file is a chunked one, its
+chunks are served too.
+
+That wait can end without you. When someone lifts from a warehouse that still holds a chunked file,
+the client sends the recipe and the head records its digest. The object is then known to be a recipe
+that cannot be read, any chunk may be one of its own, and **every** chunk object answers `503` until
+you act, as for [a redacted recipe](#a-redacted-chunked-files-chunks).
+
+To end either state, restore the object at `objects/{warehouse}/{hash}` from a copy whose bytes match
+its hash, with the `x-amz-meta-forklift-kind` metadata it had (`recipe` for a chunked file's, `blob`
+for a small file's). The head then deletes it as it does any other, a chunked file's own chunks first.
+
+Removing the damaged object is the other way, and is enough for a small file. For a chunked file it
+leaves the chunks behind, and they are served:
+
+- Before the digest is recorded, the head takes the object for gone. The hash stays refused, and once
+  the late sweep has run the takedown is reported deleted, though the file's chunks are still there.
+- After it, the `503`s end, and the deletion stays owed until the recipe is restored.
 
 A withheld item or a witness is lost when only the other of the two is there. It is damaged when any
 of these holds:

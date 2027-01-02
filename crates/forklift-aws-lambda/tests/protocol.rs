@@ -9405,7 +9405,7 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
         assert_eq!(delete(&damaged), AppliedCopies::CanonicalKept, "the late sweep decides");
         assert!(objects.exists(&damaged).expect("exists"));
         plant_item(&refs, &damaged, over);
-        assert_eq!(delete(&damaged), AppliedCopies::Deleted, "its chunks are done: {}", over);
+        assert_eq!(delete(&damaged), AppliedCopies::Deleted, "no sweep will journal it: {}", over);
         assert!(!objects.exists(&damaged).expect("exists"));
     }
 }
@@ -9774,6 +9774,48 @@ fn a_withheld_object_damaged_before_it_was_settled_is_refused_and_kept_until_it_
     }
 
     assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+/// A damaged copy that lands after its withheld hash was settled absent is kept by the late step,
+/// which stays owed: its hash is refused, and the steps of other items go on. Restored, the next
+/// due step deletes it.
+// Revert: take a damaged copy for a blob → it is deleted → red. Revert: give a failed step no lease
+// → the other item never gets its step → red.
+#[test]
+fn a_damaged_copy_landing_after_its_item_was_settled_absent_stays_and_blocks_no_other_item() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+    plant(&head.refs, "main", &main);
+    // The items are listed by hash, and the damaged one has to be the first to get a step.
+    let mut contents = ["taken down\n", "taken down too\n"];
+    contents.sort_by_key(|content| blob_hash(content));
+    let [damaged, other] = contents.map(blob_hash);
+    withhold(&head, &damaged);
+    withhold(&head, &other);
+    served_withheld(&head);
+
+    head.objects.damage(&damaged, b"not what its hash names");
+    head.objects.put_verified(&other, &blob_object(contents[1])).expect("a racing upload");
+    for hash in [&damaged, &other] {
+        assert!(withheld_item(&head, hash).absent);
+        age_withheld(&head.refs, hash, LATE_SWEEP_AFTER + 40);
+    }
+    served_withheld(&head);
+    let states: Vec<_> = served_withheld(&head).into_iter().map(|(_, _, state)| state).collect();
+
+    use ServedWithholdingState::{Deleted, DeletionOwed};
+    assert_eq!(states, [DeletionOwed, Deleted], "the other item's step went on");
+    assert!(!head.objects.exists(&other).expect("exists"));
+    assert!(head.objects.exists(&damaged).expect("exists"), "never taken for a blob");
+    assert_host_withheld(&head.object_get(&damaged).expect_err("refused"), &damaged);
+
+    head.objects.damage(&damaged, &blob_object(contents[0]));
+    rewrite_withheld(&head.refs, &damaged, |item| {
+        item.as_object_mut().expect("an object").remove("lease_until").expect("a failed step's");
+    });
+    served_withheld(&head);
+    assert!(withheld_item(&head, &damaged).deleted);
+    assert!(!head.objects.exists(&damaged).expect("exists"));
 }
 
 /// An applied redaction of withheld content wins: it is for good, and is answered `410`.
