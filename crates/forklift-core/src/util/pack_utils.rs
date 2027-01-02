@@ -3873,6 +3873,8 @@ struct FailedBase {
 /// A base can fail only because its chain came back to an object being rebuilt. That failure holds
 /// while the object is being rebuilt, and afterwards too if the object fails. If the object can be
 /// read after all, from another copy, whatever failed beneath it may read as well and is forgotten.
+/// Once a chain has met the depth limit, any base that reads may shorten another's way, so then
+/// everything is.
 fn read_delta_base(base_hash: &str) -> Result<Arc<Vec<u8>>, (String, file_utils::Unreadable)> {
     let key = file_utils::read_cache_key(base_hash);
     let depth = REBUILDING.with_borrow(|rebuilding| rebuilding.len());
@@ -3895,6 +3897,7 @@ fn read_delta_base(base_hash: &str) -> Result<Arc<Vec<u8>>, (String, file_utils:
         .map_err(|(error, cause)| delta_base_failure(base_hash, error, cause));
 
     FAILED_BASES.with_borrow_mut(|bases| match &result {
+        Ok(_) if bases.is_limit_met => bases.failed.clear(),
         Ok(_) => bases.failed.retain(|_, base| base.read < read),
         Err((_, cause)) => {
             let from_depth = if bases.is_limit_met { depth } else { 0 };
@@ -11396,18 +11399,14 @@ pub(crate) mod tests {
     /// `MAX_RECONSTRUCT_DEPTH` fails with the depth-limit error, and one exactly at the limit reads
     /// back: the recursion to the limit fits that stack, so the backstop is reached as an error and
     /// not as a stack overflow, which aborts the process. Both reads start beneath 4 MiB of used
-    /// stack, standing in for the frames above a real read, so the test pins headroom too. In a
+    /// stack, standing in for the frames above a real read (the async entry point, the command,
+    /// clap's), so the test pins headroom and not only a fit at the top of a fresh thread. In a
     /// debug build the failing read was measured at about 7.5 MiB and the at-limit read under
     /// 4 MiB: the at-limit read succeeds on the unverified attempt, while the failing one also
     /// redoes the chain on the verified route, the deeper of the two. The past-limit read goes
     /// first because the limit bounds one reconstruction's recursion: once the at-limit read has
     /// cached the bases, the deeper object is a single delta away. The
     /// past-limit read fails before decoding anything, so the at-limit read after it is still cold.
-    ///
-    /// Between the two, an object with a copy whose chain is too long and a later one with a short
-    /// chain reads back, though the first chain runs through the base of the second.
-    ///
-    /// Revert: `from_depth` is always 0 → the too long chain's failure hides the short one → red.
     ///
     /// Mutation (debug build, which is what `cargo test` and CI run): `WORKER_STACK_SIZE` back to
     /// 8 MiB → the failing read overflows beneath the 4 MiB → red. In a release build the
@@ -11439,20 +11438,10 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        // `top` stands on `forked`, whose first copy stands on the end of the chain.
-        let [forked, top] = [links + 1, links + 2].map(numbered_content);
-        let [forked_hash, top_hash] =
-            [&forked, &top].map(|content| blake3::hash(content).to_hex().to_string());
-        let on_chain = |i: usize| delta_record(&hashes[i], &contents[i], &forked);
-        let mut records = records;
-        records.push((&forked_hash, on_chain(links)));
-        records.push((&top_hash, delta_record(&forked_hash, &forked, &top)));
         write_raw_pack(&temp.join(".forklift/objects/pack"), "deep", &records);
-        let short = [(forked_hash.as_str(), on_chain(links / 2))];
-        write_raw_pack(&temp.join(".forklift/objects/pack"), "later", &short);
 
         let root = temp.clone();
-        let (at_limit, past_limit, two_ways) =
+        let (at_limit, past_limit) =
             crate::util::fanout_utils::run_on_worker_stack("depth-limit-probe", move || {
                 let _scope = StorageRootScope::enter(&root);
                 let top = 0u8;
@@ -11460,24 +11449,15 @@ pub(crate) mod tests {
                     beneath_used_stack(&top as *const u8 as usize, 4 * 1024 * 1024, &|| {
                         file_utils::retrieve_object_by_hash(&hashes[links])
                     });
-                let two_ways = {
-                    let _fresh = file_utils::FreshReads::enter(); // Keeps the next read cold.
-                    file_utils::retrieve_object_by_hash(&top_hash)
-                };
                 let at_limit =
                     beneath_used_stack(&top as *const u8 as usize, 4 * 1024 * 1024, &|| {
                         file_utils::retrieve_object_by_hash(&hashes[links - 1])
                     });
-                (at_limit, past_limit, two_ways)
+                (at_limit, past_limit)
             });
 
         let error = past_limit.expect_err("a cold read of a chain past the depth limit must fail");
         assert!(error.contains("depth limit"), "the failure must name the depth limit: {}", error);
-        assert_eq!(
-            two_ways.as_ref(),
-            Ok(&top),
-            "the copy with the short chain must serve the read"
-        );
         assert_eq!(
             at_limit.as_deref(),
             Ok(contents[links - 1].as_slice()),
@@ -11485,6 +11465,58 @@ pub(crate) mod tests {
         );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// A chain too long to follow hides no copy that can serve the read: one that reaches the same
+    /// bases by a shorter way, or one that reaches a base read since. Each object below stands on
+    /// one with the given copies, tried in that order; `true` marks a damaged one. The packs are
+    /// asked directly: a whole read goes over them twice, and the second time more is cached.
+    ///
+    /// Revert: `from_depth` is always 0 → the first object is refused → red. Keep what failed at the
+    /// limit when a base reads → the second is refused → red.
+    #[test]
+    fn a_chain_past_the_depth_limit_hides_no_copy_that_can_serve_the_read() {
+        let temp = fresh_root("past-the-depth-limit");
+        let links = MAX_RECONSTRUCT_DEPTH as usize + 1;
+        let half = links / 2;
+        let contents: Vec<Vec<u8>> = (0..links + 5).map(numbered_content).collect();
+        let hashes: Vec<String> =
+            contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
+        let on = |i: usize, base: usize, content: &[u8]| {
+            (hashes[i].as_str(), delta_record(&hashes[base], &contents[base], content))
+        };
+        let chain = (1..=links).map(|i| on(i, i - 1, &contents[i]));
+        let root = (hashes[0].as_str(), full_record(&contents[0]));
+        let chain: Vec<_> = std::iter::once(root).chain(chain).collect();
+        let folder = temp.join(".forklift/objects/pack");
+        write_raw_pack(&folder, "chain", &chain);
+
+        let shapes: [&[(usize, bool)]; 2] =
+            [&[(links, false), (half, false)], &[(links, false), (half, true), (links, false)]];
+        let mut tops = Vec::new();
+        for (shape, copies) in shapes.iter().enumerate() {
+            let forked = links + 1 + 2 * shape;
+            let top = forked + 1;
+            write_raw_pack(&folder, &format!("top-{}", shape), &[on(top, forked, &contents[top])]);
+            for (copy, &(base, is_damaged)) in copies.iter().enumerate() {
+                let content = if is_damaged { b"damaged" } else { contents[forked].as_slice() };
+                let stem = format!("fork-{}-{}", shape, copy);
+                write_raw_pack(&folder, &stem, &[on(forked, base, content)]);
+            }
+            tops.push((hashes[top].clone(), contents[top].clone()));
+        }
+
+        let root = temp.clone();
+        let reads = crate::util::fanout_utils::run_on_worker_stack("past-the-limit", move || {
+            let _scope = StorageRootScope::enter(&root);
+            let read = |(hash, content): (String, Vec<u8>)| {
+                let _fresh = file_utils::FreshReads::enter(); // Keeps each read cold.
+                matches!(retrieve_from_packs(&hash), Ok(PackRetrieval::Verified(b)) if b == content)
+            };
+            tops.into_iter().map(read).collect::<Vec<bool>>()
+        });
+        assert_eq!(reads, [true, true]);
+        file_utils::remove_dir_all(&temp).ok();
     }
 
     /// Two deltas that stand on each other, each in two packs, fail the read of either, and of a
