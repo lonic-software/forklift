@@ -3786,17 +3786,45 @@ thread_local! {
 const MAX_RECONSTRUCT_DEPTH: u32 = 1000;
 
 thread_local! {
-    /// The current delta-reconstruction recursion depth on this thread (see [`resolve_record`]).
-    static RECONSTRUCT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The packed deltas this thread is rebuilding, each the base of the one before it.
+    static REBUILDING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Decrements the reconstruction depth when it drops, so the count is restored on every path
-/// out of a delta reconstruction — the normal return and every early error alike.
-struct DepthGuard;
+#[cfg(test)]
+thread_local! {
+    /// How many times a read on this thread came back to an object it was rebuilding.
+    static CIRCLES_MET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-impl Drop for DepthGuard {
+/// One delta's place among those being rebuilt, given up when this drops: on the normal return and
+/// on every early error alike.
+struct Rebuilding;
+
+impl Rebuilding {
+    /// Start rebuilding the packed delta `hash`. An error when this thread is already rebuilding it,
+    /// so its chain runs in a circle, or when the chain is longer than a read follows.
+    fn start(hash: &str) -> Result<Rebuilding, String> {
+        REBUILDING.with_borrow_mut(|rebuilding| {
+            if rebuilding.iter().any(|outer| outer == hash) {
+                #[cfg(test)]
+                CIRCLES_MET.with(|met| met.set(met.get() + 1));
+                return Err(format!("Packed delta {} stands on itself (corrupt pack?).", hash));
+            }
+            if rebuilding.len() >= MAX_RECONSTRUCT_DEPTH as usize {
+                return Err(format!(
+                    "Packed delta {} exceeds the reconstruction depth limit (corrupt pack?).",
+                    hash
+                ));
+            }
+            rebuilding.push(hash.to_string());
+            Ok(Rebuilding)
+        })
+    }
+}
+
+impl Drop for Rebuilding {
     fn drop(&mut self) {
-        RECONSTRUCT_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        REBUILDING.with_borrow_mut(|rebuilding| rebuilding.pop());
     }
 }
 
@@ -3806,7 +3834,7 @@ impl Drop for DepthGuard {
 /// re-walks the whole chain, whereas a reload at every level of the chain doubles the work per
 /// level (2^depth reloads behind one corrupt chain root).
 pub(crate) fn in_reconstruction() -> bool {
-    RECONSTRUCT_DEPTH.with(|d| d.get()) > 0
+    REBUILDING.with_borrow(|rebuilding| !rebuilding.is_empty())
 }
 
 /// How [`reconstruct_record`] fetches a delta's base.
@@ -3874,9 +3902,10 @@ fn record_damage(message: String) -> (String, file_utils::Unreadable) {
 /// A record starts with a kind byte: a full record's remainder is the zstd blob; a delta record's remainder is
 /// `base hash (32) || target length (VLQ) || zstd delta`, reconstructed against its base —
 /// which `bases` says how to fetch: either through the top-level object read (so the base may be
-/// loose, in another pack, or itself a delta) or through [`unverified_delta_base`]. The chain is
-/// bounded well below `MAX_RECONSTRUCT_DEPTH`, which guards only against a corrupt pack chaining
-/// without end.
+/// loose, in another pack, or itself a delta) or through [`unverified_delta_base`]. A chain that
+/// comes back to an object being rebuilt fails there, and that copy of the object with it: another
+/// copy further up the chain can still serve the read. `MAX_RECONSTRUCT_DEPTH` stops one that is
+/// only too long.
 ///
 /// A failure of the record's own bytes is [`file_utils::Unreadable::RecordDamage`]. So is a
 /// verified base read refused with a code (the base is lost, damaged or behind a damaged index,
@@ -3911,18 +3940,7 @@ fn reconstruct_record(
                 )));
             }
 
-            let depth = RECONSTRUCT_DEPTH.with(|d| {
-                let n = d.get() + 1;
-                d.set(n);
-                n
-            });
-            let _guard = DepthGuard;
-            if depth > MAX_RECONSTRUCT_DEPTH {
-                return Err(record_damage(format!(
-                    "Packed delta {} exceeds the reconstruction depth limit (corrupt pack?).",
-                    hash
-                )));
-            }
+            let _rebuilding = Rebuilding::start(hash).map_err(record_damage)?;
 
             let base_bytes: [u8; HASH_LEN] = body[0..HASH_LEN].try_into().expect("checked above");
             let base_hash = sign_utils::to_hex(&base_bytes);
@@ -4273,7 +4291,9 @@ const PARALLEL_RECORD_SCAN_THRESHOLD: usize = 256;
 /// Every record of every loaded pack that does not rebuild to the object it is filed under:
 /// heal's check of the packed store's bytes, which a reachability walk, reading a leaf's presence
 /// only, never looks at. Each record is resolved on its own, so a hash two packs hold is listed
-/// once for each record that fails, and a good copy elsewhere is the caller's to look for. Only
+/// once for each record that fails, and a good copy elsewhere is the caller's to look for. A
+/// record whose base stands on its object again can be listed even where the base could be rebuilt,
+/// if the object's good copy is itself a delta. Only
 /// the buckets of an index that pass validation are read: a damaged bucket is already reported
 /// unreadable to the walk, and a pack the registry could not load is not here at all. This
 /// decodes every packed object, in parallel above a threshold.
@@ -11369,6 +11389,53 @@ pub(crate) mod tests {
         );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// Two deltas that stand on each other, each in two packs, fail the read of either, and of a
+    /// delta on them, as damage that names the circle. A whole copy of one, in a pack read after
+    /// theirs, serves all three. On this thread's default stack, which a read
+    /// following the circle to `MAX_RECONSTRUCT_DEPTH` overflows in a debug build. With two records
+    /// of each object such a read would also double its work at every step.
+    ///
+    /// Revert: drop the check for an object already being rebuilt → the process aborts → red.
+    #[test]
+    fn deltas_that_stand_on_each_other_fail_the_read_as_damage() {
+        let temp = fresh_root("delta-circle");
+        let _scope = StorageRootScope::enter(&temp);
+        let [(c, c_hash), (b, b_hash), (t, t_hash)] = chain_contents("circle");
+        let records = [
+            (c_hash.as_str(), delta_record(&b_hash, &b, &c)),
+            (b_hash.as_str(), delta_record(&c_hash, &c, &b)),
+            (t_hash.as_str(), delta_record(&b_hash, &b, &t)),
+        ];
+        for stem in ["first", "second"] {
+            write_raw_pack(&pack_folder(), stem, &records);
+        }
+
+        for (hash, closes_at) in [(&c_hash, &c_hash), (&b_hash, &b_hash), (&t_hash, &b_hash)] {
+            let Ok(file_utils::StoreReadOutcome::Unverifiable(error, cause)) =
+                file_utils::read_object_classified(hash)
+            else {
+                panic!("the read of {} must fail as damage", hash)
+            };
+            assert_eq!(cause, file_utils::Unreadable::RecordDamage, "{}", error);
+            assert!(!whole_objects::is_held_whole(hash).unwrap(), "{} is held", hash);
+            let circle = format!("Packed delta {} stands on itself", closes_at);
+            assert!(error.contains(&circle), "the error must name the circle: {}", error);
+        }
+        assert!(!in_reconstruction(), "a failed read leaves nothing marked as being rebuilt");
+
+        // Packs are read in the order of their names, so each read meets the circle first.
+        write_raw_pack(&pack_folder(), "third", &[(b_hash.as_str(), full_record(&b))]);
+        for (hash, content) in [(&c_hash, &c), (&b_hash, &b), (&t_hash, &t)] {
+            let _fresh = file_utils::FreshReads::enter(); // Else the first read's cache serves the rest.
+            assert!(whole_objects::is_held_whole(hash).unwrap(), "{} is not held", hash);
+            let met = CIRCLES_MET.get();
+            assert_eq!(file_utils::retrieve_object_by_hash(hash).as_ref(), Ok(content));
+            assert!(CIRCLES_MET.get() > met, "the read of {} met no circle", hash);
+        }
+
+        file_utils::remove_dir_all(&temp).ok();
     }
 
     /// Call `f` once the stack in use, measured from `top` (an address in an outer frame), is at
