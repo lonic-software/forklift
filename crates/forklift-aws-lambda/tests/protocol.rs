@@ -2574,9 +2574,8 @@ fn a_round_of_the_mirror_holds_16_mib() {
     assert_eq!(rounds.load(Ordering::Relaxed), 5);
 }
 
-/// A parcel's missing signature is asked for again by every request, so the signatures are read
-/// last: a request that runs out of time has spent none on them before the rest was read. Where no
-/// audit reads them, they are not asked for at all.
+/// The signatures of a history are read after the rest of it, so a request that runs out of time
+/// has spent none on them before. Where no audit reads them, they are not asked for at all.
 // Revert: read the signatures before the trees → the file is not there → red. Revert: read them for
 // a user pallet of a warehouse without trust → red.
 #[test]
@@ -2610,12 +2609,18 @@ fn signatures_are_read_last_and_only_for_an_audit_of_them() {
     assert_eq!(head.objects.signature_reads(), 0, "no audit reads a signature here");
 }
 
-/// A bulk read ahead that meets an object the store fails to read still reads the later rounds.
-// Revert: stop at the first failed round → red.
+/// A bulk read ahead that meets an object the store fails to read still reads the later rounds, and
+/// what the scratch already holds takes no place in a round.
+// Revert: stop at the first failed round → red. Revert: cut the rounds before dropping what the
+// scratch holds → two rounds → red.
 #[test]
 fn a_read_ahead_outlives_a_failed_round() {
     let failing = "a".repeat(64);
-    let store = MemoryObjectStore::new().failing_reads_of(&failing);
+    let rounds = Arc::new(AtomicU64::new(0));
+    let counter = rounds.clone();
+    let store = MemoryObjectStore::new().failing_reads_of(&failing).on_read(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
     let head = Head::new(store, MemoryRefStore::new());
     let mut hashes = vec![failing];
     hashes.extend((0..129).map(|n| gate_file(&head, "f", &format!("{n}\n")).hash));
@@ -2627,6 +2632,13 @@ fn a_read_ahead_outlives_a_failed_round() {
             for hash in &hashes[64..] {
                 assert!(file_utils::does_object_exist(hash).expect("look"), "{hash} was not read");
             }
+
+            let mut scattered = hashes[64..].to_vec();
+            scattered.insert(0, gate_file(&head, "f", "first\n").hash);
+            scattered.push(gate_file(&head, "f", "last\n").hash);
+            rounds.store(0, Ordering::Relaxed);
+            MirroredObjects::new(&head.objects).prefetch(&scattered);
+            assert_eq!(rounds.load(Ordering::Relaxed), 1, "the two it lacked");
             Ok::<(), String>(())
         })
         .expect("in the scratch");
@@ -2681,13 +2693,16 @@ fn a_history_too_long_for_one_request_is_read_over_several() {
 }
 
 /// A first anchor whose adopted history cannot be read within one request stores nothing and is
-/// answered `503` with `Retry-After`; once there is time, the same anchor is stored.
-// Revert: give the adopted history's mirror no deadline → another answer → red.
+/// answered `503` with `Retry-After`; once there is time, the same anchor is stored. No signature
+/// is asked for, as no check of an adopted history reads one.
+// Revert: give the adopted history's mirror no deadline → another answer → red. Revert: let it read
+// signatures → red.
 #[test]
 fn an_anchor_whose_adopted_history_is_not_read_in_time_is_not_stored() {
     let area = Area::new("adopts-out-of-time");
     let (history, clock, head, warehouse) = slow_trusted_warehouse(&area);
     let now = std::time::SystemTime::now();
+    let signature_reads = head.objects.signature_reads();
     let head = Head::pooled(head.objects, MemoryRefStore::new(), &warehouse, now);
     let anchor = TrustAnchorDto {
         genesis: "e".repeat(64),
@@ -2707,6 +2722,7 @@ fn an_anchor_whose_adopted_history_is_not_read_in_time_is_not_stored() {
         head.put_trust(&Principal::Static, &anchor).expect("there is time"),
         TrustResult::Established
     );
+    assert_eq!(head.objects.signature_reads(), signature_reads);
 
     let _ = file_utils::remove_dir_all(Scratch::shared(&warehouse).expect("scratch").root());
 }

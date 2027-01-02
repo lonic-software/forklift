@@ -1054,7 +1054,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   end every push in the gateway's own timeout. It now reads up to 64 objects at once, though a
   parcel's parent still only after the parcel. If the time still runs short, it answers `503` with
   `Retry-After` and changes nothing; the client sends the push again by itself, and an instance that
-  answers again goes on from what it already read. Installing a trust anchor over an existing office
+  answers again goes on from what it already read. Only signatures a parcel does not have are asked
+  for again, so a new pallet with very many unsigned parcels can still run out of time on every
+  try. Installing a trust anchor over an existing office
   history does the same.
 
 - **`heal` no longer says that no history needs a damaged file it could not judge.** With a folder or

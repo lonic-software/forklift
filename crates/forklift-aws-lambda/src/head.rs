@@ -2431,7 +2431,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
         scratch.scoped(|| -> HeadResult<()> {
-            let mut mirror = Mirror::until(self.deadline.clone());
+            let mut mirror = Mirror::until(self.deadline.clone()).with_signatures(false);
             materialize(&self.objects, adopts, true, None, &mut mirror)?;
 
             let stored: BTreeMap<String, Option<ObjectType>> = self

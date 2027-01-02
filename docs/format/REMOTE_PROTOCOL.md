@@ -848,7 +848,9 @@ distinguishes the kinds the commit ends in, and a client must not parse the mess
 
 The same head answers `503` with `Retry-After: 1` when its invocation has too little time left to
 read the history these checks need. No commit of that request has landed: nothing was changed, and
-the client sends the identical request again without fetching first.
+the client sends the identical request again without fetching first. A repeat usually has less to
+read, but it is not certain to succeed: a history with very many unsigned parcels can run out of time
+on each.
 
 The consequence, stated plainly: a remote that has *lost* an object behind `old_head` no
 longer fails at ref-update time. It never failed on a lost tree or blob behind it either —

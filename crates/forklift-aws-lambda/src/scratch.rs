@@ -53,7 +53,8 @@
 //!
 //! A history one request has no time to read is read over several: [`Mirror::until`] stops a pass
 //! while there is still time to answer, and a later request served by the same container goes on
-//! from what the scratch holds by then.
+//! from what the scratch holds by then. The scratch cannot record that a parcel has no signature, so
+//! a history with more unsigned parcels than one request has time to ask about is never read.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -214,8 +215,8 @@ impl Mirror {
             Some(deadline) if deadline.left() <= MIRROR_ANSWER_RESERVE => {
                 Err(HeadError::retry_after(
                     "This warehouse's history could not be read within the time one request has. \
-                    Nothing was changed. Run the command again: what was read is usually kept, and \
-                    the next try goes on from there.",
+                    Nothing was changed. Run the command again: what was read is usually kept, so \
+                    the next try usually has less to read.",
                     MIRROR_RETRY_AFTER_SECONDS,
                 ))
             }
@@ -315,7 +316,7 @@ pub fn materialize(
     // fetched.
     //
     // After the trees: a scratch cannot record that a parcel has no sidecar, so a repeated request
-    // asks for the missing ones again, and must not spend its time on that before the rest is read.
+    // asks for the missing ones again, and must not spend its time on that before the rest of this history is read.
     mirror_signatures(store, &expanded, mirror)
 }
 
@@ -364,14 +365,7 @@ fn mirror_objects<'a>(
     hashes: impl IntoIterator<Item = impl AsRef<str> + 'a>,
     mirror: &Mirror,
 ) -> HeadResult<HashSet<String>> {
-    let mut absent = BTreeSet::new();
-    for hash in hashes {
-        if !file_utils::does_object_exist(hash.as_ref()).map_err(HeadError::internal)? {
-            absent.insert(hash.as_ref().to_string());
-        }
-    }
-
-    let absent: Vec<String> = absent.into_iter().collect();
+    let absent = absent_objects(hashes).map_err(HeadError::internal)?;
     let mut unread = &absent[..];
     let mut lacking = HashSet::new();
 
@@ -395,6 +389,20 @@ fn mirror_objects<'a>(
     }
 
     Ok(lacking)
+}
+
+/// Those of `hashes` the current scratch lacks, each once.
+fn absent_objects<'a>(
+    hashes: impl IntoIterator<Item = impl AsRef<str> + 'a>,
+) -> Result<Vec<String>, String> {
+    let mut absent = BTreeSet::new();
+    for hash in hashes {
+        if !file_utils::does_object_exist(hash.as_ref())? {
+            absent.insert(hash.as_ref().to_string());
+        }
+    }
+
+    Ok(absent.into_iter().collect())
 }
 
 /// The objects a redaction walk reads (`redaction_utils::WalkObjects`), read from the current
@@ -436,7 +444,7 @@ impl WalkObjects for MirroredObjects<'_> {
     fn prefetch(&self, hashes: &[String]) {
         // Best effort: an object this fails to mirror is fetched again, or reported, by its read.
         // Round by round, so a failed read costs its own round at most.
-        for round in hashes.chunks(MIRROR_ROUND) {
+        for round in absent_objects(hashes).unwrap_or_default().chunks(MIRROR_ROUND) {
             let _ = mirror_objects(self.store, round, &Mirror::default());
         }
     }
