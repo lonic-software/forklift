@@ -11730,7 +11730,7 @@ pub(crate) mod tests {
                 let limit = [MAX_RECONSTRUCT_DEPTH as usize, low][round % 2];
                 DEPTH_LIMIT.set(limit);
                 // Windows cannot replace the packs of the round before: they are still mapped.
-                let temp = fresh_root("random-copies");
+                let temp = fresh_root(&format!("random-copies-{}-{}", objects, round));
                 let _scope = StorageRootScope::enter(&temp);
                 // The bases of each object's good deltas, and how many deltas it is from a whole copy.
                 let mut bases: Vec<Vec<usize>> = vec![Vec::new(); objects];
