@@ -1137,6 +1137,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   files due go on. Until the list is mended it serves no chunk of any large file, unless the
   redacted file's chunks were deleted once already.
 
+- **The serverless server deletes redacted content whose stored copy was already damaged.** When a
+  redaction applied, the server read from the stored object whether the file was a large one. A
+  damaged or unreadable object could answer wrongly or not at all, so the content stayed stored and
+  served, or a large file's chunks were kept and served after the redaction said `deleted`. The
+  redaction's own record now decides for such an object. A large file's chunks are deleted once its
+  list is mended, and until then no chunk of any large file is served.
+
 - **`scope prune` and `store evict` keep a chunk a serverless remote has not decided.** While that
   head works out whether a redacted or withheld file's chunks are still needed, it does not serve
   them, but it told a client about to free its own copies that it had them. It now lists them as

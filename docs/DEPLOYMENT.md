@@ -414,6 +414,11 @@ own, so **every** chunk object answers `503` and is left out of `batch`; files s
 served. A function instance that read the list before the damage may go on using it until it is
 recycled.
 
+The same holds for a recipe already damaged when its redaction applies. An object whose bytes match
+its hash says itself whether it is a chunked file's recipe or a small file's content; for a damaged or
+unreadable one the redaction's record says it. A recipe goes into `chunk-ledger` as above, and a small
+file's object is deleted at once.
+
 To end that, restore the object at `objects/{warehouse}/{hash}` from a copy whose bytes match its
 hash, with its `x-amz-meta-forklift-kind: recipe` metadata, or deploy a build that reads it. Its own
 chunks are then withheld until its next round, up to a day later, deletes them. Deleting the damaged
