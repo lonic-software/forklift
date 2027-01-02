@@ -11529,7 +11529,8 @@ pub(crate) mod tests {
                 &[
                     (0, Some(1), false),
                     (1, Some(2), false),
-                    (2, Some(3), false),
+                    (2, Some(5), false),
+                    (5, Some(3), false),
                     (3, Some(4), false),
                     (4, Some(3), false),
                     (1, Some(4), false),
@@ -11557,6 +11558,7 @@ pub(crate) mod tests {
                 write_raw_pack(&pack_folder(), &stem, &[(&numbered_hash(object), record)]);
             }
 
+            let _fresh = file_utils::FreshReads::enter(); // The stores share their objects.
             let read = retrieve_from_packs(&numbered_hash(0)).unwrap();
             let is_read = matches!(&read, PackRetrieval::Verified(b) if *b == numbered_content(0));
             assert!(is_read, "{}: {:?}", store, read);
