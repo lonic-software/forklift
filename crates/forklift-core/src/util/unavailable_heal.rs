@@ -16,7 +16,7 @@ use crate::model::remote::WarehouseInfo;
 use crate::util::applied_redactions::RemoteReport;
 use crate::util::remote_utils::{self, HandshakeError, RemoteClient};
 use crate::util::unavailable::{self, Unavailable};
-use crate::util::{applied_redactions, file_utils};
+use crate::util::{applied_redactions, whole_objects};
 use std::collections::BTreeSet;
 
 /// Why the remote's handshake, or a step after it, gave `heal` nothing to act on.
@@ -95,7 +95,7 @@ pub fn record_withheld_lost(
 
     for hash in lost {
         let Some((statement, digest)) = remote.client.withheld_entry(hash) else { continue };
-        if applied.contains(hash) || file_utils::does_object_exist(hash).map_err(refused)? {
+        if applied.contains(hash) || whole_objects::is_held_whole(hash).map_err(refused)? {
             continue;
         }
 

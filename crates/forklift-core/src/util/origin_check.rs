@@ -7,6 +7,8 @@
 //! sealed-object record), a sparse warehouse left it out of scope; either way the walk from the
 //! roots a sweep keeps meets it ([`sealed_utils::walk`]), and an absence the record should hold
 //! and does not is checked like any other, since the move needs only that the new server holds it.
+//! A recorded object that something present here references, and that is here only as a delta whose
+//! base is lost, is leaned on too, since this warehouse cannot read it.
 //! An object absent because a redaction this warehouse applied names it is not leaned on: only
 //! history names it, and this warehouse holds it absent whichever server it leans on. So the new
 //! server is never asked for one, not even read from it while looking for the rest.
@@ -37,7 +39,7 @@ use crate::model::tree_item::TreeItem;
 use crate::util::applied_redactions::AppliedSet;
 use crate::util::progress_utils::Progress;
 use crate::util::remote_utils::{self, RemoteClient};
-use crate::util::sealed_utils::{self, StoreAccessHold, Unrecorded};
+use crate::util::sealed_utils::{self, At, Held, StoreAccessHold, Unrecorded};
 use crate::util::{audit_utils, object_utils};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -55,7 +57,8 @@ pub struct Checked {
     /// The parcels and signatures it fetched, and stored.
     pub fetched_objects: usize,
     pub fetched_signatures: usize,
-    /// The absent objects this warehouse leans on its origin for, each found on the new server.
+    /// The objects this warehouse lacks or cannot read and leans on its origin for, each found on
+    /// the new server.
     pub absent_objects: usize,
     /// The trees and recipes read from the new server into memory to find them.
     pub read_objects: usize,
@@ -126,6 +129,9 @@ pub async fn check_new_origin(
     let walked = sealed_utils::walk(&[], &tolerated, Unrecorded::Boundary)?
         .map_err(|damage| damage.describe("which a walk that passes absences never reports"))?;
     let mut missing: HashSet<String> = walked.absent;
+    missing.extend(sealed_utils::broken_recorded(&tolerated.sealed)?.into_iter().filter(|hash| {
+        walked.referenced.contains(hash) && tolerated.held(hash, At::File) == Some(Held::Sealed)
+    }));
     let leaned_on = missing.len();
     checked.absent_objects = leaned_on;
 
@@ -301,7 +307,8 @@ fn answered_recipes(asked: &HashMap<String, Vec<String>>, missing: &[String]) ->
 }
 
 /// Whether this warehouse may lack the withheld content `hash`, so the walk seeks it: it does not
-/// hold it, or holds it as a recipe some of whose chunks it does not hold.
+/// hold it, or holds it as a recipe some of whose chunks it does not hold. One it cannot read fails
+/// the check.
 fn lacks_withheld(hash: &str) -> Result<bool, String> {
     if !sealed_utils::is_present(hash)? {
         return Ok(true);
@@ -581,6 +588,32 @@ mod tests {
     use super::*;
     use crate::enums::dir_entry_type::DirEntryType;
     use crate::globals::{self, StorageRootScope};
+
+    /// Withheld content that is here only as a delta whose base is lost fails the check, which could
+    /// not tell what the move would lose; content held whole is not lacking.
+    ///
+    /// Revert: answer for the broken one, either way, instead of reading it → red.
+    #[test]
+    fn withheld_content_whose_delta_base_is_lost_fails_the_check() {
+        use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::model::blob::Blob;
+
+        let root =
+            std::env::temp_dir().join(format!("forklift-origin-check-lost-{}", std::process::id()));
+        let _ = crate::util::file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let _scope = StorageRootScope::enter(&root);
+
+        let [broken, whole] = [&b"broken"[..], b"whole"]
+            .map(|content| LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() }));
+        crate::util::whole_objects::tests::put_on_a_lost_base(&broken);
+        object_utils::store_object_bytes(&whole.hash, &whole.content).unwrap();
+
+        assert!(lacks_withheld(&broken.hash).unwrap_err().contains(&broken.hash));
+        assert!(!lacks_withheld(&whole.hash).unwrap());
+
+        crate::util::file_utils::remove_dir_all(&root).ok();
+    }
 
     /// An absent recipe a redaction this warehouse applied names is never queued to read from the
     /// new server; an absent recipe none names is, and a present one is not.

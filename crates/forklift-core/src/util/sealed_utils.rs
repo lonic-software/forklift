@@ -2,7 +2,9 @@
 //! is present names them and the remote holds them. A walk that meets one of these absent
 //! tolerates the absence and does not descend, as it does for content outside the fetch scope;
 //! everything under an absent recorded tree or recipe is tolerated by that same non-descent. A
-//! recorded object that is present seals nothing: it is walked like any other.
+//! recorded object that is present seals nothing: it is walked like any other. One exception: an
+//! unchunked file's content or a chunk that is here only as a delta whose base is lost is held by
+//! its record as an absent one is.
 //!
 //! The record is a log at `<forklift root>/sealed`, shared by every bay. It is appended to, and
 //! rewritten whole only atomically (see Writing). It is replayed in order: a record entry adds a
@@ -62,7 +64,7 @@
 //!
 //! ## Removing
 //!
-//! [`unseal`] removes a record once its object is present again. Before it goes,
+//! [`unseal`] removes a record once its object can be read here again. Before it goes,
 //! the coverage it gave is pushed down: every absent object reached from the present object, by a
 //! walk that does not descend into what is absent, is recorded, since an object being recorded
 //! means the remote holds its whole closure. The push-down is keyed by hash alone, never by path
@@ -129,6 +131,7 @@ use crate::util::withholding::{self, WithheldSet};
 use crate::util::{
     applied_redactions, audit_utils, bay_utils, file_utils, object_utils, office_utils,
     origin_move, origin_utils, pack_utils, record_utils, recovery_utils, sign_utils,
+    whole_objects::{self, HeldWhole},
 };
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io::{Seek, Write};
@@ -505,7 +508,7 @@ impl Tolerated {
     /// content, and then unavailable content, holds a file's content only (see Applied redactions
     /// in the module doc comment), and there wins over a record of the same hash: nothing fetches
     /// any. A redaction wins over a withholding, since it is for good, and this head's withholding
-    /// over a remote's. Checks no presence: a held object that is present is held by nothing, and
+    /// over a remote's. Checks no presence: a held object the store has whole is held by nothing, and
     /// walked.
     pub fn held(&self, hash: &str, at: At) -> Option<Held> {
         if at == At::File && self.applied.contains(hash) {
@@ -748,7 +751,8 @@ pub fn append_locked(lock: &RefLock, ops: &[(SealOp, &str)]) -> Result<SealedSet
 /// stopped partway. The closures are walked before the ref lock is taken, then what is already
 /// recorded is judged on the record as it is re-read under the lock, so a concurrent writer's
 /// entry is not written twice. Synced when this returns, as [`append_locked`] is; nothing is
-/// written when nothing is absent.
+/// written when nothing is absent. A file or chunk that cannot be rebuilt counts as absent
+/// ([`is_held`]).
 ///
 /// # Returns
 /// * `Ok(())`      - Every absence is recorded.
@@ -756,12 +760,13 @@ pub fn append_locked(lock: &RefLock, ops: &[(SealOp, &str)]) -> Result<SealedSet
 pub fn record_absences_under(roots: &[String]) -> Result<(), String> {
     let mut absent: Vec<String> = Vec::new();
     let mut closed: HashSet<String> = HashSet::new();
+    let held = HeldWhole::raw();
 
     for root in roots {
         if !is_present(root)? {
             absent.push(root.clone());
         } else if !closed.contains(root) {
-            let walk = closure_absences(root, &closed)
+            let walk = closure_absences(root, &closed, &held)
                 .map_err(|why| format!("Could not walk the content of {}: {}", root, why))?;
             absent.extend(walk.absent);
             closed.extend(walk.walked);
@@ -1358,23 +1363,44 @@ pub struct Unsealed {
     pub kept: Vec<(String, String)>,
 }
 
-/// The recorded objects the store holds, sorted. Each seals nothing while it is present, and
-/// [`unseal`] removes its record.
+/// The recorded objects the store holds whole ([`whole_objects`]), sorted. Each seals nothing while
+/// it is held, and [`unseal`] removes its record.
 ///
 /// # Returns
-/// * `Ok(Vec<String>)` - The recorded hashes present in the store, loose or packed.
+/// * `Ok(Vec<String>)` - The recorded hashes held whole, loose or packed. One held only as a delta
+///   whose base is lost is left out: the ref gate misses it, so it needs its record.
 /// * `Err(String)`     - If the store could not be checked.
 pub fn present_recorded(record: &SealedSet) -> Result<Vec<String>, String> {
     let mut present = Vec::new();
 
     for hash in &record.hashes {
-        if file_utils::raw_object_present(hash)? {
+        if whole_objects::is_held_whole_raw(hash)? {
             present.push(hash.clone());
         }
     }
 
     present.sort();
     Ok(present)
+}
+
+/// The recorded objects the store has only as a delta whose base is lost, sorted. Each keeps its
+/// record: this warehouse cannot read it.
+///
+/// # Returns
+/// * `Ok(Vec<String>)` - The recorded hashes present and not held whole.
+/// * `Err(String)`     - If the store could not be checked.
+pub fn broken_recorded(record: &SealedSet) -> Result<Vec<String>, String> {
+    let held = HeldWhole::raw();
+    let mut broken = Vec::new();
+
+    for hash in &record.hashes {
+        if file_utils::raw_object_present(hash)? && !held.is_held(hash)? {
+            broken.push(hash.clone());
+        }
+    }
+
+    broken.sort();
+    Ok(broken)
 }
 
 /// Remove the records of the present objects `hashes`, each after a deep push-down: every absent
@@ -1411,9 +1437,10 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
     let mut absent: BTreeSet<String> = BTreeSet::new();
     let mut walked: Vec<String> = Vec::new();
     let mut kept: Vec<(String, String)> = Vec::new();
+    let held = HeldWhole::raw();
 
     for hash in hashes {
-        match closure_absences(hash, &closed) {
+        match closure_absences(hash, &closed, &held) {
             Ok(closure) => {
                 closed.extend(closure.walked);
                 absent.extend(closure.absent);
@@ -1432,7 +1459,7 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
     // with the push-down; a fill landing after this check seals nothing, and the next run repairs it.
     let mut still_absent = Vec::new();
     for hash in absent {
-        if !file_utils::raw_object_present(&hash)? {
+        if !whole_objects::is_held_whole_raw(&hash)? {
             still_absent.push(hash);
         }
     }
@@ -1470,7 +1497,7 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
 /// refills of one object both store the same bytes and remove a record at most once, since each
 /// decides on the record re-read under the ref lock.
 ///
-/// An object's children are judged by presence before anything is stored, so a child fetched in
+/// An object's children are judged before anything is stored, so a child fetched in
 /// the same batch is recorded by the push-down and its record removed with the rest.
 ///
 /// A parcel's parents are recorded when absent, but not walked when present: the history they name
@@ -1527,12 +1554,13 @@ pub(crate) fn refill_all(
 
     let mut closed: HashSet<String> = HashSet::new();
     let mut absent: Vec<String> = Vec::new();
+    let held = HeldWhole::raw();
 
     for child in &walked {
         if !is_present(child)? {
             absent.push(child.clone());
         } else if !closed.contains(child) {
-            let walk = closure_absences(child, &closed)
+            let walk = closure_absences(child, &closed, &held)
                 .map_err(|why| format!("Could not walk the content of {}: {}", child, why))?;
             absent.extend(walk.absent);
             closed.extend(walk.walked);
@@ -1540,7 +1568,7 @@ pub(crate) fn refill_all(
     }
 
     for leaf in leaves {
-        if !is_present(&leaf)? {
+        if !is_held(&held, &leaf)? {
             absent.push(leaf);
         }
     }
@@ -1588,14 +1616,18 @@ struct ClosureAbsences {
 
 /// Walk the present closure of `hash`, collecting every absent object it reaches. An absent object
 /// is not descended: whatever lies beneath it is held by its own record. A tree or recipe in
-/// `closed` is not walked again.
+/// `closed` is not walked again. `held` is the caller's memory of what the store holds whole.
 ///
 /// # Returns
 /// * `Ok(ClosureAbsences)` - What the walk went through and what it found absent.
 /// * `Err(String)`         - Why the closure could not be walked: `hash` is not in the store, or
 ///   an object beneath it could not be read or may be in a pack index
 ///   that cannot be read.
-fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsences, String> {
+fn closure_absences(
+    hash: &str,
+    closed: &HashSet<String>,
+    held: &HeldWhole,
+) -> Result<ClosureAbsences, String> {
     let mut walk = ClosureAbsences { walked: HashSet::new(), absent: Vec::new() };
 
     if !is_present(hash)? {
@@ -1607,7 +1639,7 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
 
     match object_utils::peek_object_header(&bytes)?.0 {
         ObjectType::Tree => trees.push_back(hash.to_string()),
-        ObjectType::Recipe => recipe_absences(hash, closed, &mut walk)?,
+        ObjectType::Recipe => recipe_absences(hash, closed, held, &mut walk)?,
         ObjectType::Blob | ObjectType::Chunk => {}
         // A parcel names its tree and its parents, a history this walk does not follow, so its
         // record is not removed on a push-down that would miss them.
@@ -1624,10 +1656,14 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
         let tree = object_utils::load_tree_shared(&tree_hash)?;
 
         for (_, file) in tree.get_files() {
-            if !is_present(&file.hash)? {
+            let is_chunked = file.item_type.is_chunked();
+            let is_here =
+                if is_chunked { is_present(&file.hash)? } else { is_held(held, &file.hash)? };
+
+            if !is_here {
                 walk.absent.push(file.hash.clone());
-            } else if file.item_type.is_chunked() {
-                recipe_absences(&file.hash, closed, &mut walk)?;
+            } else if is_chunked {
+                recipe_absences(&file.hash, closed, held, &mut walk)?;
             }
         }
 
@@ -1648,6 +1684,7 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
 fn recipe_absences(
     hash: &str,
     closed: &HashSet<String>,
+    held: &HeldWhole,
     walk: &mut ClosureAbsences,
 ) -> Result<(), String> {
     if closed.contains(hash) || !walk.walked.insert(hash.to_string()) {
@@ -1655,12 +1692,20 @@ fn recipe_absences(
     }
 
     for chunk in object_utils::recipe_chunk_hashes(hash)? {
-        if !is_present(&chunk)? {
+        if !is_held(held, &chunk)? {
             walk.absent.push(chunk);
         }
     }
 
     Ok(())
+}
+
+/// Whether the store holds `hash`, a file's content, a chunk or a parcel's parent, whole. One held only as a delta
+/// whose base is lost is recorded as an absent one is, since the ref gate misses it all the same. A
+/// tree or a recipe is asked for by [`is_present`] instead: the walk reads it, so one that cannot
+/// be rebuilt stops the walk, as it stops every other walk that meets it.
+fn is_held(held: &HeldWhole, hash: &str) -> Result<bool, String> {
+    Ok(is_present(hash)? && held.is_held(hash)?)
 }
 
 /// Whether the store holds `hash`. An object only an unreadable pack index might hold is neither:
@@ -1681,6 +1726,8 @@ pub(crate) fn is_present(hash: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+    use crate::model::blob::Blob;
 
     /// The length of a frame of one entry.
     const FRAME_LEN: usize = FRAME_OVERHEAD + ENTRY_LEN;
@@ -2272,6 +2319,98 @@ mod tests {
         assert!(present_recorded(&record).unwrap().is_empty(), "nothing present is recorded");
 
         file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// A file or chunk held only as a delta whose base is lost is recorded by every writer of
+    /// absences, beneath a present tree and beneath a refilled one, and its own record is not one
+    /// to remove.
+    ///
+    /// Revert: `is_held` answers presence alone → the first two rows or the third red; `unseal` or
+    /// `present_recorded` asks presence → its own assertion is red.
+    #[test]
+    fn an_object_whose_delta_base_is_lost_is_recorded_as_an_absent_one() {
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::util::gc_utils::tests::{store_recipe, store_tree};
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        type Writer = fn(&str);
+        let writers: [(&str, Writer); 3] = [
+            ("a fetch", |tree| record_absences_under(&[tree.to_string()]).unwrap()),
+            ("unseal", |tree| {
+                append(&[(SealOp::Record, tree)]).unwrap();
+                assert_eq!(unseal(&hold(), &[tree.to_string()]).unwrap().pushed_down.len(), 2);
+            }),
+            ("a refill", |tree| {
+                let bytes = file_utils::retrieve_object_by_hash(tree).unwrap();
+                file_utils::remove_file(file_utils::get_path_for_object_file(tree).unwrap())
+                    .unwrap();
+                append(&[(SealOp::Record, tree)]).unwrap();
+                refill_all(&hold(), &[(tree, bytes.as_slice())]).unwrap();
+            }),
+        ];
+
+        for (i, (writer, record)) in writers.into_iter().enumerate() {
+            let (root, _scope) = scratch(&format!("lost-base-{}", i));
+            let [file, chunk] = [&b"a file"[..], b"a chunk"]
+                .map(|content| LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() }));
+            put_on_a_lost_base(&file);
+            put_on_a_lost_base(&chunk);
+            let recipe = store_recipe(&[(chunk.hash.clone(), 7)]);
+            let tree = store_tree(&[
+                ("big.bin", &recipe, DirEntryType::NormalChunked),
+                ("file.txt", &file.hash, DirEntryType::Normal),
+            ]);
+
+            record(&tree);
+
+            let recorded = read_sealed().unwrap();
+            assert!(recorded.contains(&file.hash), "{} records the file", writer);
+            assert!(recorded.contains(&chunk.hash), "{} records the chunk", writer);
+            assert!(!recorded.contains(&tree) && !recorded.contains(&recipe), "{}", writer);
+            assert!(present_recorded(&recorded).unwrap().is_empty(), "{}", writer);
+            let mut both = vec![file.hash.clone(), chunk.hash.clone()];
+            both.sort();
+            assert_eq!(broken_recorded(&recorded).unwrap(), both, "{}", writer);
+
+            object_utils::store_object_bytes(&file.hash, &file.content).unwrap();
+            assert_eq!(present_recorded(&recorded).unwrap(), vec![file.hash]);
+            assert_eq!(broken_recorded(&recorded).unwrap(), vec![chunk.hash]);
+            file_utils::remove_dir_all(&root).ok();
+        }
+    }
+
+    /// A tree or a recipe that is here and cannot be rebuilt is recorded by no writer of absences: a
+    /// fetch and a refill fail, and `unseal` keeps the record above it.
+    ///
+    /// Revert: the walk or `refill_all` asks `is_held` of a tree or a recipe → its row records it.
+    #[test]
+    fn a_tree_or_recipe_whose_delta_base_is_lost_is_not_recorded() {
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::util::gc_utils::tests::store_tree;
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        for (i, kind) in [DirEntryType::Tree, DirEntryType::NormalChunked].into_iter().enumerate() {
+            let (root, _scope) = scratch(&format!("lost-base-above-{}", i));
+            let broken = LooseObjectBuilder::build_blob(&Blob { content: b"stands for it".into() });
+            put_on_a_lost_base(&broken);
+            let tree = store_tree(&[("broken", &broken.hash, kind)]);
+
+            let fetched = record_absences_under(std::slice::from_ref(&tree));
+            assert!(fetched.unwrap_err().contains(&tree), "row {}", i);
+
+            append(&[(SealOp::Record, &tree)]).unwrap();
+            let unsealed = unseal(&hold(), std::slice::from_ref(&tree)).unwrap();
+            assert!(unsealed.pushed_down.is_empty() && unsealed.removed.is_empty(), "row {}", i);
+            assert_eq!(unsealed.kept.len(), 1, "row {}", i);
+
+            let bytes = file_utils::retrieve_object_by_hash(&tree).unwrap();
+            file_utils::remove_file(file_utils::get_path_for_object_file(&tree).unwrap()).unwrap();
+            let refilled = refill_all(&hold(), &[(&tree, bytes.as_slice())]);
+            assert!(refilled.unwrap_err().contains(&broken.hash), "row {}", i);
+
+            assert_eq!(read_sealed().unwrap().hashes, HashSet::from([tree]), "row {}", i);
+            file_utils::remove_dir_all(&root).ok();
+        }
     }
 
     /// The push-down's records land before the removal: a crash after the first frame of a longer

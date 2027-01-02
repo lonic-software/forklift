@@ -3969,7 +3969,7 @@ impl RemoteClient {
         let mut entries: Vec<crate::util::unavailable::Unavailable> = Vec::new();
 
         for hash in skipped {
-            if applied.contains(&hash) || file_utils::does_object_exist(&hash)? {
+            if applied.contains(&hash) || crate::util::whole_objects::is_held_whole(&hash)? {
                 continue;
             }
 
@@ -7212,17 +7212,20 @@ pub(crate) async fn fetch_missing_objects(
     fetch_missing_objects_in_chunks(client, hashes, BATCH_FETCH_CHUNK).await
 }
 
-/// [`fetch_missing_objects`], asking for at most `chunk` objects per batch.
+/// [`fetch_missing_objects`], asking for at most `chunk_size` objects per batch. An object is missing
+/// unless it is held whole: a delta whose base is lost is asked for, and its copy stored.
 async fn fetch_missing_objects_in_chunks(
     client: &RemoteClient,
     hashes: &[String],
     chunk_size: usize,
 ) -> Result<usize, String> {
     let mut missing: Vec<String> = Vec::new();
-
-    for hash in hashes {
-        if !file_utils::does_object_exist(hash)? {
-            missing.push(hash.clone());
+    {
+        let held = crate::util::whole_objects::HeldWhole::default();
+        for hash in hashes {
+            if !held.is_held(hash)? {
+                missing.push(hash.clone());
+            }
         }
     }
 
@@ -7255,7 +7258,7 @@ async fn fetch_missing_objects_in_chunks(
                         let mut rest: Vec<String> = Vec::new();
 
                         for hash in &asked {
-                            if !file_utils::does_object_exist(hash)? {
+                            if !crate::util::whole_objects::is_held_whole(hash)? {
                                 rest.push(hash.clone());
                             }
                         }
@@ -7281,7 +7284,7 @@ async fn fetch_missing_objects_in_chunks(
         let mut leftover: Vec<String> = Vec::new();
 
         for hash in &missing {
-            if !file_utils::does_object_exist(hash)? {
+            if !crate::util::whole_objects::is_held_whole(hash)? {
                 leftover.push(hash.clone());
             }
         }
@@ -7350,7 +7353,7 @@ async fn fetch_recipe_chunks(
     let mut missing: Vec<String> = Vec::new();
 
     for hash in &chunk_hashes {
-        if !file_utils::does_object_exist(hash)? {
+        if !crate::util::whole_objects::is_held_whole(hash)? {
             missing.push(hash.clone());
         }
     }
@@ -23928,5 +23931,102 @@ mod tests {
             !stacks_here("main", "h1", "docs/secret.env", at("main", Some("h1")), || None),
             "no scope read"
         );
+    }
+
+    /// A fetch asks the remote for an object it holds only as a delta whose base is lost, and
+    /// stores the answer, whichever way the object is asked for: alone, in batches cut at the
+    /// remote's budget, loose after a batch that left it out, and as a recipe's chunk.
+    #[test]
+    fn a_fetch_replaces_objects_whose_delta_base_is_lost() {
+        use crate::util::whole_objects::tests::{is_readable, put_on_a_lost_base};
+
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let blob = |n: u32| {
+            LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+                content: format!("version {}", n).into_bytes(),
+            })
+        };
+        let rows = [
+            ("alone", 1, None, 0, 1),
+            ("in cut batches", 3, Some(FakeCut::Budget(1)), 3, 0),
+            ("left out of the batch", 3, None, 1, 3),
+        ];
+        for (how, count, cut, batches, loose) in rows {
+            let _scratch = Scratch::new("fetch-lost-base");
+            let objects: Vec<_> = (0..count).map(blob).collect();
+            objects.iter().for_each(put_on_a_lost_base);
+            let hashes: Vec<String> = objects.iter().map(|object| object.hash.clone()).collect();
+            let served = objects.iter().map(|o| (o.hash.clone(), o.content.clone())).collect();
+            let empty = bundle_utils::BundleWriter::new().unwrap().finish().unwrap();
+            let remote = FakeOffloadingRemote::start_marking(303, empty, served, cut);
+            let client = RemoteClient::new(&remote.url, None).unwrap();
+
+            let fetched = runtime.block_on(fetch_missing_objects(&client, &hashes)).unwrap();
+
+            assert_eq!(fetched, count as usize, "{}", how);
+            assert!(objects.iter().all(is_readable), "{}", how);
+            assert_eq!(remote.batch_hits(), batches, "{}", how);
+            let asked_loose: usize =
+                hashes.iter().map(|h| remote.hits_for(&format!("/v1/objects/{}", h))).sum();
+            assert_eq!(asked_loose, loose, "{}", how);
+        }
+
+        let _scratch = Scratch::new("fetch-lost-chunk");
+        let (recipe, chunk) = recipe_of_one_chunk();
+        object_utils::store_object_bytes(&recipe.hash, &recipe.content).unwrap();
+        put_on_a_lost_base(&chunk);
+        let served = HashMap::from([(chunk.hash.clone(), chunk.content.clone())]);
+        let remote = FakeOffloadingRemote::start(303, Vec::new(), served);
+        let client = RemoteClient::new(&remote.url, None).unwrap();
+        assert_eq!(runtime.block_on(fetch_recipe_chunks(&client, &[recipe.hash])).unwrap(), 1);
+        assert!(is_readable(&chunk));
+    }
+
+    /// A recipe and its only chunk, neither stored.
+    fn recipe_of_one_chunk() -> (
+        crate::model::object::loose_object::LooseObject,
+        crate::model::object::loose_object::LooseObject,
+    ) {
+        use crate::model::recipe::{Recipe, RecipeChunk};
+
+        let content = b"the only chunk".to_vec();
+        let size = content.len() as u64;
+        let chunk = LooseObjectBuilder::build_chunk(&crate::model::chunk::Chunk { content });
+        let recipe = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "f".repeat(64),
+            total_size: size,
+            chunks: vec![RecipeChunk { hash: chunk.hash.clone(), size }],
+        });
+        (recipe, chunk)
+    }
+
+    /// A file the remote withholds, held here only as a delta whose base is lost, is recorded
+    /// unavailable, and the record treats it as absent until a copy that can be read is stored.
+    #[test]
+    fn a_withheld_file_whose_delta_base_is_lost_is_recorded_unavailable() {
+        use crate::util::unavailable;
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let _scratch = Scratch::new("withheld-lost-base");
+        let object = LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+            content: b"withheld".to_vec(),
+        });
+        put_on_a_lost_base(&object);
+        let client = RemoteClient::new("http://127.0.0.1:1", None).unwrap();
+        let withheld = BTreeMap::from([(object.hash.clone(), ("a takedown".to_string(), None))]);
+        *client.withheld.write().unwrap() = Arc::new(withheld);
+        client.skipped_files.lock().unwrap().insert(object.hash.clone());
+
+        client.record_withheld_skips().unwrap();
+
+        let record = unavailable::read_unavailable().unwrap();
+        assert!(record.lacks(&object.hash).unwrap());
+        assert_eq!(unavailable::absent_count().unwrap(), 1);
+        assert_eq!(unavailable::drop_present().unwrap(), 0);
+
+        object_utils::store_object_bytes(&object.hash, &object.content).unwrap();
+        assert!(!record.lacks(&object.hash).unwrap());
+        assert_eq!(unavailable::absent_count().unwrap(), 0);
+        assert_eq!(unavailable::drop_present().unwrap(), 1);
     }
 }

@@ -13,6 +13,7 @@ use crate::util::pallet_utils::{
 };
 use crate::util::scope_utils::{PathScope, ScopeClass};
 use crate::util::sealed_utils::{At, Held, Tolerated};
+use crate::util::whole_objects::HeldWhole;
 use crate::util::withholding::{ChunkDigest, WithheldSet};
 use crate::util::{
     cache_miss, fanout_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils,
@@ -3180,12 +3181,25 @@ fn holds_absent(sealed: Option<&SealedTolerance>, hash: &str, at: At) -> bool {
 /// [`holds_absent`] for the absent content of `file`, at warehouse path `path`, remembering where
 /// withheld content was held and whether its entry is chunked, for the push gate's judgement of
 /// content whose chunk list the host does not know ([`verify_parcel_closure_with`]).
-fn holds_absent_file(sealed: Option<&SealedTolerance>, file: &TreeItem, path: &str) -> bool {
-    let Some(sealed) = sealed else { return false };
+fn holds_absent_file(
+    sealed: Option<&SealedTolerance>,
+    file: &TreeItem,
+    path: &str,
+) -> Result<bool, WalkFailure> {
+    let Some(sealed) =
+        sealed.filter(|sealed| sealed.tolerated.held(&file.hash, At::File).is_some())
+    else {
+        return Ok(false);
+    };
 
-    if !sealed.holds_absent(&file.hash, At::File) {
-        return false;
+    // A walk reads the recipe of a chunked file, except one whose chunks it skips.
+    if file.item_type.is_chunked()
+        && !sealed.skips_chunks_of(&file.hash)
+        && has_any_copy(&file.hash)?
+    {
+        return Ok(false);
     }
+    sealed.holds_absent(&file.hash, At::File);
     // Only a chunked entry is judged further ([`refuse_uncomparable`]).
     if file.item_type.is_chunked()
         && sealed.tolerated.held(&file.hash, At::File) == Some(Held::Withheld)
@@ -3195,7 +3209,7 @@ fn holds_absent_file(sealed: Option<&SealedTolerance>, file: &TreeItem, path: &s
             .borrow_mut()
             .push(WithheldFile { hash: file.hash.clone(), path: path.to_string() });
     }
-    true
+    Ok(true)
 }
 
 /// The closure walk behind every verifier here.
@@ -3515,9 +3529,10 @@ pub fn verify_parcel_closure_scoped(
     // absent" holds.
     // An object recorded as sealed by hash is held by hash alone, like content outside the scope:
     // absent, it is tolerated and not descended.
+    let held = HeldWhole::default();
     let seams = ClosureSeams {
-        probe: &local_presence,
-        chunks_probe: &local_chunks_presence,
+        probe: &|hash| local_presence(&held, hash),
+        chunks_probe: &|chunks| local_chunks_presence(&held, chunks),
         load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes_faulted(hash),
         load_base_tree: &|hash| object_utils::load_tree(hash),
         sealed,
@@ -3571,9 +3586,10 @@ pub fn verify_ref_head_closure(
 ) -> Result<(), String> {
     let bounds: Vec<&str> = known_complete.iter().map(String::as_str).collect();
     let tolerance = sealed.map(SealedTolerance::new);
+    let held = HeldWhole::default();
     let seams = ClosureSeams {
-        probe: &local_presence,
-        chunks_probe: &local_chunks_presence,
+        probe: &|hash| local_presence(&held, hash),
+        chunks_probe: &|chunks| local_chunks_presence(&held, chunks),
         load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes_faulted(hash),
         load_base_tree: &|hash| object_utils::load_tree(hash),
         sealed: tolerance.as_ref(),
@@ -3641,7 +3657,7 @@ fn verify_tree_closure_scoped(
         return Ok(());
     }
 
-    if sealed_absent(sealed, tree_hash, seams.probe)? {
+    if sealed_absent(sealed, tree_hash)? {
         return Ok(());
     }
 
@@ -3659,7 +3675,7 @@ fn verify_tree_closure_scoped(
             continue; // a base carries it here: present by the base's own verification
         }
         if seams.probe_file(file, &path)?.is_absent() {
-            if holds_absent_file(sealed, file, &path) {
+            if holds_absent_file(sealed, file, &path)? {
                 continue; // held by hash alone: a chunked file's recipe seals its chunks too
             }
             return Err(WalkFailure::told(format!(
@@ -3841,7 +3857,7 @@ fn verify_tree_closure(
         // processes the segment parents-first, so a hash a child pruned against a parent is one that
         // parent's own audit has already settled.
         // Held by hash alone: tolerated here, but never memoized as a closure proven present.
-        if sealed_absent(sealed, &tree_hash, seams.probe)? {
+        if sealed_absent(sealed, &tree_hash)? {
             continue;
         }
 
@@ -3886,7 +3902,7 @@ fn verify_tree_closure(
             let path = child_path(&prefix, name);
 
             if seams.probe_file(file, &path)?.is_absent() {
-                if holds_absent_file(sealed, file, &path) {
+                if holds_absent_file(sealed, file, &path)? {
                     continue; // held by hash alone: a chunked file's recipe seals its chunks too
                 }
                 return Err(WalkFailure::told(format!(
@@ -4034,21 +4050,24 @@ fn verify_file_content(
     Ok(())
 }
 
-/// Whether a tree the walk is about to load is absent and held, by the sealed record or by an
-/// applied redaction, so neither it nor anything beneath it is checked. A held tree that is present
-/// is held by nothing and is walked. Probes presence only for a held hash.
-fn sealed_absent(
-    sealed: Option<&SealedTolerance>,
-    tree_hash: &str,
-    probe: &dyn Fn(&str) -> Result<ObjectProbe, String>,
-) -> Result<bool, WalkFailure> {
+/// Whether a tree the walk is about to load is absent and held by the sealed record, so neither it
+/// nor anything beneath it is checked. A held tree that is present is held by nothing and is walked,
+/// also when it cannot be rebuilt ([`has_any_copy`]).
+fn sealed_absent(sealed: Option<&SealedTolerance>, tree_hash: &str) -> Result<bool, WalkFailure> {
     let Some(sealed) = sealed.filter(|sealed| sealed.tolerated.held(tree_hash, At::Tree).is_some())
     else {
         return Ok(false);
     };
-    let probed = probe(tree_hash).map_err(|error| unchecked(tree_hash, error))?;
 
-    Ok(probed.is_absent() && sealed.holds_absent(tree_hash, At::Tree))
+    Ok(!has_any_copy(tree_hash)? && sealed.holds_absent(tree_hash, At::Tree))
+}
+
+/// Whether this store has any copy of the tree or recipe `hash`, one that cannot be rebuilt
+/// included. No record holds such an object: `gc` and `store evict` find it present and have to read
+/// it, so a head over it would pass here and stop them. Only for what this warehouse's own records
+/// may hold, which a remote's push gate has none of ([`Tolerated::removed_only`]).
+fn has_any_copy(hash: &str) -> Result<bool, WalkFailure> {
+    file_utils::does_object_exist(hash).map_err(|error| unchecked(hash, error))
 }
 
 /// How many absent chunk hashes a closure-check failure names before summarizing the rest as
@@ -4057,17 +4076,20 @@ fn sealed_absent(
 /// count is always reported exactly regardless.
 const MAX_NAMED_MISSING_CHUNKS: usize = 32;
 
-/// The serial chunk-presence probe every non-AWS head uses. A chunk is present iff its object is on
-/// disk (or in a pack) — a microsecond lookup, so there is nothing to parallelize; it returns the
-/// absent subset, in the given order. The AWS serverless head overrides this *shape* with a
+/// The serial chunk-presence probe every non-AWS head uses. A chunk is present iff the store holds
+/// it whole ([`HeldWhole`]) — a microsecond lookup, so there is nothing to parallelize; it returns
+/// the absent subset, in the given order. The AWS serverless head overrides this *shape* with a
 /// bounded-concurrency batch of S3 `HEAD`s ([`crate`]-external: `ObjectStore::objects_missing`),
 /// where a probe is a network round trip and a large recipe lists thousands of chunks — the whole
 /// reason the seam is a bulk `&[hash] -> missing` call rather than a per-hash existence check.
-fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, (Option<String>, String)> {
+fn local_chunks_missing(
+    held: &HeldWhole,
+    chunks: &[String],
+) -> Result<Vec<String>, (Option<String>, String)> {
     let mut missing = Vec::new();
 
     for chunk in chunks {
-        if !file_utils::does_object_exist(chunk).map_err(|error| (Some(chunk.clone()), error))? {
+        if !held.is_held(chunk).map_err(|error| (Some(chunk.clone()), error))? {
             missing.push(chunk.clone());
         }
     }
@@ -4076,14 +4098,18 @@ fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, (Option<String
 }
 
 /// The local object store's presence probe for a walk that reads no kinds: the local audit and the
-/// client's ref gate, which walk history this store already accepted.
-fn local_presence(hash: &str) -> Result<ObjectProbe, String> {
-    file_utils::does_object_exist(hash).map(ObjectProbe::presence)
+/// client's ref gate, which walk history this store already accepted. A delta whose base is lost is
+/// absent, since no read can serve it.
+fn local_presence(held: &HeldWhole, hash: &str) -> Result<ObjectProbe, String> {
+    held.is_held(hash).map(ObjectProbe::presence)
 }
 
 /// [`local_chunks_missing`] as a bulk chunk probe that reads no kinds.
-fn local_chunks_presence(chunks: &[String]) -> Result<ChunkProbe, (Option<String>, String)> {
-    Ok(ChunkProbe { missing: local_chunks_missing(chunks)?, mis_kinded: Vec::new() })
+fn local_chunks_presence(
+    held: &HeldWhole,
+    chunks: &[String],
+) -> Result<ChunkProbe, (Option<String>, String)> {
+    Ok(ChunkProbe { missing: local_chunks_missing(held, chunks)?, mis_kinded: Vec::new() })
 }
 
 /// Probes a recipe's chunks; the error is beside the chunk it came from, where that is known.
@@ -8737,5 +8763,122 @@ pub(crate) mod tests {
         }
 
         file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// A record holds a file's content or a chunk whose delta base is lost, as it holds an absent
+    /// one, for the check of a new ref head and for `audit`. It holds no tree and no recipe that is
+    /// here and cannot be rebuilt: both checks fail, and pass once that object is absent.
+    ///
+    /// Revert: `sealed_absent` or `holds_absent_file` leaves out its question for a copy → the row
+    /// of the tree or of the recipe passes.
+    #[test]
+    fn a_record_holds_no_tree_or_recipe_whose_delta_base_is_lost() {
+        use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::util::gc_utils::tests::{store_recipe, store_tree};
+        use crate::util::sealed_utils::{SealOp, append, read_tolerated};
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let file = DirEntryType::Normal;
+        for (what, is_held) in [("file", true), ("chunk", true), ("recipe", false), ("tree", false)]
+        {
+            let _scratch = Scratch::new(&format!("record-lost-base-{}", what));
+            crate::util::origin_utils::write_for_tests("http://origin.test");
+            let broken = LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+                content: format!("stands for a {}", what).into_bytes(),
+            });
+            let tree = match what {
+                "file" => store_tree(&[("f", &broken.hash, file)]),
+                "chunk" => {
+                    let recipe = store_recipe(&[(broken.hash.clone(), 7)]);
+                    store_tree(&[("f", &recipe, DirEntryType::NormalChunked)])
+                }
+                "recipe" => store_tree(&[("f", &broken.hash, DirEntryType::NormalChunked)]),
+                _ => store_tree(&[("d", &broken.hash, DirEntryType::Tree)]),
+            };
+            let mut head = LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
+                tree_hash: tree,
+                parents: Vec::new(),
+                actions: Vec::new(),
+                description: None,
+            });
+            head.store().unwrap();
+            append(&[(SealOp::Record, &broken.hash)]).unwrap();
+            let tolerated = read_tolerated().unwrap();
+            let scope = PathScope::full();
+            let checks = || {
+                let tolerance = SealedTolerance::new(&tolerated);
+                [
+                    verify_ref_head_closure(&head.hash, &[], None, &scope, Some(&tolerated)),
+                    verify_parcel_closure_scoped(&head.hash, None, &scope, false, Some(&tolerance)),
+                ]
+            };
+
+            assert_eq!(checks(), [Ok(()), Ok(())], "{} absent", what);
+            put_on_a_lost_base(&broken);
+            for checked in checks() {
+                assert_eq!(checked.is_ok(), is_held, "{}: {:?}", what, checked);
+                assert!(is_held || checked.unwrap_err().contains(&broken.hash), "{}", what);
+            }
+        }
+    }
+
+    /// A file or a chunk held only as a delta whose base is lost is missing to the check of a new
+    /// ref head and to `audit`.
+    #[test]
+    fn a_closure_with_a_lost_delta_base_is_incomplete() {
+        use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::model::recipe::{Recipe, RecipeChunk};
+        use crate::model::{blob::Blob, chunk::Chunk, parcel::Parcel, tree_item::TreeItem};
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let content = b"the only content".to_vec();
+        let size = content.len() as u64;
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: content.clone() });
+        let chunk = LooseObjectBuilder::build_chunk(&Chunk { content });
+        let mut recipe = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "f".repeat(64),
+            total_size: size,
+            chunks: vec![RecipeChunk { hash: chunk.hash.clone(), size }],
+        });
+
+        for (broken, file, kind) in [
+            (&blob, blob.hash.clone(), DirEntryType::Normal),
+            (&chunk, recipe.hash.clone(), DirEntryType::NormalChunked),
+        ] {
+            let _scratch = Scratch::new("closure-lost-base");
+            recipe.store().unwrap();
+            put_on_a_lost_base(broken);
+            let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+            tree.add_child(TreeItem::new("f".to_string(), file, kind));
+            let mut tree = LooseObjectBuilder::build_tree(&tree);
+            tree.store().unwrap();
+            let mut head = LooseObjectBuilder::build_parcel(&Parcel {
+                tree_hash: tree.hash.clone(),
+                parents: Vec::new(),
+                actions: Vec::new(),
+                description: None,
+            });
+            head.store().unwrap();
+            let scope = PathScope::full();
+            let checks = || {
+                [
+                    verify_ref_head_closure(&head.hash, &[], None, &scope, None),
+                    verify_parcel_closure_scoped(&head.hash, None, &scope, false, None),
+                ]
+            };
+
+            for checked in checks() {
+                let missing = checked.unwrap_err();
+                assert!(
+                    missing.contains(&broken.hash) && missing.contains("missing"),
+                    "{}",
+                    missing
+                );
+            }
+            object_utils::store_object_bytes(&broken.hash, &broken.content).unwrap();
+            assert_eq!(checks(), [Ok(()), Ok(())]);
+        }
     }
 }

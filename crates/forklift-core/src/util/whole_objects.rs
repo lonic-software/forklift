@@ -2,8 +2,9 @@
 //! from. A packed delta whose base is lost is present, as `file_utils::does_object_exist` answers,
 //! and yet no read can serve it.
 //!
-//! This is the question for a write about to be skipped. Code that must not lose sight of bytes on
-//! disk, such as a sweep or a redaction, asks for presence instead.
+//! This is the question for a write or a fetch about to be skipped, and for whether history or staged
+//! work is complete. Code that must not lose sight of bytes on disk, such as a sweep or a redaction,
+//! asks for presence instead.
 //!
 //! [`is_held_whole`] reads no content, so a copy damaged past its first bytes counts as held. It
 //! is what local writes ask, once for every unchanged file of a `load`; damage there is `heal`'s.
@@ -11,6 +12,7 @@
 //! [`is_held_intact`] is what the store asks before it skips an object received on its own. Both
 //! are one check, so what a server asks for is what its store then takes.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -33,34 +35,90 @@ pub const MAX_JUDGING_TIME: Duration = Duration::from_secs(10);
 /// # Returns
 /// * `Err(String)` - The store could not be consulted, as [`file_utils::does_object_exist`] says.
 pub fn is_held_whole(hash: &str) -> Result<bool, String> {
-    let mut seen: HashSet<String> = HashSet::from([hash.to_string()]);
-    let mut pending: Vec<String> = vec![hash.to_string()];
-    let mut only_deltas: Vec<String> = Vec::new();
+    HeldWhole::default().is_held(hash)
+}
 
-    while let Some(object) = pending.pop() {
-        if !file_utils::does_object_exist(&object)? {
-            continue;
-        }
-        let Some(bases) = pack_utils::bases_of_packed(&object)? else {
-            return Ok(true);
+/// [`is_held_whole`] without the taint check, for a walk that may run while a taint stands: what
+/// [`file_utils::raw_object_present`] is to presence, and under the same limits.
+pub(crate) fn is_held_whole_raw(hash: &str) -> Result<bool, String> {
+    HeldWhole::raw().is_held(hash)
+}
+
+/// [`is_held_whole`] for a walk over a whole history. It remembers the deltas it found whole, so a
+/// chain ends at the first one it met before, and a store of long chains costs about what its
+/// records do. Keep it for one walk only: it does not see an object lost later.
+#[derive(Default)]
+pub struct HeldWhole {
+    deltas: RefCell<HashSet<[u8; 32]>>,
+    skips_taint_check: bool,
+}
+
+impl HeldWhole {
+    /// One that answers as [`is_held_whole_raw`] does.
+    pub(crate) fn raw() -> HeldWhole {
+        HeldWhole { skips_taint_check: true, ..HeldWhole::default() }
+    }
+
+    /// [`is_held_whole`], from what this walk already found where it can.
+    pub fn is_held(&self, hash: &str) -> Result<bool, String> {
+        let is_present = match self.skips_taint_check {
+            true => file_utils::raw_object_present,
+            false => file_utils::does_object_exist,
         };
-        pending.extend(bases.into_iter().filter(|base| seen.insert(base.clone())));
-        only_deltas.push(object);
-    }
+        let mut seen: HashSet<String> = HashSet::from([hash.to_string()]);
+        let mut pending: Vec<String> = vec![hash.to_string()];
+        let mut only_deltas: Vec<String> = Vec::new();
+        // While each object named one base, whatever ends the chain holds all of it whole.
+        let mut is_one_chain = true;
 
-    if only_deltas.is_empty() {
-        return Ok(false);
-    }
-
-    // No chain of packed records ends, so a loose copy beside one of them decides. The pack hits
-    // above passed without the taint check a loose copy's answer needs.
-    taint_utils::gate_check(&forklift_root())?;
-    for object in &only_deltas {
-        if file_utils::loose_dentry_exists(object)? {
-            return Ok(true);
+        while let Some(object) = pending.pop() {
+            if self.is_known(&object) {
+                self.remember(&only_deltas, is_one_chain);
+                return Ok(true);
+            }
+            if !is_present(&object)? {
+                continue;
+            }
+            let Some(mut bases) = pack_utils::bases_of_packed(&object)? else {
+                self.remember(&only_deltas, is_one_chain);
+                return Ok(true);
+            };
+            // Two packs may hold the same delta.
+            bases.sort_unstable();
+            bases.dedup();
+            is_one_chain &= bases.len() == 1;
+            pending.extend(bases.into_iter().filter(|base| seen.insert(base.clone())));
+            only_deltas.push(object);
         }
+
+        if only_deltas.is_empty() {
+            return Ok(false);
+        }
+
+        // No chain of packed records ends, so a loose copy beside one of them decides. The pack hits
+        // above passed without the taint check a loose copy's answer needs.
+        if !self.skips_taint_check {
+            taint_utils::gate_check(&forklift_root())?;
+        }
+        for object in &only_deltas {
+            if file_utils::loose_dentry_exists(object)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
-    Ok(false)
+
+    fn is_known(&self, hash: &str) -> bool {
+        pack_utils::hash_to_bytes(hash).is_some_and(|hash| self.deltas.borrow().contains(&hash))
+    }
+
+    /// Remember the object asked about, the first of `chain`, and with `is_one_chain` the rest too.
+    fn remember(&self, chain: &[String], is_one_chain: bool) {
+        let proven = if is_one_chain { chain } else { &chain[..chain.len().min(1)] };
+        self.deltas
+            .borrow_mut()
+            .extend(proven.iter().filter_map(|hash| pack_utils::hash_to_bytes(hash)));
+    }
 }
 
 /// What [`judge`] found of the objects asked about. One in neither set is not held.
@@ -163,7 +221,7 @@ fn reading_of(hash: &str) -> Reading {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::builder::object::loose_object_builder::LooseObjectBuilder;
     use crate::globals::StorageRootScope;
@@ -212,11 +270,20 @@ mod tests {
         write_named_pack(&[(object.hash.clone(), record), (filler.hash, filler_record)]);
     }
 
+    /// Put `object` in the store as a delta on an object the store lacks, and nothing else of it:
+    /// present, and no read can serve it.
+    pub(crate) fn put_on_a_lost_base(object: &LooseObject) {
+        let base = LooseObjectBuilder::build_blob(&Blob { content: object.hash.clone().into() });
+        pack(object, Some(&base));
+        assert!(file_utils::does_object_exist(&object.hash).unwrap());
+        assert!(!is_readable(object));
+    }
+
     fn put_loose(object: &LooseObject) {
         object_utils::force_store_object_bytes(&object.hash, &object.content).unwrap();
     }
 
-    fn is_readable(object: &LooseObject) -> bool {
+    pub(crate) fn is_readable(object: &LooseObject) -> bool {
         file_utils::retrieve_object_by_hash_uncached(&object.hash).is_ok()
     }
 
@@ -266,6 +333,19 @@ mod tests {
                 pack(target, Some(root));
                 pack(base, None);
             }),
+            // The base whose own base is lost is not held, though the object is. Both ways round.
+            ("two deltas, the first's chain lost", true, |target, base, root| {
+                pack(target, Some(base));
+                pack(target, Some(root));
+                pack(base, Some(&version(4)));
+                pack(root, None);
+            }),
+            ("two deltas, the second's chain lost", true, |target, base, root| {
+                pack(target, Some(base));
+                pack(target, Some(root));
+                pack(base, None);
+                pack(root, Some(&version(4)));
+            }),
             (
                 "a chain cut in the middle, beside a loose copy of the base",
                 true,
@@ -304,8 +384,37 @@ mod tests {
 
             assert_eq!(is_held_whole(&target.hash).unwrap(), *is_held, "{}", shape);
             assert_eq!(is_readable(&target), *is_held, "a read of {}", shape);
+            // One walk asks about all three, in either order, and answers each the same way.
+            for order in [[&target, &base, &end], [&end, &base, &target]] {
+                let held = HeldWhole::default();
+                for object in order {
+                    let answer = held.is_held(&object.hash).unwrap();
+                    assert_eq!(answer, is_readable(object), "{} in one walk", shape);
+                }
+            }
             let _ = file_utils::remove_dir_all(&root);
         }
+    }
+
+    /// A walk asks the store about each delta of a chain once: what it found whole it answers from
+    /// memory, here inside a warehouse that holds nothing.
+    ///
+    /// Revert: remember only the object asked about → the base is looked up again → red.
+    #[test]
+    fn a_walk_remembers_every_delta_of_a_whole_chain() {
+        let (target, base, end) = (version(1), version(2), version(3));
+        let held = HeldWhole::default();
+        {
+            let (_root, _scope) = warehouse("whole-walk");
+            pack(&target, Some(&base));
+            pack(&base, Some(&end));
+            pack(&end, None);
+            assert!(held.is_held(&target.hash).unwrap());
+        }
+
+        let (_root, _scope) = warehouse("whole-walk-empty");
+        assert!(held.is_held(&target.hash).unwrap() && held.is_held(&base.hash).unwrap());
+        assert!(!HeldWhole::default().is_held(&base.hash).unwrap(), "the warehouse is empty");
     }
 
     /// Put a loose copy at `hash` that decompresses to `content`, whatever that hashes to.

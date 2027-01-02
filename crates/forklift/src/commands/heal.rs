@@ -2190,14 +2190,14 @@ fn drop_present_unavailable(notes: &mut Vec<String>) {
     }
 }
 
-/// Remove the sealed-object record of every object the store holds, pushing each one's coverage
+/// Remove the sealed-object record of every object the store holds whole, pushing each one's coverage
 /// down first. A record that cannot be read is noted rather than failing the run: audit fails over
 /// it, and a torn rescan leaves its taint standing over it.
 ///
 /// # Returns
 /// What was removed and newly recorded, and why the removal failed if it did: a failure to check
 /// the store or write the record, after which part of what it would have written may have landed.
-/// Each object left recorded gets a note.
+/// Each object on disk that is left recorded gets a note.
 fn unseal_present(
     store_access: &StoreAccessLock,
     notes: &mut Vec<String>,
@@ -2209,6 +2209,17 @@ fn unseal_present(
             return (sealed_utils::Unsealed::default(), None);
         }
     };
+
+    match sealed_utils::broken_recorded(&record) {
+        Ok(broken) => notes.extend(broken.iter().map(|hash| {
+            format!(
+                "Object {} stays in the sealed-object record: it is on disk only as a delta whose \
+                base is lost, so it cannot be read.",
+                hash
+            )
+        })),
+        Err(error) => return (sealed_utils::Unsealed::default(), Some(error)),
+    }
 
     // The recoveries above have landed by now, so a failure here is reported rather than returned:
     // an error would drop the report of what they did, and a record left in place seals nothing.

@@ -4605,7 +4605,7 @@ async fn get_object(
         let (applied, withheld) = (read_applied()?, read_withheld()?);
         refuse_removed(&applied, &withheld, &hash)?;
 
-        if !file_utils::does_object_exist(&hash).map_err(unprocessable)?
+        if !whole_objects::is_held_whole(&hash).map_err(unprocessable)?
             || !withheld_among(
                 &gate,
                 &withholding::removed_from(&applied, &withheld),
@@ -12764,6 +12764,10 @@ mod tests {
         assert_eq!(negotiated().await, (missing, vec![], vec![hash.clone()]), "{}", name);
 
         let params = PathParams::from([("hash".to_string(), hash.clone())]);
+        // Only the lost base shows without a read of the content.
+        let unread = get_object(State(Arc::clone(&state)), Path(params.clone())).await.status();
+        let absent = unread == StatusCode::NOT_FOUND;
+        assert_eq!(absent, is_listed_missing, "{}: a fetch answers {}", name, unread);
         let response = put_object(
             State(Arc::clone(&state)),
             Extension(Principal::Open),

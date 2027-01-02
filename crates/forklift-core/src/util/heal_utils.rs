@@ -1702,7 +1702,9 @@ mod tests {
         };
         let mut parcel_object = LooseObjectBuilder::build_parcel(&parcel);
         parcel_object.store().unwrap();
-        pallet_utils::update_pallet_head(
+        // The head was whole when the ref moved there; H's base was lost later.
+        pallet_utils::tests::update_pallet_head_in_unverified(
+            pallet_utils::PalletNamespace::User,
             "main",
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,

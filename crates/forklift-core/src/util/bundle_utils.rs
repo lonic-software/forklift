@@ -10,7 +10,7 @@ use crate::util::applied_redactions::AppliedSet;
 use crate::util::lock_utils::RefLock;
 use crate::util::{
     audit_utils, delta_utils, fanout_utils, file_utils, object_utils, pack_utils, pallet_utils,
-    scope_utils, sign_utils, withholding,
+    scope_utils, sign_utils, whole_objects, withholding,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -526,10 +526,10 @@ fn remove_stale_staging(parent: &Path) {
 }
 
 /// Build an in-memory partial bundle of the given objects (`POST /v1/objects/batch` —
-/// the incremental counterpart of the full bundle). Objects that do not exist here are
-/// skipped silently: the client notices what did not arrive and falls back to loose
-/// fetches, so a partially-stocked remote degrades instead of failing. An object that
-/// *does* exist but is above the whole-object ceiling (a grandfathered giant) is not
+/// the incremental counterpart of the full bundle). Objects that do not exist here, or are held
+/// only as a delta whose base is lost, are skipped silently: the client notices what did not arrive
+/// and falls back to loose fetches, so a partially-stocked remote degrades instead of failing. An
+/// object that *does* exist but is above the whole-object ceiling (a grandfathered giant) is not
 /// silently skipped like an absent one — it fails the whole call loudly, the same
 /// writer-side refusal `build_bundle` gives, rather than silently omitting content the
 /// caller asked for by name.
@@ -561,7 +561,7 @@ pub fn build_partial_bundle(hashes: &[String], byte_budget: u64) -> Result<Parti
     for hash in hashes {
         if !looked.insert(hash.as_str())
             || redacted.contains(hash)
-            || !file_utils::does_object_exist(hash)?
+            || !whole_objects::is_held_whole(hash)?
         {
             continue;
         }
@@ -3375,5 +3375,30 @@ mod tests {
                 .stored_objects,
             3
         );
+    }
+
+    /// An object held only as a delta whose base is lost is left out of a partial bundle, as an
+    /// absent one is, and the rest is carried.
+    #[test]
+    fn a_partial_bundle_leaves_out_an_object_whose_delta_base_is_lost() {
+        use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::model::blob::Blob;
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let blob =
+            |content: &[u8]| LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() });
+        let (broken, good) = (blob(b"on a lost base"), blob(b"whole"));
+        let bundle = {
+            let _source = Scratch::new("partial-lost-base-src");
+            put_on_a_lost_base(&broken);
+            object_utils::store_object_bytes(&good.hash, &good.content).unwrap();
+            build_partial_bundle(&[broken.hash.clone(), good.hash.clone()], u64::MAX).unwrap()
+        };
+
+        assert!(!bundle.cut);
+        let _destination = Scratch::new("partial-lost-base-dst");
+        import_batch_bytes(&bundle.bytes, &[&broken.hash, &good.hash]).unwrap();
+        assert!(!file_utils::does_object_exist(&broken.hash).unwrap());
+        assert!(file_utils::does_object_exist(&good.hash).unwrap());
     }
 }

@@ -1178,6 +1178,80 @@ fn lift_franchise_lower_round_trip() {
     assert!(stdout(&lowered_again).contains("Already up to date"), "{}", stdout(&lowered_again));
 }
 
+/// A text long enough for its versions to be stored as deltas, ending in `end`.
+fn long_text(end: &str) -> String {
+    (0..2000).map(|n| format!("line {}\n", n)).chain([format!("{}\n", end)]).collect()
+}
+
+/// Leave `directory`'s store holding the file content `text` only as a delta whose base is lost,
+/// whatever copy it held loose. Returns its hash.
+fn hold_on_a_lost_base(area: &TestArea, directory: &str, text: &str) -> String {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::blob::Blob;
+    use forklift_core::util::file_utils;
+    use forklift_core::util::pack_utils::{IngestBase, IngestStored, StoreIngest};
+
+    let blob = |content: &str| {
+        LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() })
+    };
+    let (base, target) = (blob(&long_text("the lost base")), blob(text));
+    let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(directory));
+    let _ = file_utils::remove_file(file_utils::get_path_for_object_file(&target.hash).unwrap());
+    assert!(!file_utils::does_object_exist(&target.hash).unwrap(), "no pack held it");
+    let packs = || -> std::collections::BTreeSet<PathBuf> {
+        let folder = area.path(&format!("{}/.forklift/objects/pack", directory));
+        let entries = std::fs::read_dir(folder).into_iter().flatten();
+        entries.map(|entry| entry.unwrap().path()).collect()
+    };
+    let before = packs();
+    let mut ingest = StoreIngest::new().unwrap();
+    ingest.store(&base).unwrap();
+    ingest.finish().unwrap();
+    let of_base: Vec<PathBuf> = packs().difference(&before).cloned().collect();
+    assert!(!of_base.is_empty(), "the base has a pack of its own to lose");
+
+    let mut ingest = StoreIngest::new().unwrap();
+    let on_base = IngestBase { hash: &base.hash, bytes: &base.content, depth: 0 };
+    let stored = ingest.store_with_base(&target, Some(on_base)).unwrap();
+    assert_eq!(stored, IngestStored::Delta { depth: 1 });
+    ingest.finish().unwrap();
+    for pack in of_base {
+        file_utils::remove_file(pack).unwrap();
+    }
+    assert!(file_utils::does_object_exist(&target.hash).unwrap());
+    assert!(file_utils::retrieve_object_by_hash_uncached(&target.hash).is_err());
+    target.hash
+}
+
+/// A clone that holds a new version of a file only as a delta whose base is lost gets a readable
+/// copy from `lower`, and the file with it.
+#[test]
+fn a_lower_replaces_an_object_whose_delta_base_is_lost() {
+    use forklift_core::util::file_utils;
+
+    let area = TestArea::new("lower-lost-base");
+    let server = Server::start(&area, None);
+    prepare_warehouse(&area, "a", &server.url);
+    area.write_file("a/f.txt", "first\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "first"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+
+    let new = long_text("a changed end");
+    let target = hold_on_a_lost_base(&area, "b", &new);
+
+    area.write_file("a/f.txt", &new);
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "second"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    assert_success(&area.forklift("b", &["lower"]));
+    assert_eq!(area.read_file("b/f.txt"), new);
+    let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("b"));
+    file_utils::retrieve_object_by_hash_uncached(&target).unwrap();
+}
+
 /// A pass-through HTTP proxy in front of a real server that answers every batch fetch with a `404`,
 /// as a remote without the batch endpoint would.
 struct BatchlessProxy {
@@ -12077,6 +12151,61 @@ fn a_cache_shift_to_a_pallet_lowered_elsewhere_fetches_its_head() {
     assert_eq!(area.read_file("cached/src/feature.txt"), "feature\n");
     assert!(closure_present(&area, "cached", &root), "the checkout fetched the head's closure");
     assert_success(&area.forklift("cached", &["audit"]));
+}
+
+/// A cache lowers a pallet whose head has a tree the cache already holds, over a file it holds only
+/// as a delta whose base is lost: the file is recorded, so the ref may land. Every
+/// command that leans on the record then takes the file as one the origin holds: `audit` passes,
+/// `heal` names it and keeps its record, `remote move` refuses a server that lacks it and takes one
+/// that holds it, `store evict` keeps its record, and `restore` fetches it from the new origin.
+///
+/// Revert: judge the file held by presence while recording → the lower is refused as incomplete;
+/// leave it out of the move's check → the refusal does not name it; leave out heal's note → red.
+#[test]
+fn a_cache_lower_records_a_file_whose_delta_base_is_lost() {
+    let area = TestArea::new("cache-lower-lost-base");
+    let (server, _) = three_signed_parcels(&area);
+    let stale = serve_copy(&area, "server-root", "stale-root");
+    let stack = |content: &str, message: &str| {
+        area.write_file("a/long.txt", content);
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", message]));
+    };
+    let text = long_text("as first stacked");
+    stack(&text, "a long file");
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
+    let file = hold_on_a_lost_base(&area, "cached", &text);
+
+    assert_success(&area.forklift("a", &["pallet", "create", "feature"]));
+    stack("short\n", "shorten it");
+    stack(&text, "and back");
+    assert_success(&area.forklift("a", &["lift"]));
+    let feature = pallet_head(&area, "server-root", "feature");
+
+    assert_success(&area.forklift("cached", &["lower", "feature"]));
+    assert_eq!(pallet_head(&area, "cached", "feature"), feature);
+    assert!(recorded(&area, "cached", &file), "the unreadable file is recorded");
+    assert_success(&area.forklift("cached", &["audit"]));
+
+    let healed = area.forklift("cached", &["heal"]);
+    assert_success(&healed);
+    let note = format!("Object {} stays in the sealed-object record", file);
+    assert!(stdout(&healed).contains(&note), "{}", stdout(&healed));
+    assert!(recorded(&area, "cached", &file), "heal keeps the record");
+
+    let refused = json_of(&area.forklift("cached", &["--json", "remote", "move", &stale.url]));
+    assert_eq!(refused["error"]["code"], "origin_move_incomplete", "{}", refused);
+    let missing = refused["error"]["details"]["missing"].as_array().unwrap();
+    assert!(missing.contains(&serde_json::json!(file)), "{}", refused);
+    let copy = serve_copy(&area, "server-root", "copy-root");
+    assert_success(&area.forklift("cached", &["remote", "move", &copy.url]));
+
+    assert_success(&area.forklift("cached", &["store", "evict"]));
+    assert!(recorded(&area, "cached", &file), "an eviction keeps the record");
+    forklift_core::util::file_utils::remove_file(area.path("cached/long.txt")).unwrap();
+    assert_success(&area.forklift("cached", &["restore", "long.txt"]));
+    assert_eq!(area.read_file("cached/long.txt"), text);
 }
 
 /// Every file under `directory`, its `.forklift` included, with its bytes. A lock sidecar is left
