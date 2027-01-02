@@ -10609,10 +10609,14 @@ fn a_lift_commit_out_of_time_answers_not_ready_and_its_retry_carries_on() {
 // chunk → the chunk is carried → red.
 #[test]
 fn a_batch_refuses_a_held_object_core_does_not_take_in() {
-    for (what, respelled, _) in respelled_objects() {
+    let (_, respelled, _) = respelled_objects().remove(0);
+    let (_, _, mut overlong) = respelled_objects().remove(1);
+    overlong.push(b'x');
+
+    for (what, bytes) in [("a respelled blob", respelled), ("an overlong chunk", overlong)] {
         let store = MemoryObjectStore::new();
-        let hash = object_utils::hash_object_bytes(&respelled);
-        store.plant_unreadable(&hash, &respelled);
+        let hash = object_utils::hash_object_bytes(&bytes);
+        store.plant_unreadable(&hash, &bytes);
         let head = Head::new(store, MemoryRefStore::new());
 
         let err = head.batch(std::slice::from_ref(&hash)).expect_err(what);
