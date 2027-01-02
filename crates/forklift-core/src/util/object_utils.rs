@@ -1026,8 +1026,7 @@ pub fn store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Result<bool, Stri
 /// This exists for two callers. The D4 corrupt-candidate refetch (DESIGN.html §3.1.1,
 /// [`remote_utils::fetch_corrupt_replacements`](crate::util::remote_utils::fetch_corrupt_replacements)),
 /// and a full repack's salvage of a damaged pack (FORK-194), which writes a recovered object over
-/// an unreadable copy. That check judges large file content by its header, so it can count such a
-/// copy as held.
+/// an unreadable copy, which that check can count as held where the file content is long.
 /// A corrupt loose dentry is never deleted before its replacement is fetched — deleting it would
 /// create a window with no copy at all if the fetch then failed. Instead, once a verified good
 /// copy is in hand, this function's call into [`file_utils::write_object_to_file`] (→
