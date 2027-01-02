@@ -4283,9 +4283,9 @@ const PARALLEL_RECORD_SCAN_THRESHOLD: usize = 256;
 /// Every record of every loaded pack that does not rebuild to the object it is filed under:
 /// heal's check of the packed store's bytes, which a reachability walk, reading a leaf's presence
 /// only, never looks at. Each record is resolved on its own, so a hash two packs hold is listed
-/// once for each record that fails, and a good copy elsewhere is the caller's to look for. That
-/// holds too for a record whose base stands on its object again: it is listed even where the base
-/// could be rebuilt from the object's good copy. Only
+/// once for each record that fails, and a good copy elsewhere is the caller's to look for. A
+/// record whose base stands on its object again can be listed even where the base could be rebuilt,
+/// if the object's good copy is itself a delta. Only
 /// the buckets of an index that pass validation are read: a damaged bucket is already reported
 /// unreadable to the walk, and a pack the registry could not load is not here at all. This
 /// decodes every packed object, in parallel above a threshold.
@@ -11416,9 +11416,11 @@ pub(crate) mod tests {
         }
         assert!(!in_reconstruction(), "a failed read leaves nothing marked as being rebuilt");
 
-        // Packs are read in the order of their names, so each read meets the circle first.
+        // Packs are read in the order of their names, and no read finds what another one cached, so
+        // each of them meets the circle first.
         write_raw_pack(&pack_folder(), "third", &[(b_hash.as_str(), full_record(&b))]);
         for (hash, content) in [(&c_hash, &c), (&b_hash, &b), (&t_hash, &t)] {
+            let _fresh = file_utils::FreshReads::enter();
             assert_eq!(file_utils::retrieve_object_by_hash(hash).as_ref(), Ok(content));
         }
 
