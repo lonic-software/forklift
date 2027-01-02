@@ -1048,6 +1048,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A read stops at packed objects that stand on each other.** In a damaged store, two packed objects
+  can each be recorded as a change to the other. Reading either went around them a thousand times, and
+  could run on without end where two packs held both. The read now stops the first time it comes back
+  to an object, names it as damaged, and still uses any whole copy of either.
+
 - **A lift repairs the damaged objects it offers to `forklift-server`.** The server told a lift it
   already held an object whose stored bytes were damaged, and skipped an upload of it, so a push or a
   trust reset refused over that object stayed refused. It now reads an object before it tells a lift
