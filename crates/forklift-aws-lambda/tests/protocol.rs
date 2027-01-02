@@ -8650,6 +8650,80 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
     assert!(served(&head, &shared[0]), "a chunk the kept file names is still served");
 }
 
+/// An object damaged before its redaction applies is deleted as what the signed redaction says it
+/// is, never as what its bytes say: a recipe goes to the chunk ledger and its chunks are withheld,
+/// and a blob is deleted at once. Neither is left undecided.
+#[test]
+fn an_object_damaged_before_its_redaction_applies_is_deleted_as_what_the_redaction_says() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::{blob::Blob, chunk::Chunk, recipe::Recipe, recipe::RecipeChunk};
+
+    let area = Area::new("redaction-damaged-recipe");
+    let (recorded, main, recipe, own, _) = chunked_leak(&area);
+    let redactions = recorded.head_of("@redactions").expect("@redactions");
+    let blob = LooseObjectBuilder::build_blob(&Blob { content: b"in its place".to_vec() }).content;
+    let chunk =
+        LooseObjectBuilder::build_chunk(&Chunk { content: b"in its place".to_vec() }).content;
+    let listing = LooseObjectBuilder::build_recipe(&Recipe {
+        content_hash: "c".repeat(64),
+        total_size: 1,
+        chunks: vec![RecipeChunk { hash: "d".repeat(64), size: 1 }],
+    })
+    .content;
+    let unreadable = b"\x63 of no version this build reads".to_vec();
+    let on_ledger = |head: &Head<MemoryObjectStore, MemoryRefStore>, hash: &str| {
+        head.refs
+            .get_item(ItemKey::ChunkLedger)
+            .expect("the ledger")
+            .is_some_and(|ledger| ledger.contains(hash))
+    };
+    let mut wrong = Vec::new();
+
+    for (case, bytes) in
+        [("a blob", &blob), ("a chunk", &chunk), ("an unreadable header", &unreadable)]
+    {
+        let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+        upload_all(&head, &recorded);
+        plant(&head.refs, "main", &main);
+        head.objects.damage(&recipe, bytes);
+        plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
+
+        let state = served_state(&head, &recipe);
+        let kept = head.objects.exists(&recipe).expect("exists");
+        let refused = head.object_get(&own[0]).err().map(|err| err.status);
+        let found = (state, kept, on_ledger(&head, &recipe), refused);
+        let expected = (
+            Some(ServedRedactionState::DeletionOwed),
+            true,
+            true,
+            Some(Status::ServiceUnavailable),
+        );
+        if found != expected {
+            wrong.push(format!("a recipe damaged into {}: {:?}", case, found));
+        }
+    }
+
+    for (name, case, bytes) in [
+        ("recipe", "a recipe", &listing),
+        ("chunk", "a chunk", &chunk),
+        ("unreadable", "an unreadable header", &unreadable),
+    ] {
+        let (_area, head, redactions, leak) =
+            unplanted_redaction(&format!("redaction-damaged-into-{}", name), "leaked\n");
+        head.objects.damage(&leak, bytes);
+        plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
+
+        let state = served_state(&head, &leak);
+        let kept = head.objects.exists(&leak).expect("exists");
+        let found = (state, kept, on_ledger(&head, &leak));
+        if found != (Some(ServedRedactionState::DeletionOwed), false, false) {
+            wrong.push(format!("a blob damaged into {}: {:?}", case, found));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
 /// A chunk a round deleted is in no later batch of a container that read it while it was served:
 /// neither one an earlier batch carried, nor one a malformed lift left in the scratch by naming it
 /// as a pallet's head. So for a redacted file and for a withheld one.
