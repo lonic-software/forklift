@@ -130,7 +130,8 @@ pub fn is_held_intact(hash: &str) -> Result<bool, String> {
 enum Reading {
     Intact,
 
-    /// No read of this store gives the object until it is stored again.
+    /// No read of this store gives the object until it is stored again, or `heal` rebuilds the
+    /// damaged pack index it is behind.
     Unservable,
 
     /// The store could not be consulted, which says nothing of the object.

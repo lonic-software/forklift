@@ -486,9 +486,10 @@ same session, until none is left. An answer settles at least one object, or the 
 
 `forklift-server` reads an object before it calls it `present`, so one whose stored bytes are damaged
 is answered `direct`, and the upload replaces it. File content over 1 MiB is judged by the object's
-header alone, unless it is stored as a delta. It reads for up to 10 seconds per request. A read that
-fails for any reason but damage fails the request with a `500`, since it says nothing of the object.
-The serverless head answers by the object's key in its store and sends no `unjudged`.
+header alone, unless it is stored as a delta. It reads for up to 10 seconds per request. When an
+object it finds in its store cannot be read and it cannot tell that the object is damaged, the
+request fails as the server's fault (a `5xx`), and no list is given. The
+serverless head answers by the object's key in its store and sends no `unjudged`.
 
 A direct head (`forklift-server`) answers with every hash it wants in `direct` and an empty
 `targets`, so one client code path serves both heads. Without this call, a client uploading
