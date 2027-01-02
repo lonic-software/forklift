@@ -2370,8 +2370,8 @@ pub enum ClosureRefusal {
     Incomplete(WalkFailure),
 
     /// The walk was refused over an object the remote's host withholds, where the closure names it
-    /// as a tree, a parcel or a chunk, or as a file whose content could not be checked or whose
-    /// chunks are not all there, so the client is not told to lift the history again.
+    /// as a tree, a parcel or a chunk, or as a file whose content could not be checked, so the
+    /// client is not told to lift the history again.
     Withheld(WalkFailure),
 
     /// The walk was refused over content the remote's host withholds, absent where the new history
@@ -2771,9 +2771,9 @@ pub struct ClosureReads<'a> {
 ///
 /// # Returns
 /// * `Ok(())`                - Everything is present, or absent only where `removed` tolerates it.
-/// * `Err(ClosureRefusal)`   - Why not: an incomplete history, withheld content it does not
-///   tolerate or cannot judge, or `removed` or the expected head
-///   unreadable.
+/// * `Err(ClosureRefusal)`   - Why not: an incomplete history, an object named as a kind it is
+///   not, withheld content it does not tolerate or cannot judge, or
+///   `removed` or the expected head unreadable.
 pub fn verify_parcel_closure_with(
     head: &str,
     known_complete: Option<&str>,

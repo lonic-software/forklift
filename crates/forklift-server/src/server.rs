@@ -3990,20 +3990,26 @@ async fn put_warehouse(
         return error_response(error);
     }
 
-    let (base, create_id) = (base.clone(), id.clone());
-    let result = request_blocking_unscoped(move || create_warehouse(&base, &create_id)).await;
+    // Announced by the task that creates it, which a client that leaves does not stop: a retry
+    // finds the warehouse existing, answers 200 and announces nothing.
+    let result = request_blocking_unscoped({
+        let (base, state) = (base.clone(), Arc::clone(&state));
+        move || {
+            let creation = create_warehouse(&base, &id)?;
 
-    match result {
-        Ok(creation) => {
-            // The warehouse exists from here on, served or not: a retry after a refused
-            // registration finds it existing and answers 200, so it is announced before anything
-            // that can be refused, or cut short by a client that leaves.
             if creation == Creation::Created {
                 let mut event = HookEvent::new(EVENT_WAREHOUSE_CREATED);
-                event.warehouse = Some(id.clone());
+                event.warehouse = Some(id);
                 emit_event(&state, event);
             }
 
+            Ok(creation)
+        }
+    })
+    .await;
+
+    match result {
+        Ok(creation) => {
             // Served as every request is, through the registry, never by `serving` directly: the
             // serve lock refuses even its own holder. The empty task finds a handle of the folder
             // that was here before, and one more resolve lets it go unless a request runs on it.
@@ -4685,134 +4691,137 @@ async fn put_trust(
     };
 
     let counted = RefWriteCounted::start(&warehouse);
-    let result = permit
-        .run(
-            "A trust install failed",
-            request_blocking(Arc::clone(&warehouse), move || {
-                let _counted = counted;
+    let install = request_blocking(warehouse, move || {
+        let _counted = counted;
 
-                match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
-                    Some((existing, existing_bytes)) => {
-                        if TrustAnchorDto::from(&existing) == anchor {
-                            // A retry of an install that stopped before its copy write brings the copy
-                            // level where heal would; it does not go through install_trust, whose
-                            // preconditions refuse once the office has moved on.
-                            let lock = forklift_core::util::lock_utils::RefLock::acquire()
-                                .map_err(internal)?;
-                            log_trust_copy(
-                                office_utils::level_trust_copy(&lock, &existing_bytes)
-                                    .map_err(internal)?,
-                            );
-                            return Ok(None);
-                        }
-
-                        // A re-genesis anchor: it must name the current genesis as its prior
-                        // and adopt the office head exactly as it stands — nothing of the old
-                        // chain may be silently dropped.
-                        let is_regenesis =
-                            anchor.prior_genesis.as_deref() == Some(existing.genesis.as_str());
-
-                        if !is_regenesis {
-                            return Err(trust_one_way_door());
-                        }
-
-                        authority_utils::may_regenesis(&principal).map_err(forbidden)?;
-
-                        refuse_newer_trust_copy()?;
-
-                        // Judged only where the office stands at the adopted head: a client that is
-                        // behind has not sent that history yet, and the install answers it below.
-                        if pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
-                            .map_err(internal)?
-                            == anchor.adopts
-                        {
-                            require_adopted_history(&anchor)?;
-                        }
-
-                        ref_write_test_checkpoint(TRUST_WRITE_SEAM);
-
-                        // That the office stands where the anchor adopts it is the install's to check, and
-                        // its last check: a client told of that mismatch moves the office and sends the
-                        // anchor again, so every other refusal has to come first.
-                        // The anchor is installed as it arrived, so a list of replaced anchors the held one
-                        // carried is dropped, and gc may then free the office histories it named; a clone
-                        // fetches only the anchor's `adopts`. The AWS head, which stores the anchor in its
-                        // wire form, cannot keep such a list at all.
-                        let installed = office_utils::install_trust(&office_utils::TrustInstall {
-                            anchor: &anchor.to_anchor(),
-                            replaces: Some(&existing_bytes),
-                            office: anchor.adopts.as_deref(),
-                            new_office: None,
-                            served: None,
-                            pallets: PalletsPrecondition::WithinBoundary {
-                                boundary: anchor.boundary.clone(),
-                                scope: BoundaryScope::AllButOffice,
-                            },
-                            mode: office_utils::TrustReadMode::Checked,
-                        });
-
-                        if !trust_install_outcome(installed, &anchor)? {
-                            return Ok(None);
-                        }
-
-                        tracing::warn!(
-                            old_genesis = existing.genesis,
-                            new_genesis = anchor.genesis,
-                            adopts = anchor.adopts.as_deref().unwrap_or(""),
-                            "TRUST RESET: the trust anchor was replaced by a re-genesis"
-                        );
-
-                        let mut event = HookEvent::new(EVENT_TRUST_RESET);
-                        event.detail = Some(anchor.genesis.clone());
-                        Ok(Some(event))
-                    }
-                    None => {
-                        // No anchor is held and nothing says one was ([`office_utils::read_trust_anchor`]
-                        // refuses a lost one). The install below conditions on the office still being
-                        // unborn, so a bay of this warehouse enrolling meanwhile refuses it.
-                        // A first anchor arrives over an unborn office, so nothing above ties its
-                        // `adopts` to held history — but every warehouse that adopts this anchor later
-                        // fetches that history from here. The client uploads it before the anchor.
-                        require_adopted_history(&anchor)?;
-
-                        ref_write_test_checkpoint(TRUST_WRITE_SEAM);
-
-                        // Every pallet head but the office's must be inside the boundary: unsigned history
-                        // outside it — a meta pallet's included — would stand under the anchor unvouched.
-                        let installed = office_utils::install_trust(&office_utils::TrustInstall {
-                            anchor: &anchor.to_anchor(),
-                            replaces: None,
-                            office: None,
-                            new_office: None,
-                            served: None,
-                            pallets: PalletsPrecondition::WithinBoundary {
-                                boundary: anchor.boundary.clone(),
-                                scope: BoundaryScope::AllButOffice,
-                            },
-                            mode: office_utils::TrustReadMode::Checked,
-                        });
-
-                        if !trust_install_outcome(installed, &anchor)? {
-                            return Ok(None);
-                        }
-
-                        let mut event = HookEvent::new(EVENT_TRUST_ESTABLISHED);
-                        event.detail = Some(anchor.genesis.clone());
-                        Ok(Some(event))
-                    }
+        match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
+            Some((existing, existing_bytes)) => {
+                if TrustAnchorDto::from(&existing) == anchor {
+                    // A retry of an install that stopped before its copy write brings the copy
+                    // level where heal would; it does not go through install_trust, whose
+                    // preconditions refuse once the office has moved on.
+                    let lock =
+                        forklift_core::util::lock_utils::RefLock::acquire().map_err(internal)?;
+                    log_trust_copy(
+                        office_utils::level_trust_copy(&lock, &existing_bytes).map_err(internal)?,
+                    );
+                    return Ok(None);
                 }
-            }),
-        )
-        .await;
 
-    match result {
-        Ok(Some(mut event)) => {
+                // A re-genesis anchor: it must name the current genesis as its prior
+                // and adopt the office head exactly as it stands — nothing of the old
+                // chain may be silently dropped.
+                let is_regenesis =
+                    anchor.prior_genesis.as_deref() == Some(existing.genesis.as_str());
+
+                if !is_regenesis {
+                    return Err(trust_one_way_door());
+                }
+
+                authority_utils::may_regenesis(&principal).map_err(forbidden)?;
+
+                refuse_newer_trust_copy()?;
+
+                // Judged only where the office stands at the adopted head: a client that is
+                // behind has not sent that history yet, and the install answers it below.
+                if pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(internal)?
+                    == anchor.adopts
+                {
+                    require_adopted_history(&anchor)?;
+                }
+
+                ref_write_test_checkpoint(TRUST_WRITE_SEAM);
+
+                // That the office stands where the anchor adopts it is the install's to check, and
+                // its last check: a client told of that mismatch moves the office and sends the
+                // anchor again, so every other refusal has to come first.
+                // The anchor is installed as it arrived, so a list of replaced anchors the held one
+                // carried is dropped, and gc may then free the office histories it named; a clone
+                // fetches only the anchor's `adopts`. The AWS head, which stores the anchor in its
+                // wire form, cannot keep such a list at all.
+                let installed = office_utils::install_trust(&office_utils::TrustInstall {
+                    anchor: &anchor.to_anchor(),
+                    replaces: Some(&existing_bytes),
+                    office: anchor.adopts.as_deref(),
+                    new_office: None,
+                    served: None,
+                    pallets: PalletsPrecondition::WithinBoundary {
+                        boundary: anchor.boundary.clone(),
+                        scope: BoundaryScope::AllButOffice,
+                    },
+                    mode: office_utils::TrustReadMode::Checked,
+                });
+
+                if !trust_install_outcome(installed, &anchor)? {
+                    return Ok(None);
+                }
+
+                tracing::warn!(
+                    old_genesis = existing.genesis,
+                    new_genesis = anchor.genesis,
+                    adopts = anchor.adopts.as_deref().unwrap_or(""),
+                    "TRUST RESET: the trust anchor was replaced by a re-genesis"
+                );
+
+                let mut event = HookEvent::new(EVENT_TRUST_RESET);
+                event.detail = Some(anchor.genesis.clone());
+                Ok(Some(event))
+            }
+            None => {
+                // No anchor is held and nothing says one was ([`office_utils::read_trust_anchor`]
+                // refuses a lost one). The install below conditions on the office still being
+                // unborn, so a bay of this warehouse enrolling meanwhile refuses it.
+                // A first anchor arrives over an unborn office, so nothing above ties its
+                // `adopts` to held history — but every warehouse that adopts this anchor later
+                // fetches that history from here. The client uploads it before the anchor.
+                require_adopted_history(&anchor)?;
+
+                ref_write_test_checkpoint(TRUST_WRITE_SEAM);
+
+                // Every pallet head but the office's must be inside the boundary: unsigned history
+                // outside it — a meta pallet's included — would stand under the anchor unvouched.
+                let installed = office_utils::install_trust(&office_utils::TrustInstall {
+                    anchor: &anchor.to_anchor(),
+                    replaces: None,
+                    office: None,
+                    new_office: None,
+                    served: None,
+                    pallets: PalletsPrecondition::WithinBoundary {
+                        boundary: anchor.boundary.clone(),
+                        scope: BoundaryScope::AllButOffice,
+                    },
+                    mode: office_utils::TrustReadMode::Checked,
+                });
+
+                if !trust_install_outcome(installed, &anchor)? {
+                    return Ok(None);
+                }
+
+                let mut event = HookEvent::new(EVENT_TRUST_ESTABLISHED);
+                event.detail = Some(anchor.genesis.clone());
+                Ok(Some(event))
+            }
+        }
+    });
+
+    // Announced apart from the request, as a ref update's events are ([`post_ref_update`]): a
+    // client that leaves does not stop the install, and a retry finds the anchor in place, answers
+    // 200 and announces nothing.
+    let result = permit
+        .run("A trust install failed", async move {
+            let Some(mut event) = install.await? else {
+                return Ok(StatusCode::OK);
+            };
+
             event.warehouse = warehouse_id;
             emit_event(&state, event);
 
-            StatusCode::CREATED.into_response()
-        }
-        Ok(None) => StatusCode::OK.into_response(),
+            Ok(StatusCode::CREATED)
+        })
+        .await;
+
+    match result {
+        Ok(status) => status.into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -13922,6 +13931,99 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
+    /// Poll `request` once and drop it, as a client hanging up does, then wait for the events hook's
+    /// `nth` event and return it. The caller keeps the blocking pool busy until `release` is
+    /// dropped, so the request is dropped before its work has begun.
+    async fn event_of_a_hung_up_request(
+        request: impl std::future::Future<Output = Response>,
+        release: std::sync::mpsc::Sender<()>,
+        (received, hits): (&Mutex<Vec<u8>>, &AtomicUsize),
+        nth: usize,
+    ) -> serde_json::Value {
+        {
+            let mut request = std::pin::pin!(request);
+            let waiting = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(request.as_mut().poll(context).is_pending())
+            })
+            .await;
+            assert!(waiting, "the request waits for its blocking work when its client leaves");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), nth - 1, "nothing is announced yet");
+        drop(release);
+
+        eventually("the change is announced though its client left", || {
+            hits.load(Ordering::SeqCst) >= nth
+        })
+        .await;
+
+        serde_json::from_slice(&received.lock().unwrap()).unwrap()
+    }
+
+    /// A client that hangs up while its warehouse is created, or its trust anchor installed, does
+    /// not stop the work, and a retry answers `200` and announces nothing. So the event is sent by
+    /// what does the work, not by the request.
+    ///
+    /// Reverts: announce the creation, or the install, after the handler's await → that event never
+    /// arrives → red.
+    #[test]
+    fn a_change_whose_client_hangs_up_is_still_announced() {
+        // One blocking thread, so holding it keeps a request's work from starting.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let hold_the_pool = || {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            drop(tokio::task::spawn_blocking(move || {
+                let _ = held.recv();
+            }));
+            release
+        };
+        let base = scratch_dir("hung-up-announced");
+
+        runtime.block_on(async {
+            let (url, received, hits) = spawn_hook(StatusCode::OK, "").await;
+            let state = Arc::new(AppState {
+                events_hook: Some(HookEndpoint { url, secret: "s".to_string() }),
+                ..base_state(ServeMode::Multi { base: base.clone() })
+            });
+            let params = PathParams::from([("warehouse".to_string(), "w".to_string())]);
+
+            let create = || {
+                put_warehouse(
+                    State(Arc::clone(&state)),
+                    Extension(Principal::Static),
+                    Path(params.clone()),
+                )
+            };
+            let release = hold_the_pool();
+            let event = event_of_a_hung_up_request(create(), release, (&received, &hits), 1).await;
+            assert_eq!(event["event"], "warehouse_created");
+            assert_eq!(event["warehouse"], "w");
+            assert_eq!(create().await.status(), StatusCode::OK, "a retry finds it existing");
+
+            let anchor = first_anchor(Vec::new());
+            let trust = || {
+                put_trust(
+                    State(Arc::clone(&state)),
+                    Extension(Principal::Static),
+                    Path(params.clone()),
+                    Json(anchor.clone()),
+                )
+            };
+            let release = hold_the_pool();
+            let event = event_of_a_hung_up_request(trust(), release, (&received, &hits), 2).await;
+            assert_eq!(event["event"], "trust_established");
+            assert_eq!(event["warehouse"], "w");
+            assert_eq!(event["detail"], anchor.genesis);
+            assert_eq!(trust().await.status(), StatusCode::OK, "a retry finds it in place");
+        });
+
+        drop(runtime);
+        let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+    }
+
     #[test]
     fn the_startup_sweep_removes_only_interrupted_creations() {
         let base = scratch_dir("create-sweep");
@@ -16915,7 +17017,7 @@ mod tests {
         (parked, second)
     }
 
-    // Only a `201` emits EVENT_TRUST_ESTABLISHED (put_trust's `Ok(Some(event))` arm answers both),
+    // Only a `201` emits EVENT_TRUST_ESTABLISHED (put_trust emits it where it decides the `201`),
     // so one `201` between the two is exactly one event.
     // Revert: put_trust answers `TrustInstalled::AlreadyInPlace` as it answers `Written` → the
     // parked PUT also answers 201, a second event.

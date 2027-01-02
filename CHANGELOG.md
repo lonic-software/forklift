@@ -1048,6 +1048,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`forklift-server` announces a change whose client hung up.** When a client left while its
+  warehouse was being created, or its trust anchor installed, the server finished the work but never
+  sent the events hook `warehouse_created`, `trust_established` or `trust_reset`, and a retry sent
+  none either. The event is now sent once the work is done, whether or not the client is still there.
+
 - **The refusal of an incomplete history no longer shows where the server keeps its files.** When a
   server could not read an object of the history a lift or a trust anchor names, its `422` carried
   the read's own error, which could name a file on the server. It now names the object by its hash,
