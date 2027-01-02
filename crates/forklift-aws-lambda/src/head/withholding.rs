@@ -501,8 +501,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             return Ok(Some(Content::Blob { absent: false }));
         }
 
-        // Asked only now that the bytes were read: the ledger finishes a recipe in a write that
-        // changes this item too, so an answer it has overtaken is never recorded.
+        // Asked only now that the bytes were read: where the ledger's finish changes the item, an
+        // answer it has overtaken loses the write. An item already saying `recipe_deleted` does not
+        // change, so its recipe may be owed again with no object left; nothing is served by that.
         if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
             return Ok(Some(Content::Recipe));
         }
@@ -1604,9 +1605,9 @@ mod tests {
     /// one of a finished recipe is deleted and journals nothing, and one with a digest is settled
     /// again as a recipe. One nothing is recorded of fails the step before the walk for its keepers,
     /// and stays. A finished recipe restored before the step is journaled again.
-    // Revert: take a damaged copy for a blob → the last two rows are deleted → red. Revert: settle a
-    // finished recipe as present → the restored one is deleted → red. Revert: ask for the digest
-    // before `recipe_deleted` → red. Revert: type the copy by its header → red.
+    // Revert: take a damaged copy for a blob → the last two rows → red. Revert: settle a finished
+    // recipe as present → the first row → red. Revert: ask for the digest before `recipe_deleted` →
+    // red. Revert: type the copy by its header → red.
     #[test]
     fn the_late_step_takes_a_damaged_copy_for_what_its_item_records() {
         let (hash, intact) = a_recipe();

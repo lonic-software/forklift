@@ -852,11 +852,15 @@ unless metadata or adopted history names it.
 The head learns what a withheld hash names from the stored object, and trusts it only when its bytes
 match the hash. For a damaged object, or one in a form this build cannot read, it goes by what it has
 recorded: a hash in `chunk-ledger`, or one whose item has a `chunks` digest, is a chunked file's
-recipe, and a copy of a recipe it has deleted once already is deleted again. When nothing is
-recorded, the item waits for you. The hash is refused with `451` and its deletion stays owed, nothing
-is deleted, every other object is served, and the function logs the hash on each request that serves
-or takes objects. `list` keeps showing the item as `recorded`. If the file is a chunked one, its
-chunks are served too.
+recipe, and a copy of a recipe it has deleted once already is deleted again. An object Forklift
+itself needs is kept. When nothing is recorded, the item waits for you. The hash is refused with
+`451` and its deletion stays owed, the object is kept, every other object is served, and the function
+logs the hash on each request that serves or takes objects. `list` keeps showing the item as
+`recorded`. If the file is a chunked one, its chunks are served too.
+
+A damaged object that lands after the head found none under the hash waits in the same way. Its
+deletion fails, is logged and is tried again, at most about once a minute while requests come in, and
+`list` shows the item as `withheld, deleting`.
 
 That wait can end without you. When someone lifts from a warehouse that still holds a chunked file,
 the client sends the recipe and the head records its digest. The object is then known to be a recipe
@@ -866,6 +870,8 @@ you act, as for [a redacted recipe](#a-redacted-chunked-files-chunks).
 To end either state, restore the object at `objects/{warehouse}/{hash}` from a copy whose bytes match
 its hash, with the `x-amz-meta-forklift-kind` metadata it had (`recipe` for a chunked file's, `blob`
 for a small file's). The head then deletes it as it does any other, a chunked file's own chunks first.
+Where the `503`s had begun, that file's chunks stay withheld until the recipe's next round, up to a
+day later, deletes them.
 
 Removing the damaged object is the other way, and is enough for a small file. For a chunked file it
 leaves the chunks behind, and they are served:
