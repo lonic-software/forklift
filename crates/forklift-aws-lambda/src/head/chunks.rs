@@ -1294,13 +1294,14 @@ mod tests {
 
     /// A recipe damaged in place decides nothing: no round deletes what its bytes list, and while
     /// its own chunks are owed every chunk object is withheld, and nothing else is. Like a lost one,
-    /// it is backed off alone, so the round goes on with the other recipes and pallet heads move.
-    /// Mended, its chunks are deleted, and a whole object that is no recipe withholds nothing.
+    /// it is backed off alone, and the next round takes the other recipes. Mended, its chunks are
+    /// deleted, and a whole object that is no recipe withholds nothing.
     // Revert: parse the bytes without checking them → the blob is deleted → red. Revert: pass a
     // damaged recipe over as an absent one → its chunk is served → red. Revert: withhold whatever
-    // the kind → the blob is refused → red. Revert: back off the whole round → the other recipe's chunk stays → red. Revert:
-    // take the census without the unlisted recipe → the others go in its round → red. Revert: count
-    // a whole object of another kind as damaged → the unrelated chunk is refused at the end → red.
+    // the kind → the blob is refused → red. Revert: back off the whole round → the other recipe's
+    // chunk stays → red. Revert: take the census without the unlisted recipe → the others go in its
+    // round → red. Revert: count a whole object of another kind as damaged → the unrelated chunk is
+    // refused at the end → red.
     #[test]
     fn a_recipe_without_its_chunk_list_deletes_nothing_and_holds_up_no_other() {
         for (case, state, damaged, withheld) in [
