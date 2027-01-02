@@ -11630,7 +11630,7 @@ pub(crate) mod tests {
     /// object that can be rebuilt fails → red.
     #[test]
     fn a_read_succeeds_exactly_when_some_copy_can_be_rebuilt() {
-        const OBJECTS: usize = 4;
+        const OBJECTS: usize = 6;
         let contents: Vec<Vec<u8>> = (0..OBJECTS).map(numbered_content).collect();
         let hashes: Vec<String> =
             contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
