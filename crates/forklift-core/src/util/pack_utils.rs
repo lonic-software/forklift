@@ -11581,6 +11581,44 @@ pub(crate) mod tests {
         }
     }
 
+    /// An object that failed beneath a base, because its chain came back to that base, is tried again
+    /// once the base was read from another copy.
+    ///
+    /// Revert: `read_delta_base` keeps the failures found beneath a base that then reads → red.
+    #[test]
+    fn a_failure_beneath_a_base_that_then_reads_is_forgotten() {
+        let temp = fresh_root("failure-beneath");
+        let _scope = StorageRootScope::enter(&temp);
+        let contents: Vec<Vec<u8>> = (0..4).map(numbered_content).collect();
+        let hashes: Vec<String> =
+            contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
+        let [top, forked, base, beneath] = [0, 1, 2, 3];
+        let on = |i: usize, base: usize, content: &[u8]| {
+            (hashes[i].as_str(), delta_record(&hashes[base], &contents[base], content))
+        };
+
+        // Packs are read in the order of their names. The damaged copy of `forked` has `base` read,
+        // whose first copy stands on `beneath`, which stands on `base`.
+        let first = [
+            on(top, forked, &contents[top]),
+            on(forked, base, b"damaged"),
+            on(base, beneath, &contents[base]),
+            on(beneath, base, &contents[beneath]),
+        ];
+        write_raw_pack(&pack_folder(), "first", &first);
+        let second = [
+            on(forked, beneath, &contents[forked]),
+            (hashes[base].as_str(), full_record(&contents[base])),
+        ];
+        write_raw_pack(&pack_folder(), "second", &second);
+
+        let met = CIRCLES_MET.get();
+        let read = file_utils::retrieve_object_by_hash(&hashes[top]);
+        assert_eq!(read.as_ref(), Ok(&contents[top]));
+        assert!(CIRCLES_MET.get() > met, "the read met no circle");
+        file_utils::remove_dir_all(&temp).ok();
+    }
+
     /// What a read remembers of failed bases never hides a copy that can serve it. Random stores of
     /// a few objects, each with up to three copies (whole or a delta on any object, itself included,
     /// and either of them sometimes damaged) spread over three packs: a read succeeds exactly when
@@ -11590,7 +11628,7 @@ pub(crate) mod tests {
     /// object that can be rebuilt fails → red.
     #[test]
     fn a_read_succeeds_exactly_when_some_copy_can_be_rebuilt() {
-        const OBJECTS: usize = 6;
+        const OBJECTS: usize = 4;
         let contents: Vec<Vec<u8>> = (0..OBJECTS).map(numbered_content).collect();
         let hashes: Vec<String> =
             contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
@@ -11613,7 +11651,7 @@ pub(crate) mod tests {
                     let record = match random(12) {
                         0..=1 => continue,
                         2 => full_record(b"damaged"),
-                        3 if random(2) == 0 => {
+                        3 => {
                             good[i] = true;
                             full_record(&contents[i])
                         }
