@@ -353,12 +353,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
-        let state = scratch
-            .scoped(|| {
-                materialize_state(&self.objects, office_head, &mut Mirror::default())?;
-                office_utils::read_office_state_of(office_head)
-            })
-            .map_err(HeadError::internal)?;
+        let state = scratch.scoped(|| {
+            materialize_state(&self.objects, office_head, &mut Mirror::default())?;
+            office_utils::read_office_state_of(office_head).map_err(HeadError::internal)
+        })?;
 
         let mut states = states.lock().map_err(|e| HeadError::internal(e.to_string()))?;
         if states.len() >= MAX_CACHED_OFFICE_STATES {
@@ -1257,7 +1255,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         });
 
         scratch.scoped(|| -> HeadResult<()> {
-            let mut mirror = Mirror::default();
+            let mut mirror = Mirror::until(self.deadline.clone());
 
             // On a trusted warehouse the office chain must be readable (it carries the keys
             // that verify every other pallet). Its "blobs" are tracked-metadata records the
@@ -1265,8 +1263,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // `verify_office_chain` walks from the head to the genesis every time.
             if anchor.is_some() {
                 if let Some(office_head) = &office_head {
-                    materialize(&self.objects, office_head, true, None, &mut mirror)
-                        .map_err(HeadError::internal)?;
+                    materialize(&self.objects, office_head, true, None, &mut mirror)?;
                 }
             }
 
@@ -1277,14 +1274,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             // The target closure: a meta pallet's blobs are records (mirror them); a
             // working pallet's blobs are file content (leave them in the object store).
-            materialize(&self.objects, &request.new_head, is_meta, known_complete, &mut mirror)
-                .map_err(HeadError::internal)?;
+            materialize(&self.objects, &request.new_head, is_meta, known_complete, &mut mirror)?;
 
             // A meta pallet's content check diffs each new parcel against its parent, so
             // the current head's state is read too.
             if let (Some(_), Some(old_head)) = (pallet_rules, &request.old_head) {
-                materialize_state(&self.objects, old_head, &mut mirror)
-                    .map_err(HeadError::internal)?;
+                materialize_state(&self.objects, old_head, &mut mirror)?;
             }
 
             // 1. Closure presence and kind. A working blob and a chunked file's recipe are probed
@@ -1531,7 +1526,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         // One mirror across the attempts: a `@redactions` head read again holds every object the
         // previous one did but those it adds.
-        let mut redactions_mirror = Mirror::default();
+        let mut redactions_mirror = Mirror::until(self.deadline.clone());
 
         for attempt in 1..=REDACTION_ATTEMPTS {
             let started = std::time::Instant::now();
@@ -1547,8 +1542,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             scratch.scoped(|| -> HeadResult<()> {
                 if let Some(head) = &redactions_head {
-                    materialize_state(&self.objects, head, &mut redactions_mirror)
-                        .map_err(HeadError::internal)?;
+                    materialize_state(&self.objects, head, &mut redactions_mirror)?;
                 }
 
                 redaction_utils::check_received_head_write(
@@ -1901,12 +1895,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
-        scratch
-            .scoped(|| {
-                materialize_state(&self.objects, &haul_head, &mut Mirror::default())?;
-                haul_utils::read_hauls_at(&haul_head, &|_| String::new())
-            })
-            .map_err(HeadError::internal)
+        scratch.scoped(|| {
+            materialize_state(&self.objects, &haul_head, &mut Mirror::default())?;
+            haul_utils::read_hauls_at(&haul_head, &|_| String::new()).map_err(HeadError::internal)
+        })
     }
 
     /// `POST /v1/objects/batch` — many objects in one bundle-format stream (forklift's
@@ -2438,9 +2430,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
         scratch.scoped(|| -> HeadResult<()> {
-            let mut mirror = Mirror::default();
-            materialize(&self.objects, adopts, true, None, &mut mirror)
-                .map_err(HeadError::internal)?;
+            let mut mirror = Mirror::until(self.deadline.clone());
+            materialize(&self.objects, adopts, true, None, &mut mirror)?;
 
             let stored: BTreeMap<String, Option<ObjectType>> = self
                 .objects

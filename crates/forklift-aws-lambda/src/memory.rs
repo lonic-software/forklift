@@ -57,7 +57,7 @@ pub struct MemoryObjectStore {
     /// How many signature sidecars have been looked for — each one an S3 `GET` in the real
     /// backend.
     signature_reads: AtomicUsize,
-    /// Runs on every object read.
+    /// Runs on every object read, and once for a batch of objects or signatures.
     on_read: Option<Box<dyn Fn() + Send + Sync>>,
     /// Redaction work objects, keyed by name — the stand-in for the `redaction-work/{wh}/`
     /// prefix. Never objects.
@@ -259,6 +259,16 @@ impl ObjectStore for MemoryObjectStore {
         self.signature_reads.fetch_add(1, Ordering::Relaxed);
 
         Ok(self.signatures.lock().unwrap().get(parcel_hash).cloned())
+    }
+
+    /// Runs the read hook once for the whole batch, as [`get_within`](ObjectStore::get_within)
+    /// does.
+    fn get_signatures(&self, parcel_hashes: &[String]) -> Vec<Result<Option<Vec<u8>>, String>> {
+        if let Some(hook) = &self.on_read {
+            hook();
+        }
+
+        parcel_hashes.iter().map(|hash| self.get_signature(hash)).collect()
     }
 
     fn put_signature(&self, parcel_hash: &str, bytes: &[u8]) -> Result<SignatureOutcome, String> {

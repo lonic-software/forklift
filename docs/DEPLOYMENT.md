@@ -175,9 +175,10 @@ measured in `forklift-core` at about four times its size.
   (`Head::ref_update`'s `load_recipe_chunks`/`load_base_tree` closures, and `scratch.rs`'s
   `materialize`) — an unbounded, whole-object buffer, capped only by the write-time ceiling
   `MAX_OBJECT_BYTES` (64 MiB; `forklift-core`'s `object_utils.rs` — the one object type besides a
-  very large tree that can legitimately approach it). One such buffer is held at a time (the
-  walk is sequential), so the audit's own floor is one 64 MiB buffer plus normal JSON/SDK
-  overhead, not one 8 MiB buffer. What it parses from a tree comes on top, and for a very large
+  very large tree that can legitimately approach it). `materialize` reads up to 64 objects at a
+  time, holding at most 16 MiB of them together, or one larger object, and the audit's own walk
+  holds one. So the audit's floor is one 64 MiB buffer plus normal JSON/SDK overhead, not one
+  8 MiB buffer. What it parses from a tree comes on top, and for a very large
   directory that is the larger part (the recommended default, below).
 
   The `batch` endpoint is the third sink: the bundle it answers with is held
@@ -269,6 +270,14 @@ it asynchronously, so Lambda's own asynchronous-invocation retry policy (a coupl
 attempts with backoff, before the event is dropped or sent to a configured on-failure destination)
 covers transient failures — worth pairing with a dead-letter queue/on-failure destination on the
 verifier for visibility into anything that exhausts its retries.
+
+**A long history on a cold container.** Before the audit, the head copies what it reads into
+`/tmp`: for a trusted warehouse, the whole office history, and for the pallet, every parcel. It
+reads up to 64 objects at a time, but a straight chain still costs one round trip per parcel, since
+a parent cannot be asked for before its child is read. Within 3 s of the invocation's deadline it
+starts no further read and answers `503` with `Retry-After`, having changed nothing. The client
+sends the request again by itself for up to two minutes, and a try the same container answers goes on
+from what it already holds. A `PUT /v1/trust` with `adopts` reads the history it adopts the same way.
 
 `POST /v1/holds/{name}` needs no headroom of its own. Its ancestry walk reads parcels
 from S3 in concurrent rounds of up to 64, taken from the front of the walk. A straight chain of

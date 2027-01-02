@@ -50,11 +50,16 @@
 //! object store, so `does_object_exist` inside the scope answers a question about this
 //! warehouse. Sharing one scratch across warehouses would let a closure check pass on an
 //! object the tenant's own store never had.
+//!
+//! A history one request has no time to read is read over several: [`Mirror::until`] stops a pass
+//! while there is still time to answer, and a later request served by the same container goes on
+//! from what the scratch holds by then.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use forklift_core::error::{RefusalCode, frames_code};
 use forklift_core::globals::StorageRootScope;
@@ -63,6 +68,8 @@ use forklift_core::model::tree_item::TreeItem;
 use forklift_core::util::redaction_utils::WalkObjects;
 use forklift_core::util::{file_utils, object_utils, sign_utils, warehouse_utils};
 
+use crate::deadline::Deadline;
+use crate::error::{HeadError, HeadResult};
 use crate::store::ObjectStore;
 
 /// Monotonic suffix so concurrent scratches on one host never collide.
@@ -172,6 +179,9 @@ impl Drop for Scratch {
 /// upgraded to a full mirror later, so it does not matter which pallet is walked first.
 #[derive(Default)]
 pub struct Mirror {
+    /// When the invocation must have answered by. `None` reads for as long as it takes.
+    deadline: Option<Deadline>,
+
     /// Trees and file blobs this pass has mirrored and read whole.
     objects: HashSet<String>,
 
@@ -183,6 +193,28 @@ pub struct Mirror {
 }
 
 impl Mirror {
+    /// A pass that starts no read of the store within [`MIRROR_ANSWER_RESERVE`] of `deadline`.
+    pub fn until(deadline: Option<Deadline>) -> Mirror {
+        Mirror { deadline, ..Mirror::default() }
+    }
+
+    /// Refuse another round of reads once too little of the invocation is left for one. The
+    /// objects read so far stay in the scratch, so in a pooled one the next request goes on from
+    /// them.
+    fn require_time(&self) -> HeadResult<()> {
+        match &self.deadline {
+            Some(deadline) if deadline.left() <= MIRROR_ANSWER_RESERVE => {
+                Err(HeadError::retry_after(
+                    "This warehouse's history could not be read within the time one request has. \
+                    Nothing was changed. Run the command again: what was read is usually kept, and \
+                    the next try goes on from there.",
+                    MIRROR_RETRY_AFTER_SECONDS,
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Every parcel this pass met, and every tree and file blob it read, sorted. Any of them may be
     /// in a shared scratch alone: the store may never have held it, or lost it since.
     pub fn met(&self) -> Vec<String> {
@@ -209,53 +241,76 @@ impl Mirror {
 ///
 /// Objects the store lacks are skipped rather than erroring: the subsequent
 /// `verify_parcel_closure` produces the authoritative "history incomplete" diagnostic.
+///
+/// The store is read in bulk: the parcels one generation at a time, since only a parcel names its
+/// parents, then every signature, then the trees and blobs of all those parcels one level at a
+/// time. So a straight history costs one round trip per parcel, and one per [`MIRROR_ROUND`] of
+/// whatever else it is made of.
+///
+/// Answers `503` with `Retry-After` when `mirror`'s deadline comes too near first.
 pub fn materialize(
     store: &dyn ObjectStore,
     head: &str,
     include_file_blobs: bool,
     known_complete: Option<&str>,
     mirror: &mut Mirror,
-) -> Result<(), String> {
-    let mut queue: VecDeque<(String, bool)> = VecDeque::new();
-    queue.push_back((head.to_string(), true));
+) -> HeadResult<()> {
+    let mut generation = vec![(head.to_string(), true)];
+    let mut expanded = Vec::new();
+    let mut trees = Vec::new();
 
-    while let Some((hash, inherited)) = queue.pop_front() {
-        // The bound itself is already-audited history: its body is still read (the closure
-        // check walks its ancestry to build the prune set), its tree is not.
-        let full = inherited && Some(hash.as_str()) != known_complete;
+    while !generation.is_empty() {
+        let mut parcels = Vec::new();
 
-        if full {
-            // A parcel already expanded needs nothing more; its parents are enqueued.
-            if !mirror.expanded.insert(hash.clone()) {
+        for (hash, inherited) in generation {
+            // The bound itself is already-audited history: its body is still read (the closure
+            // check walks its ancestry to build the prune set), its tree is not.
+            let full = inherited && Some(hash.as_str()) != known_complete;
+            let met = if full {
+                // A parcel already expanded needs nothing more; its parents were walked with it.
+                !mirror.expanded.insert(hash.clone())
+            } else {
+                mirror.expanded.contains(&hash) || !mirror.shallow.insert(hash.clone())
+            };
+
+            if !met {
+                parcels.push((hash, full));
+            }
+        }
+
+        let lacking = mirror_objects(store, parcels.iter().map(|(hash, _)| hash), mirror)?;
+        generation = Vec::new();
+
+        for (hash, full) in parcels {
+            if lacking.contains(&hash) {
                 continue;
             }
-        } else if mirror.expanded.contains(&hash) || !mirror.shallow.insert(hash.clone()) {
-            continue;
-        }
 
-        // Absent: leave the gap for `verify_parcel_closure` to report precisely. The head and
-        // every parent are parcels; a parse failure (never expected) simply stops this branch
-        // too and lets verification report the corruption.
-        let Some(Ok(parcel)) = read_mirrored(store, &hash, object_utils::load_parcel)? else {
-            continue;
-        };
+            // Absent: leave the gap for `verify_parcel_closure` to report precisely. The head and
+            // every parent are parcels; a parse failure (never expected) simply stops this branch
+            // too and lets verification report the corruption.
+            let Some(Ok(parcel)) = read_mirrored(store, &hash, object_utils::load_parcel)
+                .map_err(HeadError::internal)?
+            else {
+                continue;
+            };
 
-        if full {
-            // Exactly the parcels `verify_pallet_history` will check. It never traverses
-            // *through* the bound (it skips it before enqueueing its parents), so the set it
-            // discovers is the set reached here with `full` still set — which is why a
-            // sidecar below the bound is never read, and never fetched.
-            mirror_signature(store, &hash)?;
+            if full {
+                expanded.push(hash);
+                trees.push(parcel.tree_hash);
+            }
 
-            materialize_tree(store, &parcel.tree_hash, include_file_blobs, mirror)?;
-        }
-
-        for parent in parcel.parents {
-            queue.push_back((parent, full));
+            generation.extend(parcel.parents.into_iter().map(|parent| (parent, full)));
         }
     }
 
-    Ok(())
+    // Exactly the parcels `verify_pallet_history` will check. It never traverses *through* the
+    // bound (it skips it before enqueueing its parents), so the set it discovers is the set reached
+    // here with `full` still set — which is why a sidecar below the bound is never read, and never
+    // fetched.
+    mirror_signatures(store, &expanded, mirror)?;
+
+    materialize_trees(store, trees, include_file_blobs, mirror)
 }
 
 /// Mirror one parcel's whole tree, blobs included: the state a meta pallet's content
@@ -266,16 +321,75 @@ pub fn materialize_state(
     store: &dyn ObjectStore,
     parcel_hash: &str,
     mirror: &mut Mirror,
-) -> Result<(), String> {
-    let Some(Ok(parcel)) = read_mirrored(store, parcel_hash, object_utils::load_parcel)? else {
+) -> HeadResult<()> {
+    if !mirror_objects(store, [parcel_hash], mirror)?.is_empty() {
+        return Ok(());
+    }
+
+    let Some(Ok(parcel)) = read_mirrored(store, parcel_hash, object_utils::load_parcel)
+        .map_err(HeadError::internal)?
+    else {
         return Ok(());
     };
 
-    materialize_tree(store, &parcel.tree_hash, true, mirror)
+    materialize_trees(store, vec![parcel.tree_hash], true, mirror)
 }
 
-/// How many objects one [`MirroredObjects`] prefetch round fetches and holds at once.
-const PREFETCH_ROUND: usize = 64;
+/// How many objects or signatures one round asks the store for.
+const MIRROR_ROUND: usize = 64;
+
+/// How many object bytes one round holds at most, unless its first object alone is larger.
+const MIRROR_ROUND_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How long before the invocation deadline a [`Mirror`] stops reading from the store, leaving the
+/// time to finish the round already in flight and answer.
+pub const MIRROR_ANSWER_RESERVE: Duration = Duration::from_secs(3);
+
+/// The `Retry-After` of a mirror that ran out of time: nothing has to pass before the next try.
+const MIRROR_RETRY_AFTER_SECONDS: u32 = 1;
+
+/// Fetch those of `hashes` the current scratch lacks from the store, in rounds, each written to the
+/// scratch before the next is asked for.
+///
+/// # Returns
+/// The hashes the store lacks too.
+fn mirror_objects<'a>(
+    store: &dyn ObjectStore,
+    hashes: impl IntoIterator<Item = impl AsRef<str> + 'a>,
+    mirror: &Mirror,
+) -> HeadResult<HashSet<String>> {
+    let mut absent = BTreeSet::new();
+    for hash in hashes {
+        if !file_utils::does_object_exist(hash.as_ref()).map_err(HeadError::internal)? {
+            absent.insert(hash.as_ref().to_string());
+        }
+    }
+
+    let absent: Vec<String> = absent.into_iter().collect();
+    let mut unread = &absent[..];
+    let mut lacking = HashSet::new();
+
+    while !unread.is_empty() {
+        mirror.require_time()?;
+
+        let round = &unread[..unread.len().min(MIRROR_ROUND)];
+        let fetched = store.get_within(round, MIRROR_ROUND_BYTES);
+        unread = &unread[fetched.len()..];
+
+        for (hash, bytes) in round.iter().zip(fetched) {
+            match bytes.map_err(HeadError::internal)? {
+                Some(bytes) => {
+                    object_utils::store_object_bytes(hash, &bytes).map_err(HeadError::internal)?;
+                }
+                None => {
+                    lacking.insert(hash.clone());
+                }
+            }
+        }
+    }
+
+    Ok(lacking)
+}
 
 /// The objects a redaction walk reads (`redaction_utils::WalkObjects`), read from the current
 /// scratch (the caller must be inside [`Scratch::scoped`]) and, for what it does not hold, from
@@ -314,26 +428,8 @@ impl WalkObjects for MirroredObjects<'_> {
     }
 
     fn prefetch(&self, hashes: &[String]) {
-        let absent: Vec<String> = hashes
-            .iter()
-            .filter(|hash| !file_utils::does_object_exist(hash).unwrap_or(false))
-            .cloned()
-            .collect();
-
-        if absent.is_empty() {
-            return;
-        }
-
         // Best effort: an object this fails to mirror is fetched again, or reported, by its read.
-        // In bounded rounds, each written before the next is fetched, so a wide level of large
-        // recipes is never held in memory at once.
-        for round in absent.chunks(PREFETCH_ROUND) {
-            for (hash, fetched) in round.iter().zip(self.store.get_many(round)) {
-                if let Ok(Some(bytes)) = fetched {
-                    let _ = object_utils::store_object_bytes(hash, &bytes);
-                }
-            }
-        }
+        let _ = mirror_objects(self.store, hashes, &Mirror::default());
     }
 }
 
@@ -400,58 +496,101 @@ pub fn forget_object(hash: &str) -> Result<(), String> {
     }
 }
 
-/// Mirror a parcel's signature sidecar when the store has one and the scratch does not.
-/// Checked separately from the body: a parcel can be uploaded before it is signed, so a
+/// Mirror the signature sidecar of each of `parcels` the store has one for and the scratch does not.
+/// Checked separately from the bodies: a parcel can be uploaded before it is signed, so a
 /// warm scratch holding the body says nothing about the sidecar.
-fn mirror_signature(store: &dyn ObjectStore, parcel_hash: &str) -> Result<(), String> {
-    if sign_utils::load_raw_parcel_signature(parcel_hash)?.is_some() {
-        return Ok(());
+fn mirror_signatures(
+    store: &dyn ObjectStore,
+    parcels: &[String],
+    mirror: &Mirror,
+) -> HeadResult<()> {
+    let mut absent = Vec::new();
+    for hash in parcels {
+        if sign_utils::load_raw_parcel_signature(hash).map_err(HeadError::internal)?.is_none() {
+            absent.push(hash.clone());
+        }
     }
 
-    if let Some(sidecar) = store.get_signature(parcel_hash)? {
-        sign_utils::store_raw_parcel_signature(parcel_hash, &sidecar)?;
+    for round in absent.chunks(MIRROR_ROUND) {
+        mirror.require_time()?;
+
+        for (hash, sidecar) in round.iter().zip(store.get_signatures(round)) {
+            if let Some(sidecar) = sidecar.map_err(HeadError::internal)? {
+                sign_utils::store_raw_parcel_signature(hash, &sidecar)
+                    .map_err(HeadError::internal)?;
+            }
+        }
     }
 
     Ok(())
 }
 
-/// Mirror a tree and everything below it that the audit reads: the tree objects always,
-/// the file blobs only when `include_file_blobs` (see [`materialize`]).
-fn materialize_tree(
+/// Mirror `trees` and everything below them that the audit reads, one level of them all at a time:
+/// the tree objects always, the file blobs only when `include_file_blobs` (see [`materialize`]).
+fn materialize_trees(
     store: &dyn ObjectStore,
-    tree_hash: &str,
+    trees: Vec<String>,
     include_file_blobs: bool,
     mirror: &mut Mirror,
-) -> Result<(), String> {
-    if !mirror.objects.insert(tree_hash.to_string()) {
-        return Ok(());
-    }
+) -> HeadResult<()> {
+    let mut level = trees;
 
-    let Some(tree) = read_mirrored(store, tree_hash, object_utils::load_tree)? else {
-        mirror.objects.remove(tree_hash);
+    while !level.is_empty() {
+        level.retain(|hash| mirror.objects.insert(hash.clone()));
+        let lacking = mirror_objects(store, &level, mirror)?;
+        let mut blobs = BTreeSet::new();
+        let mut subtrees = BTreeSet::new();
 
-        return Ok(());
-    };
-    let tree = tree?;
-
-    if include_file_blobs {
-        for (_, file) in tree.get_files() {
-            if mirror.objects.contains(&file.hash) {
+        for hash in &level {
+            let tree = match lacking.contains(hash) {
+                true => None,
+                false => read_mirrored(store, hash, object_utils::load_tree)
+                    .map_err(HeadError::internal)?,
+            };
+            let Some(tree) = tree else {
+                mirror.objects.remove(hash);
                 continue;
-            }
+            };
+            let tree = tree.map_err(HeadError::internal)?;
 
-            // Read through the read cache, where the audit's own read of the record finds it.
-            if let Some(read) =
-                read_mirrored(store, &file.hash, file_utils::retrieve_object_by_hash_shared)?
-            {
-                read?;
-                mirror.objects.insert(file.hash.clone());
+            if include_file_blobs {
+                blobs.extend(tree.get_files().into_iter().map(|(_, file)| file.hash.clone()));
+            }
+            for (_, subtree) in tree.get_subtrees() {
+                if !mirror.objects.contains(&subtree.hash) {
+                    subtrees.insert(subtree.hash.clone());
+                }
             }
         }
+
+        mirror_blobs(store, blobs, mirror)?;
+        level = subtrees.into_iter().collect();
     }
 
-    for (_, subtree) in tree.get_subtrees() {
-        materialize_tree(store, &subtree.hash, include_file_blobs, mirror)?;
+    Ok(())
+}
+
+/// Mirror the file blobs `blobs` and read each.
+fn mirror_blobs(
+    store: &dyn ObjectStore,
+    mut blobs: BTreeSet<String>,
+    mirror: &mut Mirror,
+) -> HeadResult<()> {
+    blobs.retain(|hash| !mirror.objects.contains(hash));
+    let lacking = mirror_objects(store, &blobs, mirror)?;
+
+    for hash in blobs {
+        if lacking.contains(&hash) {
+            continue;
+        }
+
+        // Read through the read cache, where the audit's own read of the record finds it.
+        if let Some(read) = read_mirrored(store, &hash, file_utils::retrieve_object_by_hash_shared)
+            .map_err(HeadError::internal)?
+        {
+            read.map_err(HeadError::internal)?;
+            mirror.objects.insert(hash);
+        }
     }
 
     Ok(())

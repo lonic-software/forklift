@@ -607,6 +607,13 @@ pub trait ObjectStore {
     /// A parcel's signature sidecar bytes, or `None` for an unsigned parcel.
     fn get_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String>;
 
+    /// [`get_signature`](ObjectStore::get_signature) for several parcels: one result per hash, in
+    /// the order given. The default reads serially; the S3 backend overrides it with a
+    /// bounded-concurrency batch, as it does [`get_many`](ObjectStore::get_many).
+    fn get_signatures(&self, parcel_hashes: &[String]) -> Vec<Result<Option<Vec<u8>>, String>> {
+        parcel_hashes.iter().map(|hash| self.get_signature(hash)).collect()
+    }
+
     /// Store a signature sidecar. The bytes are assumed already structurally validated by
     /// the caller (the head, via `sign_utils::validate_raw_parcel_signature`). Immutable:
     /// identical re-store is a no-op, a conflicting one is refused.

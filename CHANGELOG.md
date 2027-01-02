@@ -1048,6 +1048,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A push to the AWS head no longer times out on a long office history.** For every push to a
+  warehouse with trust set up, a fresh function instance copied the whole office history from S3 one
+  object at a time, and never looked at how much time was left, so a long history could end every
+  push in the gateway's own timeout. It now reads up to 64 objects at once. If the time still runs
+  short, it answers `503` with `Retry-After` and changes nothing; the client sends the push again by
+  itself, and an instance that answers again goes on from what it already read. Installing a trust
+  anchor over an existing office history does the same.
+
 - **`heal` no longer says that no history needs a damaged file it could not judge.** With a folder or
   parcel lost, its check cannot see what lies beneath, yet it noted a damaged loose file or pack
   record there as one no history needs, so removing it looked safe. The note now says the check did

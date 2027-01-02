@@ -56,7 +56,7 @@ mod seals;
 #[path = "support/test_clock.rs"]
 mod test_clock;
 use cli_binary::forklift_binary;
-use test_clock::TestClock;
+use test_clock::{RunsOutAtCommit, TestClock};
 
 /// The CLI is found in the profile directory from a test executable in either toolchain's layout,
 /// `deps/` (through Rust 1.99) and `build/<package>/<hash>/out/` (from 1.100), and nowhere else:
@@ -1135,6 +1135,7 @@ fn a_redactions_write_lifts_over_the_head_it_replaces() {
 struct RedactionsMoveBeforeTheCommit {
     inner: Arc<MemoryRefStore>,
     moves: RefCell<Vec<String>>,
+    time: Option<RunsOutAtCommit>,
 }
 
 impl RefStore for RedactionsMoveBeforeTheCommit {
@@ -1168,6 +1169,10 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
+        if let Some(time) = &self.time {
+            time.tried();
+        }
+
         if namespace == pallet_utils::PalletNamespace::User && !self.moves.borrow().is_empty() {
             let next = self.moves.borrow_mut().remove(0);
             let current =
@@ -1280,6 +1285,7 @@ fn a_redaction_recorded_during_the_check_refuses_the_commit_and_is_judged() {
         let refs = RedactionsMoveBeforeTheCommit {
             inner: inner.clone(),
             moves: RefCell::new(moves.iter().map(|head| head.to_string()).collect()),
+            time: None,
         };
         let head = Head::new(MemoryObjectStore::new(), refs);
         upload_all(&head, &recorded);
@@ -1303,13 +1309,15 @@ fn a_redaction_recorded_during_the_check_refuses_the_commit_and_is_judged() {
     assert_eq!(err.status, Status::Conflict, "{}", err.message);
 
     // With no time left in the invocation, the first move answers the `409` at once.
+    let time = RunsOutAtCommit::leaving(std::time::Duration::ZERO);
+    let deadline = time.deadline();
     let inner = Arc::new(MemoryRefStore::new());
     let refs = RedactionsMoveBeforeTheCommit {
         inner: inner.clone(),
         moves: RefCell::new(vec![redactions[1].clone(), redactions[2].clone()]),
+        time: Some(time),
     };
-    let head =
-        Head::new(MemoryObjectStore::new(), refs).with_deadline(std::time::SystemTime::now());
+    let head = Head::new(MemoryObjectStore::new(), refs).with_deadline(deadline);
     upload_all(&head, &recorded);
     plant_meta(&inner, REDACTIONS_PALLET_NAME, None, &redactions[0]);
     let pushed = gate_parcel(&head, &[], vec![gate_file(&head, "secret.env", "leaked\n")]);
@@ -2493,6 +2501,170 @@ fn the_ref_update_mirror_is_bounded_at_old_head() {
         unbounded_long,
         unbounded_short
     );
+}
+
+/// The mirror asks the store for what one round trip can name together, never object by object: the
+/// parcels of a generation, every signature, and the trees and the files of one level, each in
+/// rounds of 64.
+// Revert: a round of one object → red. Revert: read the signatures one by one → red.
+#[test]
+fn the_mirror_reads_a_wide_history_in_rounds() {
+    let rounds = Arc::new(AtomicU64::new(0));
+    let counter = rounds.clone();
+    let store = MemoryObjectStore::new().on_read(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let head = Head::new(store, MemoryRefStore::new());
+    let sides: Vec<String> = (0..70)
+        .map(|n| {
+            let file = gate_file(&head, "f.txt", &format!("{n}\n"));
+            let folder = gate_dir(&head, "d", vec![file]);
+            gate_parcel(&head, &[], vec![folder])
+        })
+        .collect();
+    let parents: Vec<&str> = sides.iter().map(String::as_str).collect();
+    let top = gate_parcel(&head, &parents, vec![gate_file(&head, "top.txt", "top\n")]);
+
+    head.objects.reset_reads();
+    rounds.store(0, Ordering::Relaxed);
+    let mut mirror = Mirror::default();
+    Scratch::new()
+        .expect("scratch")
+        .scoped(|| materialize(&head.objects, &top, true, None, &mut mirror))
+        .expect("mirror the history");
+
+    assert_eq!(mirror.met().len(), 283, "71 parcels, 71 roots, 70 folders and 71 files");
+    assert_eq!(head.objects.reads(), 283, "each object is read once");
+    assert_eq!(head.objects.signature_reads(), 71, "each signature is looked for once");
+    // The head, its 70 parents (2), 71 signatures (2), 71 roots (2), the head's file, 70 folders (2)
+    // and their files (2).
+    assert_eq!(rounds.load(Ordering::Relaxed), 12);
+}
+
+/// A trusted update whose history cannot be read within one request is answered `503` with
+/// `Retry-After` while there is still time to answer, with nothing changed. What was read stays in
+/// the warm container's scratch, so repeating the same request gets it through, and an update whose
+/// history is all there is not refused however little time is left.
+// Revert: never look at the deadline → the first try lands → red. Revert: look before finding what
+// the scratch lacks → the update with no time left is refused → red. Revert: read the redactions
+// with no deadline → the last update is answered otherwise → red.
+#[test]
+fn a_history_too_long_for_one_request_is_read_over_several() {
+    let area = Area::new("history-over-requests");
+    let (history, clock, head, warehouse) = slow_trusted_warehouse(&area);
+    let main_head = history.head_of("main").expect("main head");
+    let request = RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None };
+
+    let mut head = head;
+    let mut refused = 0;
+    loop {
+        let deadline = clock.deadline_in(std::time::Duration::from_secs(5));
+        head = head.with_deadline(deadline.clone());
+        let Err(error) = head.ref_update(&Principal::Static, "main", &request) else {
+            break;
+        };
+
+        assert_ran_out_reading(&error, &deadline);
+        let main = head.refs.get_head(pallet_utils::PalletNamespace::User, "main").unwrap();
+        assert_eq!(main, RefHead::Absent, "nothing was changed");
+        refused += 1;
+        assert!(refused < 20, "repeating the request never gets it through");
+    }
+    assert!(refused > 1, "{refused} tries were refused");
+
+    let head = head.with_deadline(clock.deadline_in(std::time::Duration::ZERO));
+    head.ref_update(&Principal::Static, "feature", &request).expect("nothing is left to read");
+
+    // The redactions the update is judged by are read under the same deadline.
+    let (redactions, recorded) = recorded_redactions(&area, "red", &["other\n"]);
+    upload_all(&head, &recorded);
+    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
+    let deadline = clock.deadline_in(std::time::Duration::from_secs(3));
+    let head = head.with_deadline(deadline.clone());
+    let error = head
+        .ref_update(&Principal::Static, "other", &request)
+        .expect_err("no time to read the redactions");
+    assert_ran_out_reading(&error, &deadline);
+
+    let _ = file_utils::remove_dir_all(Scratch::shared(&warehouse).expect("scratch").root());
+}
+
+/// A first anchor whose adopted history cannot be read within one request stores nothing and is
+/// answered `503` with `Retry-After`; once there is time, the same anchor is stored.
+// Revert: give the adopted history's mirror no deadline → another answer → red.
+#[test]
+fn an_anchor_whose_adopted_history_is_not_read_in_time_is_not_stored() {
+    let area = Area::new("adopts-out-of-time");
+    let (history, clock, head, warehouse) = slow_trusted_warehouse(&area);
+    let now = std::time::SystemTime::now();
+    let head = Head::pooled(head.objects, MemoryRefStore::new(), &warehouse, now);
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        adopts: history.head_of("@office"),
+        boundary: Vec::new(),
+        ..history.trust.clone().expect("trust")
+    };
+
+    let deadline = clock.deadline_in(std::time::Duration::from_secs(5));
+    let head = head.with_deadline(deadline.clone());
+    let error = head.put_trust(&Principal::Static, &anchor).expect_err("no time to read it");
+    assert_ran_out_reading(&error, &deadline);
+    assert!(head.refs.get_trust().expect("trust").is_none(), "nothing was stored");
+
+    let head = head.with_deadline(clock.deadline_in(std::time::Duration::from_secs(600)));
+    assert_eq!(
+        head.put_trust(&Principal::Static, &anchor).expect("there is time"),
+        TrustResult::Established
+    );
+
+    let _ = file_utils::remove_dir_all(Scratch::shared(&warehouse).expect("scratch").root());
+}
+
+/// A trusted warehouse whose office has several parcels, all of it uploaded and the office lifted,
+/// on a head with a cold scratch pooled under the returned id. Each round of reads of its store
+/// takes one second of the returned clock.
+fn slow_trusted_warehouse(
+    area: &Area,
+) -> (Harvest, TestClock, Head<MemoryObjectStore, MemoryRefStore>, String) {
+    prepare(area, "wh");
+    area.forklift("wh", &["office", "enroll"]);
+    area.forklift("wh", &["office", "rotate"]);
+    area.write_file("wh/app.txt", "v1\n");
+    area.forklift("wh", &["load", "."]);
+    area.forklift("wh", &["stack", "-m", "signed one"]);
+    let history = harvest(&area.path("wh"));
+
+    let clock = TestClock::new();
+    let slow = clock.clone();
+    let store =
+        MemoryObjectStore::new().on_read(move || slow.pass(std::time::Duration::from_secs(1)));
+    let setup = Head::new(store, MemoryRefStore::new());
+    upload_all(&setup, &history);
+    setup.put_trust(&Principal::Static, history.trust.as_ref().expect("trust")).expect("trust");
+    let office = history.head_of("@office").expect("office head");
+    let request = RefUpdateRequest { old_head: None, new_head: office, tombstone: None };
+    setup.ref_update(&Principal::Static, "@office", &request).expect("lift the office");
+
+    let warehouse = format!("slow-{}-{}", std::process::id(), unique_suffix());
+    let now = std::time::SystemTime::now();
+    let head = Head::pooled(setup.objects, setup.refs, &warehouse, now);
+
+    (history, clock, head, warehouse)
+}
+
+/// Assert that `error` is a mirror's answer for too little time, given 3 s before `deadline`.
+fn assert_ran_out_reading(
+    error: &forklift_aws_lambda::HeadError,
+    deadline: &forklift_aws_lambda::Deadline,
+) {
+    assert_eq!(error.status, Status::ServiceUnavailable, "{}", error.message);
+    assert_eq!(error.retry_after_seconds, Some(1), "{}", error.message);
+    assert!(
+        error.message.contains("history could not be read within the time one request has"),
+        "{}",
+        error.message
+    );
+    assert_eq!(deadline.left(), std::time::Duration::from_secs(3));
 }
 
 /// The sidecar bound is the subtle half of that guarantee: `verify_pallet_history` never traverses
@@ -4183,6 +4355,7 @@ struct TransientOnCommit {
     first: Option<CasOutcome>,
     /// Fail every attempt after the first with this fault instead.
     fault: Option<String>,
+    time: Option<RunsOutAtCommit>,
     tokens: std::sync::Mutex<Vec<String>>,
 }
 
@@ -4198,6 +4371,7 @@ impl TransientOnCommit {
             refusal: CasOutcome::Transient(TransientCause::Contended),
             first: None,
             fault: None,
+            time: None,
             tokens: Default::default(),
         }
     }
@@ -4246,6 +4420,10 @@ impl RefStore for TransientOnCommit {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
+        if let Some(time) = &self.time {
+            time.tried();
+        }
+
         let attempt = {
             let mut tokens = self.tokens.lock().unwrap();
             tokens.push(request_token.to_string());
@@ -4435,18 +4613,20 @@ fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
     ];
 
     for (name, first, then, attempts) in uncertain {
+        // Time for an attempt (1 s, and 500 ms to answer) after the short wait for contention, but
+        // not after the 500 ms an attempt in progress is waited for.
+        let time = RunsOutAtCommit::leaving(std::time::Duration::from_millis(1999));
+        let deadline = time.deadline();
         let (_area, head, main_head) = uploaded_first_push(
             name,
             TransientOnCommit {
                 refusal: CasOutcome::Transient(then),
                 first: first.map(CasOutcome::Transient),
+                time: Some(time),
                 ..TransientOnCommit::always()
             },
         );
-        // Time for an attempt (1 s, and 500 ms to answer) after the short wait for contention, but
-        // not after the 500 ms an attempt in progress is waited for.
-        let head = head
-            .with_deadline(TestClock::new().deadline_in(std::time::Duration::from_millis(1999)));
+        let head = head.with_deadline(deadline);
 
         let err = head
             .ref_update(
@@ -4594,10 +4774,11 @@ fn a_moved_pallet_head_is_answered_on_the_first_attempt() {
 /// `503` after the first attempt rather than re-issuing into a window it cannot finish in.
 #[test]
 fn a_commit_near_its_deadline_is_not_reissued() {
-    let (_area, head, main_head) =
-        uploaded_first_push("transient-cas-deadline", TransientOnCommit::always());
-    let head =
-        head.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_millis(500));
+    let time = RunsOutAtCommit::leaving(std::time::Duration::from_millis(500));
+    let deadline = time.deadline();
+    let refs = TransientOnCommit { time: Some(time), ..TransientOnCommit::always() };
+    let (_area, head, main_head) = uploaded_first_push("transient-cas-deadline", refs);
+    let head = head.with_deadline(deadline);
 
     let err = head
         .ref_update(
@@ -9592,8 +9773,8 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     );
 }
 
-/// A withheld hash that names a tree refuses no first anchor: a tree is no file's content, so this
-/// head serves it, though no request has settled the item yet.
+/// A withheld hash the store holds as a tree when it is settled refuses no first anchor: a tree is
+/// no file's content, so this head serves it, though no request has settled the item yet.
 // Revert: read the withheld items without settling them → refused → red.
 #[test]
 fn a_first_anchor_adopting_history_whose_tree_a_host_withheld_lands() {

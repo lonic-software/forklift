@@ -357,6 +357,9 @@ async fn two_warehouses_on_one_bucket_never_see_each_others_objects() {
             a.get_signature(&hash).expect("a signature").as_deref(),
             Some(&b"a sidecar"[..])
         );
+        // The batch keeps the order asked for, a parcel with no signature included.
+        let signatures = a.get_signatures(&["0".repeat(64), hash.clone()]);
+        assert_eq!(signatures, vec![Ok(None), Ok(Some(b"a sidecar".to_vec()))]);
         assert_eq!(
             a.objects_staged("lift-1", std::slice::from_ref(&staged_hash)).expect("a staged"),
             vec![staged_hash.clone()]
