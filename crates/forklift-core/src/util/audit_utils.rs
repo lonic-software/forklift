@@ -3181,12 +3181,25 @@ fn holds_absent(sealed: Option<&SealedTolerance>, hash: &str, at: At) -> bool {
 /// [`holds_absent`] for the absent content of `file`, at warehouse path `path`, remembering where
 /// withheld content was held and whether its entry is chunked, for the push gate's judgement of
 /// content whose chunk list the host does not know ([`verify_parcel_closure_with`]).
-fn holds_absent_file(sealed: Option<&SealedTolerance>, file: &TreeItem, path: &str) -> bool {
-    let Some(sealed) = sealed else { return false };
+fn holds_absent_file(
+    sealed: Option<&SealedTolerance>,
+    file: &TreeItem,
+    path: &str,
+) -> Result<bool, WalkFailure> {
+    let Some(sealed) =
+        sealed.filter(|sealed| sealed.tolerated.held(&file.hash, At::File).is_some())
+    else {
+        return Ok(false);
+    };
 
-    if !sealed.holds_absent(&file.hash, At::File) {
-        return false;
+    // A walk reads the recipe of a chunked file, except one whose chunks it skips.
+    if file.item_type.is_chunked()
+        && !sealed.skips_chunks_of(&file.hash)
+        && has_any_copy(&file.hash)?
+    {
+        return Ok(false);
     }
+    sealed.holds_absent(&file.hash, At::File);
     // Only a chunked entry is judged further ([`refuse_uncomparable`]).
     if file.item_type.is_chunked()
         && sealed.tolerated.held(&file.hash, At::File) == Some(Held::Withheld)
@@ -3196,7 +3209,7 @@ fn holds_absent_file(sealed: Option<&SealedTolerance>, file: &TreeItem, path: &s
             .borrow_mut()
             .push(WithheldFile { hash: file.hash.clone(), path: path.to_string() });
     }
-    true
+    Ok(true)
 }
 
 /// The closure walk behind every verifier here.
@@ -3644,7 +3657,7 @@ fn verify_tree_closure_scoped(
         return Ok(());
     }
 
-    if sealed_absent(sealed, tree_hash, seams.probe)? {
+    if sealed_absent(sealed, tree_hash)? {
         return Ok(());
     }
 
@@ -3662,7 +3675,7 @@ fn verify_tree_closure_scoped(
             continue; // a base carries it here: present by the base's own verification
         }
         if seams.probe_file(file, &path)?.is_absent() {
-            if holds_absent_file(sealed, file, &path) {
+            if holds_absent_file(sealed, file, &path)? {
                 continue; // held by hash alone: a chunked file's recipe seals its chunks too
             }
             return Err(WalkFailure::told(format!(
@@ -3844,7 +3857,7 @@ fn verify_tree_closure(
         // processes the segment parents-first, so a hash a child pruned against a parent is one that
         // parent's own audit has already settled.
         // Held by hash alone: tolerated here, but never memoized as a closure proven present.
-        if sealed_absent(sealed, &tree_hash, seams.probe)? {
+        if sealed_absent(sealed, &tree_hash)? {
             continue;
         }
 
@@ -3889,7 +3902,7 @@ fn verify_tree_closure(
             let path = child_path(&prefix, name);
 
             if seams.probe_file(file, &path)?.is_absent() {
-                if holds_absent_file(sealed, file, &path) {
+                if holds_absent_file(sealed, file, &path)? {
                     continue; // held by hash alone: a chunked file's recipe seals its chunks too
                 }
                 return Err(WalkFailure::told(format!(
@@ -4037,21 +4050,24 @@ fn verify_file_content(
     Ok(())
 }
 
-/// Whether a tree the walk is about to load is absent and held, by the sealed record or by an
-/// applied redaction, so neither it nor anything beneath it is checked. A held tree that is present
-/// is held by nothing and is walked. Probes presence only for a held hash.
-fn sealed_absent(
-    sealed: Option<&SealedTolerance>,
-    tree_hash: &str,
-    probe: &dyn Fn(&str) -> Result<ObjectProbe, String>,
-) -> Result<bool, WalkFailure> {
+/// Whether a tree the walk is about to load is absent and held by the sealed record, so neither it
+/// nor anything beneath it is checked. A held tree that is present is held by nothing and is walked,
+/// also when it cannot be rebuilt ([`has_any_copy`]).
+fn sealed_absent(sealed: Option<&SealedTolerance>, tree_hash: &str) -> Result<bool, WalkFailure> {
     let Some(sealed) = sealed.filter(|sealed| sealed.tolerated.held(tree_hash, At::Tree).is_some())
     else {
         return Ok(false);
     };
-    let probed = probe(tree_hash).map_err(|error| unchecked(tree_hash, error))?;
 
-    Ok(probed.is_absent() && sealed.holds_absent(tree_hash, At::Tree))
+    Ok(!has_any_copy(tree_hash)? && sealed.holds_absent(tree_hash, At::Tree))
+}
+
+/// Whether this store has any copy of the tree or recipe `hash`, one that cannot be rebuilt
+/// included. No record holds such an object: `gc` and `store evict` find it present and have to read
+/// it, so a head over it would pass here and stop them. Only for what this warehouse's own records
+/// may hold, which a remote's push gate has none of ([`Tolerated::removed_only`]).
+fn has_any_copy(hash: &str) -> Result<bool, WalkFailure> {
+    file_utils::does_object_exist(hash).map_err(|error| unchecked(hash, error))
 }
 
 /// How many absent chunk hashes a closure-check failure names before summarizing the rest as
@@ -8747,6 +8763,64 @@ pub(crate) mod tests {
         }
 
         file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// A record holds a file's content or a chunk whose delta base is lost, as it holds an absent
+    /// one, for the check of a new ref head and for `audit`. It holds no tree and no recipe that is
+    /// here and cannot be rebuilt: both checks fail, and pass once that object is absent.
+    ///
+    /// Revert: `sealed_absent` or `holds_absent_file` leaves out its question for a copy → the row
+    /// of the tree or of the recipe passes.
+    #[test]
+    fn a_record_holds_no_tree_or_recipe_whose_delta_base_is_lost() {
+        use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::util::gc_utils::tests::{store_recipe, store_tree};
+        use crate::util::sealed_utils::{SealOp, append, read_tolerated};
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let file = DirEntryType::Normal;
+        for (what, is_held) in [("file", true), ("chunk", true), ("recipe", false), ("tree", false)]
+        {
+            let _scratch = Scratch::new(&format!("record-lost-base-{}", what));
+            crate::util::origin_utils::write_for_tests("http://origin.test");
+            let broken = LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+                content: format!("stands for a {}", what).into_bytes(),
+            });
+            let tree = match what {
+                "file" => store_tree(&[("f", &broken.hash, file)]),
+                "chunk" => {
+                    let recipe = store_recipe(&[(broken.hash.clone(), 7)]);
+                    store_tree(&[("f", &recipe, DirEntryType::NormalChunked)])
+                }
+                "recipe" => store_tree(&[("f", &broken.hash, DirEntryType::NormalChunked)]),
+                _ => store_tree(&[("d", &broken.hash, DirEntryType::Tree)]),
+            };
+            let mut head = LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
+                tree_hash: tree,
+                parents: Vec::new(),
+                actions: Vec::new(),
+                description: None,
+            });
+            head.store().unwrap();
+            append(&[(SealOp::Record, &broken.hash)]).unwrap();
+            let tolerated = read_tolerated().unwrap();
+            let scope = PathScope::full();
+            let checks = || {
+                let tolerance = SealedTolerance::new(&tolerated);
+                [
+                    verify_ref_head_closure(&head.hash, &[], None, &scope, Some(&tolerated)),
+                    verify_parcel_closure_scoped(&head.hash, None, &scope, false, Some(&tolerance)),
+                ]
+            };
+
+            assert_eq!(checks(), [Ok(()), Ok(())], "{} absent", what);
+            put_on_a_lost_base(&broken);
+            for checked in checks() {
+                assert_eq!(checked.is_ok(), is_held, "{}: {:?}", what, checked);
+                assert!(is_held || checked.unwrap_err().contains(&broken.hash), "{}", what);
+            }
+        }
     }
 
     /// A file or a chunk held only as a delta whose base is lost is missing to the check of a new
