@@ -1591,7 +1591,7 @@ fn a_haul_lifts_only_under_the_office() {
 
 /// A `@tags` lift is checked against the office the head holds as it admits it: a tag whose
 /// tagger is an admin there is admitted, and the same tag under an office that has demoted the
-/// tagger since is refused.
+/// tagger since is refused. Under no office at all, a signed tag is refused.
 ///
 /// Over the Windows time budget until FORK-384 (25.8 s and 10.6 s on the Windows CI runner in two runs):
 /// most of its time is syncs, 1.2 s alone on an M-series Mac with fsync on and 0.15 s with it off.
@@ -1656,6 +1656,14 @@ fn a_tag_is_admitted_only_from_an_admin_of_the_held_office() {
     let err = lift(&demoting_office).expect_err("a tag from a tagger the held office demoted");
     assert_eq!(err.status, Status::Unprocessable);
     assert!(err.message.contains("not an admin"), "{}", err.message);
+
+    let untrusted = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    upload_all(&untrusted, &after);
+    let request = RefUpdateRequest { old_head: None, new_head: tags.clone(), tombstone: None };
+    let err = untrusted
+        .ref_update(&Principal::Static, "@tags", &request)
+        .expect_err("a signed tag where no office tells whose key signed it");
+    assert!(err.message.contains("no office to verify a key against"), "{}", err.message);
 }
 
 /// A haul merge is admitted only from a writer of its target under the held office: the same
