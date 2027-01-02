@@ -128,7 +128,7 @@ use crate::util::unavailable::{self, UnavailableSet};
 use crate::util::withholding::{self, WithheldSet};
 use crate::util::{
     applied_redactions, audit_utils, bay_utils, file_utils, object_utils, office_utils,
-    origin_move, origin_utils, pack_utils, record_utils, recovery_utils, sign_utils,
+    origin_move, origin_utils, pack_utils, record_utils, recovery_utils, sign_utils, whole_objects,
 };
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io::{Seek, Write};
@@ -758,7 +758,7 @@ pub fn record_absences_under(roots: &[String]) -> Result<(), String> {
     let mut closed: HashSet<String> = HashSet::new();
 
     for root in roots {
-        if !is_present(root)? {
+        if !is_held(root)? {
             absent.push(root.clone());
         } else if !closed.contains(root) {
             let walk = closure_absences(root, &closed)
@@ -1358,17 +1358,18 @@ pub struct Unsealed {
     pub kept: Vec<(String, String)>,
 }
 
-/// The recorded objects the store holds, sorted. Each seals nothing while it is present, and
+/// The recorded objects the store holds whole ([`whole_objects`]), sorted. Each seals nothing while it is present, and
 /// [`unseal`] removes its record.
 ///
 /// # Returns
-/// * `Ok(Vec<String>)` - The recorded hashes present in the store, loose or packed.
+/// * `Ok(Vec<String>)` - The recorded hashes held whole, loose or packed. One held only as a delta
+///   whose base is lost is left out: its record is what gets it fetched again.
 /// * `Err(String)`     - If the store could not be checked.
 pub fn present_recorded(record: &SealedSet) -> Result<Vec<String>, String> {
     let mut present = Vec::new();
 
     for hash in &record.hashes {
-        if file_utils::raw_object_present(hash)? {
+        if whole_objects::is_held_whole_raw(hash)? {
             present.push(hash.clone());
         }
     }
@@ -1432,7 +1433,7 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
     // with the push-down; a fill landing after this check seals nothing, and the next run repairs it.
     let mut still_absent = Vec::new();
     for hash in absent {
-        if !file_utils::raw_object_present(&hash)? {
+        if !whole_objects::is_held_whole_raw(&hash)? {
             still_absent.push(hash);
         }
     }
@@ -1529,7 +1530,7 @@ pub(crate) fn refill_all(
     let mut absent: Vec<String> = Vec::new();
 
     for child in &walked {
-        if !is_present(child)? {
+        if !is_held(child)? {
             absent.push(child.clone());
         } else if !closed.contains(child) {
             let walk = closure_absences(child, &closed)
@@ -1540,7 +1541,7 @@ pub(crate) fn refill_all(
     }
 
     for leaf in leaves {
-        if !is_present(&leaf)? {
+        if !is_held(&leaf)? {
             absent.push(leaf);
         }
     }
@@ -1598,7 +1599,7 @@ struct ClosureAbsences {
 fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsences, String> {
     let mut walk = ClosureAbsences { walked: HashSet::new(), absent: Vec::new() };
 
-    if !is_present(hash)? {
+    if !is_held(hash)? {
         return Err("it is not in the store".to_string());
     }
 
@@ -1624,7 +1625,7 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
         let tree = object_utils::load_tree_shared(&tree_hash)?;
 
         for (_, file) in tree.get_files() {
-            if !is_present(&file.hash)? {
+            if !is_held(&file.hash)? {
                 walk.absent.push(file.hash.clone());
             } else if file.item_type.is_chunked() {
                 recipe_absences(&file.hash, closed, &mut walk)?;
@@ -1632,7 +1633,7 @@ fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsen
         }
 
         for (_, subtree) in tree.get_subtrees() {
-            if is_present(&subtree.hash)? {
+            if is_held(&subtree.hash)? {
                 trees.push_back(subtree.hash.clone());
             } else {
                 walk.absent.push(subtree.hash.clone());
@@ -1655,12 +1656,19 @@ fn recipe_absences(
     }
 
     for chunk in object_utils::recipe_chunk_hashes(hash)? {
-        if !is_present(&chunk)? {
+        if !is_held(&chunk)? {
             walk.absent.push(chunk);
         }
     }
 
     Ok(())
+}
+
+/// Whether the store holds `hash` whole, for what records absences: an object held only as a delta
+/// whose base is lost is recorded as an absent one is, so the ref gate finds it held and a read
+/// fetches it. The walks that decide what to drop or evict ask [`is_present`].
+fn is_held(hash: &str) -> Result<bool, String> {
+    Ok(is_present(hash)? && whole_objects::is_held_whole_raw(hash)?)
 }
 
 /// Whether the store holds `hash`. An object only an unreadable pack index might hold is neither:
@@ -1681,6 +1689,8 @@ pub(crate) fn is_present(hash: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+    use crate::model::blob::Blob;
 
     /// The length of a frame of one entry.
     const FRAME_LEN: usize = FRAME_OVERHEAD + ENTRY_LEN;
@@ -2272,6 +2282,59 @@ mod tests {
         assert!(present_recorded(&record).unwrap().is_empty(), "nothing present is recorded");
 
         file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// A file or chunk held only as a delta whose base is lost is recorded by every writer of
+    /// absences, beneath a present tree and beneath a refilled one, and its own record is not one
+    /// to remove.
+    ///
+    /// Revert: `is_held` answers presence alone → the first two rows or the third red; `unseal` or
+    /// `present_recorded` asks presence → its own assertion is red.
+    #[test]
+    fn an_object_whose_delta_base_is_lost_is_recorded_as_an_absent_one() {
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::util::gc_utils::tests::{store_recipe, store_tree};
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let writers: [(&str, fn(&str)); 3] = [
+            ("a fetch", |tree| record_absences_under(&[tree.to_string()]).unwrap()),
+            ("unseal", |tree| {
+                append(&[(SealOp::Record, tree)]).unwrap();
+                assert_eq!(unseal(&hold(), &[tree.to_string()]).unwrap().pushed_down.len(), 2);
+            }),
+            ("a refill", |tree| {
+                let bytes = file_utils::retrieve_object_by_hash(tree).unwrap();
+                file_utils::remove_file(file_utils::get_path_for_object_file(tree).unwrap())
+                    .unwrap();
+                append(&[(SealOp::Record, tree)]).unwrap();
+                refill_all(&hold(), &[(tree, bytes.as_slice())]).unwrap();
+            }),
+        ];
+
+        for (i, (writer, record)) in writers.into_iter().enumerate() {
+            let (root, _scope) = scratch(&format!("lost-base-{}", i));
+            let [file, chunk] = [&b"a file"[..], b"a chunk"]
+                .map(|content| LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() }));
+            put_on_a_lost_base(&file);
+            put_on_a_lost_base(&chunk);
+            let recipe = store_recipe(&[(chunk.hash.clone(), 7)]);
+            let tree = store_tree(&[
+                ("big.bin", &recipe, DirEntryType::NormalChunked),
+                ("file.txt", &file.hash, DirEntryType::Normal),
+            ]);
+
+            record(&tree);
+
+            let recorded = read_sealed().unwrap();
+            assert!(recorded.contains(&file.hash), "{} records the file", writer);
+            assert!(recorded.contains(&chunk.hash), "{} records the chunk", writer);
+            assert!(!recorded.contains(&tree) && !recorded.contains(&recipe), "{}", writer);
+            assert!(present_recorded(&recorded).unwrap().is_empty(), "{}", writer);
+
+            object_utils::store_object_bytes(&file.hash, &file.content).unwrap();
+            assert_eq!(present_recorded(&recorded).unwrap(), vec![file.hash]);
+            file_utils::remove_dir_all(&root).ok();
+        }
     }
 
     /// The push-down's records land before the removal: a crash after the first frame of a longer

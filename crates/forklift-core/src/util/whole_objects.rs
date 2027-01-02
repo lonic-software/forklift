@@ -38,17 +38,28 @@ pub fn is_held_whole(hash: &str) -> Result<bool, String> {
     HeldWhole::default().is_held(hash)
 }
 
+/// [`is_held_whole`] without the taint check, for a walk that may run while a taint stands: what
+/// [`file_utils::raw_object_present`] is to presence, and under the same limits.
+pub(crate) fn is_held_whole_raw(hash: &str) -> Result<bool, String> {
+    HeldWhole { skips_taint_check: true, ..HeldWhole::default() }.is_held(hash)
+}
+
 /// [`is_held_whole`] for a walk over a whole history. It remembers the deltas it found whole, so a
-/// chain ends at the first one it met before, and a store of long chains costs no more than its
-/// records. Keep it for one walk only: it does not see an object lost later.
+/// chain ends at the first one it met before, and a store of long chains costs about what its
+/// records do. Keep it for one walk only: it does not see an object lost later.
 #[derive(Default)]
 pub struct HeldWhole {
     deltas: RefCell<HashSet<[u8; 32]>>,
+    skips_taint_check: bool,
 }
 
 impl HeldWhole {
     /// [`is_held_whole`], from what this walk already found where it can.
     pub fn is_held(&self, hash: &str) -> Result<bool, String> {
+        let is_present = match self.skips_taint_check {
+            true => file_utils::raw_object_present,
+            false => file_utils::does_object_exist,
+        };
         let mut seen: HashSet<String> = HashSet::from([hash.to_string()]);
         let mut pending: Vec<String> = vec![hash.to_string()];
         let mut only_deltas: Vec<String> = Vec::new();
@@ -60,13 +71,16 @@ impl HeldWhole {
                 self.remember(&only_deltas, is_one_chain);
                 return Ok(true);
             }
-            if !file_utils::does_object_exist(&object)? {
+            if !is_present(&object)? {
                 continue;
             }
-            let Some(bases) = pack_utils::bases_of_packed(&object)? else {
+            let Some(mut bases) = pack_utils::bases_of_packed(&object)? else {
                 self.remember(&only_deltas, is_one_chain);
                 return Ok(true);
             };
+            // Two packs may hold the same delta.
+            bases.sort_unstable();
+            bases.dedup();
             is_one_chain &= bases.len() == 1;
             pending.extend(bases.into_iter().filter(|base| seen.insert(base.clone())));
             only_deltas.push(object);
@@ -78,7 +92,9 @@ impl HeldWhole {
 
         // No chain of packed records ends, so a loose copy beside one of them decides. The pack hits
         // above passed without the taint check a loose copy's answer needs.
-        taint_utils::gate_check(&forklift_root())?;
+        if !self.skips_taint_check {
+            taint_utils::gate_check(&forklift_root())?;
+        }
         for object in &only_deltas {
             if file_utils::loose_dentry_exists(object)? {
                 return Ok(true);

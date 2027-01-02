@@ -528,9 +528,8 @@ fn remove_stale_staging(parent: &Path) {
 /// Build an in-memory partial bundle of the given objects (`POST /v1/objects/batch` —
 /// the incremental counterpart of the full bundle). Objects that do not exist here, or are held
 /// only as a delta whose base is lost, are skipped silently: the client notices what did not arrive
-/// and falls back to loose
-/// fetches, so a partially-stocked remote degrades instead of failing. An object that
-/// *does* exist but is above the whole-object ceiling (a grandfathered giant) is not
+/// and falls back to loose fetches, so a partially-stocked remote degrades instead of failing. An
+/// object that *does* exist but is above the whole-object ceiling (a grandfathered giant) is not
 /// silently skipped like an absent one — it fails the whole call loudly, the same
 /// writer-side refusal `build_bundle` gives, rather than silently omitting content the
 /// caller asked for by name.
