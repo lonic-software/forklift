@@ -11748,8 +11748,8 @@ pub(crate) mod tests {
     /// whole copy. Half the stores are read with a low depth limit: an object further away may still
     /// read, over a cached base. The packs are asked directly, as a whole read goes over them twice.
     ///
-    /// Revert: `read_delta_base` keeps the failures found beneath a base that then reads → an
-    /// object that can be rebuilt fails → red.
+    /// Revert: `read_delta_base` keeps the failures found beneath a base that then reads, or `holds`
+    /// ignores the depth → an object that can be rebuilt fails → red.
     #[test]
     fn a_read_succeeds_exactly_when_some_copy_can_be_rebuilt() {
         const OBJECTS: usize = 6;
@@ -11763,7 +11763,7 @@ pub(crate) mod tests {
 
         const LOW_LIMIT: usize = 4;
         let (mut served, mut refused) = (0, 0);
-        for round in 0..400 {
+        for round in 0..600 {
             let limit = [MAX_RECONSTRUCT_DEPTH as usize, LOW_LIMIT][round % 2];
             DEPTH_LIMIT.set(limit);
             // The bases of each object's good deltas, and how many deltas it is from a whole copy.
