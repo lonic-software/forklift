@@ -654,23 +654,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Delete the copies the store keeps of `hash`, withheld as `item`, for the step
     /// [`withheld_deletion_step`](Self::withheld_deletion_step) describes.
     ///
-    /// A hash the chunk ledger holds goes down the recipe's path, whatever its bytes say.
+    /// A hash the chunk ledger holds goes down the recipe's path, whatever its bytes say. An item
+    /// settled as [`absent`](WithheldItem::absent) has its canonical copy's type read before the
+    /// walk for its keepers and again after it, whatever the walk found: a recipe landed since is
+    /// never kept or deleted as a blob, so its chunks are gated and its digest recorded before any
+    /// deleter takes its last copy, and a tree, a parcel or a chunk stays served. A damaged copy is
+    /// what the item records, and where it records nothing the step fails and the copy stays.
+    /// Keepers protect only a blob. Any other item is not read again: a hash is one object's, of
+    /// one type.
     ///
-    /// For an item settled as [`absent`](WithheldItem::absent), it reads the canonical copy's type
-    /// before the walk for its keepers and again once the walk is done, whatever it found: a recipe
-    /// that a racing upload landed since is never kept or deleted as a blob, so its chunks are
-    /// gated and its digest is recorded before any deleter takes its last copy
-    /// ([`Copies::Recipe`]), and a tree, a parcel or a chunk is settled as never applying and kept
-    /// ([`Copies::NeverApplies`]). Keepers protect only a blob: a recipe goes down the recipe's
-    /// path whatever history names it, as one present when the item was settled does. An item
-    /// settled as a blob is not read again: a hash is one object's, of one type. For such an
-    /// item the type is read before the staged copies are deleted, so a tree, a parcel or a chunk
-    /// that landed before the step began is left to the lift that staged it; one landing during
-    /// the walk is found only after the staged copies are gone.
-    ///
-    /// A copy whose bytes tell no type is what the item records: a recipe where it has a digest, or
-    /// deleted as a blob where the recipe was finished once already. Where it records neither, the
-    /// step fails and the copy stays, until it is restored or removed.
+    /// The type is read before the staged copies are deleted, so a tree, a parcel or a chunk that
+    /// landed before the step began is left to the lift that staged it; one landing during the walk
+    /// is found only after they are gone.
     ///
     /// # Returns
     /// * `Ok(Copies)`     - What the step came to.
