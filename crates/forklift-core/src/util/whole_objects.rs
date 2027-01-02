@@ -82,7 +82,8 @@ pub struct Judged {
 /// * `is_time_up` - Asked after each object read. At least one is always read.
 ///
 /// # Returns
-/// * `Err(String)` - As [`is_held_whole`]. A copy that cannot be read is not held, never an error.
+/// * `Err(String)` - The store could not be consulted, for an object's presence or its content. A
+///   damaged copy is not held, never an error.
 pub fn judge<'a>(
     hashes: impl IntoIterator<Item = &'a String>,
     mut is_time_up: impl FnMut() -> bool,
@@ -100,8 +101,12 @@ pub fn judge<'a>(
     let mut held = held.into_iter();
     let mut intact = HashSet::new();
     for hash in held.by_ref() {
-        if is_readable(hash) {
-            intact.insert(hash.clone());
+        match reading_of(hash) {
+            Reading::Intact => {
+                intact.insert(hash.clone());
+            }
+            Reading::Unservable => {}
+            Reading::Unknown(error) => return Err(error),
         }
         if is_time_up() {
             break;
@@ -110,29 +115,50 @@ pub fn judge<'a>(
     Ok(Judged { intact, unjudged: held.cloned().collect() })
 }
 
-/// Whether the store holds `hash` whole and can still read it, judged as [`judge`] does.
+/// Whether the store holds `hash` whole and can still read it, judged as [`judge`] does. A read
+/// that tells nothing of the object is a no: the caller holds verified bytes, so the wrong answer
+/// costs one write.
 pub fn is_held_intact(hash: &str) -> Result<bool, String> {
     if !is_held_whole(hash)? {
         return Ok(false);
     }
     let _fresh = file_utils::FreshReads::enter();
-    Ok(is_readable(hash))
+    Ok(matches!(reading_of(hash), Reading::Intact))
 }
 
-/// Whether some copy of `hash` reads. Any failure is a no: the answer then costs one more upload,
-/// which the store verifies before it writes.
-fn is_readable(hash: &str) -> bool {
+/// What reading an object says of it.
+enum Reading {
+    Intact,
+
+    /// No read of this store gives the object until it is stored again.
+    Unservable,
+
+    /// The store could not be consulted, which says nothing of the object.
+    Unknown(String),
+}
+
+/// Read `hash`, or its header alone where it is long file content.
+fn reading_of(hash: &str) -> Reading {
+    use file_utils::{StoreReadOutcome, Unreadable};
+
     let header = file_utils::stored_header(hash);
     let declared = header.and_then(|header| object_utils::peek_type_and_length(&header));
     let is_long_content = matches!(declared, Some((ObjectType::Blob | ObjectType::Chunk, length))
         if length > MAX_CONTENT_READ_BYTES);
     if is_long_content {
-        return true;
+        return Reading::Intact;
     }
-    matches!(
-        file_utils::read_object_classified(hash),
-        Ok(file_utils::StoreReadOutcome::Verified(_))
-    )
+    match file_utils::read_object_classified(hash) {
+        Ok(StoreReadOutcome::Verified(_)) => Reading::Intact,
+        Ok(StoreReadOutcome::Absent) => Reading::Unservable,
+        Ok(StoreReadOutcome::Unverifiable(error, cause)) => match cause {
+            Unreadable::LooseCorrupt | Unreadable::RecordDamage | Unreadable::PackDamage => {
+                Reading::Unservable
+            }
+            Unreadable::Other => Reading::Unknown(error),
+        },
+        Err(error) => Reading::Unknown(error),
+    }
 }
 
 #[cfg(test)]
@@ -289,7 +315,7 @@ mod tests {
     /// An object is held intact exactly when one of its copies reads back to its hash, wherever the
     /// damage is, and where none does, both ways of storing bytes from elsewhere replace it.
     ///
-    /// Revert: `judge` or `is_held_intact` drops `is_readable` → a damaged row is held → red.
+    /// Revert: `judge` or `is_held_intact` drops `reading_of` → a damaged row is held → red.
     /// Revert: a store asks `is_held_whole` → it skips the write → red.
     #[test]
     fn a_damaged_object_is_not_held_intact_and_a_store_replaces_it() {
@@ -345,6 +371,34 @@ mod tests {
                 let _ = file_utils::remove_dir_all(&root);
             }
         }
+    }
+
+    /// A read the store could not make is no verdict: the judgement fails, and a store with the
+    /// bytes in hand writes them. A folder in an object's place stands for such a read, of the
+    /// object itself and of a delta's base.
+    ///
+    /// Revert: `reading_of` answers either failure `Unservable` → the judgement passes → red.
+    /// Revert: `is_held_intact` passes the failure on → the store fails → red.
+    #[test]
+    fn a_read_the_store_could_not_make_is_no_verdict() {
+        let put_folder_at = |hash: &str| {
+            let path = file_utils::get_path_for_object_file(hash).unwrap();
+            std::fs::create_dir_all(path).unwrap();
+        };
+        let (root, _scope) = warehouse("unknown");
+        let (target, base, alone) = (version(1), version(2), version(3));
+        pack(&target, Some(&base));
+        put_folder_at(&base.hash);
+        put_folder_at(&alone.hash);
+
+        for hash in [&target.hash, &alone.hash] {
+            assert!(is_held_whole(hash).unwrap(), "{} is not even present", hash);
+            assert!(judge([hash], || false).is_err(), "{} was judged", hash);
+        }
+
+        assert!(object_utils::store_object_bytes(&target.hash, &target.content).unwrap());
+        assert!(judge([&target.hash], || false).unwrap().intact.contains(&target.hash));
+        let _ = file_utils::remove_dir_all(&root);
     }
 
     /// Only file content over the limit is judged by its header: at the limit it is read, and an

@@ -4438,7 +4438,7 @@ fn upload_targets_of(
 
     let asked =
         hashes.iter().filter(|hash| !withheld.contains(hash) && !owed_chunks.contains(*hash));
-    let judged = whole_objects::judge(asked, is_time_up).map_err(unprocessable)?;
+    let judged = whole_objects::judge(asked, is_time_up).map_err(internal)?;
 
     let mut response = UploadTargetsResponse {
         present: Vec::new(),
@@ -12804,6 +12804,27 @@ mod tests {
         let answer = upload_targets_of(&gate, answer.unjudged, || false).unwrap();
         assert_eq!((answer.present, answer.direct), (vec![last], vec![damaged]));
         assert!(answer.unjudged.is_empty());
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// An object the server failed to read is its own fault, never one to send: the client may hold
+    /// no copy. A folder in the object's place stands for the failed read.
+    ///
+    /// Revert: map the failure to `unprocessable` → a 422 naming the server's path → red.
+    #[tokio::test]
+    async fn an_upload_negotiation_over_a_failed_read_is_a_server_fault() {
+        let root = scratch_dir("upload-targets-fault");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let gate = resolve_warehouse(&state, &PathParams::new()).await.unwrap();
+        let _scope = StorageRootScope::enter(&root);
+        let hash = "a".repeat(64);
+        let path = forklift_core::util::file_utils::get_path_for_object_file(&hash).unwrap();
+        std::fs::create_dir_all(path).unwrap();
+
+        let error = upload_targets_of(&gate, vec![hash], || false).err().expect("no answer");
+        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", error.1);
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
