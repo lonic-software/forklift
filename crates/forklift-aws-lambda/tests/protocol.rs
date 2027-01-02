@@ -4420,16 +4420,17 @@ fn a_commit_that_stays_transient_is_attempted_four_times_under_one_token_then_an
 #[test]
 fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
     let uncertain = [
-        ("unknown-fate-cas", None, TransientCause::FateUnknown),
+        ("unknown-fate-cas", None, TransientCause::FateUnknown, 4),
         (
             "unknown-then-contended-cas",
             Some(TransientCause::FateUnknown),
             TransientCause::Contended,
+            4,
         ),
-        ("in-progress-cas", None, TransientCause::InProgress),
+        ("in-progress-cas", None, TransientCause::InProgress, 1),
     ];
 
-    for (name, first, then) in uncertain {
+    for (name, first, then, attempts) in uncertain {
         let (_area, head, main_head) = uploaded_first_push(
             name,
             TransientOnCommit {
@@ -4438,9 +4439,10 @@ fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
                 ..TransientOnCommit::always()
             },
         );
-        // Near enough the deadline that an in-progress refusal is not waited out.
-        let head =
-            head.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(3));
+        // Time for an attempt (1 s, and 500 ms to answer) after the short wait for contention, but
+        // not after the 500 ms an attempt in progress is waited for.
+        let head = head
+            .with_deadline(TestClock::new().deadline_in(std::time::Duration::from_millis(1999)));
 
         let err = head
             .ref_update(
@@ -4450,6 +4452,7 @@ fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
             )
             .expect_err("an uncertain outcome is still a refusal");
 
+        assert_eq!(head.refs.tokens().len(), attempts, "{name}");
         assert_eq!(err.status, Status::ServiceUnavailable);
         assert!(
             err.message.contains("may or may not have been applied"),

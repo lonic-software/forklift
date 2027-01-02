@@ -1,7 +1,8 @@
 //! When an invocation must have answered by, and how much of that time is left.
 //!
-//! Every "is there still time for this step" in the head asks a [`Deadline`]. The leases and dates
-//! the head writes into records are not its concern: those read the system clock themselves.
+//! Every "is there still time for this step" in the head asks a [`Deadline`]. What the head
+//! writes into records, a date or the end of a lease, is not time left: it comes from the system
+//! clock, or from when the deadline itself ends ([`Deadline::ends_at`]).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
