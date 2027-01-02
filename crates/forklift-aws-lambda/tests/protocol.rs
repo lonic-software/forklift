@@ -8317,6 +8317,26 @@ impl ObjectStore for RoundEndsAfterTheProbe {
     fn put_signature(&self, parcel_hash: &str, bytes: &[u8]) -> Result<SignatureOutcome, String> {
         self.inner.put_signature(parcel_hash, bytes)
     }
+
+    fn work_get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.work_get(name)
+    }
+
+    fn work_put(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.inner.work_put(name, bytes)
+    }
+
+    fn work_create(&self, name: &str, bytes: &[u8]) -> Result<bool, String> {
+        self.inner.work_create(name, bytes)
+    }
+
+    fn work_delete(&self, name: &str) -> Result<(), String> {
+        self.inner.work_delete(name)
+    }
+
+    fn work_delete_under(&self, prefix: &str) -> Result<(), String> {
+        self.inner.work_delete_under(prefix)
+    }
 }
 
 /// A chunk a round deletes while `missing` is answered is listed, though the probe found it.
