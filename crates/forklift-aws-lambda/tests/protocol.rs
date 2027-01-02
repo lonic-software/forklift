@@ -8155,6 +8155,7 @@ fn assert_withheld(err: &forklift_aws_lambda::error::HeadError, hash: &str) {
 // the shared one is gone → red. Revert: settle a first round straight to the recipe's deletion →
 // the recipe is gone before the late round → red. Revert: never delete the recipe → it is kept →
 // red. Revert: let the audit verify a redacted recipe's chunks → the history is refused → red.
+// Revert: list only the chunks a census found unnamed as missing → the undecided ones are not → red.
 #[test]
 fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() {
     let area = Area::new("redaction-chunk-rounds");
@@ -8176,9 +8177,12 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
     assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
     assert_withheld(&head.object_get(&own[0]).expect_err("undecided"), &own[0]);
     assert_withheld(&head.object_get(&shared[0]).expect_err("undecided"), &shared[0]);
-    assert!(
-        head.missing(&[own[0].clone(), shared[0].clone()]).expect("missing").is_empty(),
-        "withheld is not absent"
+    let undecided = [own[0].clone(), shared[0].clone()];
+    assert_eq!(head.missing(&undecided).expect("missing"), undecided, "no client frees its copy");
+    assert_eq!(
+        head.upload_targets(&Principal::Static, "lift-1", &undecided).expect("negotiate").present,
+        undecided,
+        "a lift does not send what is stored"
     );
     assert_withheld(
         &head
@@ -9065,6 +9069,8 @@ fn a_withheld_recipe_gates_its_chunks_and_a_round_deletes_the_ones_only_it_names
     withhold(&head, &recipe);
 
     assert_withheld(&head.object_get(&own[0]).expect_err("undecided"), &own[0]);
+    let undecided = [own[0].clone(), shared[0].clone()];
+    assert_eq!(head.missing(&undecided).expect("missing"), undecided);
     assert_host_withheld(&head.object_get(&recipe).expect_err("withheld"), &recipe);
     assert_eq!(
         served_withheld(&head),

@@ -430,7 +430,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         })
     }
 
-    /// `POST /v1/objects/missing` — which of these hashes does the store lack?
+    /// `POST /v1/objects/missing` — which of these hashes does the store lack, or not serve as a
+    /// chunk of a redacted or withheld file?
     ///
     /// One bulk probe (`ObjectStore::objects_missing`) rather than one `exists` per hash: on
     /// the AWS head this is the bounded-concurrency S3 `HeadObject` batch, not up to
@@ -455,16 +456,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             .into_iter()
             .collect();
 
-        // A chunk only an applied recipe names reads as absent once a round's census found so,
-        // though its delete may not have landed yet.
+        // A chunk `GET` refuses is listed, one not yet decided too: a client frees its own copy of
+        // what is not listed, and the round may still delete the one here.
         let withheld =
             chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
-        absent.extend(
-            withheld
-                .into_iter()
-                .filter(|(_, withheld)| *withheld == Withheld::Absent)
-                .map(|(hash, _)| hash),
-        );
+        absent.extend(withheld.into_keys());
 
         Ok(hashes
             .iter()

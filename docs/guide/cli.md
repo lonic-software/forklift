@@ -2269,7 +2269,9 @@ holds one; the next prune frees the folders. Before it frees anything the prune 
 which of the objects under the path it has, in batches, and refuses if the remote does not answer.
 What the remote lacks, as a server with a damaged store can while it still lists the history, is
 kept with the folders above it (`kept_unconfirmed`): your copy may be the last one, so tell whoever
-runs the remote. So you can park edits under the path, narrow and prune; the parked edits survive,
+runs the remote. A chunk shared with a redacted or withheld file is kept the same way while a
+serverless remote has not decided whether to delete it. So you can park edits under the path,
+narrow and prune; the parked edits survive,
 and `park pop` re-applies them once `scope fetch` has brought the path back. If any of that state
 cannot be read, the prune refuses before changing anything; so does a sealed-object record that
 cannot be read. The prune reads nothing beneath an object the warehouse holds by hash alone (see
@@ -2347,7 +2349,9 @@ run `lower`, then `redact apply`, which also names
 what still holds one; the next eviction frees the folders. The eviction then asks the origin which
 of the objects it has, in batches, and refuses if the origin does not answer. What the origin lacks
 though its history names it is kept, with the folders above it (`kept_unconfirmed`): the copy here
-may be the last one, so tell whoever runs the origin. A kept object that an earlier eviction
+may be the last one, so tell whoever runs the origin. A chunk shared with a redacted or withheld
+file is kept the same way while a serverless origin has not decided whether to delete it. A kept
+object that an earlier eviction
 recorded as held by hash and a later read fetched again has that record removed (`unsealed`). An
 object the origin's history reaches that is missing here without a record is damage, not an
 eviction: `store evict` refuses, changing nothing, and names it; run `heal`, then `store evict`

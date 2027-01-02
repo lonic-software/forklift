@@ -390,7 +390,8 @@ pub struct MissingObjectsRequest {
 }
 
 /// The response of `POST /v1/objects/missing`: the subset the remote does not have and would take.
-/// A hash its host withholds is never listed, held or not: the head takes none of it.
+/// A hash its host withholds is never listed, held or not: the head takes none of it. A chunk of a
+/// redacted or withheld file is listed while the head does not serve it, even if it is stored.
 #[derive(Serialize, Deserialize)]
 pub struct MissingObjectsResponse {
     pub missing: Vec<String>,

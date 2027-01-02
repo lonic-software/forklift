@@ -268,9 +268,10 @@ type LeanedAsks = (Vec<String>, HashMap<String, Vec<String>>);
 
 /// Sorts the withheld recipes held here beneath a tree leaned on. A chunk of such a recipe is
 /// held on the new server while another recipe names it, and that server lists as missing a
-/// chunk only withheld recipes name, so the chunks absent here are asked about, each mapped to
-/// the recipes naming it. A recipe naming an absent chunk the host withholds itself is settled
-/// at once, since the server never lists such a chunk missing; its chunks are not asked.
+/// chunk only withheld recipes name, or one it has not decided that of yet, so the chunks absent
+/// here are asked about, each mapped to the recipes naming it. A recipe naming an absent chunk the
+/// host withholds itself is settled at once, since the server never lists such a chunk missing;
+/// its chunks are not asked.
 fn leaned_asks(
     recipes: &HashSet<String>,
     withheld: &HashMap<&str, &str>,
