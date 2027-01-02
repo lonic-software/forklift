@@ -11419,6 +11419,7 @@ pub(crate) mod tests {
                 panic!("the read of {} must fail as damage", hash)
             };
             assert_eq!(cause, file_utils::Unreadable::RecordDamage, "{}", error);
+            assert!(!whole_objects::is_held_whole(hash).unwrap(), "{} is held", hash);
             let circle = format!("Packed delta {} stands on itself", closes_at);
             assert!(error.contains(&circle), "the error must name the circle: {}", error);
         }
@@ -11428,6 +11429,7 @@ pub(crate) mod tests {
         write_raw_pack(&pack_folder(), "third", &[(b_hash.as_str(), full_record(&b))]);
         for (hash, content) in [(&c_hash, &c), (&b_hash, &b), (&t_hash, &t)] {
             let _fresh = file_utils::FreshReads::enter(); // Else the first read's cache serves the rest.
+            assert!(whole_objects::is_held_whole(hash).unwrap(), "{} is not held", hash);
             let met = CIRCLES_MET.get();
             assert_eq!(file_utils::retrieve_object_by_hash(hash).as_ref(), Ok(content));
             assert!(CIRCLES_MET.get() > met, "the read of {} met no circle", hash);
