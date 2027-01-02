@@ -2058,10 +2058,12 @@ pub fn require_adopted_history(
     })
 }
 
-/// Why a head refuses a first trust anchor whose `adopts` names history holding a record it never
-/// serves: one an applied redaction names, or its host withholds. The record's bytes may still be
-/// stored, so [`require_adopted_history`] passes, yet no warehouse could fetch the history from here.
-/// Run after that check, in the store it read, with both sets read after it: neither ever shrinks.
+/// Why a head refuses a first trust anchor whose `adopts` names history holding an object it never
+/// serves: one an applied redaction names, or its host withholds. The object may still be stored, so
+/// [`require_adopted_history`] passes, yet no warehouse could fetch the history from here. Run after
+/// that check, in the store it read, with both sets read after it: what they name is never served
+/// again. A tree or a parcel counts too, though both sets are meant for files: a host can withhold a
+/// hash before the store holds it.
 ///
 /// # Arguments
 /// * `adopts`   - The anchor's `adopts` pin (`None` passes: nothing is adopted).
@@ -2070,45 +2072,51 @@ pub fn require_adopted_history(
 ///
 /// # Returns
 /// * `Ok(None)`         - The history names nothing of either set.
-/// * `Ok(Some(String))` - The refusal, naming the pin and the record.
+/// * `Ok(Some(String))` - The refusal, naming the pin and the object.
 /// * `Err(String)`      - The history could not be read.
 pub fn unserved_adopted_history(
     adopts: Option<&str>,
     applied: &AppliedSet,
     withheld: &WithheldSet,
 ) -> Result<Option<String>, String> {
-    if applied.is_empty() && withheld.is_empty() {
+    let Some(adopts) = adopts.filter(|_| !applied.is_empty() || !withheld.is_empty()) else {
         return Ok(None);
-    }
+    };
 
     let objects = redaction_utils::LocalObjects::default();
     let mut trees = HashSet::new();
-    let mut unserved = |file: &str| match file {
-        file if applied.contains(file) => Some(format!("An applied redaction names {}.", file)),
-        file if withheld.contains(file) => Some(format!("This server's host withholds {}.", file)),
+    let unserved = |hash: &str| match hash {
+        hash if applied.contains(hash) => Some(format!("An applied redaction names {}.", hash)),
+        hash if withheld.contains(hash) => Some(format!("This server's host withholds {}.", hash)),
         _ => None,
     };
-    let mut cursor = adopts.map(str::to_string);
+    let mut why = None;
+    let mut cursor = Some(adopts.to_string());
 
-    while let Some(hash) = cursor {
+    while let (None, Some(hash)) = (&why, cursor) {
         let parcel = object_utils::load_parcel(&hash)?;
 
-        if let Some(why) =
-            redaction_utils::walk_files(&parcel.tree_hash, &objects, &mut trees, &mut unserved)?
-        {
-            return Ok(Some(format!(
-                "The trust anchor adopts office head {}, but no warehouse could fetch that history \
-                from this server. {}",
-                adopts.unwrap_or_default(),
-                why
-            )));
+        why = unserved(&hash);
+        if why.is_none() {
+            why = redaction_utils::walk_files(
+                &parcel.tree_hash,
+                &objects,
+                &mut trees,
+                &mut |file| unserved(file),
+            )?;
         }
 
         // Office history has one parent at most, which the check before this one holds it to.
         cursor = parcel.parents.into_iter().next();
     }
 
-    Ok(None)
+    Ok(why.or_else(|| trees.iter().find_map(|tree| unserved(tree))).map(|why| {
+        format!(
+            "The trust anchor adopts office head {}, but no warehouse could fetch that history \
+            from this server. {}",
+            adopts, why
+        )
+    }))
 }
 
 /// Verify that the history behind a head is completely present: every parcel from

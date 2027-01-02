@@ -4804,8 +4804,12 @@ fn require_adopted_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> 
 ///
 /// A re-genesis is not held to it. It adopts the office this head holds already, which no clone can
 /// fetch whether the reset lands or not, and a takedown is never lifted, so refusing would take away
-/// the reset for good.
+/// the reset for good. An anchor that adopts nothing passes without a read.
 fn require_served_history(anchor: &TrustAnchorDto) -> Result<(), HandlerError> {
+    if anchor.adopts.is_none() {
+        return Ok(());
+    }
+
     let refusal = audit_utils::unserved_adopted_history(
         anchor.adopts.as_deref(),
         &read_applied()?,
@@ -16799,7 +16803,7 @@ mod tests {
 
     /// A first anchor whose adopted history names content this head holds but never serves is
     /// refused, for a record only a parcel behind the adopted head names too. A re-genesis over the
-    /// same office lands, and so does a first anchor while nothing is removed.
+    /// same office lands, and so does a first anchor while nothing is removed or adopted.
     // Revert: drop `require_served_history` from the first anchor → the anchor lands → red.
     // Revert: run it on the re-genesis too → the reset is refused → red.
     // Revert: judge only one of the two sets in `unserved_adopted_history` → red.
@@ -16872,6 +16876,27 @@ mod tests {
                 TrustAnchorDto { adopts: Some(head.clone()), ..first_anchor(Vec::new()) };
 
             let Some(why) = why else {
+                let tree = object_utils::load_parcel(&older).unwrap().tree_hash;
+                for hash in [&older, &tree] {
+                    let withheld = withholding::WithheldSet::of([(
+                        hash.clone(),
+                        "statement".to_string(),
+                        withholding::ChunkDigest::Unknown,
+                    )]);
+                    let refusal = audit_utils::unserved_adopted_history(
+                        Some(&head),
+                        &AppliedSet::default(),
+                        &withheld,
+                    )
+                    .unwrap()
+                    .expect("a parcel or a tree withheld before it was stored counts too");
+                    assert!(
+                        refusal.ends_with(&format!("This server's host withholds {}.", hash)),
+                        "{}",
+                        refusal
+                    );
+                }
+
                 let response = put(adopting).await.into_response();
                 assert_eq!(response.status(), StatusCode::CREATED, "nothing is removed");
                 let _ = forklift_core::util::file_utils::remove_dir_all(&root);
@@ -16898,6 +16923,7 @@ mod tests {
             std::fs::write(&removed, "damaged").unwrap();
             let refused = require_served_history(&adopting).expect_err("the record does not read");
             assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", case, refused.1);
+            require_served_history(&first_anchor(Vec::new())).expect("it adopts nothing");
             std::fs::write(&removed, held).unwrap();
 
             let first = first_anchor(Vec::new());

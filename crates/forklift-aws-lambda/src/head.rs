@@ -2544,11 +2544,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 return Ok(());
             }
 
-            // In the scratch the walk above filled, and read after it, as neither set ever shrinks.
+            // In the scratch the walk above filled, and read after it. Settled, as a `GET` reads it:
+            // an item naming a tree or a parcel never applies once it is.
             let refusal = audit_utils::unserved_adopted_history(
                 Some(adopts),
                 &self.applied_set().map_err(HeadError::internal)?,
-                &withholding::applying(&self.withheld_listing()?),
+                &self.settled_withholding(&mut self.scan_budget())?.applying(),
             )
             .map_err(HeadError::internal)?;
 
