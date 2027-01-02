@@ -786,6 +786,38 @@ pub trait WalkObjects {
     }
 }
 
+/// Walk the tree `root` and every tree under it not in `trees`, adding each to `trees`, and
+/// offer every file's content hash to `found` until it answers.
+///
+/// # Returns
+/// * `Ok(Some(T))` - What `found` answered.
+/// * `Ok(None)`    - It never answered.
+/// * `Err(String)` - A tree could not be read.
+pub fn walk_files<T>(
+    root: &str,
+    objects: &dyn WalkObjects,
+    trees: &mut HashSet<String>,
+    found: &mut dyn FnMut(&str) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let mut pending = vec![root.to_string()];
+
+    while let Some(hash) = pending.pop() {
+        if !trees.insert(hash.clone()) {
+            continue;
+        }
+
+        let tree = objects.load_tree(&hash)?;
+        for (_, file) in tree.get_files() {
+            if let Some(answer) = found(&file.hash) {
+                return Ok(Some(answer));
+            }
+        }
+        pending.extend(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()));
+    }
+
+    Ok(None)
+}
+
 /// What a walk's substrate records of a file's content it could not read ([`WalkObjects::withheld_record`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WithheldRecord {

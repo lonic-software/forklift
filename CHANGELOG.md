@@ -1350,6 +1350,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   clone of the remote, with its absent pallets lowered there, and lift from it. Parcels stacked here
   and never lifted are not in that clone. Where no new clone of the remote verifies its office,
   the refusal says so instead. A parcel this warehouse cannot read is still reported as that fault.
+- **A server refuses a first trust anchor whose adopted office history it would never serve.** After a
+  trust reset, a first lift to a server sends the office history the reset adopted. A server that
+  withholds or redacted a record of that history took the anchor as long as it still stored the
+  record, and every clone then failed. It now refuses, naming the record. A reset lifted over an
+  office the server already holds still lands.
 - **A warehouse whose first trust anchor the remote's history went past is told how to go on.**
   When another warehouse lifted after you ran `forklift office enroll` and before your first lift
   (or `--offline` left out what the remote held, or the remote is another one), `lift` was refused

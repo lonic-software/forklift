@@ -50,7 +50,7 @@ use forklift_core::util::authority_utils::Principal;
 use forklift_core::util::meta_tree;
 use forklift_core::util::object_utils;
 use forklift_core::util::pallet_utils::PalletNamespace;
-use forklift_core::util::redaction_utils::{HoldingWalk, WalkObjects, WalkProgress};
+use forklift_core::util::redaction_utils::{HoldingWalk, WalkObjects, WalkProgress, walk_files};
 use forklift_core::util::withholding::{self, WithheldSet};
 
 use super::redaction::{
@@ -192,38 +192,6 @@ enum Keepers {
     /// The walk has not finished within this request, for this reason; it is saved. `failed`
     /// when an object it needs could not be read, rather than the budget running out.
     Stopped { why: String, failed: bool },
-}
-
-/// Walk the tree `root` and every tree under it not in `trees`, adding each to `trees`, and
-/// offer every file's content hash to `found` until it answers.
-///
-/// # Returns
-/// * `Ok(Some(T))` - What `found` answered.
-/// * `Ok(None)`    - It never answered.
-/// * `Err(String)` - A tree could not be read.
-fn walk_files<T>(
-    root: &str,
-    objects: &dyn WalkObjects,
-    trees: &mut HashSet<String>,
-    found: &mut dyn FnMut(&str) -> Option<T>,
-) -> Result<Option<T>, String> {
-    let mut pending = vec![root.to_string()];
-
-    while let Some(hash) = pending.pop() {
-        if !trees.insert(hash.clone()) {
-            continue;
-        }
-
-        let tree = objects.load_tree(&hash)?;
-        for (_, file) in tree.get_files() {
-            if let Some(answer) = found(&file.hash) {
-                return Ok(Some(answer));
-            }
-        }
-        pending.extend(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()));
-    }
-
-    Ok(None)
 }
 
 /// What one deletion step's deletes came to ([`Head::delete_withheld_copies`]).

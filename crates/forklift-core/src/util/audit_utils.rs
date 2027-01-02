@@ -6,6 +6,7 @@
 
 use crate::enums::object_type::ObjectType;
 use crate::model::tree_item::TreeItem;
+use crate::util::applied_redactions::AppliedSet;
 use crate::util::office_utils::{KeyRecord, OfficeState, TrustAnchor};
 use crate::util::pallet_utils::{
     AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions,
@@ -15,7 +16,7 @@ use crate::util::sealed_utils::{At, Held, Tolerated};
 use crate::util::withholding::{ChunkDigest, WithheldSet};
 use crate::util::{
     cache_miss, fanout_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils,
-    sign_utils,
+    redaction_utils, sign_utils,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
@@ -2055,6 +2056,59 @@ pub fn require_adopted_history(
             )
         })
     })
+}
+
+/// Why a head refuses a first trust anchor whose `adopts` names history holding a record it never
+/// serves: one an applied redaction names, or its host withholds. The record's bytes may still be
+/// stored, so [`require_adopted_history`] passes, yet no warehouse could fetch the history from here.
+/// Run after that check, in the store it read, with both sets read after it: neither ever shrinks.
+///
+/// # Arguments
+/// * `adopts`   - The anchor's `adopts` pin (`None` passes: nothing is adopted).
+/// * `applied`  - What an applied redaction names here.
+/// * `withheld` - What this head's host withholds.
+///
+/// # Returns
+/// * `Ok(None)`         - The history names nothing of either set.
+/// * `Ok(Some(String))` - The refusal, naming the pin and the record.
+/// * `Err(String)`      - The history could not be read.
+pub fn unserved_adopted_history(
+    adopts: Option<&str>,
+    applied: &AppliedSet,
+    withheld: &WithheldSet,
+) -> Result<Option<String>, String> {
+    if applied.is_empty() && withheld.is_empty() {
+        return Ok(None);
+    }
+
+    let objects = redaction_utils::LocalObjects::default();
+    let mut trees = HashSet::new();
+    let mut unserved = |file: &str| match file {
+        file if applied.contains(file) => Some(format!("An applied redaction names {}.", file)),
+        file if withheld.contains(file) => Some(format!("This server's host withholds {}.", file)),
+        _ => None,
+    };
+    let mut cursor = adopts.map(str::to_string);
+
+    while let Some(hash) = cursor {
+        let parcel = object_utils::load_parcel(&hash)?;
+
+        if let Some(why) =
+            redaction_utils::walk_files(&parcel.tree_hash, &objects, &mut trees, &mut unserved)?
+        {
+            return Ok(Some(format!(
+                "The trust anchor adopts office head {}, but no warehouse could fetch that history \
+                from this server. {}",
+                adopts.unwrap_or_default(),
+                why
+            )));
+        }
+
+        // Office history has one parent at most, which the check before this one holds it to.
+        cursor = parcel.parents.into_iter().next();
+    }
+
+    Ok(None)
 }
 
 /// Verify that the history behind a head is completely present: every parcel from

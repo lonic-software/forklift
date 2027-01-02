@@ -640,7 +640,9 @@ verified; the operator must restore the lost one. `forklift-server` answers it, 
 request that reads the trust state, `503` `trust_damaged`; the AWS head answers `PUT /v1/trust`
 `409`. A first anchor that carries `adopts` is
 `422` unless the remote holds that history completely and every parcel of it, followed by
-first parent to its root, has the tree and parents Forklift writes for an office parcel.
+first parent to its root, has the tree and parents Forklift writes for an office parcel. It is also
+`422` when that history names content an applied redaction names here or the host withholds, even
+while the remote still stores it: the remote never serves it, so no clone could complete.
 Its signatures are not checked: adopted history is frozen and may predate the keys. Clients
 apply the same check before taking any remote's anchor.
 
@@ -670,7 +672,9 @@ client may lift it to that head, judged against the anchor the remote holds, and
 again.
 
 A re-genesis whose `adopts` is `@office`'s head is `422` unless the remote holds that history
-completely and it is office history, as for a first anchor. A client answers it by offering the
+completely and it is office history, as for a first anchor. Content of that history the remote
+stores but never serves, redacted or withheld, does not refuse the reset: no clone can fetch the
+office it already holds either way, and a takedown is never lifted. A client answers the `422` by offering the
 whole adopted history, uploading what the remote lacks, and sending the re-genesis again.
 
 A warehouse may reset its trust again before it lifted the last reset, so the remote still holds an
