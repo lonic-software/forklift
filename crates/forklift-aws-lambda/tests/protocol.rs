@@ -7659,7 +7659,6 @@ fn served<O: ObjectStore, R: RefStore>(head: &Head<O, R>, hash: &str) -> bool {
 #[test]
 fn an_unheld_redaction_applies_and_its_content_is_refused_on_every_route() {
     let (area, head, redactions, leak) = unplanted_redaction("redaction-applies", "leaked\n");
-    gate_file(&head, "secret.env", "leaked\n");
     let clean = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
     let other = blob_hash("1");
     plant(&head.refs, "main", &clean);
@@ -7682,7 +7681,11 @@ fn an_unheld_redaction_applies_and_its_content_is_refused_on_every_route() {
     let answer = head.batch(&requested).expect("batch");
     assert_eq!(bundled(&area, "fetch", answer, &requested), vec![other.clone()]);
 
-    assert!(head.objects.exists(&leak).expect("exists"), "its bytes are still stored");
+    // Put back behind the head, as an upload under way while it applied would be.
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    let content = forklift_core::model::blob::Blob { content: b"leaked\n".to_vec() };
+    let bytes = LooseObjectBuilder::build_blob(&content).content;
+    head.objects.put_verified(&leak, &bytes).expect("put");
     assert_eq!(head.intact(&requested).expect("intact").intact, vec![other], "nor is it confirmed");
 
     assert_eq!(served_state(&head, &leak), Some(ServedRedactionState::DeletionOwed));

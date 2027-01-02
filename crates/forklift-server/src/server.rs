@@ -12834,7 +12834,23 @@ mod tests {
         let root = scratch_dir("intact-answer");
         mark_warehouse(&root);
         let state = Arc::new(single_mode_state(root.clone()));
+        let answer_for = |hashes: Vec<String>| async {
+            let response = post_objects_intact(
+                State(Arc::clone(&state)),
+                Path(PathParams::new()),
+                Json(IntactObjectsRequest { hashes }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let answer: IntactObjectsResponse =
+                serde_json::from_str(&body_text(response).await).unwrap();
+            (answer.intact, answer.unjudged)
+        };
+
+        // Alone and before anything loose is looked up, which would refresh the packs by itself.
         let lost = parcel_read_from_a_lost_pack(&root);
+        assert_eq!(answer_for(vec![lost.clone()]).await, (Vec::new(), Vec::new()));
+
         let (whole, damaged, unopened) = {
             let _scope = StorageRootScope::enter(&root);
             let path = |hash: &str| file_utils::get_path_for_object_file(hash).unwrap();
@@ -12852,18 +12868,7 @@ mod tests {
             (whole, damaged, unopened)
         };
         let hashes = vec![unopened, damaged, lost, "0".repeat(64), whole.clone()];
-
-        let response = post_objects_intact(
-            State(Arc::clone(&state)),
-            Path(PathParams::new()),
-            Json(IntactObjectsRequest { hashes }),
-        )
-        .await;
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let answer: IntactObjectsResponse =
-            serde_json::from_str(&body_text(response).await).unwrap();
-        assert_eq!((answer.intact, answer.unjudged), (vec![whole], Vec::new()));
+        assert_eq!(answer_for(hashes).await, (vec![whole], Vec::new()));
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
