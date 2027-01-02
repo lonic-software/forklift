@@ -7787,95 +7787,116 @@ fn a_redaction_many_pallets_name_is_decided_in_one_request() {
     assert!(served(&head, &leak), "twelve holders keep it pending, decided in this request");
 }
 
-/// An object store that holds a tree's bytes under `hash`, the hash a redaction records, and
-/// delegates everything else.
-struct PosesAsATree {
-    inner: MemoryObjectStore,
-    hash: String,
-    tree: Vec<u8>,
+/// Everything a warehouse holds whose `@redactions` records a redaction of `hash`, with the digest
+/// `chunks` of a recipe's chunk list. Recorded past `redact record`, which refuses a hash the
+/// warehouse does not hold as a file's content.
+fn recorded_by_hand(area: &Area, hash: &str, chunks: Option<String>) -> Harvest {
+    use forklift_core::model::operator::Operator;
+    use forklift_core::util::meta_tree::MetaWriter;
+    use forklift_core::util::redaction_utils::{Redaction, record_redaction};
+
+    prepare(area, "red");
+    {
+        let _scope = StorageRootScope::enter(&area.path("red"));
+        let redaction = Redaction {
+            hash: hash.to_string(),
+            reason: "leaked".to_string(),
+            redacted_at: 0,
+            chunks,
+        };
+        let operator = Operator { identifier: "tester@forklift".to_string() };
+        record_redaction(&redaction, &MetaWriter::Unsigned, &operator).expect("record it");
+    }
+
+    harvest(&area.path("red"))
 }
 
-impl ObjectStore for PosesAsATree {
-    fn exists(&self, hash: &str) -> Result<bool, String> {
-        Ok(hash == self.hash || self.inner.exists(hash)?)
-    }
+/// A head whose store is `objects`, holding what [`recorded_by_hand`] returned, its `@redactions`
+/// head planted.
+fn head_recording(
+    objects: MemoryObjectStore,
+    recorded: &Harvest,
+) -> Head<MemoryObjectStore, MemoryRefStore> {
+    let head = Head::new(objects, MemoryRefStore::new());
+    upload_all(&head, recorded);
+    let redactions = recorded.head_of("@redactions").expect("@redactions");
+    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
 
-    fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, String> {
-        match hash == self.hash {
-            true => Ok(Some(self.tree.clone())),
-            false => self.inner.get(hash),
-        }
-    }
-
-    fn objects_staged(&self, session: &str, hashes: &[String]) -> Result<Vec<String>, String> {
-        self.inner.objects_staged(session, hashes)
-    }
-
-    fn put_verified(&self, hash: &str, bytes: &[u8]) -> Result<PutOutcome, String> {
-        self.inner.put_verified(hash, bytes)
-    }
-
-    fn get_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
-        self.inner.get_signature(parcel_hash)
-    }
-
-    fn put_signature(&self, parcel_hash: &str, bytes: &[u8]) -> Result<SignatureOutcome, String> {
-        self.inner.put_signature(parcel_hash, bytes)
-    }
-
-    fn work_get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        self.inner.work_get(name)
-    }
-
-    fn work_put(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        self.inner.work_put(name, bytes)
-    }
-
-    fn work_delete(&self, name: &str) -> Result<(), String> {
-        self.inner.work_delete(name)
-    }
+    head
 }
 
-/// A redaction naming an object the store holds as a tree never applies, as core never applies
-/// it: nothing holds it, yet it stays pending, and the object is served.
+/// A redaction naming an object the store holds whole as a tree never applies, as core never
+/// applies it: nothing holds it, yet it stays pending, and the object is served.
 // Revert: answer such a redaction undecided → the object answers `503` → red. Revert: drop the
-// write keeping that verdict → the item never says so → red.
+// write keeping that verdict → the item never says so → red. Revert: take a whole tree for what the
+// redaction records → it applies → red.
 #[test]
 fn a_redaction_naming_a_tree_stays_pending_and_is_served() {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::enums::dir_entry_type::DirEntryType;
 
-    let area = Area::new("redaction-tree");
-    let (redactions, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
-    let leak = blob_hash("leaked\n");
     let tree = LooseObjectBuilder::build_tree(&forklift_core::model::tree_item::TreeItem::new(
         String::new(),
         String::new(),
         DirEntryType::Tree,
     ));
-    let head = Head::new(
-        PosesAsATree { inner: MemoryObjectStore::new(), hash: leak.clone(), tree: tree.content },
-        MemoryRefStore::new(),
-    );
-    upload_all(&head, &recorded);
-    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
+    let area = Area::new("redaction-tree");
+    let head = head_recording(MemoryObjectStore::new(), &recorded_by_hand(&area, &tree.hash, None));
+    head.objects.put_verified(&tree.hash, &tree.content).expect("the tree");
 
-    assert!(served(&head, &leak), "a tree's redaction never applies, and is served");
-    let item = head.refs.get_redaction(&leak).expect("item").expect("the judge wrote the item");
+    assert!(served(&head, &tree.hash), "a tree's redaction never applies, and is served");
+    let item = head.refs.get_redaction(&tree.hash).expect("item").expect("the judge wrote it");
     assert!(
         item.contains("\"never_applies\":true"),
         "kept, so no later judge reads the object again: {}",
         item
     );
-    let info = head.handshake().expect("handshake");
-    let state = info
-        .redactions
-        .expect("redactions")
-        .into_iter()
-        .find(|served| served.hash == leak)
-        .map(|served| served.state);
-    assert_eq!(state, Some(ServedRedactionState::Pending));
-    assert!(!forklift_aws_lambda::head::redaction_applied(&head.refs, &leak).expect("item"));
+    assert_eq!(served_state(&head, &tree.hash), Some(ServedRedactionState::Pending));
+    assert!(!forklift_aws_lambda::head::redaction_applied(&head.refs, &tree.hash).expect("item"));
+}
+
+/// Redacted bytes that match their hash, but whose header this build cannot read, tell no type: the
+/// redaction applies as what it records, here a blob, and they are deleted.
+// Revert: answer bytes whose header does not read undecided → `503`, and they are kept → red.
+#[test]
+fn a_redaction_of_whole_bytes_this_build_cannot_read_applies_and_deletes_them() {
+    let bytes = b"\x63 of no version this build reads";
+    let hash = object_utils::hash_object_bytes(bytes);
+    let area = Area::new("redaction-unreadable");
+    let head = head_recording(MemoryObjectStore::new(), &recorded_by_hand(&area, &hash, None));
+    head.objects.plant_unreadable(&hash, bytes);
+
+    assert_gone(&head.object_get(&hash).expect_err("applied"), &hash);
+    assert!(!head.objects.exists(&hash).expect("exists"), "deleted as the blob it is recorded as");
+}
+
+/// A store that fails to read the object says nothing of it: before the apply the redaction is
+/// undecided, and its item says neither that it applied nor that it never will; after it, a late
+/// sweep leaves the object, and its item neither swept nor deleted.
+// Revert: take a failed read for bytes that tell no type → it applies → red, and the sweep deletes
+// the object → red.
+#[test]
+fn a_failed_read_of_the_object_decides_nothing_and_deletes_nothing() {
+    let area = Area::new("redaction-read-fails");
+    let (_, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
+    let leak = blob_hash("leaked\n");
+    let head = head_recording(MemoryObjectStore::new().failing_reads_of(&leak), &recorded);
+    assert!(head.objects.exists(&leak).expect("exists"), "the store holds it");
+
+    assert_eq!(served_state(&head, &leak), Some(ServedRedactionState::Undecided));
+    let item = head.refs.get_redaction(&leak).expect("item").expect("the scan wrote the item");
+    assert!(item.contains(r#""scan_complete":true"#), "it came to the object: {}", item);
+    assert!(
+        item.contains(r#""applied_at":null"#) && !item.contains("never_applies"),
+        "nothing is decided: {}",
+        item
+    );
+
+    plant_item(&head.refs, &leak, &applied_item(LATE_SWEEP_AFTER + 40, ""));
+    assert_eq!(served_state(&head, &leak), Some(ServedRedactionState::DeletionOwed));
+    assert!(head.objects.exists(&leak).expect("exists"), "kept: nothing says what it is");
+    let item = head.refs.get_redaction(&leak).expect("item").expect("an item");
+    assert!(!item.contains("swept") && !item.contains("deleted"), "still owed: {}", item);
 }
 
 /// An applied redaction reads as applied even once the request's time is spent: its item is read
@@ -8529,11 +8550,16 @@ fn chunked_leak(area: &Area) -> (Harvest, String, String, Vec<String>, Vec<Strin
 
 /// Move every chunk ledger entry's apply, and when it is due, `seconds` into the past.
 fn age_chunk_ledger(refs: &MemoryRefStore, seconds: u64) {
+    age_ledger_fields(refs, &["applied_at", "next_round_after"], seconds);
+}
+
+/// Move each of `fields` of every chunk ledger entry `seconds` into the past.
+fn age_ledger_fields(refs: &MemoryRefStore, fields: &[&str], seconds: u64) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
     let stored = refs.get_item(ItemKey::ChunkLedger).expect("ledger").expect("a ledger");
     let mut ledger: serde_json::Value = serde_json::from_str(&stored).expect("json");
     for journal in ledger["recipes"].as_object_mut().expect("recipes").values_mut() {
-        for field in ["applied_at", "next_round_after"] {
+        for &field in fields {
             journal[field] = (journal[field].as_u64().expect("seconds") - seconds).into();
         }
     }
@@ -8648,6 +8674,200 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
     assert!(ledger.contains(r#""recipes":{}"#), "{}", ledger);
     assert!(head.objects.exists(&shared[0]).expect("exists"));
     assert!(served(&head, &shared[0]), "a chunk the kept file names is still served");
+}
+
+/// An object damaged before its redaction applies is deleted as what the signed redaction says it
+/// is, never as what its bytes say: a recipe goes to the chunk ledger and its chunks are withheld,
+/// and a blob is deleted at once. Neither is left undecided.
+// Revert: type the object by its header alone → red. Revert: take damaged bytes for a blob → the
+// recipe's rows → red.
+#[test]
+fn an_object_damaged_before_its_redaction_applies_is_deleted_as_what_the_redaction_says() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::{blob::Blob, chunk::Chunk, recipe::Recipe, recipe::RecipeChunk};
+
+    let area = Area::new("redaction-damaged-recipe");
+    let (recorded, main, recipe, own, _) = chunked_leak(&area);
+    let redactions = recorded.head_of("@redactions").expect("@redactions");
+    let blob = LooseObjectBuilder::build_blob(&Blob { content: b"in its place".to_vec() }).content;
+    let chunk =
+        LooseObjectBuilder::build_chunk(&Chunk { content: b"in its place".to_vec() }).content;
+    let listing = LooseObjectBuilder::build_recipe(&Recipe {
+        content_hash: "c".repeat(64),
+        total_size: 1,
+        chunks: vec![RecipeChunk { hash: "d".repeat(64), size: 1 }],
+    })
+    .content;
+    let unreadable = b"\x63 of no version this build reads".to_vec();
+    let on_ledger = |head: &Head<MemoryObjectStore, MemoryRefStore>, hash: &str| {
+        head.refs
+            .get_item(ItemKey::ChunkLedger)
+            .expect("the ledger")
+            .is_some_and(|ledger| ledger.contains(hash))
+    };
+    let mut wrong = Vec::new();
+
+    for (case, bytes) in
+        [("a blob", &blob), ("a chunk", &chunk), ("an unreadable header", &unreadable)]
+    {
+        let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+        upload_all(&head, &recorded);
+        plant(&head.refs, "main", &main);
+        head.objects.damage(&recipe, bytes);
+        plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
+
+        let state = served_state(&head, &recipe);
+        let kept = head.objects.exists(&recipe).expect("exists");
+        let refused = head.object_get(&own[0]).err().map(|err| err.status);
+        let found = (state, kept, on_ledger(&head, &recipe), refused);
+        let expected = (
+            Some(ServedRedactionState::DeletionOwed),
+            true,
+            true,
+            Some(Status::ServiceUnavailable),
+        );
+        if found != expected {
+            wrong.push(format!("a recipe damaged into {}: {:?}", case, found));
+        }
+    }
+
+    for (name, case, bytes) in [
+        ("recipe", "a recipe", &listing),
+        ("chunk", "a chunk", &chunk),
+        ("unreadable", "an unreadable header", &unreadable),
+    ] {
+        let (_area, head, redactions, leak) =
+            unplanted_redaction(&format!("redaction-damaged-into-{}", name), "leaked\n");
+        head.objects.damage(&leak, bytes);
+        plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
+
+        let state = served_state(&head, &leak);
+        let kept = head.objects.exists(&leak).expect("exists");
+        let found = (state, kept, on_ledger(&head, &leak));
+        if found != (Some(ServedRedactionState::DeletionOwed), false, false) {
+            wrong.push(format!("a blob damaged into {}: {:?}", case, found));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+/// What [`small_recipe_leak`] set up.
+struct SmallRecipeLeak {
+    _area: Area,
+    head: Head<MemoryObjectStore, MemoryRefStore>,
+    /// The redacted recipe's hash, and its object.
+    recipe: String,
+    bytes: Vec<u8>,
+    /// The one chunk the recipe lists.
+    own: String,
+    /// A chunk it does not list.
+    other: String,
+}
+
+/// A head that records the redaction of a small recipe, and holds it, its one chunk and a chunk it
+/// does not list. A recipe's chunk list is cached by its hash for the whole process, so each test
+/// passes a `seed` no other uses.
+fn small_recipe_leak(name: &str, seed: &str) -> SmallRecipeLeak {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::{chunk::Chunk, recipe::Recipe, recipe::RecipeChunk};
+
+    let chunk = |of: &str| {
+        let content = format!("{} {}", of, seed).into_bytes();
+        (content.len() as u64, LooseObjectBuilder::build_chunk(&Chunk { content }))
+    };
+    let ((size, own), (_, other)) = (chunk("own"), chunk("other"));
+    let recipe = LooseObjectBuilder::build_recipe(&Recipe {
+        content_hash: object_utils::hash_object_bytes(seed.as_bytes()),
+        total_size: size,
+        chunks: vec![RecipeChunk { hash: own.hash.clone(), size }],
+    });
+    let digest =
+        forklift_core::util::redaction_utils::chunk_list_digest(std::slice::from_ref(&own.hash));
+    let area = Area::new(name);
+    let recorded = recorded_by_hand(&area, &recipe.hash, Some(digest));
+    let head = head_recording(MemoryObjectStore::new(), &recorded);
+    for object in [&own, &other, &recipe] {
+        head.objects.put_verified(&object.hash, &object.content).expect("put");
+    }
+
+    SmallRecipeLeak {
+        _area: area,
+        head,
+        recipe: recipe.hash,
+        bytes: recipe.content,
+        own: own.hash,
+        other: other.hash,
+    }
+}
+
+/// A redaction applies over an item that says the chunk ledger already finished with the recipe,
+/// for a withhold it served before. A whole recipe is journaled again and the item no longer says
+/// its object is deleted; damaged bytes are deleted, and withhold no chunk.
+// Revert: leave `recipe_deleted` standing at the apply and in the sweep → red. Revert: take damaged
+// bytes for the recipe at the apply, whatever the item says → they are journaled → red.
+#[test]
+fn a_redaction_applying_after_a_withhold_deleted_the_recipe_deletes_what_is_stored_since() {
+    let item = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":null,"recipe_deleted":true}"#;
+    let ledger = |head: &Head<MemoryObjectStore, MemoryRefStore>| {
+        head.refs.get_item(ItemKey::ChunkLedger).expect("the ledger").unwrap_or_default()
+    };
+
+    let SmallRecipeLeak { _area, head, recipe, own, other, .. } =
+        small_recipe_leak("redaction-after-withhold", "stored again after a withhold");
+    plant_item(&head.refs, &recipe, item);
+    assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
+    assert!(head.objects.exists(&recipe).expect("exists"), "its chunks go first");
+    assert!(ledger(&head).contains(&recipe), "journaled: {}", ledger(&head));
+    assert_withheld(&head.object_get(&own).expect_err("owed"), &own);
+    assert!(served(&head, &other));
+    let after = head.refs.get_redaction(&recipe).expect("item").expect("an item");
+    assert!(after.contains(r#""swept":true"#) && after.contains(r#""recipe":true"#), "{}", after);
+    assert!(!after.contains("recipe_deleted"), "the ledger owes it again: {}", after);
+
+    let SmallRecipeLeak { _area, head, recipe, other, .. } =
+        small_recipe_leak("redaction-after-withhold-damaged", "damaged after a withhold");
+    head.objects.damage(&recipe, b"not the recipe");
+    plant_item(&head.refs, &recipe, item);
+    assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
+    assert!(!head.objects.exists(&recipe).expect("exists"), "deleted");
+    assert!(!ledger(&head).contains(&recipe), "not journaled: {}", ledger(&head));
+    assert!(served(&head, &other), "another file's chunk is served");
+}
+
+/// A recipe damaged before its redaction applies withholds every chunk while it is owed. Restored,
+/// its rounds delete its own chunk and then the recipe, other chunks are served again, and the
+/// redaction ends `deleted`.
+// Revert: type the object by its header alone → the redaction does not apply → red.
+#[test]
+fn a_recipe_damaged_before_its_redaction_and_restored_is_deleted_with_its_chunks() {
+    let SmallRecipeLeak { _area, head, recipe, bytes, own, other } =
+        small_recipe_leak("redaction-restored", "damaged and restored");
+    head.objects.damage(&recipe, b"not the recipe");
+    let head = head.with_chunk_round_wait(0);
+
+    assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
+    for chunk in [&own, &other] {
+        assert_withheld(&head.object_get(chunk).expect_err("any may be its own"), chunk);
+        assert!(head.objects.exists(chunk).expect("exists"), "no round runs without its list");
+    }
+
+    // The round that found no list backed off for an hour. Only the wait is aged: with the apply
+    // aged too, the late round would follow at once.
+    head.objects.damage(&recipe, &bytes);
+    age_ledger_fields(&head.refs, &["next_round_after"], 3_640);
+    assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
+    assert!(!head.objects.exists(&own).expect("exists"), "its round deleted its chunk");
+    assert!(head.objects.exists(&recipe).expect("exists"), "the recipe waits for the late round");
+    assert!(served(&head, &other), "a chunk it does not list is served again");
+
+    let swept = applied_item(LATE_SWEEP_AFTER + 40, r#","swept":true,"recipe":true"#);
+    plant_item(&head.refs, &recipe, &swept);
+    age_chunk_ledger(&head.refs, LATE_SWEEP_AFTER + 40);
+    served_state(&head, &recipe);
+    assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::Deleted));
+    assert!(!head.objects.exists(&recipe).expect("exists"), "then the recipe is deleted");
+    assert!(served(&head, &other));
 }
 
 /// A chunk a round deleted is in no later batch of a container that read it while it was served:
@@ -9088,10 +9308,13 @@ fn a_retried_lift_commit_deletes_the_copy_an_earlier_attempt_promoted() {
 /// leaves one whose redaction did not, and keeps an applied recipe whose chunks the ledger still
 /// owes, as the judge does, while still answering that it applied. A recipe the ledger does not
 /// hold is kept while its late sweep, which journals it, has still to run, and once it has run is
-/// deleted as a blob is.
+/// deleted as a blob is. So are damaged bytes, which may be that recipe: left to the late sweep, and
+/// deleted once it has run or the ledger has deleted the recipe.
 // Revert: delete whatever the item says → the unapplied copy is gone → red. Revert: delete a
 // recipe too → it is gone → red. Revert: keep every recipe → the one off the ledger is kept → red.
-// Revert: delete a recipe off the ledger before its late sweep → it is gone → red.
+// Revert: delete a recipe off the ledger before its late sweep → it is gone → red. Revert: delete
+// damaged bytes before it → red. Revert: ask `deleted` or `recipe_deleted` alone → the other's
+// damaged bytes are kept → red.
 #[test]
 fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -9143,10 +9366,10 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     assert_eq!(delete(&kept), AppliedCopies::Unapplied);
     assert_eq!(
         delete(&recipe.hash),
-        AppliedCopies::RecipeKept,
+        AppliedCopies::CanonicalKept,
         "an applied recipe is applied, though it is kept"
     );
-    assert!(AppliedCopies::RecipeKept.applied());
+    assert!(AppliedCopies::CanonicalKept.applied());
     assert_eq!(delete(&"e".repeat(64)), AppliedCopies::Unapplied, "no item: nothing to delete");
 
     assert!(!objects.exists(&gone).expect("exists"));
@@ -9162,7 +9385,7 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     plant_item(&refs, &done.hash, &applied);
     assert_eq!(
         delete(&done.hash),
-        AppliedCopies::RecipeKept,
+        AppliedCopies::CanonicalKept,
         "off the ledger, its late sweep journals it"
     );
     assert!(objects.exists(&done.hash).expect("exists"));
@@ -9174,6 +9397,17 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
         "off the ledger after its late sweep, its chunks are done"
     );
     assert!(!objects.exists(&done.hash).expect("exists"));
+
+    let finished = format!(r#"{},"recipe_deleted":true}}"#, &applied[..applied.len() - 1]);
+    for (damaged, over) in [("6".repeat(64), &swept), ("7".repeat(64), &finished)] {
+        objects.damage(&damaged, b"not what its hash names");
+        plant_item(&refs, &damaged, &applied);
+        assert_eq!(delete(&damaged), AppliedCopies::CanonicalKept, "the late sweep decides");
+        assert!(objects.exists(&damaged).expect("exists"));
+        plant_item(&refs, &damaged, over);
+        assert_eq!(delete(&damaged), AppliedCopies::Deleted, "its chunks are done: {}", over);
+        assert!(!objects.exists(&damaged).expect("exists"));
+    }
 }
 
 /// A new pallet whose history names applied content no longer stored, below a head that does not

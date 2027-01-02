@@ -1319,22 +1319,26 @@ mod tests {
     }
 
     /// The verifier's step leaves a recipe the ledger holds to it, though the redaction item says the
-    /// recipe was deleted: a withhold settled since owes it again. Off the ledger it deletes one.
-    /// Mutations: judge by the redaction item before the ledger → red; off the ledger, judge by the
-    /// late sweep alone → red.
+    /// deletion is done: a withhold settled since owes it again. Off the ledger it leaves one the
+    /// ledger finished with to a late sweep still owed, which journals it again, and deletes one
+    /// after that sweep.
+    /// Mutations: judge by the redaction item before the ledger → red; off the ledger, delete one
+    /// once the item says `recipe_deleted` → red.
     #[test]
     fn a_recipe_owed_again_is_the_ledgers_though_its_redaction_is_done() {
         let (hash, bytes) = a_recipe();
         // The ledger may finish the recipe before the redaction's late sweep runs.
-        let done = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true,"recipe_deleted":true}"#;
+        let finished = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true,"recipe_deleted":true}"#;
+        let done = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true,"recipe_deleted":true,"deleted":true}"#;
 
-        for (held, copies) in [
-            (true, crate::head::AppliedCopies::RecipeKept),
-            (false, crate::head::AppliedCopies::Deleted),
+        for (held, item, copies) in [
+            (true, done, crate::head::AppliedCopies::CanonicalKept),
+            (false, finished, crate::head::AppliedCopies::CanonicalKept),
+            (false, done, crate::head::AppliedCopies::Deleted),
         ] {
             let head = head_with(&hash, Some(ITEM), Some(WITNESS));
             head.objects.put_verified(&hash, &bytes).expect("the recipe");
-            head.refs.edit_row(&format!("redaction#{}", hash), Some(done));
+            head.refs.edit_row(&format!("redaction#{}", hash), Some(item));
 
             if held {
                 let listed = head.withheld_listing().expect("a listing").remove(0);
@@ -1350,8 +1354,9 @@ mod tests {
                 "lift-1",
                 &hash,
             );
-            assert_eq!(step, Ok(copies), "held by the ledger: {}", held);
-            assert_eq!(head.objects.exists(&hash).expect("exists"), held);
+            assert_eq!(step, Ok(copies), "held by the ledger: {}, {}", held, item);
+            let kept = copies == crate::head::AppliedCopies::CanonicalKept;
+            assert_eq!(head.objects.exists(&hash).expect("exists"), kept);
         }
     }
 
@@ -1520,7 +1525,7 @@ mod tests {
                     "lift-1",
                     &hash,
                 );
-                assert_eq!(left, Ok(crate::head::AppliedCopies::RecipeKept), "{}", case);
+                assert_eq!(left, Ok(crate::head::AppliedCopies::CanonicalKept), "{}", case);
                 assert!(head.objects.exists(&hash).expect("exists"), "{}", case);
             }
 
