@@ -246,7 +246,7 @@ struct Exceptions {
     /// Absent objects the unavailable record held.
     unavailable: usize,
 
-    /// Objects the sealed record names that the store holds.
+    /// Objects the sealed record names that the store holds whole.
     present: usize,
 }
 

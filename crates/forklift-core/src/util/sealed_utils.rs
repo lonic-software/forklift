@@ -2,7 +2,9 @@
 //! is present names them and the remote holds them. A walk that meets one of these absent
 //! tolerates the absence and does not descend, as it does for content outside the fetch scope;
 //! everything under an absent recorded tree or recipe is tolerated by that same non-descent. A
-//! recorded object that is present seals nothing: it is walked like any other.
+//! recorded object that is present seals nothing: it is walked like any other. One exception: an
+//! unchunked file's content or a chunk that is here only as a delta whose base is lost is held by
+//! its record as an absent one is.
 //!
 //! The record is a log at `<forklift root>/sealed`, shared by every bay. It is appended to, and
 //! rewritten whole only atomically (see Writing). It is replayed in order: a record entry adds a
@@ -62,7 +64,7 @@
 //!
 //! ## Removing
 //!
-//! [`unseal`] removes a record once its object is present again. Before it goes,
+//! [`unseal`] removes a record once its object can be read here again. Before it goes,
 //! the coverage it gave is pushed down: every absent object reached from the present object, by a
 //! walk that does not descend into what is absent, is recorded, since an object being recorded
 //! means the remote holds its whole closure. The push-down is keyed by hash alone, never by path
@@ -506,7 +508,7 @@ impl Tolerated {
     /// content, and then unavailable content, holds a file's content only (see Applied redactions
     /// in the module doc comment), and there wins over a record of the same hash: nothing fetches
     /// any. A redaction wins over a withholding, since it is for good, and this head's withholding
-    /// over a remote's. Checks no presence: a held object that is present is held by nothing, and
+    /// over a remote's. Checks no presence: a held object the store has whole is held by nothing, and
     /// walked.
     pub fn held(&self, hash: &str, at: At) -> Option<Held> {
         if at == At::File && self.applied.contains(hash) {
@@ -1381,6 +1383,26 @@ pub fn present_recorded(record: &SealedSet) -> Result<Vec<String>, String> {
     Ok(present)
 }
 
+/// The recorded objects the store has only as a delta whose base is lost, sorted. Each keeps its
+/// record: this warehouse cannot read it.
+///
+/// # Returns
+/// * `Ok(Vec<String>)` - The recorded hashes present and not held whole.
+/// * `Err(String)`     - If the store could not be checked.
+pub fn broken_recorded(record: &SealedSet) -> Result<Vec<String>, String> {
+    let held = HeldWhole::raw();
+    let mut broken = Vec::new();
+
+    for hash in &record.hashes {
+        if file_utils::raw_object_present(hash)? && !held.is_held(hash)? {
+            broken.push(hash.clone());
+        }
+    }
+
+    broken.sort();
+    Ok(broken)
+}
+
 /// Remove the records of the present objects `hashes`, each after a deep push-down: every absent
 /// object its present closure reaches is recorded first, so the removal exposes nothing it held.
 /// An absent object beneath a recorded one is held on the same premise as that one, that the
@@ -1678,7 +1700,7 @@ fn recipe_absences(
     Ok(())
 }
 
-/// Whether the store holds `hash`, a file's content or a chunk, whole. One held only as a delta
+/// Whether the store holds `hash`, a file's content, a chunk or a parcel's parent, whole. One held only as a delta
 /// whose base is lost is recorded as an absent one is, since the ref gate misses it all the same. A
 /// tree or a recipe is asked for by [`is_present`] instead: the walk reads it, so one that cannot
 /// be rebuilt stops the walk, as it stops every other walk that meets it.
@@ -2311,7 +2333,8 @@ mod tests {
         use crate::util::gc_utils::tests::{store_recipe, store_tree};
         use crate::util::whole_objects::tests::put_on_a_lost_base;
 
-        let writers: [(&str, fn(&str)); 3] = [
+        type Writer = fn(&str);
+        let writers: [(&str, Writer); 3] = [
             ("a fetch", |tree| record_absences_under(&[tree.to_string()]).unwrap()),
             ("unseal", |tree| {
                 append(&[(SealOp::Record, tree)]).unwrap();
@@ -2345,9 +2368,13 @@ mod tests {
             assert!(recorded.contains(&chunk.hash), "{} records the chunk", writer);
             assert!(!recorded.contains(&tree) && !recorded.contains(&recipe), "{}", writer);
             assert!(present_recorded(&recorded).unwrap().is_empty(), "{}", writer);
+            let mut both = vec![file.hash.clone(), chunk.hash.clone()];
+            both.sort();
+            assert_eq!(broken_recorded(&recorded).unwrap(), both, "{}", writer);
 
             object_utils::store_object_bytes(&file.hash, &file.content).unwrap();
             assert_eq!(present_recorded(&recorded).unwrap(), vec![file.hash]);
+            assert_eq!(broken_recorded(&recorded).unwrap(), vec![chunk.hash]);
             file_utils::remove_dir_all(&root).ok();
         }
     }

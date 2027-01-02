@@ -12154,13 +12154,18 @@ fn a_cache_shift_to_a_pallet_lowered_elsewhere_fetches_its_head() {
 }
 
 /// A cache lowers a pallet whose head has a tree the cache already holds, over a file it holds only
-/// as a delta whose base is lost: the file is recorded, so the ref may land, and `restore` fetches it.
+/// as a delta whose base is lost: the file is recorded, so the ref may land. Every
+/// command that leans on the record then takes the file as one the origin holds: `audit` passes,
+/// `heal` names it and keeps its record, `remote move` refuses a server that lacks it and takes one
+/// that holds it, `store evict` keeps its record, and `restore` fetches it from the new origin.
 ///
-/// Revert: judge the file held by presence while recording → the lower is refused as incomplete.
+/// Revert: judge the file held by presence while recording → the lower is refused as incomplete;
+/// leave it out of the move's check → the refusal does not name it; leave out heal's note → red.
 #[test]
 fn a_cache_lower_records_a_file_whose_delta_base_is_lost() {
     let area = TestArea::new("cache-lower-lost-base");
     let (server, _) = three_signed_parcels(&area);
+    let stale = serve_copy(&area, "server-root", "stale-root");
     let stack = |content: &str, message: &str| {
         area.write_file("a/long.txt", content);
         assert_success(&area.forklift("a", &["load", "."]));
@@ -12182,7 +12187,23 @@ fn a_cache_lower_records_a_file_whose_delta_base_is_lost() {
     assert_eq!(pallet_head(&area, "cached", "feature"), feature);
     assert!(recorded(&area, "cached", &file), "the unreadable file is recorded");
     assert_success(&area.forklift("cached", &["audit"]));
-    std::fs::remove_file(area.path("cached/long.txt")).unwrap();
+
+    let healed = area.forklift("cached", &["heal"]);
+    assert_success(&healed);
+    let note = format!("Object {} stays in the sealed-object record", file);
+    assert!(stdout(&healed).contains(&note), "{}", stdout(&healed));
+    assert!(recorded(&area, "cached", &file), "heal keeps the record");
+
+    let refused = json_of(&area.forklift("cached", &["--json", "remote", "move", &stale.url]));
+    assert_eq!(refused["error"]["code"], "origin_move_incomplete", "{}", refused);
+    let missing = refused["error"]["details"]["missing"].as_array().unwrap();
+    assert!(missing.contains(&serde_json::json!(file)), "{}", refused);
+    let copy = serve_copy(&area, "server-root", "copy-root");
+    assert_success(&area.forklift("cached", &["remote", "move", &copy.url]));
+
+    assert_success(&area.forklift("cached", &["store", "evict"]));
+    assert!(recorded(&area, "cached", &file), "an eviction keeps the record");
+    forklift_core::util::file_utils::remove_file(area.path("cached/long.txt")).unwrap();
     assert_success(&area.forklift("cached", &["restore", "long.txt"]));
     assert_eq!(area.read_file("cached/long.txt"), text);
 }
