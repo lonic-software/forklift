@@ -3,8 +3,8 @@
 //! and yet no read can serve it.
 //!
 //! This is the question for a write or a fetch about to be skipped, and for whether history or staged
-//! work is complete. Code that must not lose sight of bytes on
-//! disk, such as a sweep or a redaction, asks for presence instead.
+//! work is complete. Code that must not lose sight of bytes on disk, such as a sweep or a redaction,
+//! asks for presence instead.
 //!
 //! [`is_held_whole`] reads no content, so a copy damaged past its first bytes counts as held. It
 //! is what local writes ask, once for every unchanged file of a `load`; damage there is `heal`'s.
