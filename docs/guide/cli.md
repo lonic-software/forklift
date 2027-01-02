@@ -2269,8 +2269,8 @@ To delete redacted copies no pallet head or checkout here still names, run `lowe
 holds one; the next prune frees the folders. Before it frees anything, and for the preview too, the
 prune asks the remote to read back the objects under the path that are stored here, and refuses if the
 remote does not answer or is too old to know the question. The remote reads and hashes each one, so
-the time this takes grows with the size of what is under the path, and a busy remote is asked again
-for up to two minutes. What the remote does not confirm is kept with the folders above it
+the time this takes grows with the size of what is under the path. A request a busy remote refuses
+is sent again for up to two minutes, or for 30 seconds when the remote says you ask too often. What the remote does not confirm is kept with the folders above it
 (`kept_unconfirmed`). It may have lost its copy, its copy may be damaged, or reading it failed this
 once: run the prune again, and if the same content stays, your copy may be the last one, so tell
 whoever runs the remote. A chunk shared with a redacted or withheld file is kept the same way while
@@ -2354,7 +2354,8 @@ run `lower`, then `redact apply`, which also names
 what still holds one; the next eviction frees the folders. The eviction, dry run included, then asks the
 origin to read back the content stored here that its history reaches, and refuses if the origin does
 not answer or is too old to know the question. The origin reads and hashes each object, so a large
-cache takes time, and a busy origin is asked again for up to two minutes. What the origin does not
+cache takes time. A request a busy origin refuses is sent again for up to two minutes, or for 30
+seconds when the origin says you ask too often. What the origin does not
 confirm is kept, with the folders above it (`kept_unconfirmed`). It may have lost its copy, its copy
 may be damaged, or reading it failed this once: run `store evict` again, and if the same content
 stays, the copy here may be the last one, so tell whoever runs the origin. A chunk shared with a

@@ -1153,7 +1153,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   each object back in full first. What it does not confirm is kept, with the folders
   above it, and counted in the new `kept_unconfirmed` field (schema 64). **Both commands now refuse
   against a server that does not know the new question, `POST /v1/objects/intact`, until it is
-  upgraded**, and take longer the more they would free. On `forklift-server` the question counts as a
+  upgraded**, and take longer the more content they ask about. On `forklift-server` the question counts as a
   costly request for `max_heavy_requests` and `heavy_requests_per_minute`. Nor do they
   free a copy of content the remote redacted, which a pallet here may still need: `lower`, then
   `redact apply`, deletes it once no pallet head or checkout here names it. `store evict` also no

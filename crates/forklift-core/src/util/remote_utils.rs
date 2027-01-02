@@ -1124,7 +1124,8 @@ const UPLOAD_WATCHDOG_POLL_INTERVAL: std::time::Duration = std::time::Duration::
 ///   write is idempotent, and the server's own answer in that case is a refusal anyway.
 /// - `forklift-server`, the objects `upload_targets` and `intact_objects` ask it to read: it stops
 ///   after `whole_objects::MAX_JUDGING_TIME`, past the object it is reading then. Asserted below,
-///   and for `intact_objects` with the waits before it, in the server.
+///   and for `intact_objects` with its waits for an apply and a permit, in the server. A slow hook
+///   and an opening on top can pass the floor; the question is then asked again.
 /// - `forklift-server`, presence checks: `spike_fork92_presence_rate` (in `file_utils.rs`) checks
 ///   the per-hash rate against [`PRESENCE_ALLOWANCE_MS_PER_OP`] directly. It re-runs on demand.
 ///

@@ -171,7 +171,7 @@ fn held_content(held_heads: &[String]) -> Result<Vec<String>, String> {
 ///
 /// # Arguments
 /// * `origin`        - What the origin answered: its heads and withheld content from a trusted
-///   handshake, and which of [`evict_candidates`] it has.
+///   handshake, and which of [`evict_candidates`] it read back.
 /// * `_store_access` - Exclusive store access, held until [`carry_out`] returns.
 ///
 /// # Returns

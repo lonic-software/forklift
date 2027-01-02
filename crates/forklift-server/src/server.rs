@@ -4487,8 +4487,8 @@ fn upload_targets_of(
 
 /// `POST /v1/objects/intact` — which of these objects can the server still read whole, and would
 /// serve? Each is read back in full for the answer, so a client may free its own copy of what the
-/// answer lists. The reading stops after [`whole_objects::MAX_JUDGING_TIME`], counted from its own
-/// start: the waits before it never use it up.
+/// answer lists. No object is begun after [`whole_objects::MAX_JUDGING_TIME`] but the first. That time
+/// is counted from the permit, so it covers the look at what the server withholds too.
 async fn post_objects_intact(
     State(state): State<Arc<AppState>>,
     Path(params): Path<PathParams>,
@@ -5903,8 +5903,8 @@ const REBUILD_SLOTS: usize = 1;
 /// The wait also counts against the client's head budget for the attempt. In `forklift-core`'s
 /// `remote_utils`, `PUT /v1/trust` and `DELETE /v1/pallets/{name}` ride `RETRYABLE_HEAD_PATIENCE`
 /// (30 s past connect), as does [`post_objects_intact`]; a batch fetch rides `BATCH_HEAD_PATIENCE`
-/// (45 s past connect), which is private there, so its sum is stated, not asserted. The tightest
-/// case is a pallet deletion: up to 10 s on the admission hook, 5 s for its warehouse's opening to
+/// (45 s past connect), which is private there, so its sum is stated, not asserted. Of the two
+/// writes the tightest is a pallet deletion: up to 10 s on the admission hook, 5 s for its warehouse's opening to
 /// start where it is not live ([`OPENING_WAIT`]) and 5 s here leave about ten seconds for that
 /// opening, the removal and the redaction apply it answers after. An overrun is an uncertain
 /// outcome the client may safely retry: a retried removal that finds its first try landed is
@@ -5914,7 +5914,10 @@ const REBUILD_SLOTS: usize = 1;
 const HEAVY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const _: () = assert!(APPLY_WAIT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
 const _: () = assert!(HOOK_CLIENT_TIMEOUT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
-// What is left is for the one object a read-back may still be reading when its time is up.
+// The waits a read-back always may meet, and its reading; what is left is for the one object it may
+// still be reading when its time is up. The admission hook ([`HOOK_CLIENT_TIMEOUT`]) and its
+// warehouse's opening ([`OPENING_WAIT`]) come on top, so when nearly every wait runs to its end the
+// client gives up first. It then asks again, having freed nothing.
 const _: () = assert!(
     APPLY_WAIT.as_secs() + HEAVY_WAIT.as_secs() + whole_objects::MAX_JUDGING_TIME.as_secs()
         < forklift_core::util::remote_utils::RETRYABLE_HEAD_PATIENCE.as_secs()
@@ -7009,7 +7012,8 @@ async fn apply_discharging(
 /// Wait, up to [`APPLY_WAIT`], until no apply is owed for `warehouse` (see
 /// [`WarehouseHandle::applies_owed`]): content is answered only once every redaction a ref write
 /// here may have let apply is applied, and so refused. Every request that answers with content
-/// waits here first: an object, a batch and the bundle.
+/// waits here first (an object, a batch and the bundle), and so does the question which objects read
+/// back.
 ///
 /// # Returns
 /// * `Ok(())`            - No apply is owed.

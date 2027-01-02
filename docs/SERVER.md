@@ -668,7 +668,10 @@ objects in batches sends one batch fetch, a costly request, per 512 objects, and
 one more each time an answer stops at 32 MiB of object data, so a costly limit also slows such a
 clone down. At 10 a minute, once the minute's worth it starts with is spent, that is very roughly
 320 MiB of batched objects a minute: less when the answers are not full, more when a large object
-crosses the line. The chunks of large files are fetched one by one and spend the cheap budget. A
+crosses the line. The chunks of large files are fetched one by one and spend the cheap budget.
+`store evict` and `scope prune` send one costly request per 1,000 objects they ask about, and one more
+each time an answer runs out of its 10 seconds. They have no cheaper way to ask, so one still refused
+after 30 seconds fails the command, with nothing freed. A
 `POST /v1/resolve` refused for its limit shows pseudonyms instead of display names, as any refusal
 of it does. No defaults are set because nothing has measured these routes yet; the serverless head
 has no per-caller limit, only API Gateway's throttle for all callers together.
