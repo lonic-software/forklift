@@ -13,10 +13,11 @@ use crate::util::pallet_utils::{
 };
 use crate::util::scope_utils::{PathScope, ScopeClass};
 use crate::util::sealed_utils::{At, Held, Tolerated};
+use crate::util::whole_objects::HeldWhole;
 use crate::util::withholding::{ChunkDigest, WithheldSet};
 use crate::util::{
     cache_miss, fanout_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils,
-    redaction_utils, sign_utils, whole_objects,
+    redaction_utils, sign_utils,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
@@ -3515,9 +3516,10 @@ pub fn verify_parcel_closure_scoped(
     // absent" holds.
     // An object recorded as sealed by hash is held by hash alone, like content outside the scope:
     // absent, it is tolerated and not descended.
+    let held = HeldWhole::default();
     let seams = ClosureSeams {
-        probe: &local_presence,
-        chunks_probe: &local_chunks_presence,
+        probe: &|hash| local_presence(&held, hash),
+        chunks_probe: &|chunks| local_chunks_presence(&held, chunks),
         load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes_faulted(hash),
         load_base_tree: &|hash| object_utils::load_tree(hash),
         sealed,
@@ -3571,9 +3573,10 @@ pub fn verify_ref_head_closure(
 ) -> Result<(), String> {
     let bounds: Vec<&str> = known_complete.iter().map(String::as_str).collect();
     let tolerance = sealed.map(SealedTolerance::new);
+    let held = HeldWhole::default();
     let seams = ClosureSeams {
-        probe: &local_presence,
-        chunks_probe: &local_chunks_presence,
+        probe: &|hash| local_presence(&held, hash),
+        chunks_probe: &|chunks| local_chunks_presence(&held, chunks),
         load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes_faulted(hash),
         load_base_tree: &|hash| object_utils::load_tree(hash),
         sealed: tolerance.as_ref(),
@@ -4058,16 +4061,19 @@ fn sealed_absent(
 const MAX_NAMED_MISSING_CHUNKS: usize = 32;
 
 /// The serial chunk-presence probe every non-AWS head uses. A chunk is present iff the store holds
-/// it whole ([`whole_objects::is_held_whole`]) — a microsecond lookup, so there is nothing to
-/// parallelize; it returns the absent subset, in the given order. The AWS serverless head overrides this *shape* with a
+/// it whole ([`HeldWhole`]) — a microsecond lookup, so there is nothing to parallelize; it returns
+/// the absent subset, in the given order. The AWS serverless head overrides this *shape* with a
 /// bounded-concurrency batch of S3 `HEAD`s ([`crate`]-external: `ObjectStore::objects_missing`),
 /// where a probe is a network round trip and a large recipe lists thousands of chunks — the whole
 /// reason the seam is a bulk `&[hash] -> missing` call rather than a per-hash existence check.
-fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, (Option<String>, String)> {
+fn local_chunks_missing(
+    held: &HeldWhole,
+    chunks: &[String],
+) -> Result<Vec<String>, (Option<String>, String)> {
     let mut missing = Vec::new();
 
     for chunk in chunks {
-        if !whole_objects::is_held_whole(chunk).map_err(|error| (Some(chunk.clone()), error))? {
+        if !held.is_held(chunk).map_err(|error| (Some(chunk.clone()), error))? {
             missing.push(chunk.clone());
         }
     }
@@ -4078,13 +4084,16 @@ fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, (Option<String
 /// The local object store's presence probe for a walk that reads no kinds: the local audit and the
 /// client's ref gate, which walk history this store already accepted. A delta whose base is lost is
 /// absent, since no read can serve it.
-fn local_presence(hash: &str) -> Result<ObjectProbe, String> {
-    whole_objects::is_held_whole(hash).map(ObjectProbe::presence)
+fn local_presence(held: &HeldWhole, hash: &str) -> Result<ObjectProbe, String> {
+    held.is_held(hash).map(ObjectProbe::presence)
 }
 
 /// [`local_chunks_missing`] as a bulk chunk probe that reads no kinds.
-fn local_chunks_presence(chunks: &[String]) -> Result<ChunkProbe, (Option<String>, String)> {
-    Ok(ChunkProbe { missing: local_chunks_missing(chunks)?, mis_kinded: Vec::new() })
+fn local_chunks_presence(
+    held: &HeldWhole,
+    chunks: &[String],
+) -> Result<ChunkProbe, (Option<String>, String)> {
+    Ok(ChunkProbe { missing: local_chunks_missing(held, chunks)?, mis_kinded: Vec::new() })
 }
 
 /// Probes a recipe's chunks; the error is beside the chunk it came from, where that is known.
