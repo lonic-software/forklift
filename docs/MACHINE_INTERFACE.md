@@ -92,7 +92,8 @@ operator and is not retried. Before, the refusal was uncoded.
 
 **Schema 64**: `store evict`'s result and `scope prune`'s (and the preview a
 `confirmation_required` refusal carries) carry `kept_unconfirmed`, the objects kept because the
-remote did not confirm it has them or content beneath them, though its history names them.
+remote did not confirm it can serve them, or content beneath them, though its history names them. An
+object kept for another reason is counted under that one.
 `kept_withheld` also counts what the remote redacted, and the content beneath and folders above it.
 
 **Schema 63**: the `reset_unvouched_head` error code exists (exit 73). `lift` refuses

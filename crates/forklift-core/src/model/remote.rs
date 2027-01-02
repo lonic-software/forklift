@@ -412,7 +412,7 @@ pub struct IntactObjectsRequest {
 /// The response of `POST /v1/objects/intact`: which of the objects the remote can serve whole, each
 /// read back to its hash for this answer. A hash in neither list is not confirmed, and the answer
 /// does not say why: the remote may lack it, withhold it, or have failed to read it this once.
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct IntactObjectsResponse {
     /// Objects read in full and found whole, which the remote serves to whoever asks for them.
     pub intact: Vec<String>,

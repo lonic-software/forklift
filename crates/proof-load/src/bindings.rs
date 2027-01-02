@@ -348,6 +348,7 @@ const PUT_WAREHOUSE: &[Entry] = &[
 pub const ROUTE_WRITES: &[RouteWrites] = &[
     route("GET", "/warehouse", Mount::Protocol, Bound::ReadOnly),
     route("POST", "/objects/missing", Mount::Protocol, Bound::ReadOnly),
+    route("POST", "/objects/intact", Mount::Protocol, Bound::ReadOnly),
     route("POST", "/objects/upload-targets", Mount::Protocol, Bound::ReadOnly),
     route("POST", "/objects/batch", Mount::Protocol, Bound::ReadOnly),
     route("GET", "/objects/{hash}", Mount::Protocol, Bound::ReadOnly),

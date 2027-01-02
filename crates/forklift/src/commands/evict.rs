@@ -12,17 +12,17 @@ const ASKS_ORIGIN: &str = "\"forklift store evict\" asks the origin which histor
 /// Handle the evict command (§7.6.1): free the content of a cache warehouse that its origin holds
 /// and nothing here needs, so a later read fetches it again.
 ///
-/// It asks the origin which history it holds first, outside any hold, then which of the content here
-/// it can serve whole, and refuses before anything changes when the configured remote is not the
-/// origin, or the origin cannot be reached or is not trusted. Then, under exclusive store access, it plans: the content of the origin's history,
-/// minus every meta pallet, each checkout's base tree, the parcels a parked, consolidating or
-/// picking bay names, the trust pins, staged work, and content the origin withholds, redacted or
-/// did not confirm it can serve (with every tree on the way to it). Every object it frees is
-/// recorded first, so an interrupted eviction leaves a readable warehouse and running it again
-/// finishes.
-/// Loose copies are deleted; packed objects go by a full repack that keeps everything else, so
-/// like `store compact --all` it refuses while the warehouse root is served. Last, the record is bounded:
-/// the record of an evicted object nothing present names any more is dropped.
+/// It asks the origin which history it holds first, outside any hold, then which of the content
+/// here it can serve whole, and refuses before anything changes when the configured remote is not
+/// the origin, or the origin cannot be reached or is not trusted. Then, under exclusive store
+/// access, it plans: the content of the origin's history, minus every meta pallet, each checkout's
+/// base tree, the parcels a parked, consolidating or picking bay names, the trust pins, staged
+/// work, and content the origin withholds, redacted or did not confirm it can serve (with every
+/// tree on the way to it). Every object it frees is recorded first, so an interrupted eviction
+/// leaves a readable warehouse and running it again finishes. Loose copies are deleted; packed
+/// objects go by a full repack that keeps everything else, so like `store compact --all` it refuses
+/// while the warehouse root is served. Last, the record is bounded: the record of an evicted object
+/// nothing present names any more is dropped.
 ///
 /// # Arguments
 /// * `dry_run` - Report what would be freed and change nothing.

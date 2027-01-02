@@ -1,5 +1,6 @@
-//! Reading a `batch` answer's objects ahead of the bundle that carries them: several at once, in
-//! rounds small enough that the objects held outside the bundle stay within a fixed size.
+//! Reading the objects a request names ahead of their use, in a `batch` answer's bundle or an
+//! `intact` answer's check: several at once, in rounds small enough that the objects held for it
+//! stay within a fixed size.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -18,7 +19,7 @@ const WIDEST_ROUND: usize = 64;
 /// object read on its own would.
 const ROUND_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The objects a `batch` still has to read from the store, taken in order.
+/// The objects a request still has to read from the store, taken in order.
 pub struct ReadAhead<'a, O: ObjectStore + ?Sized> {
     store: &'a O,
     unread: VecDeque<String>,

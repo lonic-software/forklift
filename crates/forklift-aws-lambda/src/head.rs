@@ -44,8 +44,9 @@ use forklift_core::enums::object_type::ObjectType;
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::remote::{
-    BATCH_BYTE_BUDGET, HoldAnswer, MAX_MISSING_BATCH, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
-    RefUpdateRequest, TrustAnchorDto, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
+    BATCH_BYTE_BUDGET, HoldAnswer, IntactObjectsResponse, MAX_MISSING_BATCH, PROTOCOL_VERSION,
+    REFUSAL_NOT_AN_OBJECT_HASH, RefUpdateRequest, TrustAnchorDto, UploadTargetsResponse,
+    WarehouseInfo, WithheldIntake,
 };
 use forklift_core::model::tree_item::TreeItem;
 use forklift_core::util::audit_utils::{ChunkProbe, ObjectProbe};
@@ -209,6 +210,12 @@ const HOLDS_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs
 /// 512 MB function (docs/DEPLOYMENT.md "Memory sizing"), so this covers the byte budget plus one
 /// maximal object more than twice over.
 pub const BATCH_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long before the invocation deadline [`Head::intact`] starts no further round of reads,
+/// leaving the time to finish one. A round is at most 16 MiB, or one object of up to 64 MiB. A
+/// 37.5 MiB answer took about 1.4 s cold on a 512 MB function (docs/DEPLOYMENT.md "Memory sizing"),
+/// so the largest object takes an estimated 2.4 s, and this is twice that. Not measured.
+pub const INTACT_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How many times a pallet delete decides afresh when its commit is refused because the office or
 /// the anchor moved underneath it — the direct head's bound for the same loop. Only the last
@@ -460,8 +467,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let withholding = self.withholding()?;
         let withheld_content = withholding.applying();
 
-        // A chunk withheld for a round is listed, one not yet decided too: a client frees its own
-        // copy of what is not listed, and the round may still delete the one here. Read before the
+        // A chunk withheld for a round is listed, one not yet decided too: a client takes what is
+        // not listed as held here to stay, and the round may still delete it. Read before the
         // probe: after it, a round that ended in between would leave a chunk it deleted both found
         // and no longer withheld.
         let withheld =
@@ -1903,6 +1910,73 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         })
     }
 
+    /// `POST /v1/objects/intact` — which of these objects does the store still hold whole, and
+    /// would this head serve? Each is read from the store and hashed for the answer, never taken
+    /// from the scratch, so a client may free its own copy of what is confirmed. One that is
+    /// absent, damaged, not served (as [`batch`](Head::batch) judges it) or whose read failed is in
+    /// neither list.
+    ///
+    /// The first round of reads always runs. Once the invocation deadline is within
+    /// [`INTACT_ANSWER_RESERVE`] no other starts: the objects already in hand are still judged, and
+    /// the rest are named `unjudged` for the client to ask about again.
+    pub fn intact(&self, hashes: &[String]) -> HeadResult<IntactObjectsResponse> {
+        self.reject_malformed_batch(hashes)?;
+
+        let withheld = self.not_served(hashes)?;
+        let mut seen: HashSet<&str> = HashSet::new();
+        let asked: Vec<&String> = hashes
+            .iter()
+            .filter(|hash| seen.insert(hash.as_str()) && !withheld.contains(hash.as_str()))
+            .collect();
+        let mut ahead =
+            ReadAhead::new(&self.objects, asked.iter().map(|hash| (*hash).clone()).collect());
+        let mut answer = IntactObjectsResponse { intact: Vec::new(), unjudged: Vec::new() };
+
+        for (index, hash) in asked.into_iter().enumerate() {
+            let is_out_of_time = || {
+                self.deadline
+                    .as_ref()
+                    .is_some_and(|deadline| deadline.left() < INTACT_ANSWER_RESERVE)
+            };
+            if index > 0 && !ahead.holds(hash) && is_out_of_time() {
+                answer.unjudged.push(hash.clone());
+                continue;
+            }
+
+            match ahead.take(hash, u64::MAX) {
+                Ok(Some(bytes)) if object_utils::verify_object_bytes(hash, &bytes).is_ok() => {
+                    answer.intact.push(hash.clone())
+                }
+                _ => {}
+            }
+        }
+
+        Ok(answer)
+    }
+
+    /// Of `hashes`, those a [`batch`](Head::batch) leaves out and [`intact`](Head::intact) never
+    /// confirms, whatever the store holds: content an applied or undecided redaction names, content
+    /// the host withholds, and the chunks of either. Withheld content is settled before the chunk
+    /// gate, so a withheld recipe's chunks are gated.
+    fn not_served<'a>(&self, hashes: &'a [String]) -> HeadResult<HashSet<&'a str>> {
+        let verdicts = self.judge_hashes(hashes)?;
+        let host_withheld = self.withholding()?.applying();
+        let chunks_withheld =
+            chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
+
+        Ok(hashes
+            .iter()
+            .map(String::as_str)
+            .filter(|hash| {
+                matches!(
+                    verdicts.get(*hash),
+                    Some(redaction::Verdict::Applied { .. } | redaction::Verdict::Undecided(_))
+                ) || host_withheld.contains(*hash)
+                    || chunks_withheld.contains_key(*hash)
+            })
+            .collect())
+    }
+
     /// `POST /v1/objects/batch` — many objects in one bundle-format stream (forklift's
     /// packfile moment). Objects the store lacks are simply absent; the client falls back
     /// to loose fetches. Objects are read from the store several at a time ([`ReadAhead`]), then
@@ -1928,21 +2002,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     pub fn batch(&self, hashes: &[String]) -> HeadResult<BatchResult> {
         self.reject_malformed_batch(hashes)?;
 
-        // A recorded hash is judged first: an applied or undecided one is left out of the bundle,
-        // as an object the store lacks is.
-        // Content its host withholds is left out too, settled before the chunk gate so a withheld
-        // recipe's chunks are gated.
-        let verdicts = self.judge_hashes(hashes)?;
-        let host_withheld = self.withholding()?.applying();
-        let chunks_withheld =
-            chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
-        let withheld = |hash: &str| {
-            matches!(
-                verdicts.get(hash),
-                Some(redaction::Verdict::Applied { .. } | redaction::Verdict::Undecided(_))
-            ) || host_withheld.contains(hash)
-                || chunks_withheld.contains_key(hash)
-        };
+        // Left out of the bundle, as an object the store lacks is.
+        let withheld = self.not_served(hashes)?;
 
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
@@ -1951,7 +2012,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             let mut seen: HashSet<&str> = HashSet::new();
             let wanted: Vec<&String> = hashes
                 .iter()
-                .filter(|hash| seen.insert(hash.as_str()) && !withheld(hash))
+                .filter(|hash| seen.insert(hash.as_str()) && !withheld.contains(hash.as_str()))
                 .collect();
             let mut unread = VecDeque::new();
             for hash in &wanted {
@@ -2552,8 +2613,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 /// for a copy that no longer reads, which is dropped, and for any chunk.
 ///
 /// A chunk is carried from the store alone. Once a round has deleted a removed file's chunks,
-/// nothing refuses them by hash, since another file may name them again: only the store tells
-/// whether they are gone, and a scratch may outlive the round.
+/// nothing refuses them by hash for good, since another file may name them again: only the store
+/// tells whether they are gone, and a scratch may outlive the round.
 fn mirrored_copy(hash: &str) -> Result<Option<Vec<u8>>, String> {
     if !file_utils::does_object_exist(hash)? {
         return Ok(None);

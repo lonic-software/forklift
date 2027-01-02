@@ -2030,6 +2030,7 @@ fn every_hash_taking_endpoint_refuses_an_uppercase_spelling_as_client_error() {
     let targets = format!("{{\"session\":\"lift-x\",\"hashes\":[\"{}\"]}}", upper);
     let responses = [
         ("missing", http_post_json(&server.url, "/v1/objects/missing", &batch)),
+        ("intact", http_post_json(&server.url, "/v1/objects/intact", &batch)),
         ("upload-targets", http_post_json(&server.url, "/v1/objects/upload-targets", &targets)),
         ("batch", http_post_json(&server.url, "/v1/objects/batch", &batch)),
         (
@@ -15470,10 +15471,10 @@ fn scope_prune_frees_nothing_beyond_the_current_heads_when_the_remote_cannot_ans
     assert!(!object_present(&area, "sparse", &docs_blob), "after a lower the prune frees it");
 }
 
-/// Without an answer to which objects it has, the remote's history alone never frees anything: the
-/// prune, its preview and the eviction refuse and change nothing.
+/// Without an answer to which objects it can serve, the remote's history alone never frees
+/// anything: the prune, its preview and the eviction refuse and change nothing.
 #[test]
-fn a_prune_and_an_eviction_refuse_when_the_remote_does_not_say_what_it_has() {
+fn a_prune_and_an_eviction_refuse_when_the_remote_does_not_say_what_it_can_serve() {
     let area = TestArea::new("free-missing-unanswered");
     let server = Server::start(&area, None);
     prepare_warehouse(&area, "dev", &server.url);
@@ -15484,7 +15485,7 @@ fn a_prune_and_an_eviction_refuse_when_the_remote_does_not_say_what_it_has() {
     assert_success(&area.forklift("dev", &["lift"]));
 
     let proxy = InterceptingProxy::start(&server.url, move |path| {
-        path.contains("/objects/missing").then(|| {
+        path.contains("/objects/intact").then(|| {
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
         })
     });

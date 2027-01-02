@@ -209,6 +209,7 @@ A `GET` route answers `HEAD` too.
 |---|---|---|---|---|
 | `GET` | `/warehouse` | `protocol` | both | authenticated |
 | `POST` | `/objects/missing` | `protocol` | both | authenticated |
+| `POST` | `/objects/intact` | `protocol` | both | authenticated |
 | `POST` | `/objects/upload-targets` | `protocol` | both | authenticated |
 | `POST` | `/objects/batch` | `protocol` | both | authenticated |
 | `GET` | `/objects/{hash}` | `protocol` | both | authenticated |
@@ -293,7 +294,8 @@ forklift-server serves no content while an apply may be owed: from just before a
 `DELETE` it takes may land until an apply that began after it returned has decided every
 redaction, and, when it serves a warehouse anew, until its first apply has. Meanwhile its
 handshake lists every redaction it has not applied as `undecided`. The content routes
-(`GET` of an object, `objects/batch` and `bundle`) wait for that, up to 10 seconds, and
+(`GET` of an object, `objects/batch` and `bundle`), and `objects/intact`, which says what those
+routes would serve, wait for that, up to 10 seconds, and
 then answer `503`; a request refused for what it asks is refused first. An apply that fails, or
 cannot tell whether a head still names a redaction, leaves it owed, and the server retries it
 after 10 seconds, then twice as long each time up to 5 minutes. Routes that move no bytes out
@@ -303,7 +305,8 @@ applying it.
 
 The serverless head decides each redaction where its content would move, from strongly
 consistent reads. A `GET` or `PUT` of an object, `upload-targets` and `batch` judge each hash
-they name that `@redactions` records, and apply a redaction nothing holds before they answer.
+they name that `@redactions` records, and apply a redaction nothing holds before they answer. So does
+`intact`.
 After each ref update or `DELETE` commits, and at the handshake, the head judges every
 redaction, as best effort: a failure there is logged, and the write is answered
 all the same. The first judge of a redaction reads every pallet's tree and every metadata
@@ -437,7 +440,7 @@ new meta pallets need no protocol change. Bare names never start with `@`.
 Clients must refuse to talk to a remote whose `protocol` they do not know.
 
 **Object hashes on the wire.** Every `{hash}` in an object or signature path, and every entry of
-the `hashes` list of `missing`, `upload-targets` and `batch`, is an object hash in its canonical
+the `hashes` list of `missing`, `intact`, `upload-targets` and `batch`, is an object hash in its canonical
 spelling, 64 lowercase hex characters. A head refuses any other spelling with `422` and does not
 repeat it back. The object store answers for that spelling alone.
 
@@ -448,12 +451,41 @@ Response: `{"missing": ["<hash>", …]}` — the subset the remote does not have
 by `lift` to negotiate what to upload. A withheld hash is never listed, held or not. An object the
 remote stores only as a delta whose base it has lost counts as one it does not have, here and in
 `upload-targets`, and its upload is stored. No content is read for this answer, so an object whose
-stored bytes are damaged is not listed; `upload-targets` is what notices one.
+stored bytes are damaged is not listed; `upload-targets` and `intact` are what notice one. So this
+answer is no ground for a client to delete its own copy.
 
 Any other chunk of a redacted or withheld file is listed while the head withholds it to delete that
 file's chunks. On the serverless head that includes one it has not decided yet, which `GET` answers
-`503`, so a client about to free its own copy keeps it. `upload-targets` there answers such a chunk `present` while it is
+`503`. `upload-targets` there answers such a chunk `present` while it is
 stored.
+
+### `POST /v1/objects/intact` (additive)
+
+Which of these objects would the remote serve whole? Asked by a client about to free its own copies.
+Body: `{"hashes": ["<hash>", …]}` (at most 1 000 per request; more is a `422`). Response:
+
+```json
+{ "intact": ["<hash>", …], "unjudged": ["<hash>", …] }
+```
+
+`unjudged` is left out when empty. `intact` are objects the head read from its store for this request, whole, whose bytes gave the hash,
+and which it would serve. A copy the head holds in memory or in a scratch directory vouches for
+nothing. `unjudged` are objects it had no time to read: the client asks about them again. An answer
+settles at least one object, so a client that asks on always finishes, and the client refuses one
+that settles none. It asks again about an object in both lists, and ignores one it did not ask about.
+
+An object in **neither list is not confirmed**, and the client keeps its copy. The head gives no
+reason: it may lack the object, its stored bytes may be damaged, the read may have failed this once,
+or it does not serve the object, for a redaction that is applied or undecided, for a takedown, or as a
+chunk withheld with such a file. One such object never fails the request.
+
+`forklift-server` reads for up to 10 seconds per request, and counts the request among its costly ones
+(`max_heavy_requests`). The serverless head starts no new round of reads within 5 seconds of its
+deadline.
+
+There is no fallback. `missing` reads no content, so a client refuses to free anything against a
+remote without this route (`404` or `405`). The handshake is read before the question and again after it: what
+the second one lists as withheld, or as redacted and not pending, is kept as well.
 
 ### `POST /v1/objects/upload-targets` (additive; storage-backed heads)
 
@@ -871,8 +903,8 @@ that ancestry is trusted, by the same induction. So a ref update that lands prov
 added, never that the remote still holds all the history behind it. On `forklift-server`, the
 operator's `forklift heal`, run in the served root, reads the whole store and reports objects the
 history reaches that are lost. A client about to free its own copy of an object asks
-`POST /v1/objects/missing` about that object first, and keeps whatever the handshake lists as
-withheld or redacted.
+`POST /v1/objects/intact` about that object first, and keeps whatever that answer does not confirm
+or the handshake lists as withheld or redacted.
 
 ### `DELETE /v1/pallets/{name}` (additive; heads that list `tombstones`)
 

@@ -61,12 +61,12 @@ impl RemoteHistory {
 }
 
 /// The heads whose history the configured remote holds, for a command that frees what that history
-/// reaches (`scope prune`, `store evict`), and the content it does not serve: its pallet heads, and for
-/// each pallet deleted there the head its tombstone keeps, from a handshake whose trust is judged
-/// as a lower would judge it but adopts nothing, and the earlier heads of the held-heads record
-/// that the remote confirms its pallets still reach. The caller frees only what these heads reach
-/// and the remote then confirms it can serve, so it never runs without them: an unreachable or untrusted
-/// remote refuses before anything changes.
+/// reaches (`scope prune`, `store evict`), and the content it does not serve: its pallet heads, and
+/// for each pallet deleted there the head its tombstone keeps, from a handshake whose trust is
+/// judged as a lower would judge it but adopts nothing, and the earlier heads of the held-heads
+/// record that the remote confirms its pallets still reach. The caller frees only what these heads
+/// reach and the remote then confirms it can serve, so it never runs without them: an unreachable
+/// or untrusted remote refuses before anything changes.
 ///
 /// A handshake with no withheld or redacted list is read as listing nothing, as for an origin move:
 /// what the head does not report is something this cannot see.

@@ -46,10 +46,10 @@ use serde::Serialize;
 
 use forklift_core::model::remote::{
     BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, ErrorResponse,
-    HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_MISSING_BATCH,
-    MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest, MissingObjectsResponse, RefUpdateRequest,
-    ResolveRequest, ResolveResponse, TrustAnchorDto, UploadTargetsRequest,
-    distinct_resolve_identifiers,
+    HoldsRequest, HoldsResponse, IntactObjectsRequest, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY,
+    MAX_INTACT_BATCH, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
+    MissingObjectsResponse, RefUpdateRequest, ResolveRequest, ResolveResponse, TrustAnchorDto,
+    UploadTargetsRequest, distinct_resolve_identifiers,
 };
 use forklift_core::util::authority_utils::Principal;
 use forklift_core::util::pallet_utils::{DEFAULT_PALLET_NAME, validate_pallet_name};
@@ -425,6 +425,7 @@ where
         | Route::WithheldIntake(_) => true,
         Route::Handshake
         | Route::Missing
+        | Route::Intact
         | Route::Batch
         | Route::ObjectGet(_)
         | Route::SignatureGet(_)
@@ -452,6 +453,7 @@ where
 enum Route {
     Handshake,
     Missing,
+    Intact,
     UploadTargets,
     Batch,
     ObjectGet(String),
@@ -537,6 +539,7 @@ fn match_endpoint(
     Ok(match (method, rest) {
         (&Method::GET, ["warehouse"]) => Some(Route::Handshake),
         (&Method::POST, ["objects", "missing"]) => Some(Route::Missing),
+        (&Method::POST, ["objects", "intact"]) => Some(Route::Intact),
         (&Method::POST, ["objects", "upload-targets"]) => Some(Route::UploadTargets),
         (&Method::POST, ["objects", "batch"]) => Some(Route::Batch),
         (&Method::GET, ["objects", hash]) => Some(Route::ObjectGet(param(hash)?)),
@@ -632,6 +635,19 @@ fn reject_oversized_upload_targets(count: usize) -> HeadResult<()> {
     Ok(())
 }
 
+/// The `422` for an `intact` request over [`MAX_INTACT_BATCH`], which is smaller than the cap
+/// `Head` puts on every batch since each object named is read whole.
+fn reject_oversized_intact(count: usize) -> HeadResult<()> {
+    if count > MAX_INTACT_BATCH {
+        return Err(HeadError::unprocessable(format!(
+            "At most {} hashes per request; batch larger sets.",
+            MAX_INTACT_BATCH
+        )));
+    }
+
+    Ok(())
+}
+
 /// The `422` for a `commit_lift` request whose `control_plane` and `blobs` lists together
 /// exceed the protocol's shared batch cap. `Head::commit_lift` carries no such guard itself
 /// (unlike `missing`/`upload_targets`/`batch`, each capped inside `Head` via its own
@@ -685,6 +701,12 @@ where
             let request: MissingObjectsRequest = parse_json(&body)?;
             let missing = head.missing(&request.hashes)?;
             Ok(json_response(StatusCode::OK, &MissingObjectsResponse { missing }))
+        }
+
+        Route::Intact => {
+            let request: IntactObjectsRequest = parse_json(&body)?;
+            reject_oversized_intact(request.hashes.len())?;
+            Ok(json_response(StatusCode::OK, &head.intact(&request.hashes)?))
         }
 
         Route::UploadTargets => {
@@ -1341,6 +1363,11 @@ mod tests {
             .expect_err("over the cap");
         assert_eq!(error.status, crate::error::Status::Unprocessable);
         assert!(error.message.contains(&MAX_UPLOAD_TARGETS_BATCH.to_string()), "{}", error.message);
+
+        assert!(reject_oversized_intact(1_000).is_ok());
+        let error = reject_oversized_intact(1_001).expect_err("over the cap");
+        assert_eq!(error.status, crate::error::Status::Unprocessable);
+        assert!(error.message.contains("1000"), "{}", error.message);
 
         assert!(reject_oversized_commit(MAX_MISSING_BATCH, 0).is_ok());
         assert!(reject_oversized_commit(MAX_MISSING_BATCH / 2, MAX_MISSING_BATCH / 2).is_ok());

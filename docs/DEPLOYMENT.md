@@ -202,6 +202,11 @@ measured in `forklift-core` at about four times its size.
   a time for the rest of the command. The default of 29 s leaves about 19 s per answer for its
   store reads: up to 64 small objects at once, and only those its scratch lacks.
 
+  The question `store evict` and `scope prune` ask before they free anything (`objects/intact`) reads
+  the same way, always from S3, and starts no new round within `INTACT_ANSWER_RESERVE` (5 s) of the
+  deadline. At a `control_plane_timeout_s` of 5 s or less each answer covers one round, of eight
+  objects or fewer, and the client asks again for the rest.
+
   Recommended default: **512 MB**, which also buys proportionally more CPU (Lambda ties CPU
   allocation to configured memory) for the audit's own work. The 512 MB default cannot take
   a lift that replaces a tree near the 64 MiB ceiling. The audit holds the new tree parsed, the old
@@ -663,6 +668,7 @@ directly). In multi-warehouse mode every path below is additionally prefixed wit
 |---|---|---|
 | `GET` | `/v1/warehouse` | Handshake |
 | `POST` | `/v1/objects/missing` | Which hashes are missing |
+| `POST` | `/v1/objects/intact` | Which objects read back whole and would be served |
 | `POST` | `/v1/objects/upload-targets` | Body-less upload negotiation |
 | `POST` | `/v1/objects/batch` | Many objects, one bundle stream |
 | `GET` | `/v1/objects/{hash}` | Fetch an object |
@@ -684,6 +690,8 @@ request/response payload limit or a synchronous Lambda invocation's ~6 MB respon
 
 * `POST /v1/objects/missing` caps a request at `MAX_MISSING_BATCH` (10,000 hashes) — a worst
   case of a few hundred KB of hex hashes, whichever direction.
+* `POST /v1/objects/intact` caps at `MAX_INTACT_BATCH` (1,000), since every object named is read
+  whole from S3. Its answer is hashes alone.
 * `POST /v1/objects/upload-targets` caps at the smaller `MAX_UPLOAD_TARGETS_BATCH` (1,000) —
   deliberately smaller, because each answer carries a presigned URL (~500 bytes) per hash, and
   10,000 of those would push a response toward the Lambda response ceiling. 1,000 keeps a

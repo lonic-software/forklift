@@ -1,10 +1,11 @@
 //! What a prune or an eviction keeps because the remote may not be able to serve it again.
 //!
-//! The remote's pallet heads say which history it took in, not that it can still read every object of
-//! it: a damaged or restored server lists the same heads. So each candidate is asked about by hash,
-//! and only one the remote read back whole may be freed. The rest stays, as does what its host
-//! withholds, with every recipe and tree above it: garbage collection and a resumed prune reach an
-//! object only through those, so a freed tree would turn a last copy below it into garbage.
+//! The remote's pallet heads say which history it took in, not that it can still read every object
+//! of it: a damaged or restored server lists the same heads. So each candidate is asked about by
+//! hash, and only one the remote read back whole may be freed. The rest stays, as does what its
+//! host withholds, with every recipe and tree above it: garbage collection and a resumed prune
+//! reach an object only through those, so a freed tree would turn a last copy below it into
+//! garbage.
 //!
 //! Content the remote redacted counts as withheld: the remote serves none of it, and what names it
 //! here the remote cannot know. No prune or eviction frees such a copy.
@@ -23,8 +24,8 @@ pub struct RemoteHeld {
     /// confirmation says nothing about those.
     pub withheld: HashSet<String>,
 
-    /// The objects the remote read back whole when it was asked, each by hash, and serves. An object
-    /// that was not asked about is not in here, and is kept.
+    /// The objects the remote read back whole when it was asked, each by hash, and serves. An
+    /// object that was not asked about is not in here, and is kept.
     pub confirmed: HashSet<String>,
 }
 
@@ -36,8 +37,8 @@ pub(crate) struct RemoteKeeps<'a> {
     /// Each withheld file, every chunk it names (present or not), and every tree above it.
     pub withheld: HashSet<String>,
 
-    /// Each present object the remote did not confirm, for whatever reason, and every recipe and tree
-    /// above it.
+    /// Each present object the remote did not confirm, for whatever reason, and every recipe and
+    /// tree above it.
     pub unconfirmed: HashSet<String>,
 }
 

@@ -96,7 +96,8 @@ const HANDSHAKE_BODY_CAP: u64 = 64 * 1024 * 1024;
 /// room to spare.
 const MISSING_BODY_BYTES_PER_HASH: u64 = 128;
 
-/// Per-hash allowance in an `intact` answer, which names each hash once, as a `missing` answer does.
+/// Per-hash allowance in an `intact` answer, which names each hash once, as a `missing` answer
+/// does.
 const INTACT_BODY_BYTES_PER_HASH: u64 = MISSING_BODY_BYTES_PER_HASH;
 
 /// Per-candidate allowance in a `holds` answer: a 64-character hash, its quotes, the longest
@@ -1100,11 +1101,11 @@ const UPLOAD_WATCHDOG_POLL_INTERVAL: std::time::Duration = std::time::Duration::
 /// its code survives. A request-spanning deadline cut that body off and turned a typed refusal into
 /// an untyped timeout.
 ///
-/// **A floor, raised by size where the call's own request says it should be.** `missing_objects`
-/// and `upload_targets` wait `max(floor, n * PRESENCE_ALLOWANCE_MS_PER_OP)` for a chunk of `n`
-/// hashes (see [`RemoteClient::presence_negotiation_budget`]). The larger of the two is used, not
-/// their sum, so the head-wait stays under the body's silence budget at every chunk size the wire
-/// allows; the assertion below pins that.
+/// **A floor, raised by size where the call's own request says it should be.** `missing_objects`,
+/// `intact_objects` and `upload_targets` wait `max(floor, n * PRESENCE_ALLOWANCE_MS_PER_OP)` for a
+/// chunk of `n` hashes (see [`RemoteClient::presence_negotiation_budget`]). The larger of the two
+/// is used, not their sum, so the head-wait stays under the body's silence budget at every chunk
+/// size the wire allows; the assertion below pins that.
 ///
 /// **Calibration rows: acceptance checks, not derivations.** Each records one head's measured or
 /// tested head-wait against this floor. When a row fails, the choices are to raise the floor (if
@@ -1121,8 +1122,9 @@ const UPLOAD_WATCHDOG_POLL_INTERVAL: std::time::Duration = std::time::Duration::
 ///   two upper bounds: under 30s, which this floor matches with no margin. A deployment whose two
 ///   hooks both run to their timeout can therefore be abandoned. That is an accepted residual: the
 ///   write is idempotent, and the server's own answer in that case is a refusal anyway.
-/// - `forklift-server`, the objects `upload_targets` asks it to read: it stops after
-///   `whole_objects::MAX_JUDGING_TIME`, past the object it is reading then. Asserted below.
+/// - `forklift-server`, the objects `upload_targets` and `intact_objects` ask it to read: it stops
+///   after `whole_objects::MAX_JUDGING_TIME`, past the object it is reading then. Asserted below,
+///   and for `intact_objects` with the waits before it, in the server.
 /// - `forklift-server`, presence checks: `spike_fork92_presence_rate` (in `file_utils.rs`) checks
 ///   the per-hash rate against [`PRESENCE_ALLOWANCE_MS_PER_OP`] directly. It re-runs on demand.
 ///
@@ -4113,19 +4115,20 @@ impl RemoteClient {
         ))
     }
 
-    /// The head-wait budget to arm for *this* client instance's call to [`Self::missing_objects`]
-    /// or [`Self::upload_targets`], for one chunk of `n` hashes: this instance's own
-    /// `connect_timeout` plus the larger of the retryable floor ([`RETRYABLE_HEAD_PATIENCE`]) and
-    /// the chunk's scaled presence cost (`n * PRESENCE_ALLOWANCE_MS_PER_OP`). The connect term is
-    /// the same `self.budgets.connect` shape every sibling budget carries, so a Tor dial's 60s
-    /// connect allowance is never undercut by a budget sized for a direct remote — see
+    /// The head-wait budget to arm for *this* client instance's call to [`Self::missing_objects`],
+    /// [`Self::intact_objects`] or [`Self::upload_targets`], for one chunk of `n` hashes: this
+    /// instance's own `connect_timeout` plus the larger of the retryable floor
+    /// ([`RETRYABLE_HEAD_PATIENCE`]) and the chunk's scaled presence cost (`n *
+    /// PRESENCE_ALLOWANCE_MS_PER_OP`). The connect term is the same `self.budgets.connect` shape
+    /// every sibling budget carries, so a Tor dial's 60s connect allowance is never undercut by a
+    /// budget sized for a direct remote — see
     /// `presence_negotiation_budget_reads_this_field_not_a_rival_constant` in the test module.
     ///
     /// The larger of the two, not their sum: the floor is how long the client will wait for any
     /// retryable status line, and the scaled term lifts it for a batch big enough to need more. A
     /// sum would also break the fence every head-deadline payload keeps (strictly under
     /// `connect + object_read`) at `MAX_MISSING_BATCH`, where the scaled term alone is 50s; the
-    /// const block under [`RETRYABLE_HEAD_PATIENCE`] pins that both wire caps' scaled terms stay
+    /// const block under [`RETRYABLE_HEAD_PATIENCE`] pins that the wire caps' scaled terms stay
     /// under it. `connect + 30s` below 6,000 hashes, `connect + 50s` at the 10,000 cap.
     ///
     /// It bounds the wait for the status line only. A success body is read under
@@ -4194,8 +4197,8 @@ impl RemoteClient {
     /// Only objects asked about are returned, so a remote cannot add one of its own. What an answer
     /// leaves unjudged is asked about again. Each request is sent again after a passing failure
     /// ([`Self::resending`]), on its own count: what earlier requests confirmed is kept. A remote
-    /// without the route is an error, never a fallback to [`Self::missing_objects`], which says only
-    /// that the remote has a copy.
+    /// without the route is an error, never a fallback to [`Self::missing_objects`], which says
+    /// only that the remote has a copy.
     ///
     /// The head-wait and the body are bounded as for [`Self::upload_targets`], the other question a
     /// head reads objects to answer. `progress` is told how many objects are settled.
@@ -21744,7 +21747,9 @@ mod tests {
         };
         let hashes = vec!["a".repeat(64)];
 
-        for call in ["missing_objects", "upload_targets", "upload_signature", "put_trust"] {
+        for call in
+            ["missing_objects", "intact_objects", "upload_targets", "upload_signature", "put_trust"]
+        {
             let remote = CommitRemote::start(vec![answer.clone()]);
             let client = RemoteClient::new_test_with_budgets(&remote.url, budgets);
             assert_eq!(
@@ -21758,6 +21763,9 @@ mod tests {
                 tokio::time::timeout(std::time::Duration::from_secs(15), async {
                     match call {
                         "missing_objects" => client.missing_objects(&hashes).await.map(|_| ()),
+                        "intact_objects" => {
+                            client.intact_objects(&hashes, &Progress::NONE).await.map(|_| ())
+                        }
                         "upload_targets" => {
                             client.upload_targets("session", &hashes).await.map(|_| ())
                         }
@@ -21887,12 +21895,12 @@ mod tests {
     /// The presence answers' body bound against a remote that never goes silent: headers after
     /// `HEAD_DELAY`, inside the head-wait, then one byte every 200ms, never long enough for the
     /// client's silence budget to fire. Only the body's own total ends it, at
-    /// `presence_body_budget`'s figure for that call's cap; without it both calls wait out the
+    /// `presence_body_budget`'s figure for that call's cap; without it the calls wait out the
     /// whole 20s trickle and the ceiling trips. The lower bound pins that the total is counted
     /// from the status line: counted from the request, it would fire `HEAD_DELAY` early.
     ///
-    /// The budgets are narrower than [`FAST`]: the test waits out the body total twice, and at
-    /// `FAST`'s object silence budget that cost 13s. The silence budget stays over seven times
+    /// The budgets are narrower than [`FAST`]: the test waits out the body total three times, and
+    /// at `FAST`'s object silence budget that cost 13s. The silence budget stays over seven times
     /// the trickle's gap.
     #[test]
     fn presence_answers_give_up_on_a_remote_that_never_stops_trickling() {
@@ -21903,6 +21911,8 @@ mod tests {
             batch_head_patience: patience,
             retryable_head_patience: patience,
             commit_attempt_allowance: patience,
+            // Shorter than the first pause, so the question that is sent again is asked once.
+            unavailable_patience: std::time::Duration::from_millis(150),
             ..FAST
         };
 
@@ -21910,6 +21920,7 @@ mod tests {
         assert!(HEAD_DELAY < budgets.connect + patience, "the headers land inside the head-wait");
         for (call, per_hash) in [
             ("missing_objects", MISSING_BODY_BYTES_PER_HASH),
+            ("intact_objects", INTACT_BODY_BYTES_PER_HASH),
             ("upload_targets", UPLOAD_TARGETS_BODY_BYTES_PER_HASH),
         ] {
             let url = start_trickling_remote_after(
@@ -21928,6 +21939,9 @@ mod tests {
                 tokio::time::timeout(hard_ceiling, async {
                     match call {
                         "missing_objects" => client.missing_objects(&hashes).await.map(|_| ()),
+                        "intact_objects" => {
+                            client.intact_objects(&hashes, &Progress::NONE).await.map(|_| ())
+                        }
                         _ => client.upload_targets("session", &hashes).await.map(|_| ()),
                     }
                 })
@@ -21955,6 +21969,248 @@ mod tests {
                 HEAD_DELAY,
                 budget
             );
+        }
+    }
+
+    /// A remote that answers each request as `answer` says, given how many came before it, its
+    /// path and the hashes it names: a status line with any headers, and a body. Logs the path and
+    /// the number of hashes of each.
+    struct JudgingRemote {
+        url: String,
+        asked: Arc<std::sync::Mutex<Vec<(String, usize)>>>,
+    }
+
+    impl JudgingRemote {
+        fn start(
+            answer: impl Fn(usize, &str, Vec<String>) -> (String, String) + Send + 'static,
+        ) -> JudgingRemote {
+            use std::io::Write;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let log = Arc::clone(&asked);
+
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let Some((_, path, _, body)) = read_test_request(&mut stream) else { continue };
+                    let hashes = serde_json::from_slice::<IntactObjectsRequest>(&body)
+                        .map(|request| request.hashes)
+                        .unwrap_or_default();
+                    let before = {
+                        let mut log = log.lock().unwrap();
+                        log.push((path.clone(), hashes.len()));
+                        log.len() - 1
+                    };
+                    let (head, body) = answer(before, &path, hashes);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        head,
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.flush();
+                }
+            });
+
+            JudgingRemote { url, asked }
+        }
+
+        /// How many hashes each request named, in order.
+        fn sizes(&self) -> Vec<usize> {
+            self.asked.lock().unwrap().iter().map(|(_, hashes)| *hashes).collect()
+        }
+
+        /// Ask this remote which of `hashes` it can still read, under `budgets`. Returns the answer
+        /// and how long it took.
+        fn ask(
+            &self,
+            hashes: &[String],
+            budgets: Budgets,
+        ) -> (Result<HashSet<String>, String>, std::time::Duration) {
+            let client = RemoteClient::new_test_with_budgets(&self.url, budgets);
+            timed(async { client.intact_objects(hashes, &Progress::NONE).await })
+        }
+
+        /// Ask this remote for its handshake again, as after a question to it.
+        fn handshake_again(
+            &self,
+            budgets: Budgets,
+        ) -> (Result<WarehouseInfo, String>, std::time::Duration) {
+            let client = RemoteClient::new_test_with_budgets(&self.url, budgets);
+            timed(async { client.fetch_info_resending().await })
+        }
+    }
+
+    /// Run `work` under a ceiling that turns a lost bound into a failure, and time it.
+    fn timed<T>(work: impl std::future::Future<Output = T>) -> (T, std::time::Duration) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let started = std::time::Instant::now();
+        let outcome = runtime
+            .block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(20), work).await
+            })
+            .expect("the call outlived its ceiling");
+        (outcome, started.elapsed())
+    }
+
+    /// The `n`th of a run of distinct object hashes.
+    fn nth_hash(n: usize) -> String {
+        format!("{:064x}", n)
+    }
+
+    /// An answer confirming `intact` and leaving `unjudged`.
+    fn judged(intact: Vec<String>, unjudged: Vec<String>) -> (String, String) {
+        let answer = IntactObjectsResponse { intact, unjudged };
+        ("200 OK".to_string(), serde_json::to_string(&answer).unwrap())
+    }
+
+    /// Only an object that was asked about, and that the answer lists as read back and not also as
+    /// unread, is confirmed. One listed unread is asked about again, and an answer that settles
+    /// nothing is refused, so no remote keeps the caller asking.
+    ///
+    /// Reverts: take the whole `intact` list → the stranger is confirmed → red. Confirm one listed
+    /// both ways → red. Drop the check for an answer that settles nothing → its rows are `Ok` →
+    /// red.
+    #[test]
+    fn an_answer_confirms_only_objects_asked_about_and_read_back() {
+        let (a, b, stranger) = (nth_hash(1), nth_hash(2), nth_hash(3));
+        let asked = vec![a.clone(), b.clone()];
+        let take = |intact: &[&String], unjudged: &[&String]| {
+            let own = |hashes: &[&String]| hashes.iter().map(|hash| hash.to_string()).collect();
+            let answer = IntactObjectsResponse { intact: own(intact), unjudged: own(unjudged) };
+            let mut confirmed = HashSet::new();
+            let again = take_intact_answers(&asked, &answer, &mut confirmed);
+            (again.ok(), confirmed)
+        };
+
+        assert_eq!(
+            take(&[&a], &[]),
+            (Some(vec![]), HashSet::from([a.clone()])),
+            "b is unconfirmed"
+        );
+        assert_eq!(
+            take(&[&a, &b], &[&b]),
+            (Some(vec![b.clone()]), HashSet::from([a.clone()])),
+            "listed both ways"
+        );
+        assert_eq!(take(&[&stranger], &[]), (Some(vec![]), HashSet::new()), "nobody asked");
+        assert_eq!(take(&[], &[&a, &b]), (None, HashSet::new()), "nothing settled");
+        assert_eq!(take(&[&a, &b], &[&b, &a]), (None, HashSet::new()), "nothing settled either");
+    }
+
+    /// What the remote had no time to read is asked about again until it is settled, and with no
+    /// objects to ask about nothing is sent.
+    ///
+    /// Revert: drop what was left unread → the last two are never confirmed → red.
+    #[test]
+    fn objects_the_remote_had_no_time_to_read_are_asked_about_again() {
+        let remote = JudgingRemote::start(|_, _, mut hashes| {
+            let first = hashes.remove(0);
+            judged(vec![first], hashes)
+        });
+        let hashes: Vec<String> = (0..3).map(nth_hash).collect();
+
+        let (confirmed, _) = remote.ask(&hashes, FAST);
+        assert_eq!(confirmed, Ok(hashes.into_iter().collect()));
+        assert_eq!(remote.sizes(), [3, 2, 1]);
+
+        assert_eq!(remote.ask(&[], FAST).0, Ok(HashSet::new()));
+        assert_eq!(remote.sizes().len(), 3, "no question without objects");
+    }
+
+    /// A remote without the route is an error that says so at once, never an empty answer.
+    ///
+    /// Revert: read a `404` as an answer that confirms nothing → `Ok` → red.
+    #[test]
+    fn a_remote_that_cannot_judge_its_objects_is_an_error() {
+        let remote =
+            JudgingRemote::start(|_, _, _| ("404 Not Found".to_string(), "{}".to_string()));
+
+        let error = remote.ask(&[nth_hash(1)], FAST).0.expect_err("no answer");
+        assert!(error.contains("cannot say which objects it can still read"), "{error}");
+        assert!(error.contains("404"), "{error}");
+        assert_eq!(remote.sizes().len(), 1, "asked once");
+    }
+
+    /// A passing failure costs the request it met and a pause, not the answers already given: the
+    /// first thousand objects are asked about once, and the last one again until it is answered.
+    /// The handshake that follows is sent again the same way.
+    ///
+    /// Reverts: send a request once → the `502` is the error → red. Start over from the first batch
+    /// → a second request of 1,000 → red. Send again without a pause → under 200 ms → red. Send the
+    /// handshake once → its `502` is the error → red.
+    #[test]
+    fn a_passing_failure_is_sent_again_after_a_pause() {
+        let bad_gateway = || ("502 Bad Gateway".to_string(), String::new());
+        let remote = JudgingRemote::start(move |before, _, hashes| match before {
+            1 => bad_gateway(),
+            _ => judged(hashes, Vec::new()),
+        });
+        let hashes: Vec<String> = (0..=MAX_INTACT_BATCH).map(nth_hash).collect();
+
+        // A full batch is given five seconds to answer, which must stay under the silence budget.
+        let budgets = Budgets { object_read: std::time::Duration::from_secs(8), ..FAST };
+        let (confirmed, elapsed) = remote.ask(&hashes, budgets);
+        assert_eq!(confirmed.map(|confirmed| confirmed.len()), Ok(1_001));
+        assert_eq!(remote.sizes(), [1_000, 1, 1]);
+        assert!(elapsed >= std::time::Duration::from_millis(200), "no pause: {elapsed:?}");
+
+        let remote = JudgingRemote::start(move |before, _, _| match before {
+            0 => bad_gateway(),
+            _ => {
+                let info = serde_json::json!({
+                    "protocol": PROTOCOL_VERSION, "default_pallet": "main", "pallets": {},
+                });
+                ("200 OK".to_string(), info.to_string())
+            }
+        });
+        let (info, elapsed) = remote.handshake_again(FAST);
+        assert_eq!(info.map(|info| info.default_pallet), Ok("main".to_string()));
+        assert_eq!(remote.sizes().len(), 2);
+        assert!(elapsed >= std::time::Duration::from_millis(200), "no pause: {elapsed:?}");
+    }
+
+    /// A failure that does not pass is given up once the next pause would outlast the patience for
+    /// an unavailable remote: with one second of it, after pauses of 200 and 400 ms.
+    ///
+    /// Revert: judge the patience without the coming pause → a fourth request → red.
+    #[test]
+    fn a_failure_that_does_not_pass_is_given_up() {
+        let remote = JudgingRemote::start(|_, _, _| ("502 Bad Gateway".to_string(), String::new()));
+        let budgets =
+            Budgets { unavailable_patience: std::time::Duration::from_millis(1_000), ..FAST };
+
+        let (outcome, elapsed) = remote.ask(&[nth_hash(1)], budgets);
+        assert!(outcome.expect_err("no answer").contains("502"));
+        assert!(elapsed >= std::time::Duration::from_millis(600), "{elapsed:?}");
+        assert_eq!(remote.sizes().len(), 3);
+    }
+
+    /// A refusal for now that was waited out to the end of its patience is final: it is not taken
+    /// for a passing `5xx` and waited out a second time, by the question or by the handshake.
+    ///
+    /// Revert: tell it from a passing failure by its text → twice the patience → red.
+    #[test]
+    fn a_refusal_that_outlasted_its_patience_is_not_waited_out_again() {
+        let refusing = || {
+            JudgingRemote::start(|_, _, _| {
+                ("503 Service Unavailable\r\nRetry-After: 1".to_string(), String::new())
+            })
+        };
+        let bound = FAST.unavailable_patience + std::time::Duration::from_millis(1_500);
+        let handshake = std::thread::spawn(move || refusing().handshake_again(FAST));
+        let (asked, asked_for) = refusing().ask(&[nth_hash(1)], FAST);
+        let (again, again_for) = handshake.join().unwrap();
+
+        for (what, error, elapsed) in [
+            ("question", asked.expect_err("refused"), asked_for),
+            ("handshake", again.err().expect("refused"), again_for),
+        ] {
+            assert!(error.contains("after retrying for up to"), "{what}: {error}");
+            assert!(elapsed < bound, "{what}: waited {elapsed:?}");
         }
     }
 

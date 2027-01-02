@@ -1089,7 +1089,8 @@ exactly what was re-hashed, presence-checked, and sealed.
 A warehouse can also hold an object **by hash alone**, named in its sealed-object record, when a
 parent that is present names it and the remote holds it. Audit tolerates such an object when it
 is absent, checks nothing beneath it, and reports how many it held (`held_by_hash` under `--json`);
-a recorded object that is present is checked like any other. Audit also counts the objects
+a recorded object that is present is checked like any other, but a recorded file or chunk held only
+as a delta whose base is lost counts as absent. Audit also counts the objects
 the record still names that are on disk again and can be read (`present_and_recorded`): that fails nothing, and
 `forklift heal` removes the records it can. `--full` cannot re-assemble a large
 file one of whose chunks is held this way, so it re-reads that file's present chunks instead. A
@@ -2265,12 +2266,16 @@ that the remote redacted or is still deciding whether to redact, is never freed 
 folders above it under the path (`kept_withheld`), since the remote may not serve it again.
 To delete redacted copies no pallet head or checkout here still names, run `lower`, then
 `redact apply`, which also names what still
-holds one; the next prune frees the folders. Before it frees anything the prune also asks the remote
-which of the objects under the path it has, in batches, and refuses if the remote does not answer.
-What the remote lacks, as a server with a damaged store can while it still lists the history, is
-kept with the folders above it (`kept_unconfirmed`): your copy may be the last one, so tell whoever
-runs the remote. A chunk shared with a redacted or withheld file is kept the same way while a
-serverless remote has not decided whether to delete it. So you can park edits under the path,
+holds one; the next prune frees the folders. Before it frees anything, and for the preview too, the
+prune asks the remote to read back the objects under the path that are stored here, and refuses if the
+remote does not answer or is too old to know the question. The remote reads and hashes each one, so
+the time this takes grows with the size of what is under the path, and a busy remote is asked again
+for up to two minutes. What the remote does not confirm is kept with the folders above it
+(`kept_unconfirmed`). It may have lost its copy, its copy may be damaged, or reading it failed this
+once: run the prune again, and if the same content stays, your copy may be the last one, so tell
+whoever runs the remote. A chunk shared with a redacted or withheld file is kept the same way while
+the remote withholds it. An object kept for another reason is counted under that one, and the remote's
+answer about it is not reported. So you can park edits under the path,
 narrow and prune; the parked edits survive,
 and `park pop` re-applies them once `scope fetch` has brought the path back. If any of that state
 cannot be read, the prune refuses before changing anything; so does a sealed-object record that
@@ -2287,7 +2292,7 @@ that would free anything, before anything changes: `store compact --all` salvage
 and one it cannot salvage must be restored, or moved aside only if it holds nothing this warehouse
 needs. A prune, preview included, is **refused while a mutating command runs in another bay**, since
 that writer could reuse an object the prune is about to free; run it again once the other command
-finishes. (A `forklift-server` never serves a sparse warehouse, a cache, or a root whose
+finishes. It tries this before it asks the remote anything. (A `forklift-server` never serves a sparse warehouse, a cache, or a root whose
 sealed-object record holds anything, so no server is in the way.)
 
 Pruning a **large (chunked) file** frees its recipe **and every chunk** it names, not just the
@@ -2346,11 +2351,15 @@ it again: a withheld file's content, a withheld chunked file's chunks, and the f
 (`kept_withheld`). Content the origin redacted, or is still deciding whether to redact, stays
 and is counted the same way. To delete redacted copies no pallet head or checkout here still names,
 run `lower`, then `redact apply`, which also names
-what still holds one; the next eviction frees the folders. The eviction then asks the origin which
-of the objects it has, in batches, and refuses if the origin does not answer. What the origin lacks
-though its history names it is kept, with the folders above it (`kept_unconfirmed`): the copy here
-may be the last one, so tell whoever runs the origin. A chunk shared with a redacted or withheld
-file is kept the same way while a serverless origin has not decided whether to delete it. A kept
+what still holds one; the next eviction frees the folders. The eviction, dry run included, then asks the
+origin to read back the content stored here that its history reaches, and refuses if the origin does
+not answer or is too old to know the question. The origin reads and hashes each object, so a large
+cache takes time, and a busy origin is asked again for up to two minutes. What the origin does not
+confirm is kept, with the folders above it (`kept_unconfirmed`). It may have lost its copy, its copy
+may be damaged, or reading it failed this once: run `store evict` again, and if the same content
+stays, the copy here may be the last one, so tell whoever runs the origin. A chunk shared with a
+redacted or withheld file is kept the same way while the origin withholds it. Content kept for a
+checkout or for local work is counted there, and the origin's answer about it is not reported. A kept
 object that an earlier eviction
 recorded as held by hash and a later read fetched again has that record removed (`unsealed`). An
 object the origin's history reaches that is missing here without a record is damage, not an
@@ -2366,7 +2375,7 @@ many bytes that freed (`bytes_freed`). A damaged pack refuses the eviction befor
 run `store compact --all` to salvage it, then `store evict` again. An eviction, dry run included, is refused while the
 warehouse root is being served, and while another command in another bay uses the object store,
 since either could rely on an object the eviction is about to free; run it again once the other
-command finishes. Nothing frees content on its own yet: `store evict` runs only when you run it.
+command finishes. It tries this before it asks the origin anything. Nothing frees content on its own yet: `store evict` runs only when you run it.
 
 Last, `store evict` shrinks the record of what it freed, so it does not grow with every run: an evicted
 object nothing present here names any more, such as a file under an evicted directory, loses its
@@ -2436,7 +2445,7 @@ A sparse or cache warehouse talks only to its origin (above), because it never v
 it lacks anywhere else. `remote move` is the one way to change that origin, for example when a
 warehouse has been copied to a new server: it checks that the new server holds every tree, file and
 chunk that something here references and this warehouse does not hold, or has recorded as held by
-its origin and cannot read, and only then rewrites the
+its origin and holds only as a delta whose base is lost, and only then rewrites the
 origin record and `remote.url` (and `remote.token`, given `--token`; without it the new server is dialed with
 `FORKLIFT_REMOTE_TOKEN`, else the current `remote.token`). The URL is recorded as given, less a trailing `/`. A full warehouse
 has no origin to move and is refused: point it at another remote with

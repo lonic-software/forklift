@@ -121,7 +121,7 @@ The actions:
 | `ref_delete`       | `DELETE /v1/pallets/{name}`                                            |
 | `warehouse_create` | `PUT /warehouses/{id}` (multi mode)                                    |
 | `fetch`            | stored content: `POST /v1/objects/batch`, `GET /v1/objects/{hash}`, `GET /v1/signatures/{hash}`, `GET /v1/bundles/latest` |
-| `read`             | a question that hands out no stored content: `GET /v1/warehouse`, `POST /v1/objects/missing`, `POST /v1/objects/upload-targets`, `POST /v1/holds/{name}`, `POST /v1/resolve` |
+| `read`             | a question that hands out no stored content: `GET /v1/warehouse`, `POST /v1/objects/missing`, `POST /v1/objects/intact`, `POST /v1/objects/upload-targets`, `POST /v1/holds/{name}`, `POST /v1/resolve` |
 
 A policy can cut bulk transfer (`fetch`) while still answering the handshake (`read`), so the
 refused client reads the hook's reason; a policy that wants both gone denies both.

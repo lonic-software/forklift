@@ -28,8 +28,8 @@ use crate::util::{file_utils, object_utils, pack_utils, taint_utils};
 /// ref update rebuilds it.
 const MAX_CONTENT_READ_BYTES: u64 = 1024 * 1024;
 
-/// How long a server reads for one request ([`judge`], [`read_back`]), past the object it is reading when the time
-/// is up. The client waits longer than this for the first byte of the answer.
+/// How long a server reads for one request ([`judge`], [`read_back`]), past the object it is
+/// reading when the time is up. The client waits longer than this for the first byte of the answer.
 pub const MAX_JUDGING_TIME: Duration = Duration::from_secs(10);
 
 /// Whether the store holds `hash` whole. Any one copy is enough, of the object and of each base.
@@ -124,8 +124,8 @@ impl HeldWhole {
     }
 }
 
-/// What [`judge`] or [`read_back`] found of the objects asked about. One in neither set is not held,
-/// or to [`read_back`] could not be read.
+/// What [`judge`] or [`read_back`] found of the objects asked about. One in neither set is not
+/// held, or to [`read_back`] could not be read.
 pub struct Judged {
     /// Held whole, and read back.
     pub intact: HashSet<String>,
@@ -177,10 +177,10 @@ pub fn judge<'a>(
     Ok(Judged { intact, unjudged: held.cloned().collect() })
 }
 
-/// Read each of `hashes` in full and name those that read back to their hash, past the caches of this
-/// process and without loading the packs again over a damaged record, as [`judge`] does, so call
-/// `pack_utils::refresh_cached_packs` first. A read that fails for any reason leaves that one object
-/// out and no other: the client then keeps its copy, which is the safe answer.
+/// Read each of `hashes` in full and name those that read back to their hash, past the caches of
+/// this process and without loading the packs again over a damaged record, as [`judge`] does, so
+/// call `pack_utils::refresh_cached_packs` first. A read that fails for any reason leaves that one
+/// object out and no other: the client then keeps its copy, which is the safe answer.
 ///
 /// # Arguments
 /// * `is_time_up` - Asked after each object. At least one is always settled.
@@ -604,7 +604,8 @@ pub(crate) mod tests {
 
     /// A base this process read before it was damaged does not vouch for the delta on it.
     ///
-    /// Revert: drop `FreshReads` from any of the three functions → the cached base rebuilds the object → red.
+    /// Revert: drop `FreshReads` from any of the three functions → the cached base rebuilds the
+    /// object → red.
     #[test]
     fn a_base_read_before_it_was_damaged_does_not_keep_a_delta_intact() {
         let (root, _scope) = warehouse("intact-cached-base");

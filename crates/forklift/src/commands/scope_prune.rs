@@ -25,8 +25,9 @@ const ASKS_REMOTE: &str = "\"forklift scope prune\" asks the remote which histor
 /// correct — freed objects read as sealed-but-unfetched, never as missing. Nothing is destroyed
 /// on the origin, and nothing is freed that the origin does not hold: it asks the remote for its
 /// pallet heads first, and keeps whatever history they do not reach needs under the path — work
-/// stacked here and never lifted — then which objects under the path it can serve, and keeps the rest
-/// with the folders above them, so everything freed is re-fetchable with `scope fetch` (FORK-251).
+/// stacked here and never lifted — then which objects under the path it can serve, and keeps the
+/// rest with the folders above them, so everything freed is re-fetchable with `scope fetch`
+/// (FORK-251).
 ///
 /// It is also **resumable**: a path already outside the fetch scope — because an earlier prune
 /// narrowed it there but was killed before it finished freeing everything — is not refused as
@@ -53,8 +54,8 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // remote that cannot be reached, and again under the hold below, which is what the plan uses.
     let to_reclaim = judge_request(&paths)?.to_reclaim;
 
-    // Tried and let go again: the remote may read for long, so a store in use is refused before it is
-    // asked. Taken below for the plan, which a store that became busy meanwhile still refuses.
+    // Tried and let go again: the remote may read for long, so a store in use is refused before it
+    // is asked. Taken below for the plan, which a store that became busy meanwhile still refuses.
     drop(StoreAccessLock::try_exclusive()?);
 
     // The remote is asked next, outside the store hold, so a slow remote never keeps other bays'
@@ -297,8 +298,8 @@ pub(crate) struct ScopePruneReport {
     /// copy.
     kept_withheld: usize,
 
-    /// Candidates kept because the remote did not confirm it can serve them or content beneath them,
-    /// though its history names them: the copy here may be the last good one.
+    /// Candidates kept because the remote did not confirm it can serve them or content beneath
+    /// them, though its history names them: the copy here may be the last good one.
     kept_unconfirmed: usize,
 
     /// Candidates kept because lifting history the remote does not hold reads them: work stacked
