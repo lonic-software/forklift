@@ -1914,7 +1914,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// may name 512 objects of up to 64 MiB each, and the function has neither the memory nor the
     /// time for that. It always looks for the first requested object, and the byte budget never
     /// stops an answer that carries nothing. The deadline stops it only where it would read from
-    /// the store again: up to there, objects already read and objects the scratch holds are still
+    /// the store again: up to there, objects already read and those the scratch may give are still
     /// carried. An answer that stopped before looking for every requested object is marked with why
     /// it stopped — whether or not the store holds the ones it skipped, which it did not stop to
     /// find out. A budget cut sends the client back for the rest; a deadline cut sends it to
@@ -1968,11 +1968,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     break;
                 }
 
-                // Either way the bytes are verified against the hash before they enter the bundle:
-                // the scratch verified them when it stored them.
+                // The scratch verified what it holds when it stored it, and `check_and_mirror`
+                // verifies what the store gives, so no unverified bytes enter the bundle.
                 let mirrored = mirrored_copy(hash).map_err(HeadError::internal)?;
 
-                // Neither in the scratch nor in hand, so it takes another read from the store.
+                // No copy to carry from the scratch and none in hand: it takes another read from
+                // the store.
                 if mirrored.is_none() && index > 0 && !ahead.holds(hash) {
                     cut = self.batch_answer_cut(&bundle, true);
                     if cut.is_some() {
@@ -2550,8 +2551,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 /// The copy of `hash` a `batch` may carry from the current scratch: `None` for an object it lacks,
 /// for a copy that no longer reads, which is dropped, and for any chunk.
 ///
-/// A chunk is carried from the store alone. Once a round has deleted a removed file's chunks, only
-/// their absence from the store tells that they are gone, and a scratch may outlive the round.
+/// A chunk is carried from the store alone. Once a round has deleted a removed file's chunks,
+/// nothing refuses them by hash, since another file may name them again: only the store tells
+/// whether they are gone, and a scratch may outlive the round.
 fn mirrored_copy(hash: &str) -> Result<Option<Vec<u8>>, String> {
     if !file_utils::does_object_exist(hash)? {
         return Ok(None);
