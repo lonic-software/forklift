@@ -19,7 +19,9 @@
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::error::{CoreError, RefusalCode};
 use crate::util::lock_utils::{RefLock, StoreAccessLock};
-use crate::util::{file_utils, object_utils, pack_utils, scope_utils, sealed_utils, unavailable};
+use crate::util::{
+    file_utils, object_utils, pack_utils, scope_utils, sealed_utils, unavailable, whole_objects,
+};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
 
@@ -103,8 +105,9 @@ pub(crate) fn refill_recorded(hash: &str) -> Result<bool, String> {
     refill_with(HOOK.get(), &[hash.to_string()])
 }
 
-/// A mutation's presence phase: in a cache warehouse, fetch every one of `hashes` that is absent
-/// and recorded, in one batch, so the reads that follow find them held. Run before the mutation
+/// A mutation's presence phase: in a cache warehouse, fetch every one of `hashes` that is absent,
+/// or a delta whose base is lost, and recorded, in one batch, so the reads that follow find them
+/// held. Run before the mutation
 /// changes anything, so an origin that cannot be reached refuses it with nothing changed. Anything
 /// else absent is left for the read to report. Elsewhere, nothing.
 ///
@@ -129,7 +132,7 @@ fn ensure_with<'a>(
     let mut absent: Vec<String> = Vec::new();
 
     for hash in hashes {
-        if seen.insert(hash) && !file_utils::raw_object_present(hash)? {
+        if seen.insert(hash) && !whole_objects::is_held_whole(hash)? {
             absent.push(hash.to_string());
         }
     }
@@ -370,12 +373,12 @@ fn refill_with(hook: Option<&FetchHook>, absent: &[String]) -> Result<bool, Stri
     Ok(true)
 }
 
-/// Those of `hashes` the store still lacks.
+/// Those of `hashes` the store still does not hold whole.
 fn still_absent(hashes: &[String]) -> Result<Vec<String>, String> {
     let mut absent: Vec<String> = Vec::new();
 
     for hash in hashes {
-        if !file_utils::raw_object_present(hash)? {
+        if !whole_objects::is_held_whole(hash)? {
             absent.push(hash.clone());
         }
     }
@@ -936,5 +939,27 @@ mod tests {
         assert!(failed.contains("corrupt") && failed.contains(&fixture.web), "{}", failed);
         assert!(held(&fixture.root) && !held(&fixture.web));
         assert_recorded(&[&fixture.web]);
+    }
+
+    /// A recorded object held only as a delta whose base is lost is fetched by the presence phase,
+    /// and is still absent when the origin does not send it.
+    #[test]
+    fn a_recorded_object_whose_delta_base_is_lost_is_fetched() {
+        use crate::util::whole_objects::tests::{is_readable, put_on_a_lost_base};
+
+        let _fixture = fixture("lost-base");
+        let object = LooseObjectBuilder::build_blob(&Blob { content: b"on a lost base".to_vec() });
+        sealed_utils::append(&[(SealOp::Record, &object.hash)]).unwrap();
+        put_on_a_lost_base(&object);
+
+        let (silent, _) = sending(Vec::new(), || Fetched::Done);
+        let unsent = ensure_with(Some(&silent), [object.hash.as_str()]).unwrap_err();
+        assert!(unsent.contains("the origin did not send it"), "{}", unsent);
+
+        let (hook, calls) =
+            sending(vec![(object.hash.clone(), object.content.clone())], || Fetched::Done);
+        ensure_with(Some(&hook), [object.hash.as_str()]).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(is_readable(&object));
     }
 }

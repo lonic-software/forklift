@@ -1178,6 +1178,67 @@ fn lift_franchise_lower_round_trip() {
     assert!(stdout(&lowered_again).contains("Already up to date"), "{}", stdout(&lowered_again));
 }
 
+/// A clone that holds a new version of a file only as a delta whose base is lost gets a readable
+/// copy from `lower`, and the file with it.
+#[test]
+fn a_lower_replaces_an_object_whose_delta_base_is_lost() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::blob::Blob;
+    use forklift_core::util::file_utils;
+    use forklift_core::util::pack_utils::{IngestBase, IngestStored, StoreIngest};
+
+    let area = TestArea::new("lower-lost-base");
+    let server = Server::start(&area, None);
+    prepare_warehouse(&area, "a", &server.url);
+    area.write_file("a/f.txt", "first\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "first"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+
+    let lost: String = (0..2000).map(|n| format!("line {}\n", n)).collect();
+    let new = format!("{}a changed end\n", lost);
+    let blob = |content: &str| {
+        LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() })
+    };
+    let (base, target) = (blob(&lost), blob(&new));
+    {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("b"));
+        let packs = || -> std::collections::BTreeSet<PathBuf> {
+            let folder = area.path("b/.forklift/objects/pack");
+            let entries = std::fs::read_dir(folder).into_iter().flatten();
+            entries.map(|entry| entry.unwrap().path()).collect()
+        };
+        let before = packs();
+        let mut ingest = StoreIngest::new().unwrap();
+        ingest.store(&base).unwrap();
+        ingest.finish().unwrap();
+        let of_base: Vec<PathBuf> = packs().difference(&before).cloned().collect();
+        assert!(!of_base.is_empty(), "the base has a pack of its own to lose");
+
+        let mut ingest = StoreIngest::new().unwrap();
+        let on_base = IngestBase { hash: &base.hash, bytes: &base.content, depth: 0 };
+        let stored = ingest.store_with_base(&target, Some(on_base)).unwrap();
+        assert_eq!(stored, IngestStored::Delta { depth: 1 });
+        ingest.finish().unwrap();
+        for pack in of_base {
+            file_utils::remove_file(pack).unwrap();
+        }
+        assert!(file_utils::does_object_exist(&target.hash).unwrap());
+        assert!(file_utils::retrieve_object_by_hash_uncached(&target.hash).is_err());
+    }
+
+    area.write_file("a/f.txt", &new);
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "second"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    assert_success(&area.forklift("b", &["lower"]));
+    assert_eq!(area.read_file("b/f.txt"), new);
+    let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("b"));
+    file_utils::retrieve_object_by_hash_uncached(&target.hash).unwrap();
+}
+
 /// A pass-through HTTP proxy in front of a real server that answers every batch fetch with a `404`,
 /// as a remote without the batch endpoint would.
 struct BatchlessProxy {

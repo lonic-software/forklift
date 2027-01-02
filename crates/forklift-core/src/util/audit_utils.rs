@@ -16,7 +16,7 @@ use crate::util::sealed_utils::{At, Held, Tolerated};
 use crate::util::withholding::{ChunkDigest, WithheldSet};
 use crate::util::{
     cache_miss, fanout_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils,
-    redaction_utils, sign_utils,
+    redaction_utils, sign_utils, whole_objects,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
@@ -4057,9 +4057,9 @@ fn sealed_absent(
 /// count is always reported exactly regardless.
 const MAX_NAMED_MISSING_CHUNKS: usize = 32;
 
-/// The serial chunk-presence probe every non-AWS head uses. A chunk is present iff its object is on
-/// disk (or in a pack) — a microsecond lookup, so there is nothing to parallelize; it returns the
-/// absent subset, in the given order. The AWS serverless head overrides this *shape* with a
+/// The serial chunk-presence probe every non-AWS head uses. A chunk is present iff the store holds
+/// it whole ([`whole_objects::is_held_whole`]) — a microsecond lookup, so there is nothing to
+/// parallelize; it returns the absent subset, in the given order. The AWS serverless head overrides this *shape* with a
 /// bounded-concurrency batch of S3 `HEAD`s ([`crate`]-external: `ObjectStore::objects_missing`),
 /// where a probe is a network round trip and a large recipe lists thousands of chunks — the whole
 /// reason the seam is a bulk `&[hash] -> missing` call rather than a per-hash existence check.
@@ -4067,7 +4067,7 @@ fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, (Option<String
     let mut missing = Vec::new();
 
     for chunk in chunks {
-        if !file_utils::does_object_exist(chunk).map_err(|error| (Some(chunk.clone()), error))? {
+        if !whole_objects::is_held_whole(chunk).map_err(|error| (Some(chunk.clone()), error))? {
             missing.push(chunk.clone());
         }
     }
@@ -4076,9 +4076,10 @@ fn local_chunks_missing(chunks: &[String]) -> Result<Vec<String>, (Option<String
 }
 
 /// The local object store's presence probe for a walk that reads no kinds: the local audit and the
-/// client's ref gate, which walk history this store already accepted.
+/// client's ref gate, which walk history this store already accepted. A delta whose base is lost is
+/// absent, since no read can serve it.
 fn local_presence(hash: &str) -> Result<ObjectProbe, String> {
-    file_utils::does_object_exist(hash).map(ObjectProbe::presence)
+    whole_objects::is_held_whole(hash).map(ObjectProbe::presence)
 }
 
 /// [`local_chunks_missing`] as a bulk chunk probe that reads no kinds.
@@ -8737,5 +8738,64 @@ pub(crate) mod tests {
         }
 
         file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// A file or a chunk held only as a delta whose base is lost is missing to the check of a new
+    /// ref head and to `audit`.
+    #[test]
+    fn a_closure_with_a_lost_delta_base_is_incomplete() {
+        use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::enums::dir_entry_type::DirEntryType;
+        use crate::model::recipe::{Recipe, RecipeChunk};
+        use crate::model::{blob::Blob, chunk::Chunk, parcel::Parcel, tree_item::TreeItem};
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let content = b"the only content".to_vec();
+        let size = content.len() as u64;
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: content.clone() });
+        let chunk = LooseObjectBuilder::build_chunk(&Chunk { content });
+        let mut recipe = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "f".repeat(64),
+            total_size: size,
+            chunks: vec![RecipeChunk { hash: chunk.hash.clone(), size }],
+        });
+
+        for (broken, file, kind) in [
+            (&blob, blob.hash.clone(), DirEntryType::Normal),
+            (&chunk, recipe.hash.clone(), DirEntryType::NormalChunked),
+        ] {
+            let _scratch = Scratch::new("closure-lost-base");
+            recipe.store().unwrap();
+            put_on_a_lost_base(broken);
+            let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+            tree.add_child(TreeItem::new("f".to_string(), file, kind));
+            let mut tree = LooseObjectBuilder::build_tree(&tree);
+            tree.store().unwrap();
+            let mut head = LooseObjectBuilder::build_parcel(&Parcel {
+                tree_hash: tree.hash.clone(),
+                parents: Vec::new(),
+                actions: Vec::new(),
+                description: None,
+            });
+            head.store().unwrap();
+            let scope = PathScope::full();
+            let checks = || {
+                [
+                    verify_ref_head_closure(&head.hash, &[], None, &scope, None),
+                    verify_parcel_closure_scoped(&head.hash, None, &scope, false, None),
+                ]
+            };
+
+            for checked in checks() {
+                let missing = checked.unwrap_err();
+                assert!(
+                    missing.contains(&broken.hash) && missing.contains("missing"),
+                    "{}",
+                    missing
+                );
+            }
+            object_utils::store_object_bytes(&broken.hash, &broken.content).unwrap();
+            assert_eq!(checks(), [Ok(()), Ok(())]);
+        }
     }
 }

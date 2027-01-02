@@ -2,7 +2,8 @@
 //! from. A packed delta whose base is lost is present, as `file_utils::does_object_exist` answers,
 //! and yet no read can serve it.
 //!
-//! This is the question for a write about to be skipped. Code that must not lose sight of bytes on
+//! This is the question for a write or a fetch about to be skipped, and for whether history or staged
+//! work is complete. Code that must not lose sight of bytes on
 //! disk, such as a sweep or a redaction, asks for presence instead.
 //!
 //! [`is_held_whole`] reads no content, so a copy damaged past its first bytes counts as held. It
@@ -163,7 +164,7 @@ fn reading_of(hash: &str) -> Reading {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::builder::object::loose_object_builder::LooseObjectBuilder;
     use crate::globals::StorageRootScope;
@@ -212,11 +213,20 @@ mod tests {
         write_named_pack(&[(object.hash.clone(), record), (filler.hash, filler_record)]);
     }
 
+    /// Put `object` in the store as a delta on an object the store lacks, and nothing else of it:
+    /// present, and no read can serve it.
+    pub(crate) fn put_on_a_lost_base(object: &LooseObject) {
+        let base = LooseObjectBuilder::build_blob(&Blob { content: object.hash.clone().into() });
+        pack(object, Some(&base));
+        assert!(file_utils::does_object_exist(&object.hash).unwrap());
+        assert!(!is_readable(object));
+    }
+
     fn put_loose(object: &LooseObject) {
         object_utils::force_store_object_bytes(&object.hash, &object.content).unwrap();
     }
 
-    fn is_readable(object: &LooseObject) -> bool {
+    pub(crate) fn is_readable(object: &LooseObject) -> bool {
         file_utils::retrieve_object_by_hash_uncached(&object.hash).is_ok()
     }
 

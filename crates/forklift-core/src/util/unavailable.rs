@@ -31,7 +31,7 @@
 use crate::globals;
 use crate::util::lock_utils::{RefLock, StoreAccessExclusive};
 use crate::util::withholding::ChunkDigest;
-use crate::util::{file_utils, gc_utils, object_utils, record_utils, withholding};
+use crate::util::{file_utils, gc_utils, object_utils, record_utils, whole_objects, withholding};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -88,10 +88,10 @@ impl UnavailableSet {
         self.entries.get(hash).map(|entry| &entry.digest)
     }
 
-    /// Whether a file of content `hash` is left out here: the record lists it and the store lacks
-    /// it. Only a listed hash is probed.
+    /// Whether a file of content `hash` is left out here: the record lists it and the store does not
+    /// hold it whole. Only a listed hash is probed.
     pub fn lacks(&self, hash: &str) -> Result<bool, String> {
-        Ok(self.contains(hash) && !file_utils::does_object_exist(hash)?)
+        Ok(self.contains(hash) && !whole_objects::is_held_whole(hash)?)
     }
 
     /// Whether nothing is recorded.
@@ -239,8 +239,8 @@ fn salvage(bytes: &[u8]) -> (UnavailableSet, usize) {
     (UnavailableSet { entries: entries.into_iter().collect() }, dropped)
 }
 
-/// How many of the record's entries the store lacks: content its history may name that this
-/// warehouse cannot serve. An entry whose object is present counts nothing.
+/// How many of the record's entries the store does not hold whole: content its history may name that
+/// this warehouse cannot serve.
 ///
 /// # Returns
 /// * `Ok(usize)`   - The count.
@@ -250,12 +250,18 @@ pub fn absent_count() -> Result<usize, String> {
     let mut absent = 0;
 
     for (hash, _) in read_unavailable()?.entries() {
-        if !file_utils::is_present_for_sweep(hash)? {
+        if !is_held(hash)? {
             absent += 1;
         }
     }
 
     Ok(absent)
+}
+
+/// Whether the store holds `hash` whole, so its entry is out of date. An object only an unreadable
+/// pack index might hold is an error, never an absence.
+fn is_held(hash: &str) -> Result<bool, String> {
+    Ok(file_utils::is_present_for_sweep(hash)? && whole_objects::is_held_whole(hash)?)
 }
 
 /// The `content_withheld` refusal of a read that found `hash` held nowhere in the store, when it is
@@ -404,19 +410,19 @@ fn drop_where(mut drop: impl FnMut(&str) -> Result<bool, String>) -> Result<usiz
     Ok(dropped)
 }
 
-/// Drop every entry whose object the store holds: the content is no longer unavailable here. An
+/// Drop every entry whose object the store holds whole: the content is no longer unavailable here. An
 /// object only an unreadable pack index might hold is not present, and fails the step.
 ///
 /// # Returns
 /// * `Ok(usize)`   - How many entries were dropped.
 /// * `Err(String)` - As [`drop_where`], or the store could not be consulted.
 pub fn drop_present() -> Result<usize, String> {
-    drop_where(file_utils::is_present_for_sweep)
+    drop_where(is_held)
 }
 
-/// Drop every entry whose object is present, and, when the live walk was whole
-/// ([`gc_utils::LiveSet::whole`]), every one
-/// whose object is absent and that nothing the live set's roots reach names (every pallet, meta and
+/// Drop every entry whose object is held whole, and, when the live walk was whole
+/// ([`gc_utils::LiveSet::whole`]), every one whose object is absent and that nothing the live set's
+/// roots reach names (every pallet, meta and
 /// tombstoned head, held head a pallet ref's copy names, haul head, mirror root, bay root, trust pin
 /// and staged shard), read
 /// fail-closed. It takes exclusive store access, held
@@ -440,15 +446,13 @@ pub fn prune(hold: &StoreAccessExclusive) -> Result<usize, String> {
 /// [`prune`], against `live`, a live set the caller computed under `_hold`. When its walk was not
 /// whole, stopped at an absent tree or at an absent parcel the sealed record holds, an entry it did
 /// not mark may sit below that boundary, and a refill there pushes absent children down into the
-/// sealed record, which must never hold unavailable content: so only present entries are dropped
+/// sealed record, which must never hold unavailable content: so only entries held whole are dropped
 /// then.
 pub(crate) fn prune_against(
     _hold: &StoreAccessExclusive,
     live: &gc_utils::LiveSet,
 ) -> Result<usize, String> {
-    drop_where(|hash| {
-        Ok(file_utils::is_present_for_sweep(hash)? || (live.whole && !live.contains(hash)))
-    })
+    drop_where(|hash| Ok(is_held(hash)? || (live.whole && !live.contains(hash))))
 }
 
 #[cfg(test)]

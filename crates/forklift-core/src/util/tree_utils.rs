@@ -11,7 +11,7 @@ use crate::types::task::Task;
 use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::{
     alias_utils, audit_utils, fanout_utils, file_utils, inventory_utils, merge_utils, object_utils,
-    unavailable,
+    unavailable, whole_objects,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -455,8 +455,8 @@ const PARALLEL_PROBE_THRESHOLD: usize = 256;
 /// staged work under a remedy that cannot clear them. A recipe that is present but unreadable
 /// fails the same way, unclassified: `unload` then `load` cannot repair it, because a
 /// store skips writing an object whose hash is already present, so its error names only
-/// `unload` to leave the file out. The check is for presence: see
-/// [`probe_staged_object`] for what a present but damaged object gets.
+/// `unload` to leave the file out. No content is judged: see [`probe_staged_object`] for what a
+/// damaged object gets.
 ///
 /// # Arguments
 /// * `root`           - The built root, as [`build_tree_from_inventory_deferred`] returned it
@@ -490,7 +490,7 @@ pub fn require_staged_content_present(
         .collect();
     wanted.sort_unstable();
     wanted.dedup();
-    let present = probe_all(&wanted, |chunk| file_utils::does_object_exist(chunk))?;
+    let present = probe_all(&wanted, |chunk| whole_objects::is_held_whole(chunk))?;
     let absent: HashSet<&str> = wanted
         .iter()
         .zip(present)
@@ -649,11 +649,12 @@ fn probe_all<T: Sync, R: Send>(
 /// Probe one changed file's object: present, absent, or for a chunked file its recipe's chunk
 /// list. `Err` when the store could not be consulted, or the recipe is present and cannot be read.
 ///
-/// Presence only, not integrity: a blob or chunk that is present but damaged is not read here,
-/// and surfaces at `restore` or `audit --full`. A recipe is read because its chunks are named in
+/// A delta whose base is lost is absent: no read can serve it, and a `load` stores it again. Content
+/// is not judged: a blob or chunk whose bytes are damaged is not read here, and surfaces at
+/// `restore` or `audit --full`. A recipe is read because its chunks are named in
 /// it, so damage to it is caught on the way.
 fn probe_staged_object(path: &str, hash: &str, chunked: bool) -> Result<StagedObject, String> {
-    if !file_utils::does_object_exist(hash)? {
+    if !whole_objects::is_held_whole(hash)? {
         return Ok(StagedObject::Absent);
     }
 
@@ -1362,6 +1363,46 @@ mod tests {
                 assert_eq!(next_step, "forklift heal");
             }
             other => panic!("expected an object_unreadable refusal, got {:?}", other),
+        }
+    }
+
+    /// A staged file, or a chunk of one, held only as a delta whose base is lost is missing
+    /// content, and storing it again, as the named `unload` and `load` do, clears the refusal.
+    #[test]
+    fn staged_content_whose_delta_base_is_lost_is_missing() {
+        use crate::model::chunk::Chunk;
+        use crate::model::recipe::{Recipe, RecipeChunk};
+        use crate::util::whole_objects::tests::put_on_a_lost_base;
+
+        let _scratch = Scratch::new("staged-lost-base");
+        let content = b"staged".to_vec();
+        let size = content.len() as u64;
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: content.clone() });
+        let chunk = LooseObjectBuilder::build_chunk(&Chunk { content });
+        let mut recipe = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "f".repeat(64),
+            total_size: size,
+            chunks: vec![RecipeChunk { hash: chunk.hash.clone(), size }],
+        });
+        recipe.store().unwrap();
+
+        for (broken, file, kind) in [
+            (&blob, &blob.hash, DirEntryType::Normal),
+            (&chunk, &recipe.hash, DirEntryType::NormalChunked),
+        ] {
+            put_on_a_lost_base(broken);
+            let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+            root.add_child(TreeItem::new("f".to_string(), file.clone(), kind));
+
+            match require_staged_content_present(&root, None) {
+                Err(CoreError::Refusal { code, message, .. }) => {
+                    assert_eq!(code, RefusalCode::StagedContentMissing, "{}", message);
+                    assert!(message.contains(&broken.hash), "{}", message);
+                }
+                other => panic!("expected a staged_content_missing refusal, got {:?}", other),
+            }
+            object_utils::store_object_bytes(&broken.hash, &broken.content).unwrap();
+            require_staged_content_present(&root, None).unwrap();
         }
     }
 }
