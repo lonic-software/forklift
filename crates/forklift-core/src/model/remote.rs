@@ -15,18 +15,13 @@ pub const PROTOCOL_VERSION: &str = "2026-07-05";
 pub const REFUSAL_NOT_AN_OBJECT_HASH: &str =
     "A hash in the request is not an object hash (64 lowercase hex characters).";
 
-/// The largest number of hashes accepted by one `POST /v1/objects/batch` request, or by one lift
-/// commit over both its lists; clients batch larger sets.
-pub const MAX_BATCH_HASHES: usize = 10_000;
-
-/// The largest number of hashes accepted by one `POST /v1/objects/missing` request; clients batch
-/// larger sets. Smaller than [`MAX_BATCH_HASHES`] because `forklift-server` reads the objects it is
-/// asked about before its first byte of answer, while the client waits.
-pub const MAX_MISSING_BATCH: usize = 1_000;
+/// The largest number of hashes accepted by one `POST /v1/objects/missing` request;
+/// clients batch larger sets.
+pub const MAX_MISSING_BATCH: usize = 10_000;
 
 /// The largest number of hashes accepted by one `POST /v1/objects/upload-targets` request —
-/// smaller than [`MAX_BATCH_HASHES`] because, unlike `missing`'s bare-hash answer, this
-/// endpoint answers with a presigned URL per requested hash. A `MAX_BATCH_HASHES`-sized
+/// smaller than [`MAX_MISSING_BATCH`] because, unlike `missing`'s bare-hash answer, this
+/// endpoint answers with a presigned URL per requested hash. A `MAX_MISSING_BATCH`-sized
 /// request would answer with several megabytes of JSON (~500-byte presigned URLs × 10 000
 /// keys) — at or over a Lambda synchronous response's ~6 MB limit. 1 000 keeps a max-size
 /// response comfortably under 1 MB while staying well above what one lift session needs in
@@ -451,7 +446,7 @@ pub struct UploadTargetsRequest {
 /// The response of `POST /v1/objects/upload-targets`: one verdict per requested hash, so a
 /// client learns in a single body-less round trip what to skip, what to send straight to
 /// storage, and what to hand the control plane. It subsumes `POST /v1/objects/missing` for
-/// the upload path.
+/// the upload path. A client refuses an answer that leaves out an object it asked about.
 #[derive(Serialize, Deserialize)]
 pub struct UploadTargetsResponse {
     /// Objects the remote already has at their canonical key. Do not upload them.
@@ -471,6 +466,12 @@ pub struct UploadTargetsResponse {
     /// that withholds none of those asked about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withheld: Vec<String>,
+
+    /// Objects the head holds and had no time to read, so it cannot say yet whether they are
+    /// `present`: ask about them again. Each answer settles at least one object. Empty, and left
+    /// out, from a head that read all it had to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unjudged: Vec<String>,
 }
 
 /// The body of `POST /v1/pallets/{name}` — the CAS ref update.
@@ -521,7 +522,7 @@ pub struct CommitLiftRequest {
 
     /// Whether more commit batches follow for this same lift session. A lift touching a maximal
     /// chunked file lists too many chunk hashes for one request (Lambda's ~6 MB synchronous body),
-    /// so the client paginates `control_plane`/`blobs` at [`MAX_BATCH_HASHES`] and sends
+    /// so the client paginates `control_plane`/`blobs` at [`MAX_MISSING_BATCH`] and sends
     /// `more: true` on every batch but the last. The head verifies/presence-checks each batch, but
     /// gates its end-of-session staging sweep (`discard_session`) on the **final** batch only
     /// (`more: false`) — otherwise an early batch's sweep would delete chunks a later batch still

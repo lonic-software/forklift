@@ -6991,7 +6991,7 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
 /// fetch all of it. The same holds where the remote's office has to move to the adopted head first.
 // Revert: drop the re-genesis's history check from `put_trust` → the anchor lands, 201.
 // Revert: drop the upload from `send_reset` → the lift is refused.
-// Revert: `held_intact` asks for presence alone → the lift offers a damaged object nowhere, refused.
+// Revert: `judge` asks for presence alone → the lift offers a damaged object nowhere, refused.
 #[test]
 fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
     for (lost, behind, is_damaged) in [

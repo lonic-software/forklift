@@ -441,13 +441,12 @@ repeat it back. The object store answers for that spelling alone.
 
 ### `POST /v1/objects/missing`
 
-Body: `{"hashes": ["<hash>", …]}` (at most 1 000 per request — batch larger sets).
+Body: `{"hashes": ["<hash>", …]}` (at most 10 000 per request — batch larger sets).
 Response: `{"missing": ["<hash>", …]}` — the subset the remote does not have and would take. Used
 by `lift` to negotiate what to upload. A withheld hash is never listed, held or not. An object the
 remote stores only as a delta whose base it has lost counts as one it does not have, here and in
-`upload-targets`, and its upload is stored. On `forklift-server` so does an object whose stored
-bytes are damaged: it reads every object it is asked about before it answers, except that it judges
-file content over 1 MiB by the object's header alone unless it stores the object as a delta. The serverless head answers by the object's key in its store.
+`upload-targets`, and its upload is stored. No content is read for this answer, so an object whose
+stored bytes are damaged is not listed; `upload-targets` is what notices one.
 
 Any other chunk of a redacted or withheld file is listed while the head withholds it to delete that
 file's chunks. On the serverless head that includes one it has not decided yet, which `GET` answers
@@ -469,20 +468,28 @@ Response — one verdict per hash, and not a single object body sent to learn it
   "present": ["<hash>", …],
   "targets": { "<hash>": "<presigned PUT url>", … },
   "direct":  ["<hash>", …],
-  "withheld": ["<hash>", …]
+  "withheld": ["<hash>", …],
+  "unjudged": ["<hash>", …]
 }
 ```
 
-`present` are objects the remote already has (do not upload them; this call subsumes `missing`
+Every hash asked about is in exactly one of the lists, and the client refuses an answer that leaves
+one out or names it twice. `present` are objects the remote already has (do not upload them; this call subsumes `missing`
 on the upload path). `targets` are
 presigned `PUT`s into the session's **staging prefix** — the bytes go straight to storage,
 bypassing the control plane, and are not fetchable until the session commit promotes them.
 `direct` are objects to `PUT` to `/v1/objects/{hash}` as usual, for the head to verify
 inline. `withheld` (additive) are objects the head's host withholds: not uploaded, and a ref
-update may name them all the same; the field is left out when empty. A hash in none of the lists
-is not uploaded either, so a client that does not know `withheld` behaves the same.
+update may name them all the same; the field is left out when empty. `unjudged` (also left out when
+empty) are objects the head holds and had no time to read: the client asks about them again, in the
+same session, until none is left. An answer settles at least one object, or the client refuses it.
 
-A direct head (`forklift-server`) answers with every missing hash in `direct` and an empty
+`forklift-server` reads an object before it calls it `present`, so one whose stored bytes are damaged
+is answered `direct`, and the upload replaces it. File content over 1 MiB is judged by the object's
+header alone, unless it is stored as a delta. It reads for up to 10 seconds per request. The
+serverless head answers by the object's key in its store and sends no `unjudged`.
+
+A direct head (`forklift-server`) answers with every hash it wants in `direct` and an empty
 `targets`, so one client code path serves both heads. Without this call, a client uploading
 to a storage-backed head must send each body to the control plane only to be answered `307`
 — paying for the bytes twice, through a request-size limit the byte plane exists to avoid.

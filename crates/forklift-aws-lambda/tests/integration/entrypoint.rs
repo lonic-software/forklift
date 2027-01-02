@@ -31,7 +31,7 @@ use forklift_aws_lambda::{AuthConfig, Credentials, Head, Routing, TokenDigest, h
 use forklift_core::globals::StorageRootScope;
 use forklift_core::model::remote::{
     BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, HoldAnswer,
-    HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_BATCH_HASHES,
+    HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_MISSING_BATCH,
     MissingObjectsRequest, MissingObjectsResponse, RefUpdateRequest, ResolveResponse,
     TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo,
 };
@@ -830,8 +830,8 @@ fn upload_targets_negotiates_over_http() {
 }
 
 /// Review fix: `upload-targets` has its own, smaller batch cap than the protocol's shared
-/// `MAX_BATCH_HASHES` (10 000) — each response entry carries a presigned URL, not a bare hash,
-/// so a `MAX_BATCH_HASHES`-sized request would answer with several megabytes of JSON, at or
+/// `MAX_MISSING_BATCH` (10 000) — each response entry carries a presigned URL, not a bare hash,
+/// so a `MAX_MISSING_BATCH`-sized request would answer with several megabytes of JSON, at or
 /// over a Lambda synchronous response's limit. A request over the router's cap is refused
 /// before `Head::upload_targets` ever runs, and the error names the cap.
 #[test]
@@ -854,22 +854,6 @@ fn upload_targets_over_the_router_cap_is_a_422_naming_the_cap() {
     let request = UploadTargetsRequest { session: "lift-1".to_string(), hashes };
     let response = fixture.call(post_json("/v1/objects/upload-targets", &request));
     assert_eq!(status(&response), 200, "exactly at the cap is still accepted");
-}
-
-/// `missing` takes 1,000 hashes, fewer than the 10,000 of `objects/batch`.
-#[test]
-fn missing_over_its_cap_is_a_422_naming_the_cap() {
-    let fixture = Fixture::staging();
-    for (count, expected) in [(1000, 200), (1001, 422)] {
-        let hashes: Vec<String> = (0..count).map(|i| format!("{:064x}", i)).collect();
-        let request = MissingObjectsRequest { hashes };
-        let response = fixture.call(post_json("/v1/objects/missing", &request));
-        assert_eq!(status(&response), expected, "{} hashes", count);
-        if expected == 422 {
-            let error: serde_json::Value = body_json(&response);
-            assert!(error["error"].as_str().unwrap().contains("At most 1000 hashes"), "{}", error);
-        }
-    }
 }
 
 /// The full staged-commit path over HTTP: a corrupt object refuses the commit (422), a clean
@@ -939,19 +923,20 @@ fn a_not_ready_commit_is_a_503_with_the_commit_header_and_retry_after() {
 }
 
 /// Review fix: `commit_lift` had no batch cap at all (every other list-taking route enforces the
-/// protocol's shared `MAX_BATCH_HASHES` inside `Head`). A request whose `control_plane` and
+/// protocol's shared `MAX_MISSING_BATCH` inside `Head`). A request whose `control_plane` and
 /// `blobs` lists together exceed the cap is refused with a 422 before `Head::commit_lift` runs.
 #[test]
 fn commit_lift_over_the_shared_cap_is_a_422() {
     let fixture = Fixture::staging();
 
-    // The combined length is one over `MAX_BATCH_HASHES`; the two lists individually stay
+    // The combined length is one over `MAX_MISSING_BATCH`; the two lists individually stay
     // under it, proving the cap applies to their sum, not either list alone.
     let control_plane: Vec<String> =
-        (0..MAX_BATCH_HASHES / 2).map(|i| format!("{:064x}", i)).collect();
-    let blobs: Vec<String> =
-        (0..(MAX_BATCH_HASHES / 2 + 1)).map(|i| format!("{:064x}", i + MAX_BATCH_HASHES)).collect();
-    assert!(control_plane.len() + blobs.len() > MAX_BATCH_HASHES);
+        (0..MAX_MISSING_BATCH / 2).map(|i| format!("{:064x}", i)).collect();
+    let blobs: Vec<String> = (0..(MAX_MISSING_BATCH / 2 + 1))
+        .map(|i| format!("{:064x}", i + MAX_MISSING_BATCH))
+        .collect();
+    assert!(control_plane.len() + blobs.len() > MAX_MISSING_BATCH);
 
     let commit = CommitLiftRequest { control_plane, blobs, more: false };
     let response = fixture.call(post_json("/v1/lift/lift-1/commit", &commit));
@@ -959,7 +944,7 @@ fn commit_lift_over_the_shared_cap_is_a_422() {
 
     let error: serde_json::Value = body_json(&response);
     let message = error["error"].as_str().expect("a JSON error body");
-    assert!(message.contains(&MAX_BATCH_HASHES.to_string()), "{}", message);
+    assert!(message.contains(&MAX_MISSING_BATCH.to_string()), "{}", message);
 }
 
 /// A `batch` over a store that offloads answers 303 (not 307 — this request is a POST, and the

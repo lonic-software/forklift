@@ -46,7 +46,7 @@ use serde::Serialize;
 
 use forklift_core::model::remote::{
     BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, ErrorResponse,
-    HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_BATCH_HASHES,
+    HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_MISSING_BATCH,
     MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest, MissingObjectsResponse, RefUpdateRequest,
     ResolveRequest, ResolveResponse, TrustAnchorDto, UploadTargetsRequest,
     distinct_resolve_identifiers,
@@ -641,11 +641,11 @@ fn reject_oversized_upload_targets(count: usize) -> HeadResult<()> {
 fn reject_oversized_commit(control_plane: usize, blobs: usize) -> HeadResult<()> {
     let total = control_plane + blobs;
 
-    if total > MAX_BATCH_HASHES {
+    if total > MAX_MISSING_BATCH {
         return Err(HeadError::unprocessable(format!(
             "At most {} hashes per commit (control-plane objects plus blobs combined); commit \
             the lift session in smaller groups.",
-            MAX_BATCH_HASHES
+            MAX_MISSING_BATCH
         )));
     }
 
@@ -1342,12 +1342,12 @@ mod tests {
         assert_eq!(error.status, crate::error::Status::Unprocessable);
         assert!(error.message.contains(&MAX_UPLOAD_TARGETS_BATCH.to_string()), "{}", error.message);
 
-        assert!(reject_oversized_commit(MAX_BATCH_HASHES, 0).is_ok());
-        assert!(reject_oversized_commit(MAX_BATCH_HASHES / 2, MAX_BATCH_HASHES / 2).is_ok());
+        assert!(reject_oversized_commit(MAX_MISSING_BATCH, 0).is_ok());
+        assert!(reject_oversized_commit(MAX_MISSING_BATCH / 2, MAX_MISSING_BATCH / 2).is_ok());
         let error =
-            reject_oversized_commit(MAX_BATCH_HASHES, 1).expect_err("over the combined cap");
+            reject_oversized_commit(MAX_MISSING_BATCH, 1).expect_err("over the combined cap");
         assert_eq!(error.status, crate::error::Status::Unprocessable);
-        assert!(error.message.contains(&MAX_BATCH_HASHES.to_string()), "{}", error.message);
+        assert!(error.message.contains(&MAX_MISSING_BATCH.to_string()), "{}", error.message);
     }
 
     // ---------------------------------------------------------------------------------

@@ -7,24 +7,25 @@
 //!
 //! [`is_held_whole`] reads no content, so a copy damaged past its first bytes counts as held. It
 //! is what local writes ask, once for every unchanged file of a `load`; damage there is `heal`'s.
-//! [`held_intact`] reads the content too. A server asks it before telling a client what to upload,
-//! and [`is_held_intact`] is what the store asks before it skips an object received on its own.
-//! Both are one check, so what a server asks for is what its store then takes.
+//! [`judge`] reads the content too. A server asks it before telling a lift what to upload, and
+//! [`is_held_intact`] is what the store asks before it skips an object received on its own. Both
+//! are one check, so what a server asks for is what its store then takes.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use crate::enums::object_type::ObjectType;
 use crate::globals::forklift_root;
-use crate::util::{fanout_utils, file_utils, object_utils, pack_utils, taint_utils};
+use crate::util::{file_utils, object_utils, pack_utils, taint_utils};
 
-/// File content longer than this is judged by its header alone in [`held_intact`], where a whole or
-/// loose copy gives it one. A packed delta has no header of its own: it is rebuilt whole, up to the
-/// size deltas are written for, as the closure check of a ref update rebuilds it.
+/// File content longer than this is judged by its header alone, where a whole or loose copy gives
+/// it one. A packed delta has no header of its own and is rebuilt whole, as the closure check of a
+/// ref update rebuilds it.
 const MAX_CONTENT_READ_BYTES: u64 = 1024 * 1024;
 
-/// How many hashes one thread of [`held_intact`] judges under one [`file_utils::FreshReads`]: the
-/// deltas among them that share a base read it once. No more than this are judged without threads.
-const HASHES_PER_GUARD: usize = 32;
+/// How long a server reads for one request ([`judge`]), past the object it is reading when the time
+/// is up. The client waits longer than this for the first byte of the answer.
+pub const MAX_JUDGING_TIME: Duration = Duration::from_secs(10);
 
 /// Whether the store holds `hash` whole. Any one copy is enough, of the object and of each base.
 /// The cost is an index lookup and a record header for each delta in the object's chain.
@@ -62,35 +63,54 @@ pub fn is_held_whole(hash: &str) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Those of `hashes` the store holds whole and can still read, each judged once, on all cores.
-/// File content over [`MAX_CONTENT_READ_BYTES`] is judged by its header where it has one; every
-/// other object is read and hashed, past the caches of this process. Call
-/// `pack_utils::refresh_cached_packs` first: a damaged record does not reload the packs here.
+/// What [`judge`] found of the objects asked about. One in neither set is not held.
+pub struct Judged {
+    /// Held whole, and read back.
+    pub intact: HashSet<String>,
+
+    /// Held whole, and not read: the time was up.
+    pub unjudged: HashSet<String>,
+}
+
+/// Judge which of `hashes` the store holds whole and can still read. Every one is asked about first
+/// without reading content, as [`is_held_whole`] asks. Those held are then read and hashed, past the
+/// caches of this process and without loading the packs again over a damaged record, so call
+/// `pack_utils::refresh_cached_packs` first. File content over [`MAX_CONTENT_READ_BYTES`] is judged
+/// by its header where it has one.
+///
+/// # Arguments
+/// * `is_time_up` - Asked after each object read. At least one is always read.
 ///
 /// # Returns
 /// * `Err(String)` - As [`is_held_whole`]. A copy that cannot be read is not held, never an error.
-pub fn held_intact<'a>(
+pub fn judge<'a>(
     hashes: impl IntoIterator<Item = &'a String>,
-) -> Result<HashSet<String>, String> {
+    mut is_time_up: impl FnMut() -> bool,
+) -> Result<Judged, String> {
+    let _fresh = file_utils::FreshReads::enter();
+    let _no_reloads = pack_utils::NoForcedReloads::enter();
     let mut seen = HashSet::new();
-    let unique: Vec<&String> = hashes.into_iter().filter(|hash| seen.insert(*hash)).collect();
-    let groups: Vec<&[&String]> = unique.chunks(HASHES_PER_GUARD).collect();
-
-    let judged = fanout_utils::fanout_map(&groups, |group| {
-        let _fresh = file_utils::FreshReads::enter();
-        let _no_reloads = pack_utils::NoForcedReloads::enter();
-        let mut held: Vec<String> = Vec::new();
-        for &hash in *group {
-            if is_held_whole(hash)? && is_readable(hash) {
-                held.push(hash.clone());
-            }
+    let mut held: Vec<&String> = Vec::new();
+    for hash in hashes {
+        if seen.insert(hash) && is_held_whole(hash)? {
+            held.push(hash);
         }
-        Ok::<_, String>(held)
-    });
-    Ok(judged.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
+    }
+
+    let mut held = held.into_iter();
+    let mut intact = HashSet::new();
+    for hash in held.by_ref() {
+        if is_readable(hash) {
+            intact.insert(hash.clone());
+        }
+        if is_time_up() {
+            break;
+        }
+    }
+    Ok(Judged { intact, unjudged: held.cloned().collect() })
 }
 
-/// [`held_intact`] for one object.
+/// Whether the store holds `hash` whole and can still read it, judged as [`judge`] does.
 pub fn is_held_intact(hash: &str) -> Result<bool, String> {
     if !is_held_whole(hash)? {
         return Ok(false);
@@ -269,7 +289,7 @@ mod tests {
     /// An object is held intact exactly when one of its copies reads back to its hash, wherever the
     /// damage is, and where none does, both ways of storing bytes from elsewhere replace it.
     ///
-    /// Revert: `held_intact` or `is_held_intact` drops `is_readable` → a damaged row is held → red.
+    /// Revert: `judge` or `is_held_intact` drops `is_readable` → a damaged row is held → red.
     /// Revert: a store asks `is_held_whole` → it skips the write → red.
     #[test]
     fn a_damaged_object_is_not_held_intact_and_a_store_replaces_it() {
@@ -313,8 +333,9 @@ mod tests {
                 let (target, base) = (version(1), version(2));
                 arrange(&target, &base);
 
-                let held = held_intact([&target.hash]).unwrap();
-                assert_eq!(held.contains(&target.hash), *is_intact, "{}", shape);
+                let judged = judge([&target.hash], || false).unwrap();
+                assert_eq!(judged.intact.contains(&target.hash), *is_intact, "{}", shape);
+                assert!(judged.unjudged.is_empty(), "{}", shape);
                 assert_eq!(is_held_intact(&target.hash).unwrap(), *is_intact, "{}", shape);
                 assert_eq!(is_readable(&target), *is_intact, "a read of {}", shape);
 
@@ -373,76 +394,58 @@ mod tests {
         put_loose_as(&base.hash, &damaged(&base));
         assert!(is_readable(&target), "the cached base still answers an ordinary read");
         assert!(!is_held_intact(&target.hash).unwrap());
-        assert!(held_intact([&target.hash]).unwrap().is_empty());
+        assert!(judge([&target.hash], || false).unwrap().intact.is_empty());
         let _ = file_utils::remove_dir_all(&root);
     }
 
-    /// A batch judges each object once whatever number it holds, on every thread in the warehouse of
-    /// the caller, and a damaged packed object does not make it load the packs again.
+    /// When the time is up, the held objects not read yet are named as such, and never an absent one,
+    /// wherever it stands in the question. One object is read even with no time at all. A damaged
+    /// packed object does not make the batch load the packs again.
     ///
-    /// Revert: drop `NoForcedReloads` → a reload for each damaged object → red.
+    /// Revert: look at the time before the first read → nothing is settled → red. Read in the one
+    /// pass that asks what is held → the absent object is left unjudged → red. Drop
+    /// `NoForcedReloads` → a reload for each damaged object → red.
     #[test]
-    fn a_batch_finds_every_damaged_object_without_reloading_the_packs() {
-        let (root, _scope) = warehouse("intact-batch");
-        let count = 2 * HASHES_PER_GUARD as u32 + 1;
-        let objects: Vec<LooseObject> = (0..count).map(version).collect();
-        let records = |at: usize, object: &LooseObject| {
-            let mut record = full_record(&object.content);
-            if at % 2 == 0 {
-                *record.last_mut().unwrap() ^= 0xff;
-            }
-            (object.hash.clone(), record)
-        };
-        let packed: Vec<_> = objects.iter().enumerate().map(|(at, o)| records(at, o)).collect();
-        write_named_pack(&packed);
+    fn what_the_time_did_not_allow_is_named_unjudged() {
+        let (root, _scope) = warehouse("judge-time");
+        let objects: Vec<LooseObject> = (0..4).map(version).collect();
+        let [first, damaged_one, damaged_two, last] = &objects[..] else { unreachable!() };
+        write_named_pack(&[
+            (first.hash.clone(), full_record(&first.content)),
+            (damaged_one.hash.clone(), full_record(&damaged(damaged_one))),
+            (damaged_two.hash.clone(), full_record(&damaged(damaged_two))),
+            (last.hash.clone(), full_record(&last.content)),
+        ]);
         pack_utils::refresh_cached_packs().unwrap();
+        let absent = version(9).hash;
+        let mut asked: Vec<&String> = objects.iter().map(|object| &object.hash).collect();
+        asked.push(&absent);
+        asked.push(&first.hash);
 
-        let hashes: Vec<&String> = objects.iter().map(|object| &object.hash).collect();
-        let sound: HashSet<String> =
-            hashes.iter().skip(1).step_by(2).map(|h| h.to_string()).collect();
-        let twice = hashes.iter().chain(&hashes).copied();
-        assert_eq!(held_intact(twice).unwrap(), sound);
-
-        // One group is judged on this thread, whose reloads are counted.
-        let before = pack_utils::tests::forced_reloads();
-        let group = &hashes[..HASHES_PER_GUARD];
-        assert_eq!(held_intact(group.iter().copied()).unwrap().len(), HASHES_PER_GUARD / 2);
-        assert_eq!(pack_utils::tests::forced_reloads() - before, 0);
-        assert!(!is_held_intact(hashes[0]).unwrap());
-        assert_eq!(pack_utils::tests::forced_reloads() - before, 1, "the count is of this thread");
-        let _ = file_utils::remove_dir_all(&root);
-    }
-
-    /// What a full request of either negotiation costs for each hash, against what the client
-    /// waits for it. Run it on demand, in release:
-    /// `cargo test --release -p forklift-core spike_fork92_presence_rate -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn spike_fork92_presence_rate() {
-        use crate::model::remote::MAX_MISSING_BATCH;
-        use crate::util::remote_utils::PRESENCE_ALLOWANCE_MS_PER_OP;
-
-        for length in [1_000, MAX_CONTENT_READ_BYTES as usize - 1] {
-            let (root, _scope) = warehouse(&format!("spike-presence-{}", length));
-            let hashes: Vec<String> = (0..MAX_MISSING_BATCH)
-                .map(|n| {
-                    // Bytes that do not compress, so that the disk gives back all of them.
-                    let mut content = vec![0; length];
-                    let mut source = blake3::Hasher::new().update(&n.to_le_bytes()).finalize_xof();
-                    source.fill(&mut content);
-                    let object = LooseObjectBuilder::build_blob(&Blob { content });
-                    put_loose(&object);
-                    object.hash
-                })
-                .collect();
-
-            let start = std::time::Instant::now();
-            assert_eq!(held_intact(&hashes).unwrap().len(), hashes.len());
-            let per_hash = start.elapsed().as_secs_f64() * 1000.0 / hashes.len() as f64;
-            println!("{} bytes each: {:.3} ms a hash", length, per_hash);
-            assert!(per_hash < PRESENCE_ALLOWANCE_MS_PER_OP);
-            let _ = file_utils::remove_dir_all(&root);
+        let set = |objects: &[&LooseObject]| -> HashSet<String> {
+            objects.iter().map(|object| object.hash.clone()).collect()
+        };
+        let reloads = pack_utils::tests::forced_reloads();
+        for (reads, intact, unjudged) in [
+            (1, set(&[first]), set(&[damaged_one, damaged_two, last])),
+            (3, set(&[first]), set(&[last])),
+            (4, set(&[first, last]), set(&[])),
+            (9, set(&[first, last]), set(&[])),
+        ] {
+            let mut read = 0;
+            let judged = judge(asked.iter().copied(), || {
+                read += 1;
+                read >= reads
+            })
+            .unwrap();
+            assert_eq!(judged.intact, intact, "{} reads", reads);
+            assert_eq!(judged.unjudged, unjudged, "{} reads", reads);
+            assert_eq!(read, reads.min(4), "each object is read once");
         }
+        assert_eq!(pack_utils::tests::forced_reloads(), reloads);
+        assert!(!is_held_intact(&damaged_one.hash).unwrap());
+        assert_eq!(pack_utils::tests::forced_reloads(), reloads + 1, "the count is of this thread");
+        let _ = file_utils::remove_dir_all(&root);
     }
 
     /// Two deltas on each other end nowhere, so neither is held until one has another copy. Not

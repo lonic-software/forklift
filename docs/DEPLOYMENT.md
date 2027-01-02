@@ -666,9 +666,10 @@ directly). In multi-warehouse mode every path below is additionally prefixed wit
 The protocol is shaped so this head never needs to negotiate around API Gateway's ~10 MB
 request/response payload limit or a synchronous Lambda invocation's ~6 MB response limit:
 
-* `POST /v1/objects/missing` caps a request at `MAX_MISSING_BATCH` (1,000 hashes) — a worst
-  case of tens of KB of hex hashes, whichever direction.
-* `POST /v1/objects/upload-targets` caps at `MAX_UPLOAD_TARGETS_BATCH` (1,000), because each answer carries a presigned URL (~500 bytes) per hash, and
+* `POST /v1/objects/missing` caps a request at `MAX_MISSING_BATCH` (10,000 hashes) — a worst
+  case of a few hundred KB of hex hashes, whichever direction.
+* `POST /v1/objects/upload-targets` caps at the smaller `MAX_UPLOAD_TARGETS_BATCH` (1,000) —
+  deliberately smaller, because each answer carries a presigned URL (~500 bytes) per hash, and
   10,000 of those would push a response toward the Lambda response ceiling. 1,000 keeps a
   worst-case response comfortably under 1 MB (`forklift-core`'s `remote.rs` spells out this
   arithmetic).
@@ -677,7 +678,7 @@ request/response payload limit or a synchronous Lambda invocation's ~6 MB respon
   S3 URL, empty body, `Location` header only, regardless of the underlying object or bundle
   size.
 * `POST /lift/{session}/commit`'s combined `control_plane` + `blobs` hash lists are capped at
-  `MAX_BATCH_HASHES` by the router, and a maximal chunked file's chunk list is paginated by the
+  `MAX_MISSING_BATCH` by the router, and a maximal chunked file's chunk list is paginated by the
   client across several `commit_lift` calls (`more: true`/`false`) precisely so one request never
   needs to name all of it.
 

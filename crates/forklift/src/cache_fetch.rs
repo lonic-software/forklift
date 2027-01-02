@@ -8,7 +8,7 @@
 //! another runtime inside its own. Requests from several reading threads run at once.
 
 use forklift_core::error::CoreError;
-use forklift_core::model::remote::MAX_BATCH_HASHES;
+use forklift_core::model::remote::MAX_MISSING_BATCH;
 use forklift_core::util::cache_miss::{self, Deliver, Fetched};
 use forklift_core::util::origin_utils;
 use forklift_core::util::remote_utils::{
@@ -181,7 +181,7 @@ async fn fetch_all(
 
     while pending.len() > 1 && remote.batch_lane_open() {
         let retry = retrying.take();
-        let rest = pending.split_off(pending.len().min(retry.unwrap_or(MAX_BATCH_HASHES)));
+        let rest = pending.split_off(pending.len().min(retry.unwrap_or(MAX_MISSING_BATCH)));
         let batch = std::mem::replace(&mut pending, rest);
         let (to, sent_here, stopped_here) = (reply.clone(), sent.clone(), stopped.clone());
 

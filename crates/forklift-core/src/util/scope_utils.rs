@@ -82,7 +82,7 @@ pub const CODE_OVERSIZED_TRANSPORT_UNSUPPORTED: &str =
     RefusalCode::OversizedTransportUnsupported.as_str();
 
 /// A lift whose commit needs more than one paginated batch (§9.4b Stage 3, W3) — more than
-/// `MAX_BATCH_HASHES` distinct staged objects — requires a remote that understands the additive
+/// `MAX_MISSING_BATCH` distinct staged objects — requires a remote that understands the additive
 /// `more` field, which shipped *with* chunking support, not before it: a pre-chunking staging head
 /// has no such field and ignores an unrecognized one (`#[serde(default)]` reads it as `false`), so
 /// it sweeps its staging prefix after the very first batch, silently discarding whatever a later
@@ -1122,7 +1122,7 @@ pub fn commit_pagination_unsupported_refusal(staged_count: usize) -> CoreError {
             "This lift needs to stage {} objects, above the {}-object cap a single commit batch \
             supports, and this remote does not advertise support for paginated commits.",
             staged_count,
-            crate::model::remote::MAX_BATCH_HASHES
+            crate::model::remote::MAX_MISSING_BATCH
         ),
         next_step,
     )

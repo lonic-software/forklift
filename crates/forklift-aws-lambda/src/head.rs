@@ -44,9 +44,8 @@ use forklift_core::enums::object_type::ObjectType;
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::remote::{
-    BATCH_BYTE_BUDGET, HoldAnswer, MAX_BATCH_HASHES, MAX_MISSING_BATCH, PROTOCOL_VERSION,
-    REFUSAL_NOT_AN_OBJECT_HASH, RefUpdateRequest, TrustAnchorDto, UploadTargetsResponse,
-    WarehouseInfo, WithheldIntake,
+    BATCH_BYTE_BUDGET, HoldAnswer, MAX_MISSING_BATCH, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
+    RefUpdateRequest, TrustAnchorDto, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
 };
 use forklift_core::model::tree_item::TreeItem;
 use forklift_core::util::audit_utils::{ChunkProbe, ObjectProbe};
@@ -447,14 +446,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// One bulk probe (`ObjectStore::objects_missing`) rather than one `exists` per hash: on
     /// the AWS head this is the bounded-concurrency S3 `HeadObject` batch, not up to
-    /// [`MAX_MISSING_BATCH`] (1,000) serial round trips behind API Gateway's 29 s ceiling —
+    /// [`MAX_MISSING_BATCH`] (10,000) serial round trips behind API Gateway's 29 s ceiling —
     /// the same fix the ref-update chunk descent needed. The bulk probe's answer may come
     /// back in any order (a parallel backend finishes out of order) and may not preserve
     /// duplicates, so the result is a membership test: the response is built by walking the
     /// *input* `hashes` in order and keeping every one the probe reported absent — identical
     /// to what the old per-hash loop returned (order and duplicate hashes both preserved).
     pub fn missing(&self, hashes: &[String]) -> HeadResult<Vec<String>> {
-        self.reject_malformed_batch(hashes, MAX_MISSING_BATCH)?;
+        self.reject_malformed_batch(hashes)?;
 
         // Settled first, so a withheld recipe's chunks are gated below. Content its host
         // withholds is never listed: this head takes no copy of it.
@@ -549,13 +548,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         hashes: &[String],
     ) -> HeadResult<UploadTargetsResponse> {
         self.require_uploader(caller)?;
-        self.reject_malformed_batch(hashes, MAX_BATCH_HASHES)?;
+        self.reject_malformed_batch(hashes)?;
 
         let mut response = UploadTargetsResponse {
             present: Vec::new(),
             targets: BTreeMap::new(),
             direct: Vec::new(),
             withheld: Vec::new(),
+            unjudged: Vec::new(),
         };
 
         // Dedupe, keeping first-occurrence order — the order `present`/`direct` are built in
@@ -1926,7 +1926,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// medicine as the upload path, in the other direction — except the router answers `303`,
     /// not `307`, since this request is a `POST` and the presigned target only ever accepts `GET`.
     pub fn batch(&self, hashes: &[String]) -> HeadResult<BatchResult> {
-        self.reject_malformed_batch(hashes, MAX_BATCH_HASHES)?;
+        self.reject_malformed_batch(hashes)?;
 
         // A recorded hash is judged first: an applied or undecided one is left out of the bundle,
         // as an object the store lacks is.
@@ -2260,13 +2260,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         Ok(())
     }
 
-    /// The `422` for a batch request over `cap`, the protocol's for it, or naming anything but
-    /// object hashes ([`require_object_hash`]).
-    fn reject_malformed_batch(&self, hashes: &[String], cap: usize) -> HeadResult<()> {
-        if hashes.len() > cap {
+    /// The `422` for a batch request over the protocol cap, or naming anything but object hashes
+    /// ([`require_object_hash`]).
+    fn reject_malformed_batch(&self, hashes: &[String]) -> HeadResult<()> {
+        if hashes.len() > MAX_MISSING_BATCH {
             return Err(HeadError::unprocessable(format!(
                 "At most {} hashes per request; batch larger sets.",
-                cap
+                MAX_MISSING_BATCH
             )));
         }
 

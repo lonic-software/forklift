@@ -28,12 +28,11 @@ use forklift_core::model::hooks::{
 };
 use forklift_core::model::remote::{
     BATCH_BYTE_BUDGET, BATCH_CUT_BUDGET, BATCH_HEADER, ErrorResponse, HoldAnswer, HoldsRequest,
-    HoldsResponse, MAX_BATCH_HASHES, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH,
-    MissingObjectsRequest, MissingObjectsResponse, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
-    RefDeleteRequest, RefUpdateRequest, ResolveRequest, ResolveResponse, ServedRedaction,
-    ServedRedactionState, ServedWithholding, ServedWithholdingState, TrustAnchorDto,
-    UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo, distinct_resolve_identifiers,
-    resolve_answer_cap,
+    HoldsResponse, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
+    MissingObjectsResponse, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH, RefDeleteRequest,
+    RefUpdateRequest, ResolveRequest, ResolveResponse, ServedRedaction, ServedRedactionState,
+    ServedWithholding, ServedWithholdingState, TrustAnchorDto, UploadTargetsRequest,
+    UploadTargetsResponse, WarehouseInfo, distinct_resolve_identifiers, resolve_answer_cap,
 };
 use forklift_core::util::applied_redactions::AppliedSet;
 use forklift_core::util::authority_utils::{self, Denied, Principal};
@@ -4260,16 +4259,20 @@ async fn post_missing(
         let host_withheld = read_withheld()?;
         let removed = withholding::removed_from(&read_applied()?, &host_withheld);
         let owed_chunks = withheld_among(&gate, &removed, &request.hashes)?;
-        let judged = request
-            .hashes
-            .iter()
-            .filter(|hash| !host_withheld.contains(hash) && !owed_chunks.contains(*hash));
-        let held = whole_objects::held_intact(judged).map_err(internal)?;
-        let is_missing = |hash: &String| !host_withheld.contains(hash) && !held.contains(hash);
+        let mut missing: Vec<String> = Vec::new();
 
-        Ok(MissingObjectsResponse {
-            missing: request.hashes.into_iter().filter(is_missing).collect(),
-        })
+        for hash in request.hashes {
+            if host_withheld.contains(&hash) {
+                continue;
+            }
+            if owed_chunks.contains(&hash)
+                || !whole_objects::is_held_whole(&hash).map_err(internal)?
+            {
+                missing.push(hash);
+            }
+        }
+
+        Ok(MissingObjectsResponse { missing })
     })
     .await;
 
@@ -4374,7 +4377,8 @@ async fn post_holds(
 /// no presigned targets: it answers with what it already has (`present`) and every missing hash
 /// in `direct` (upload those to `/v1/objects/{hash}` for inline verification), with `targets`
 /// empty. That is exactly what lets one client code path serve both this head and a storage-
-/// backed one (`REMOTE_PROTOCOL.md`), and it subsumes `missing` on the upload path.
+/// backed one (`REMOTE_PROTOCOL.md`), and it subsumes `missing` on the upload path. It reads what it
+/// calls present, for up to [`whole_objects::MAX_JUDGING_TIME`] from when the request came in.
 async fn post_upload_targets(
     State(state): State<Arc<AppState>>,
     Path(params): Path<PathParams>,
@@ -4396,70 +4400,77 @@ async fn post_upload_targets(
         return error_response(error);
     }
 
+    let asked_at = std::time::Instant::now();
+    let is_time_up = move || asked_at.elapsed() >= whole_objects::MAX_JUDGING_TIME;
     let gate = Arc::clone(&warehouse);
-    let result = request_blocking(warehouse, move || {
-        pack_utils::refresh_cached_packs().map_err(internal)?;
-
-        let (applied, withheld) = (read_applied()?, read_withheld()?);
-
-        // A redacted hash refuses the lift: the client checks its history against its own
-        // redactions first, so one asked about here is a client that did not.
-        request
-            .hashes
-            .iter()
-            .try_for_each(|hash| refuse_removed(&applied, &WithheldSet::default(), hash))?;
-
-        // A chunk an owed deletion withholds is answered `direct`, as `missing` lists it, so the
-        // lift uploads it: should the deletion take the stored copy before the upload, the upload
-        // stores it again. One the deletion takes between the upload and the ref write is gone,
-        // and the ref write refuses the lift.
-        let owed_chunks = withheld_among(
-            &gate,
-            &withholding::removed_from(&applied, &withheld),
-            &request.hashes,
-        )?;
-
-        let judged = request
-            .hashes
-            .iter()
-            .filter(|hash| !withheld.contains(hash) && !owed_chunks.contains(*hash));
-        let held = whole_objects::held_intact(judged).map_err(unprocessable)?;
-
-        let mut response = UploadTargetsResponse {
-            present: Vec::new(),
-            targets: std::collections::BTreeMap::new(),
-            direct: Vec::new(),
-            withheld: Vec::new(),
-        };
-
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-        for hash in request.hashes {
-            if !seen.insert(hash.clone()) {
-                continue;
-            }
-
-            // Content the host withholds is never taken, but a lift may name it: its ref write
-            // tolerates the absence. So it is answered apart rather than refusing the lift.
-            if withheld.contains(&hash) {
-                response.withheld.push(hash);
-            } else if held.contains(&hash) {
-                response.present.push(hash);
-            } else {
-                // No staging prefix here — the client PUTs the body and the head verifies it
-                // inline (invariant 1 is upheld by the inline hash check, not a staging copy).
-                response.direct.push(hash);
-            }
-        }
-
-        Ok(response)
-    })
-    .await;
+    let result =
+        request_blocking(warehouse, move || upload_targets_of(&gate, request.hashes, is_time_up))
+            .await;
 
     match result {
         Ok(body) => Json(body).into_response(),
         Err(error) => error_response(error),
     }
+}
+
+/// The answer to [`post_upload_targets`], in the warehouse entered. The objects it holds and has not
+/// read when `is_time_up` are answered `unjudged`, never `direct`: a lift also names objects its own
+/// warehouse no longer holds, which it cannot upload.
+fn upload_targets_of(
+    gate: &Arc<WarehouseHandle>,
+    hashes: Vec<String>,
+    is_time_up: impl FnMut() -> bool,
+) -> Result<UploadTargetsResponse, HandlerError> {
+    pack_utils::refresh_cached_packs().map_err(internal)?;
+
+    let (applied, withheld) = (read_applied()?, read_withheld()?);
+
+    // A redacted hash refuses the lift: the client checks its history against its own
+    // redactions first, so one asked about here is a client that did not.
+    hashes.iter().try_for_each(|hash| refuse_removed(&applied, &WithheldSet::default(), hash))?;
+
+    // A chunk an owed deletion withholds is answered `direct`, as `missing` lists it, so the
+    // lift uploads it: should the deletion take the stored copy before the upload, the upload
+    // stores it again. One the deletion takes between the upload and the ref write is gone,
+    // and the ref write refuses the lift.
+    let owed_chunks =
+        withheld_among(gate, &withholding::removed_from(&applied, &withheld), &hashes)?;
+
+    let asked =
+        hashes.iter().filter(|hash| !withheld.contains(hash) && !owed_chunks.contains(*hash));
+    let judged = whole_objects::judge(asked, is_time_up).map_err(unprocessable)?;
+
+    let mut response = UploadTargetsResponse {
+        present: Vec::new(),
+        targets: std::collections::BTreeMap::new(),
+        direct: Vec::new(),
+        withheld: Vec::new(),
+        unjudged: Vec::new(),
+    };
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for hash in hashes {
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+
+        // Content the host withholds is never taken, but a lift may name it: its ref write
+        // tolerates the absence. So it is answered apart rather than refusing the lift.
+        if withheld.contains(&hash) {
+            response.withheld.push(hash);
+        } else if judged.intact.contains(&hash) {
+            response.present.push(hash);
+        } else if judged.unjudged.contains(&hash) {
+            response.unjudged.push(hash);
+        } else {
+            // No staging prefix here — the client PUTs the body and the head verifies it
+            // inline (invariant 1 is upheld by the inline hash check, not a staging copy).
+            response.direct.push(hash);
+        }
+    }
+
+    Ok(response)
 }
 
 /// `POST /v1/objects/batch` — many objects in one round trip, as a bundle-format
@@ -4481,10 +4492,10 @@ async fn post_objects_batch(
         Err(error) => return error_response(error),
     };
 
-    if request.hashes.len() > MAX_BATCH_HASHES {
+    if request.hashes.len() > MAX_MISSING_BATCH {
         return error_response(unprocessable(format!(
             "At most {} hashes per request; batch larger sets.",
-            MAX_BATCH_HASHES
+            MAX_MISSING_BATCH
         )));
     }
 
@@ -12709,23 +12720,23 @@ mod tests {
     }
 
     /// An object the server holds and cannot read, for its delta base is lost or its bytes are
-    /// damaged, is asked for again by both negotiations, and the upload is stored, so a lift gives
-    /// the server a copy it can read.
+    /// damaged, is asked for by the upload negotiation, and the upload is stored, so a lift gives
+    /// the server a copy it can read. `missing` reads no content, so it lists only the delta.
     ///
-    /// Revert: either handler or the store asks `is_held_whole` → the damaged parcel is answered
-    /// held, or its upload answers 200 and it stays unreadable → red. With `does_object_exist`, so
-    /// is the delta.
+    /// Revert: the negotiation or the store asks `is_held_whole` → the damaged parcel is answered
+    /// held, or its upload answers 200 and it stays unreadable → red. Any of the three asks
+    /// `does_object_exist` → the same of the delta → red.
     #[tokio::test]
     async fn a_lift_repairs_an_object_the_server_cannot_read() {
-        type Broken = fn(&std::path::Path) -> (String, Vec<u8>);
-        let shapes: [(&str, Broken); 2] =
-            [("lost-delta-base", delta_on_a_lost_base), ("damaged-parcel", damaged_parcel)];
-        for (name, broken) in shapes {
-            a_lift_repairs(name, broken).await;
-        }
+        a_lift_repairs("lost-delta-base", delta_on_a_lost_base, true).await;
+        a_lift_repairs("damaged-parcel", damaged_parcel, false).await;
     }
 
-    async fn a_lift_repairs(name: &str, broken: fn(&std::path::Path) -> (String, Vec<u8>)) {
+    async fn a_lift_repairs(
+        name: &str,
+        broken: fn(&std::path::Path) -> (String, Vec<u8>),
+        is_listed_missing: bool,
+    ) {
         let root = scratch_dir(name);
         mark_warehouse(&root);
         let state = Arc::new(single_mode_state(root.clone()));
@@ -12749,8 +12760,8 @@ mod tests {
                 serde_json::from_str(&body_text(response).await).unwrap();
             (missing.missing, targets.present, targets.direct)
         };
-        let asked_for = (vec![hash.clone()], vec![], vec![hash.clone()]);
-        assert_eq!(negotiated().await, asked_for, "{}", name);
+        let missing = if is_listed_missing { vec![hash.clone()] } else { vec![] };
+        assert_eq!(negotiated().await, (missing, vec![], vec![hash.clone()]), "{}", name);
 
         let params = PathParams::from([("hash".to_string(), hash.clone())]);
         let response = put_object(
@@ -12770,23 +12781,30 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
-    /// `missing` takes 1,000 hashes, fewer than the 10,000 of `objects/batch`.
+    /// The objects held and not read when the time is up are answered `unjudged`, the absent one
+    /// `direct` all the same, and asking again about the rest settles them.
+    ///
+    /// Revert: answer the unread ones `present` or `direct` → red.
     #[tokio::test]
-    async fn missing_over_its_cap_is_refused() {
-        let root = scratch_dir("missing-cap");
+    async fn an_upload_negotiation_out_of_time_says_what_it_did_not_judge() {
+        let root = scratch_dir("upload-targets-time");
         mark_warehouse(&root);
         let state = Arc::new(single_mode_state(root.clone()));
-        for (count, expected) in [(1000, StatusCode::OK), (1001, StatusCode::UNPROCESSABLE_ENTITY)]
-        {
-            let hashes: Vec<String> = (0..count).map(|i| format!("{:064x}", i)).collect();
-            let request = Json(MissingObjectsRequest { hashes });
-            let response =
-                post_missing(State(Arc::clone(&state)), Path(PathParams::new()), request).await;
-            assert_eq!(response.status(), expected, "{} hashes", count);
-            let body = body_text(response).await;
-            let names_the_cap = body.contains("At most 1000 hashes");
-            assert_eq!(names_the_cap, expected != StatusCode::OK, "{} hashes", count);
-        }
+        let gate = resolve_warehouse(&state, &PathParams::new()).await.unwrap();
+        let (damaged, _) = damaged_parcel(&root);
+        let _scope = StorageRootScope::enter(&root);
+        let (first, last) = (store_bare_parcel("first"), store_bare_parcel("last"));
+        let absent = "a".repeat(64);
+
+        let asked = vec![first.clone(), damaged.clone(), last.clone(), absent.clone()];
+        let answer = upload_targets_of(&gate, asked, || true).unwrap();
+        assert_eq!((answer.present, answer.direct), (vec![first], vec![absent]));
+        assert_eq!(answer.unjudged, [damaged.clone(), last.clone()]);
+
+        let answer = upload_targets_of(&gate, answer.unjudged, || false).unwrap();
+        assert_eq!((answer.present, answer.direct), (vec![last], vec![damaged]));
+        assert!(answer.unjudged.is_empty());
+
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
