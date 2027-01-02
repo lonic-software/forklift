@@ -59,6 +59,8 @@ pub struct MemoryObjectStore {
     signature_reads: AtomicUsize,
     /// Runs on every object read, and once for a batch of objects or signatures.
     on_read: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The object whose every read fails.
+    unreadable: Option<String>,
     /// Redaction work objects, keyed by name — the stand-in for the `redaction-work/{wh}/`
     /// prefix. Never objects.
     work: Mutex<HashMap<String, Vec<u8>>>,
@@ -83,6 +85,11 @@ impl MemoryObjectStore {
     /// store a slow one, for the tests of what a head does as its invocation deadline nears.
     pub fn on_read(self, hook: impl Fn() + Send + Sync + 'static) -> MemoryObjectStore {
         MemoryObjectStore { on_read: Some(Box::new(hook)), ..self }
+    }
+
+    /// The same store, failing every read of `hash`.
+    pub fn failing_reads_of(self, hash: &str) -> MemoryObjectStore {
+        MemoryObjectStore { unreadable: Some(hash.to_string()), ..self }
     }
 
     /// Seed a *staged* upload, as if the client had `PUT` these bytes to the presigned
@@ -201,6 +208,9 @@ impl ObjectStore for MemoryObjectStore {
         if let Some(hook) = &self.on_read {
             hook();
         }
+        if self.unreadable.as_deref() == Some(hash) {
+            return Err(format!("the read of {} failed", hash));
+        }
 
         Ok(self.objects.lock().unwrap().get(hash).cloned())
     }
@@ -221,6 +231,11 @@ impl ObjectStore for MemoryObjectStore {
         let mut answers = Vec::new();
 
         for hash in hashes {
+            if self.unreadable.as_ref() == Some(hash) {
+                answers.push(Err(format!("the read of {} failed", hash)));
+                continue;
+            }
+
             let object = objects.get(hash);
             held += object.map_or(0, |bytes| bytes.len() as u64);
             if held > byte_limit && !answers.is_empty() {

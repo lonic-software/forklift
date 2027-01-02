@@ -2598,14 +2598,14 @@ fn signatures_are_read_last_and_only_for_an_audit_of_them() {
     assert_eq!(head.objects.signature_reads(), 0, "no audit reads a signature here");
 }
 
-/// A bulk read ahead that meets an object it cannot store still reads the later rounds ahead.
+/// A bulk read ahead that meets an object the store fails to read still reads the later rounds.
 // Revert: stop at the first failed round → red.
 #[test]
 fn a_read_ahead_outlives_a_failed_round() {
-    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let damaged = "a".repeat(64);
-    head.objects.plant_unreadable(&damaged, b"not an object");
-    let mut hashes = vec![damaged];
+    let failing = "a".repeat(64);
+    let store = MemoryObjectStore::new().failing_reads_of(&failing);
+    let head = Head::new(store, MemoryRefStore::new());
+    let mut hashes = vec![failing];
     hashes.extend((0..129).map(|n| gate_file(&head, "f", &format!("{n}\n")).hash));
 
     Scratch::new().expect("scratch").scoped(|| {
