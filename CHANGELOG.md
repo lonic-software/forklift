@@ -1048,6 +1048,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A read of a damaged packed object ends soon.** Packed objects can be recorded as a chain of
+  changes. Where two packs held the same chain and its first object was damaged, a read of a later one
+  took twice as long for every step between them, and in effect never ended on a long chain. It now
+  remembers what it could not read, goes through the chain a few times at most and reports the damage.
+
 - **A read stops at packed objects that stand on each other.** In a damaged store, two packed objects
   can each be recorded as a change to the other. Reading either went around them a thousand times, and
   could run on without end where two packs held both. The read now stops the first time it comes back
