@@ -13964,7 +13964,7 @@ mod tests {
     /// what does the work, not by the request.
     ///
     /// Reverts: announce the creation, or the install, after the handler's await → that event never
-    /// arrives → red.
+    /// arrives → red. Announce what a retry finds done → a second event → red.
     #[test]
     fn a_change_whose_client_hangs_up_is_still_announced() {
         // One blocking thread, so holding it keeps a request's work from starting.
@@ -13989,6 +13989,13 @@ mod tests {
                 ..base_state(ServeMode::Multi { base: base.clone() })
             });
             let params = PathParams::from([("warehouse".to_string(), "w".to_string())]);
+            // Sent after a retry, so an event the retry announced is delivered about when this is.
+            let announced_with_a_marker = async || {
+                let marker = || received.lock().unwrap().windows(6).any(|part| part == b"marker");
+                emit_event(&state, HookEvent::new("marker"));
+                eventually("the marker is delivered", marker).await;
+                hits.load(Ordering::SeqCst)
+            };
 
             let create = || {
                 put_warehouse(
@@ -14002,6 +14009,8 @@ mod tests {
             assert_eq!(event["event"], "warehouse_created");
             assert_eq!(event["warehouse"], "w");
             assert_eq!(create().await.status(), StatusCode::OK, "a retry finds it existing");
+            let announced = announced_with_a_marker().await;
+            assert_eq!(announced, 2, "a retry of the creation announces nothing");
 
             let anchor = first_anchor(Vec::new());
             let trust = || {
@@ -14013,11 +14022,13 @@ mod tests {
                 )
             };
             let release = hold_the_pool();
-            let event = event_of_a_hung_up_request(trust(), release, (&received, &hits), 2).await;
+            let event = event_of_a_hung_up_request(trust(), release, (&received, &hits), 3).await;
             assert_eq!(event["event"], "trust_established");
             assert_eq!(event["warehouse"], "w");
             assert_eq!(event["detail"], anchor.genesis);
             assert_eq!(trust().await.status(), StatusCode::OK, "a retry finds it in place");
+            let announced = announced_with_a_marker().await;
+            assert_eq!(announced, 4, "a retry of the install announces nothing");
         });
 
         drop(runtime);
