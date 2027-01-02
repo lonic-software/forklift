@@ -3782,7 +3782,7 @@ thread_local! {
 ///
 /// It bounds one reconstruction's recursion, not a chain's length: a base already in the read
 /// cache ends the recursion there, so whether an object deeper than this reads back depends on
-/// what was read before it.
+/// what was read before it, within the same read too.
 const MAX_RECONSTRUCT_DEPTH: u32 = 1000;
 
 thread_local! {
@@ -3855,8 +3855,7 @@ impl Drop for Rebuilding {
 
 /// The delta bases found unreadable while one packed delta is rebuilt, so that a base several
 /// copies stand on is not read again for each. Without this, a chain that two packs both hold
-/// doubles the work of a failing read at every level. It holds a few dozen bytes for each base that
-/// failed, and is dropped with the outermost delta.
+/// doubles the work of a failing read at every level. Dropped with the outermost delta.
 #[derive(Default)]
 struct FailedBases {
     /// By `file_utils::read_cache_key`.
@@ -3888,10 +3887,11 @@ struct FailedBase {
 /// while the object is being rebuilt, and afterwards too if the object fails. If the object can be
 /// read after all, from another copy, whatever failed beneath it may read as well and is forgotten.
 ///
-/// Once a chain has met the depth limit, a failure holds only as deep as it was found, and a base
-/// read from the store may shorten the way of any other, so then every failure is forgotten.
+/// Once a chain has met the depth limit, a failure holds only as deep as it was found. So an object
+/// with an intact copy to stand on within the limit always reads; one further away may be refused
+/// even where a base cached meanwhile would have shortened its way.
 fn read_delta_base(base_hash: &str) -> Result<Arc<Vec<u8>>, (String, file_utils::Unreadable)> {
-    // A cached base changes nothing for the others, so nothing is forgotten over it.
+    // First, since a base that failed deep in a chain may have been read higher up.
     if let Some(bytes) = file_utils::read_cache_get(base_hash) {
         return Ok(bytes);
     }
@@ -3918,7 +3918,6 @@ fn read_delta_base(base_hash: &str) -> Result<Arc<Vec<u8>>, (String, file_utils:
         .map_err(|(error, cause)| delta_base_failure(base_hash, error, cause));
 
     FAILED_BASES.with_borrow_mut(|bases| match &result {
-        Ok(_) if bases.is_limit_met => bases.failed.clear(),
         Ok(_) => bases.failed.retain(|_, base| base.read < read),
         Err((_, cause)) => {
             bases.failed.insert(key, FailedBase { cause: *cause, read, depth });
@@ -11487,54 +11486,42 @@ pub(crate) mod tests {
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
 
-    /// A chain too long to follow hides no copy that can serve the read. In each store below, object
-    /// 0 reads; a store lists the copies of its objects in the order they are tried: what the copy
-    /// stands on, or nothing for a whole one, and whether it is damaged. The packs are asked
-    /// directly: a whole read goes over them twice, and the second time more is cached.
+    /// A chain too long to follow hides no copy within the limit. In each store below, object 0
+    /// reads; a store lists the copies of its objects in the order they are tried: what the copy
+    /// stands on, or nothing for a whole one. The packs are asked directly: a whole read goes over
+    /// them twice, and the second time more is cached.
     ///
-    /// Revert: `holds` ignores the depth → the first and third stores → red. Record a depth only
-    /// once the limit is met → the third → red. Keep what failed when a base reads → the second → red.
+    /// Revert: `read_delta_base` records a depth only once the limit is met → the second store → red.
+    /// Revert: `holds` ignores the depth → red.
     #[test]
-    fn a_chain_past_the_depth_limit_hides_no_copy_that_can_serve_the_read() {
-        type Copies = &'static [(usize, Option<usize>, bool)];
+    fn a_chain_past_the_depth_limit_hides_no_copy_within_it() {
+        type Copies = &'static [(usize, Option<usize>)];
         const LIMIT: usize = 7;
-        // Objects 10 to 18 are a chain on a whole object, two deltas longer than a read follows.
+        // Objects 10 to 18 are a chain on a whole object, one delta longer than a read follows.
         const CHAIN: Copies = &[
-            (10, None, false),
-            (11, Some(10), false),
-            (12, Some(11), false),
-            (13, Some(12), false),
-            (14, Some(13), false),
-            (15, Some(14), false),
-            (16, Some(15), false),
-            (17, Some(16), false),
-            (18, Some(17), false),
+            (10, None),
+            (11, Some(10)),
+            (12, Some(11)),
+            (13, Some(12)),
+            (14, Some(13)),
+            (15, Some(14)),
+            (16, Some(15)),
+            (17, Some(16)),
+            (18, Some(17)),
         ];
         let stores: &[(&str, Copies)] = &[
-            (
-                "a shorter way to the same bases",
-                &[(0, Some(1), false), (1, Some(18), false), (1, Some(13), false)],
-            ),
-            (
-                "the same way, over a base read since",
-                &[
-                    (0, Some(1), false),
-                    (1, Some(18), false),
-                    (1, Some(14), true),
-                    (1, Some(18), false),
-                ],
-            ),
+            ("a shorter way to the same bases", &[(0, Some(1)), (1, Some(18)), (1, Some(13))]),
             (
                 "a circle met before the limit",
                 &[
-                    (0, Some(1), false),
-                    (1, Some(2), false),
-                    (2, Some(5), false),
-                    (5, Some(3), false),
-                    (3, Some(4), false),
-                    (4, Some(3), false),
-                    (1, Some(4), false),
-                    (3, Some(13), false),
+                    (0, Some(1)),
+                    (1, Some(2)),
+                    (2, Some(5)),
+                    (5, Some(3)),
+                    (3, Some(4)),
+                    (4, Some(3)),
+                    (1, Some(4)),
+                    (3, Some(13)),
                 ],
             ),
         ];
@@ -11543,11 +11530,8 @@ pub(crate) mod tests {
         for (store, copies) in stores {
             let temp = fresh_root("past-the-depth-limit");
             let _scope = StorageRootScope::enter(&temp);
-            for (order, &(object, base, is_damaged)) in CHAIN.iter().chain(*copies).enumerate() {
-                let content = match is_damaged {
-                    true => b"damaged".to_vec(),
-                    false => numbered_content(object),
-                };
+            for (order, &(object, base)) in CHAIN.iter().chain(*copies).enumerate() {
+                let content = numbered_content(object);
                 let record = match base {
                     Some(base) => {
                         delta_record(&numbered_hash(base), &numbered_content(base), &content)
@@ -11565,46 +11549,6 @@ pub(crate) mod tests {
             file_utils::remove_dir_all(&temp).ok();
         }
         DEPTH_LIMIT.set(MAX_RECONSTRUCT_DEPTH as usize);
-    }
-
-    /// Past the depth limit too, a base that is already cached makes no failed one worth another
-    /// try. Each level has a copy on the level below, a damaged one on a whole object, and a second
-    /// one on the level below; the lowest stands on a chain that is too long.
-    ///
-    /// Revert: `read_delta_base` does not ask the cache first → the work doubles per level → red.
-    #[test]
-    fn a_cached_base_does_not_repeat_the_work_of_a_chain_past_the_depth_limit() {
-        const LEVELS: usize = 12;
-        const LIMIT: usize = 20;
-        const WHOLE: usize = 100;
-        let temp = fresh_root("cached-base-past-the-limit");
-        let _scope = StorageRootScope::enter(&temp);
-        let on = |i: usize, base: usize, content: &[u8]| {
-            (numbered_hash(i), delta_record(&numbered_hash(base), &numbered_content(base), content))
-        };
-        let write = |stem: &str, records: &[(String, Vec<u8>)]| {
-            let records: Vec<_> = records.iter().map(|(h, r)| (h.as_str(), r.clone())).collect();
-            write_raw_pack(&pack_folder(), stem, &records);
-        };
-        // The chain runs from 30 down to 0, and the levels begin above 30.
-        let chain = (1..=30 + LEVELS).map(|i| on(i, i - 1, &numbered_content(i)));
-        let levels = 31..=30 + LEVELS;
-        write("first", &chain.collect::<Vec<_>>());
-        let damaged = levels.clone().map(|i| on(i, WHOLE, b"damaged"));
-        let whole = (numbered_hash(WHOLE), full_record(&numbered_content(WHOLE)));
-        write("second", &damaged.chain([whole]).collect::<Vec<_>>());
-        let again = levels.map(|i| on(i, i - 1, &numbered_content(i)));
-        write("third", &again.collect::<Vec<_>>());
-
-        DEPTH_LIMIT.set(LIMIT);
-        let tried = BASES_TRIED.get();
-        let read = retrieve_from_packs(&numbered_hash(30 + LEVELS)).unwrap();
-        let tried = BASES_TRIED.get() - tried;
-        DEPTH_LIMIT.set(MAX_RECONSTRUCT_DEPTH as usize);
-        assert!(matches!(read, PackRetrieval::Failed(..)), "{:?}", read);
-        // Three copies of the object asked for, each at most twice down to the limit.
-        assert!((LIMIT - 1..=6 * LIMIT).contains(&tried), "{} bases tried", tried);
-        file_utils::remove_dir_all(&temp).ok();
     }
 
     /// Two deltas that stand on each other, each in two packs, fail the read of either, and of a
@@ -11655,18 +11599,20 @@ pub(crate) mod tests {
     }
 
     /// A failed read hashes each copy of each object at most a few times, however long the chain:
-    /// one whose root is damaged, and one that runs in a circle, each held by two packs. Trying
-    /// both copies of every base again under each copy of the delta above it would double the
+    /// one whose root is damaged, one that runs in a circle, and one longer than a read follows, each
+    /// held by two packs. Trying both copies of every base again under each copy of the delta above it would double the
     /// work at every level.
     ///
-    /// What failed is forgotten with the read: a whole copy of the chain's first object, stored
+    /// What failed is forgotten with the read: a whole copy of an object in the chain, stored
     /// afterwards, serves the next one.
     ///
     /// Revert: `read_delta_base` does not keep what failed → the work doubles per level → red.
+    /// Revert: nothing that failed holds once the limit is met → the third chain → red.
     /// Revert: nothing clears it after the read → the next read fails too → red.
     #[test]
     fn a_failed_read_does_not_repeat_its_work_at_every_level_of_a_chain() {
         const LEVELS: usize = 14;
+        const LOW_LIMIT: usize = 10;
         let contents: Vec<Vec<u8>> = (0..=LEVELS).map(numbered_content).collect();
         let hashes: Vec<String> =
             contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
@@ -11677,7 +11623,15 @@ pub(crate) mod tests {
         let damaged_root =
             (hashes[0].as_str(), full_record(b"the root's record holds other bytes"));
 
-        for (shape, root) in [("damaged root", damaged_root), ("circle", on(0, LEVELS))] {
+        let whole_root = (hashes[0].as_str(), full_record(&contents[0]));
+        let full_limit = MAX_RECONSTRUCT_DEPTH as usize;
+
+        for (shape, root, limit) in [
+            ("damaged root", damaged_root, full_limit),
+            ("circle", on(0, LEVELS), full_limit),
+            ("too long", whole_root, LOW_LIMIT),
+        ] {
+            DEPTH_LIMIT.set(limit);
             let temp = fresh_root(&format!("failed-chain-{}", shape.replace(' ', "-")));
             let _scope = StorageRootScope::enter(&temp);
             let records: Vec<_> = std::iter::once(root).chain(chain()).collect();
@@ -11691,14 +11645,21 @@ pub(crate) mod tests {
             let most = 4 * 2 * (LEVELS + 1);
             let (hashed, tried) = (verify_calls() - hashed, BASES_TRIED.get() - tried);
             assert!(hashed <= most, "{}: {} hashes", shape, hashed);
-            assert!((LEVELS..=most).contains(&tried), "{}: {} bases tried", shape, tried);
+            assert!(
+                (LEVELS.min(limit)..=most).contains(&tried),
+                "{}: {} bases tried",
+                shape,
+                tried
+            );
 
-            let whole = [(hashes[0].as_str(), full_record(&contents[0]))];
+            let middle = LEVELS / 2;
+            let whole = [(hashes[middle].as_str(), full_record(&contents[middle]))];
             write_raw_pack(&pack_folder(), "third", &whole);
             let read = file_utils::retrieve_object_by_hash(&hashes[LEVELS]);
             assert_eq!(read.as_ref(), Ok(&contents[LEVELS]), "{}", shape);
             file_utils::remove_dir_all(&temp).ok();
         }
+        DEPTH_LIMIT.set(full_limit);
     }
 
     /// An object that failed beneath a base, because its chain came back to that base, is tried again
@@ -11741,75 +11702,89 @@ pub(crate) mod tests {
         file_utils::remove_dir_all(&temp).ok();
     }
 
-    /// What a read remembers of failed bases never hides a copy that can serve it. Random stores of
-    /// a few objects, each with up to three copies (whole or a delta on any object, itself included,
-    /// and either of them sometimes damaged) spread over three packs: a read succeeds exactly when
-    /// the object can be rebuilt, worked out here as the fewest deltas each object is away from a
-    /// whole copy. Half the stores are read with a low depth limit: an object further away may still
-    /// read, over a cached base. The packs are asked directly, as a whole read goes over them twice.
+    /// What a read remembers of failed bases never hides a copy that can serve it, and keeps its work
+    /// small. Random stores, each object with up to three copies (whole or a delta, either of them
+    /// sometimes damaged) spread over three packs: a few objects that stand on any other, circles
+    /// included, then more of them that stand on one of the two before.
+    ///
+    /// A read succeeds exactly when the object can be rebuilt, worked out here as the fewest deltas
+    /// each object is away from a whole copy. Half the stores are read with a low depth limit: an
+    /// object further away may still read, over a cached base. The packs are asked directly, as a
+    /// whole read goes over them twice.
     ///
     /// Revert: `read_delta_base` keeps the failures found beneath a base that then reads, or `holds`
     /// ignores the depth → an object that can be rebuilt fails → red.
+    /// Revert: nothing that failed holds once the limit is met → too many bases tried → red.
     #[test]
     fn a_read_succeeds_exactly_when_some_copy_can_be_rebuilt() {
-        const OBJECTS: usize = 6;
-        let contents: Vec<Vec<u8>> = (0..OBJECTS).map(numbered_content).collect();
-        let hashes: Vec<String> =
-            contents.iter().map(|c| blake3::hash(c).to_hex().to_string()).collect();
+        const LOW_LIMIT: usize = 4;
         let temp = fresh_root("random-copies");
         let _scope = StorageRootScope::enter(&temp);
         let mut state = 1u64;
         let mut random = |below: usize| lcg(&mut state) as usize % below;
 
-        const LOW_LIMIT: usize = 4;
         let (mut served, mut refused) = (0, 0);
-        for round in 0..600 {
-            let limit = [MAX_RECONSTRUCT_DEPTH as usize, LOW_LIMIT][round % 2];
-            DEPTH_LIMIT.set(limit);
-            // The bases of each object's good deltas, and how many deltas it is from a whole copy.
-            let mut bases: Vec<Vec<usize>> = vec![Vec::new(); OBJECTS];
-            let mut away: [Option<usize>; OBJECTS] = [None; OBJECTS];
-            for stem in ["first", "second", "third"] {
-                let mut records = Vec::new();
-                for i in 0..OBJECTS {
-                    let record = match random(12) {
-                        0..=1 => continue,
-                        2 => full_record(b"damaged"),
-                        3 => {
-                            away[i] = Some(0);
-                            full_record(&contents[i])
-                        }
-                        4..=6 => {
-                            let base = random(OBJECTS);
-                            delta_record(&hashes[base], &contents[base], b"damaged")
-                        }
-                        _ => {
-                            let base = random(OBJECTS);
-                            bases[i].push(base);
-                            delta_record(&hashes[base], &contents[base], &contents[i])
-                        }
-                    };
-                    records.push((hashes[i].as_str(), record));
+        for (objects, rounds, is_layered) in [(6, 600, false), (20, 100, true)] {
+            let contents: Vec<Vec<u8>> = (0..objects).map(numbered_content).collect();
+            let hashes: Vec<String> = (0..objects).map(numbered_hash).collect();
+            for round in 0..rounds {
+                let low = if is_layered { 2 * LOW_LIMIT } else { LOW_LIMIT };
+                let limit = [MAX_RECONSTRUCT_DEPTH as usize, low][round % 2];
+                DEPTH_LIMIT.set(limit);
+                // The bases of each object's good deltas, and how many deltas it is from a whole copy.
+                let mut bases: Vec<Vec<usize>> = vec![Vec::new(); objects];
+                let mut away: Vec<Option<usize>> = vec![None; objects];
+                for stem in ["first", "second", "third"] {
+                    let mut records = Vec::new();
+                    for i in 0..objects {
+                        let kind = random(12);
+                        let mut base = || match is_layered {
+                            true => i.saturating_sub(1 + random(2)),
+                            false => random(objects),
+                        };
+                        let record = match kind {
+                            0..=1 => continue,
+                            2 => full_record(b"damaged"),
+                            3 if !is_layered || i < 2 => {
+                                away[i] = Some(0);
+                                full_record(&contents[i])
+                            }
+                            3..=6 => {
+                                let base = base();
+                                delta_record(&hashes[base], &contents[base], b"damaged")
+                            }
+                            _ => {
+                                let base = base();
+                                bases[i].push(base);
+                                delta_record(&hashes[base], &contents[base], &contents[i])
+                            }
+                        };
+                        records.push((hashes[i].as_str(), record));
+                    }
+                    write_raw_pack(&pack_folder(), stem, &records);
                 }
-                write_raw_pack(&pack_folder(), stem, &records);
-            }
-            for _ in 0..OBJECTS {
-                for i in 0..OBJECTS {
-                    let over = bases[i].iter().filter_map(|&base| Some(away[base]? + 1)).min();
-                    away[i] = [away[i], over].into_iter().flatten().min();
+                for _ in 0..objects {
+                    for i in 0..objects {
+                        let over = bases[i].iter().filter_map(|&base| Some(away[base]? + 1)).min();
+                        away[i] = [away[i], over].into_iter().flatten().min();
+                    }
                 }
-            }
 
-            for i in 0..OBJECTS {
-                let _fresh = file_utils::FreshReads::enter(); // Each read finds its own way.
-                let read = retrieve_from_packs(&hashes[i]).unwrap();
-                let is_read = matches!(&read, PackRetrieval::Verified(b) if *b == contents[i]);
-                let expected = match away[i] {
-                    Some(deltas) if deltas > limit => is_read,
-                    away => away.is_some(),
-                };
-                assert_eq!(is_read, expected, "round {}, object {}: {:?}", round, i, read);
-                *if is_read { &mut served } else { &mut refused } += 1;
+                for i in 0..objects {
+                    let _fresh = file_utils::FreshReads::enter(); // Each read finds its own way.
+                    let tried = BASES_TRIED.get();
+                    let read = retrieve_from_packs(&hashes[i]).unwrap();
+                    let tried = BASES_TRIED.get() - tried;
+                    let is_read = matches!(&read, PackRetrieval::Verified(b) if *b == contents[i]);
+                    let expected = match away[i] {
+                        Some(deltas) if deltas > limit => is_read,
+                        away => away.is_some(),
+                    };
+                    let store = (objects, round, i);
+                    assert!(tried <= 200, "objects, round, object {:?}: {} tried", store, tried);
+                    assert_eq!(is_read, expected, "objects, round, object {:?}: {:?}", store, read);
+                    *if is_read { &mut served } else { &mut refused } += 1;
+                }
             }
         }
         DEPTH_LIMIT.set(MAX_RECONSTRUCT_DEPTH as usize);
