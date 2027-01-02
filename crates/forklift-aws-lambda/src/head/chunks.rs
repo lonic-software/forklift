@@ -1298,8 +1298,7 @@ mod tests {
     /// Mended, its chunks are deleted, and a whole object that is no recipe withholds nothing.
     // Revert: parse the bytes without checking them → the blob is deleted → red. Revert: pass a
     // damaged recipe over as an absent one → its chunk is served → red. Revert: withhold whatever
-    // the kind → the blob is refused → red. Revert: withhold over a `late` recipe too → its chunk
-    // is refused → red. Revert: back off the whole round → the other recipe's chunk stays → red. Revert:
+    // the kind → the blob is refused → red. Revert: back off the whole round → the other recipe's chunk stays → red. Revert:
     // take the census without the unlisted recipe → the others go in its round → red. Revert: count
     // a whole object of another kind as damaged → the unrelated chunk is refused at the end → red.
     #[test]
@@ -1365,15 +1364,17 @@ mod tests {
     }
 
     /// A recipe damaged after its round's census keeps its deletion owed, and the round still ends.
+    /// Until then another chunk is withheld while the recipe is `owed`, and served while `late`.
     // Revert: fail the delete over it → the fence stays up → red. Revert: settle it as deleted →
-    // it is `late` → red.
+    // it is `late` → red. Revert: withhold over a `late` recipe too → the other chunk is refused →
+    // red.
     #[test]
     fn a_recipe_damaged_after_its_census_stays_owed_and_the_round_ends() {
         let head = an_empty_head();
         let own = a_chunk(&head, "found unnamed before the damage");
         let (recipe, _) = a_recipe_of(&own);
         head.objects.damage(&recipe, b"none");
-        plant_ledger(&head, [(recipe.clone(), due(State::Owed))]);
+        let kept = a_chunk(&head, "unrelated to the damage");
         let fence = Fence {
             round: 1,
             phase: Phase::Deleting,
@@ -1384,6 +1385,11 @@ mod tests {
         let frozen = Frozen { version: CENSUS_VERSION, unnamed: BTreeSet::from([own.clone()]) };
         let frozen = encode(&frozen).expect("a census");
         head.objects.work_create(&frozen_name(1), frozen.as_bytes()).expect("a census");
+
+        for (state, served) in [(State::Late, true), (State::Owed, false)] {
+            plant_ledger(&head, [(recipe.clone(), due(state))]);
+            assert_eq!(head.object_get(&kept).is_ok(), served, "{:?}", state);
+        }
 
         head.advance_round().expect("the round ends");
 
