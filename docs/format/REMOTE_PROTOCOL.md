@@ -714,8 +714,9 @@ anchor either way: read the trust anchor before repeating the request (repeating
 harmless, since an identical anchor is answered `200`, but it reports nothing new). Clients do
 not retry it automatically. The AWS serverless head also answers `503` with `Retry-After`, having
 stored no anchor: while another install holds the warehouse's ref updates off, when that hold
-changed under its own install, or when too little of its invocation was left to install the
-anchor. While an install holds them off, a ref update there is answered `503` with `Retry-After`
+changed under its own install, when too little of its invocation was left to install the
+anchor, or, for a first anchor with `adopts`, while it cannot yet tell what a withheld hash names.
+While an install holds them off, a ref update there is answered `503` with `Retry-After`
 too.
 
 A client that establishes trust locally (`office enroll`) while a remote is configured

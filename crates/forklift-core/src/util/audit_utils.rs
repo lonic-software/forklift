@@ -2061,8 +2061,8 @@ pub fn require_adopted_history(
 /// Why a head refuses a first trust anchor whose `adopts` names history holding an object it never
 /// serves: one an applied redaction names, or its host withholds. The object may still be stored, so
 /// [`require_adopted_history`] passes, yet no warehouse could fetch the history from here. Run after
-/// that check, in the store it read, with both sets read after it: what they name is never served
-/// again. A tree or a parcel counts too, though both sets are meant for files: a host can withhold a
+/// that check, in the store it read, with both sets read after it, so that what they name by then
+/// counts. A tree or a parcel counts too, though both sets are meant for files: a host can withhold a
 /// hash before the store holds it.
 ///
 /// # Arguments

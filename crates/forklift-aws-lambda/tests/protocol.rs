@@ -9592,6 +9592,37 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     );
 }
 
+/// A withheld hash that names a tree refuses no first anchor: a tree is no file's content, so this
+/// head serves it, though no request has settled the item yet.
+// Revert: read the withheld items without settling them → refused → red.
+#[test]
+fn a_first_anchor_adopting_history_whose_tree_a_host_withheld_lands() {
+    let area = Area::new("first-anchor-adopts-withheld-tree");
+    let (office, office_head, _) = office_with_a_record(&area);
+    let bytes = &office.objects[&office_head];
+    let tree = object_utils::parse_parcel_bytes(&office_head, bytes).expect("parcel").tree_hash;
+
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    for (hash, bytes) in &office.objects {
+        head.object_put(&Principal::Static, None, hash, bytes).expect("upload object");
+    }
+    plant(&head.refs, "main", &office_head);
+    withhold(&head, &tree);
+    assert!(!withheld_item(&head, &tree).settled, "no request has settled it");
+
+    let anchor = TrustAnchorDto {
+        genesis: "e".repeat(64),
+        boundary: vec![office_head.clone()],
+        adopts: Some(office_head),
+        ..office.trust.clone().expect("trust")
+    };
+    assert_eq!(
+        head.put_trust(&Principal::Static, &anchor).expect("a tree is served all the same"),
+        TrustResult::Established
+    );
+    assert!(served(&head, &tree), "a clone fetches it");
+}
+
 /// A file is withheld by its recipe, whose chunks are deleted first: a refusal over those chunks
 /// says so too.
 // Revert: be about the chunks alone → red.

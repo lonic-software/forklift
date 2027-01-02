@@ -2545,7 +2545,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             }
 
             // In the scratch the walk above filled, and read after it. Settled, as a `GET` reads it:
-            // an item naming a tree or a parcel never applies once it is.
+            // one that names a tree or a parcel held when it was settled never applies.
             let refusal = audit_utils::unserved_adopted_history(
                 Some(adopts),
                 &self.applied_set().map_err(HeadError::internal)?,
