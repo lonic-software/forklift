@@ -554,7 +554,7 @@ fn materialize_trees(
             let tree = tree.map_err(HeadError::internal)?;
 
             if include_file_blobs {
-                blobs.extend(tree.get_files().into_iter().map(|(_, file)| file.hash.clone()));
+                blobs.extend(tree.get_files().map(|(_, file)| file.hash.clone()));
             }
             for (_, subtree) in tree.get_subtrees() {
                 if !mirror.objects.contains(&subtree.hash) {
