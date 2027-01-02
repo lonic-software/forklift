@@ -6986,9 +6986,9 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
 }
 
 /// A remote that lost some of the office history a reset adopts, or holds it damaged, refuses the
-/// anchor, whether the object is a parcel, a tree or a record, and keeps the one it holds. `lift`, the step the refusal
-/// names, brings the history back and then lands the reset, so a new clone can fetch all of it. The
-/// same holds where the remote's office has to move to the adopted head first.
+/// anchor, whether the object is a parcel, a tree or a record, and keeps the one it holds. `lift`,
+/// the step the refusal names, brings the history back and then lands the reset, so a new clone can
+/// fetch all of it. The same holds where the remote's office has to move to the adopted head first.
 // Revert: drop the re-genesis's history check from `put_trust` → the anchor lands, 201.
 // Revert: drop the upload from `send_reset` → the lift is refused.
 // Revert: `held_intact` asks for presence alone → the lift offers a damaged object nowhere, refused.

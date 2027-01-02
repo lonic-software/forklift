@@ -1683,7 +1683,7 @@ impl ObjectFormCheck {
 ///   root on the re-check that runs right before this returns (see
 ///   [`file_utils::sync_dir_or_taint`]). An unactivated process skips that
 ///   re-check entirely.
-/// * `Ok(false)`   - The object was already held whole (temp discarded, nothing written).
+/// * `Ok(false)`   - The object was already held, whole and readable (temp discarded, nothing written).
 /// * `Err(String)` - On a short/truncated stream, a hash mismatch, an over-ceiling chunk, an
 ///   object that is not well formed (an unknown version, a header or blob version
 ///   in a second spelling, a tree, parcel or recipe that does not parse or is not

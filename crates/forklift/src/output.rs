@@ -460,7 +460,7 @@ error_codes! {
     /// something no reader could finish importing.
     OversizedTransportUnsupported,
 
-    /// A lift's commit would need more than one paginated batch (more than `MAX_MISSING_BATCH`
+    /// A lift's commit would need more than one paginated batch (more than `MAX_BATCH_HASHES`
     /// distinct staged objects), and the remote does not advertise support for the pagination
     /// (§9.4b Stage 3, W3 — the additive `more` field shipped with chunking support, so a
     /// pre-chunking remote silently mishandles it). Refused right after negotiation, before a

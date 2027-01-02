@@ -12,10 +12,10 @@ use crate::globals::{self, StorageRootScope};
 use crate::model::remote::{
     BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, ErrorResponse,
     HoldAnswer, HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY,
-    MAX_HOLDS_CANDIDATES, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
-    MissingObjectsResponse, PROTOCOL_VERSION, RefUpdateRequest, ResolveRequest, ResolveResponse,
-    TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
-    WithheldIntakeTarget,
+    MAX_BATCH_HASHES, MAX_HOLDS_CANDIDATES, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH,
+    MissingObjectsRequest, MissingObjectsResponse, PROTOCOL_VERSION, RefUpdateRequest,
+    ResolveRequest, ResolveResponse, TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse,
+    WarehouseInfo, WithheldIntake, WithheldIntakeTarget,
 };
 use crate::util::body_utils::{self, BodyReadError, JsonReadError};
 use crate::util::lock_utils::RefLock;
@@ -813,7 +813,7 @@ const REMOTE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 ///
 /// `objects/batch` is the instructive contrast, and an earlier version of this doc got the contrast
 /// wrong: it said that endpoint "stays fully unbounded for exactly this reason: it has no such
-/// per-call ceiling." **It has one.** Both heads reject an over-cap batch at `MAX_MISSING_BATCH` —
+/// per-call ceiling." **It has one.** Both heads reject an over-cap batch at `MAX_BATCH_HASHES` —
 /// the same protocol constant this file already imports (`forklift-server`'s `post_objects_batch`,
 /// `forklift-aws-lambda`'s `Head::reject_malformed_batch`) — so that ceiling is a protocol
 /// property, client-known, exactly like `MAX_OBJECT_BYTES`. What actually differs is its size: the
@@ -901,7 +901,7 @@ const FETCH_OBJECT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// plausible worst case for a self-hosted head.** So 45s is not derived from a worst case at all:
 /// it was chosen to clear the one *structural* ceiling that exists, and it happens to sit orders of
 /// magnitude above the only build cost anyone has measured. The theoretical ceiling —
-/// `MAX_MISSING_BATCH` (10,000) objects at `MAX_OBJECT_BYTES` (64MiB) each — bounds the space and
+/// `MAX_BATCH_HASHES` (10,000) objects at `MAX_OBJECT_BYTES` (64MiB) each — bounds the space and
 /// is useless as a budget (see [`FETCH_OBJECT_READ_TIMEOUT`]'s doc); it is named here only so the
 /// next reader does not re-derive it and mistake it for a sizing argument.
 ///
@@ -1117,8 +1117,9 @@ const UPLOAD_WATCHDOG_POLL_INTERVAL: std::time::Duration = std::time::Duration::
 ///   two upper bounds: under 30s, which this floor matches with no margin. A deployment whose two
 ///   hooks both run to their timeout can therefore be abandoned. That is an accepted residual: the
 ///   write is idempotent, and the server's own answer in that case is a refusal anyway.
-/// - `forklift-server`, presence checks: `spike_fork92_presence_rate` (in `file_utils.rs`) checks
-///   the per-hash rate against [`PRESENCE_ALLOWANCE_MS_PER_OP`] directly. It re-runs on demand.
+/// - `forklift-server`, presence checks, which read the objects asked about:
+///   `spike_fork92_presence_rate` (in `whole_objects.rs`) checks the per-hash rate against
+///   [`PRESENCE_ALLOWANCE_MS_PER_OP`] directly. It re-runs on demand.
 ///
 /// **Named residuals.** `upload_signature`'s handler on `forklift-server` reads the office state,
 /// which is O(roster). That server's hook-bound handlers run on its shared `spawn_blocking` pool,
@@ -1190,18 +1191,12 @@ fn post_send_verify_budget(base: std::time::Duration, body_len: usize) -> std::t
 
 /// The per-hash rate that [`RemoteClient::presence_negotiation_budget`] scales
 /// `missing_objects`/`upload_targets`'s head-wait by, once a chunk is large enough to lift it above
-/// [`RETRYABLE_HEAD_PATIENCE`]. Calibrated client policy: the scaling quantity (`n`, the hashes
-/// this client just sent) is the call's own, and the rate is checked against `does_object_exist`'s
-/// (`file_utils.rs`) real per-hash cost, the primitive both calls' server side loops over, as an
-/// acceptance check rather than derived from it. `pub(crate)`, not `pub` — every sibling budget
-/// constant in this file ([`REMOTE_READ_TIMEOUT`], [`UPLOAD_SILENCE_BUDGET`],
-/// [`RETRYABLE_HEAD_PATIENCE`]) is module-private; this one only needs to reach `file_utils.rs`'s
-/// own FORK-92 measurement spike (`spike_fork92_presence_rate`, `cargo test --release -p
-/// forklift-core spike_fork92_presence_rate -- --ignored --nocapture`), which imports this exact
-/// constant rather than mirroring its value in a second, unlinked literal — a production change
-/// here cannot silently drift out of sync with what that spike actually checks. Same-crate reach is
-/// all that import needs, so `pub(crate)` is the right width, not a wider `pub`.
-pub(crate) const PRESENCE_ALLOWANCE_MS_PER_OP: f64 = 5.0;
+/// [`RETRYABLE_HEAD_PATIENCE`]. Calibrated client policy, not a derivation: `forklift-server` reads
+/// up to 1 MiB of each object asked about (`whole_objects::held_intact`), and more of a large
+/// packed delta, so 50 ms a hash is a store that serves about 20 MB/s. A slower one is abandoned.
+/// `whole_objects.rs`'s `spike_fork92_presence_rate` checks the real cost against this constant,
+/// which is why it is `pub(crate)`.
+pub(crate) const PRESENCE_ALLOWANCE_MS_PER_OP: f64 = 50.0;
 
 /// Every wall-clock budget a [`RemoteClient`] arms, carried by the instance rather than read from
 /// the constants above at each use, so a test can build a client whose budgets are milliseconds and
@@ -4075,9 +4070,9 @@ impl RemoteClient {
     /// The larger of the two, not their sum: the floor is how long the client will wait for any
     /// retryable status line, and the scaled term lifts it for a batch big enough to need more. A
     /// sum would also break the fence every head-deadline payload keeps (strictly under
-    /// `connect + object_read`) at `MAX_MISSING_BATCH`, where the scaled term alone is 50s; the
-    /// const block under [`RETRYABLE_HEAD_PATIENCE`] pins that both wire caps' scaled terms stay
-    /// under it. `connect + 30s` below 6,000 hashes, `connect + 50s` at the 10,000 cap.
+    /// `connect + object_read`) at either wire cap, where the scaled term alone is 50s; the
+    /// const block under [`RETRYABLE_HEAD_PATIENCE`] pins that both caps' scaled terms stay
+    /// under it. `connect + 30s` up to 600 hashes, `connect + 50s` at the 1,000 caps.
     ///
     /// It bounds the wait for the status line only. A success body is read under
     /// [`Self::presence_body_budget`], sized by its byte cap, and a refusal's under
@@ -4090,8 +4085,8 @@ impl RemoteClient {
 
     /// Ask which of the given objects the remote lacks (batched).
     ///
-    /// Deliberately **not** on [`Posture::BoundedReads`]: the server side consults up to
-    /// `MAX_MISSING_BATCH` (10,000) hashes before its first response byte, work that scales with
+    /// Deliberately **not** on [`Posture::BoundedReads`]: the server side reads up to
+    /// `MAX_MISSING_BATCH` (1,000) objects before its first response byte, work that scales with
     /// the batch rather than being O(constant) — the settled contract puts that in the
     /// scaled/measured-budget category, not the flat one `REMOTE_READ_TIMEOUT` is honest for. Rides
     /// [`Posture::HeadDeadline`] instead, its head-wait bounded per batch by
@@ -4944,8 +4939,8 @@ impl RemoteClient {
     ///
     /// Deliberately **not** on [`Posture::BoundedReads`], the same reasoning as
     /// [`Self::missing_objects`]: the server side (`forklift-server/src/server.rs`'s
-    /// `post_upload_targets`) walks up to `MAX_UPLOAD_TARGETS_BATCH` (1,000) hashes, checking each
-    /// against on-disk object presence, before its first response byte — work that scales with the
+    /// `post_upload_targets`) walks up to `MAX_UPLOAD_TARGETS_BATCH` (1,000) hashes, reading the
+    /// object of each, before its first response byte — work that scales with the
     /// batch rather than being O(constant). Rides [`Posture::HeadDeadline`] like
     /// `missing_objects`, its head-wait bounded per batch by [`Self::presence_negotiation_budget`]
     /// and its body by [`Self::presence_body_budget`] — same accepted residual: a remote slower
@@ -8993,7 +8988,7 @@ fn refuse_if_commit_pagination_unsupported(
     staged_count: usize,
     chunking_supported: bool,
 ) -> Result<(), CoreError> {
-    if staged_count <= MAX_MISSING_BATCH || chunking_supported {
+    if staged_count <= MAX_BATCH_HASHES || chunking_supported {
         return Ok(());
     }
 
@@ -9187,7 +9182,7 @@ async fn upload_to_targets(
 /// [`commit_one_batch`], which retries until a deadline rather than hanging on a stuck verifier.
 ///
 /// A lift touching a maximal chunked file lists too many chunk hashes for one request (Lambda's
-/// ~6 MB synchronous body), so `control_plane`/`blobs` are paginated at [`MAX_MISSING_BATCH`] and
+/// ~6 MB synchronous body), so `control_plane`/`blobs` are paginated at [`MAX_BATCH_HASHES`] and
 /// every batch but the last carries `more: true`. The head verifies/presence-checks each batch but
 /// gates its session-wide staging sweep on the final (`more: false`) batch, so an early batch never
 /// discards chunks a later batch still needs. A small lift is one batch (`more: false`).
@@ -9197,7 +9192,7 @@ async fn commit_staged_session(
     control_plane: &[String],
     blobs: &[String],
 ) -> Result<(), String> {
-    let batches = build_commit_batches(control_plane, blobs, MAX_MISSING_BATCH);
+    let batches = build_commit_batches(control_plane, blobs, MAX_BATCH_HASHES);
     let last = batches.len() - 1; // `build_commit_batches` never returns an empty vec.
 
     for (index, (control, working)) in batches.iter().enumerate() {
@@ -12147,7 +12142,7 @@ mod tests {
         let control: Vec<String> = vec!["a".repeat(64), "b".repeat(64)];
         let blobs: Vec<String> = vec!["c".repeat(64)];
 
-        let batches = build_commit_batches(&control, &blobs, MAX_MISSING_BATCH);
+        let batches = build_commit_batches(&control, &blobs, MAX_BATCH_HASHES);
 
         assert_eq!(batches.len(), 1, "a small lift is one batch");
         assert_eq!(batches[0].0, control, "the control plane rides intact");
@@ -12157,7 +12152,7 @@ mod tests {
     /// Two empty lists still yield one (empty) batch, so the final-batch staging sweep always runs.
     #[test]
     fn an_empty_commit_still_yields_one_batch_so_the_sweep_runs() {
-        let batches = build_commit_batches(&[], &[], MAX_MISSING_BATCH);
+        let batches = build_commit_batches(&[], &[], MAX_BATCH_HASHES);
         assert_eq!(batches.len(), 1);
         assert!(batches[0].0.is_empty() && batches[0].1.is_empty());
     }
@@ -12203,11 +12198,11 @@ mod tests {
     #[test]
     fn commit_pagination_gate_refuses_only_when_over_cap_and_unsupported() {
         assert!(
-            refuse_if_commit_pagination_unsupported(MAX_MISSING_BATCH, false).is_ok(),
+            refuse_if_commit_pagination_unsupported(MAX_BATCH_HASHES, false).is_ok(),
             "exactly the cap needs only one batch, even against a non-chunking remote"
         );
         assert!(
-            refuse_if_commit_pagination_unsupported(MAX_MISSING_BATCH + 1, true).is_ok(),
+            refuse_if_commit_pagination_unsupported(MAX_BATCH_HASHES + 1, true).is_ok(),
             "a chunking-capable remote may paginate past the cap"
         );
         assert!(
@@ -12215,7 +12210,7 @@ mod tests {
             "a tiny lift is never gated"
         );
 
-        let error = refuse_if_commit_pagination_unsupported(MAX_MISSING_BATCH + 1, false)
+        let error = refuse_if_commit_pagination_unsupported(MAX_BATCH_HASHES + 1, false)
             .expect_err("over the cap, against a non-chunking remote, must refuse");
         let CoreError::Refusal { code, message, next_step, .. } = error else {
             panic!("expected a typed refusal, got {:?}", error);
@@ -12223,7 +12218,7 @@ mod tests {
 
         assert_eq!(code, RefusalCode::CommitPaginationUnsupported);
         assert!(
-            message.contains(&(MAX_MISSING_BATCH + 1).to_string()),
+            message.contains(&(MAX_BATCH_HASHES + 1).to_string()),
             "the refusal names the staged count: {}",
             message
         );
@@ -14334,12 +14329,12 @@ mod tests {
         Some((method, path, had_authorization, body))
     }
 
-    /// A synthetic candidate set larger than `MAX_MISSING_BATCH` — hashes that name no real
+    /// A synthetic candidate set larger than `MAX_BATCH_HASHES` — hashes that name no real
     /// object. Fine for a test proving the gate refuses *before* anything is read or uploaded (the
     /// only path that ever touches local storage is downstream of the refusal), but not for a test
     /// that lets negotiation proceed to an actual upload — use [`store_many_blobs`] for those.
     fn oversized_candidate_set() -> Vec<String> {
-        (0..MAX_MISSING_BATCH + 1).map(|i| format!("{:064x}", i)).collect()
+        (0..MAX_BATCH_HASHES + 1).map(|i| format!("{:064x}", i)).collect()
     }
 
     /// Store `count` distinct, real (tiny) blob objects and return their hashes — for a test whose
@@ -19883,7 +19878,7 @@ mod tests {
     /// A flat-constant implementation of `presence_negotiation_budget` — one that ignores `n`
     /// entirely — passes every other test in this section (the sentinel and Tor-mode tests both
     /// fix `n`). This is the one that would catch it, and the one that pins the rule's shape: the
-    /// floor holds unchanged up to the batch whose scaled cost equals it (6,000 hashes at 5ms
+    /// floor holds unchanged up to the batch whose scaled cost equals it (600 hashes at 50ms
     /// each against 30s), and above it the budget grows by exactly the per-hash rate. A sum of
     /// floor and scaled term would fail the first assertion; a flat constant the last two.
     /// [`RemoteClient::presence_body_budget`] at both calls' largest batch, pinned as literals
@@ -19898,8 +19893,8 @@ mod tests {
                 MAX_MISSING_BATCH,
                 MISSING_BODY_BYTES_PER_HASH
             )),
-            std::time::Duration::from_secs_f64(65.0 + 20.53125),
-            "a full missing batch: 65s of silence budget plus 1,345,536 bytes at 64 KiB/s"
+            std::time::Duration::from_secs_f64(65.0 + 2.953125),
+            "a full missing batch: 65s of silence budget plus 193,536 bytes at 64 KiB/s"
         );
         assert_eq!(
             production.presence_body_budget(body_utils::per_item_body_cap(
@@ -19924,11 +19919,11 @@ mod tests {
             Budgets { connect: TEST_DIRECT_CONNECT_TIMEOUT, ..Budgets::production(false) },
         );
         let per_hash = std::time::Duration::from_secs_f64(PRESENCE_ALLOWANCE_MS_PER_OP / 1000.0);
-        let crossover = 6_000;
+        let crossover = 600;
         assert_eq!(
             per_hash * crossover as u32,
             TEST_RETRYABLE_HEAD_PATIENCE,
-            "sanity: 6,000 hashes at the per-hash rate cost exactly the floor"
+            "sanity: 600 hashes at the per-hash rate cost exactly the floor"
         );
 
         for n in [1, crossover] {

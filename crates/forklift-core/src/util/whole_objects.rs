@@ -8,18 +8,23 @@
 //! [`is_held_whole`] reads no content, so a copy damaged past its first bytes counts as held. It
 //! is what local writes ask, once for every unchanged file of a `load`; damage there is `heal`'s.
 //! [`held_intact`] reads the content too. A server asks it before telling a client what to upload,
-//! and [`is_held_intact`] is what the store asks before it skips bytes that came from elsewhere.
+//! and [`is_held_intact`] is what the store asks before it skips an object received on its own.
 //! Both are one check, so what a server asks for is what its store then takes.
 
 use std::collections::HashSet;
 
 use crate::enums::object_type::ObjectType;
 use crate::globals::forklift_root;
-use crate::util::{file_utils, object_utils, pack_utils, taint_utils};
+use crate::util::{fanout_utils, file_utils, object_utils, pack_utils, taint_utils};
 
-/// File content longer than this is judged by its header alone in [`held_intact`], so that a batch
-/// of a thousand hashes reads at most about 1 GiB of it.
+/// File content longer than this is judged by its header alone in [`held_intact`], where a whole or
+/// loose copy gives it one. A packed delta has no header of its own: it is rebuilt whole, up to the
+/// size deltas are written for, as the closure check of a ref update rebuilds it.
 const MAX_CONTENT_READ_BYTES: u64 = 1024 * 1024;
+
+/// How many hashes one thread of [`held_intact`] judges under one [`file_utils::FreshReads`]: the
+/// deltas among them that share a base read it once. No more than this are judged without threads.
+const HASHES_PER_GUARD: usize = 32;
 
 /// Whether the store holds `hash` whole. Any one copy is enough, of the object and of each base.
 /// The cost is an index lookup and a record header for each delta in the object's chain.
@@ -57,25 +62,32 @@ pub fn is_held_whole(hash: &str) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Those of `hashes` the store holds whole and can still read. File content over
-/// [`MAX_CONTENT_READ_BYTES`] is judged by its header, which is all the closure check of a ref
-/// update reads of it; every other object is read and hashed, past the caches of this process.
-/// Call `pack_utils::refresh_cached_packs` first.
+/// Those of `hashes` the store holds whole and can still read, each judged once, on all cores.
+/// File content over [`MAX_CONTENT_READ_BYTES`] is judged by its header where it has one; every
+/// other object is read and hashed, past the caches of this process. Call
+/// `pack_utils::refresh_cached_packs` first: a damaged record does not reload the packs here.
 ///
 /// # Returns
 /// * `Err(String)` - As [`is_held_whole`]. A copy that cannot be read is not held, never an error.
 pub fn held_intact<'a>(
     hashes: impl IntoIterator<Item = &'a String>,
 ) -> Result<HashSet<String>, String> {
-    let _fresh = file_utils::FreshReads::enter();
-    let mut held = HashSet::new();
+    let mut seen = HashSet::new();
+    let unique: Vec<&String> = hashes.into_iter().filter(|hash| seen.insert(*hash)).collect();
+    let groups: Vec<&[&String]> = unique.chunks(HASHES_PER_GUARD).collect();
 
-    for hash in hashes {
-        if !held.contains(hash) && is_held_whole(hash)? && is_readable(hash) {
-            held.insert(hash.clone());
+    let judged = fanout_utils::fanout_map(&groups, |group| {
+        let _fresh = file_utils::FreshReads::enter();
+        let _no_reloads = pack_utils::NoForcedReloads::enter();
+        let mut held: Vec<String> = Vec::new();
+        for &hash in *group {
+            if is_held_whole(hash)? && is_readable(hash) {
+                held.push(hash.clone());
+            }
         }
-    }
-    Ok(held)
+        Ok::<_, String>(held)
+    });
+    Ok(judged.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
 }
 
 /// [`held_intact`] for one object.
@@ -317,8 +329,8 @@ mod tests {
     /// Only file content over the limit is judged by its header: at the limit it is read, and an
     /// object of another kind is read whatever its length.
     ///
-    /// Revert: judge every kind by its header → the tree is held → red. Raise or drop the limit →
-    /// the longer blob is not held, or the shorter one is → red.
+    /// Revert: judge every kind by its header → the tree is held → red. Judge content at the limit
+    /// by its header too, or none → the shorter blob is held, or the longer one is not → red.
     #[test]
     fn only_file_content_over_the_limit_is_judged_by_its_header() {
         let (root, _scope) = warehouse("intact-limit");
@@ -363,6 +375,74 @@ mod tests {
         assert!(!is_held_intact(&target.hash).unwrap());
         assert!(held_intact([&target.hash]).unwrap().is_empty());
         let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// A batch judges each object once whatever number it holds, on every thread in the warehouse of
+    /// the caller, and a damaged packed object does not make it load the packs again.
+    ///
+    /// Revert: drop `NoForcedReloads` → a reload for each damaged object → red.
+    #[test]
+    fn a_batch_finds_every_damaged_object_without_reloading_the_packs() {
+        let (root, _scope) = warehouse("intact-batch");
+        let count = 2 * HASHES_PER_GUARD as u32 + 1;
+        let objects: Vec<LooseObject> = (0..count).map(version).collect();
+        let records = |at: usize, object: &LooseObject| {
+            let mut record = full_record(&object.content);
+            if at % 2 == 0 {
+                *record.last_mut().unwrap() ^= 0xff;
+            }
+            (object.hash.clone(), record)
+        };
+        let packed: Vec<_> = objects.iter().enumerate().map(|(at, o)| records(at, o)).collect();
+        write_named_pack(&packed);
+        pack_utils::refresh_cached_packs().unwrap();
+
+        let hashes: Vec<&String> = objects.iter().map(|object| &object.hash).collect();
+        let sound: HashSet<String> =
+            hashes.iter().skip(1).step_by(2).map(|h| h.to_string()).collect();
+        let twice = hashes.iter().chain(&hashes).copied();
+        assert_eq!(held_intact(twice).unwrap(), sound);
+
+        // One group is judged on this thread, whose reloads are counted.
+        let before = pack_utils::tests::forced_reloads();
+        let group = &hashes[..HASHES_PER_GUARD];
+        assert_eq!(held_intact(group.iter().copied()).unwrap().len(), HASHES_PER_GUARD / 2);
+        assert_eq!(pack_utils::tests::forced_reloads() - before, 0);
+        assert!(!is_held_intact(hashes[0]).unwrap());
+        assert_eq!(pack_utils::tests::forced_reloads() - before, 1, "the count is of this thread");
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// What a full request of either negotiation costs for each hash, against what the client
+    /// waits for it. Run it on demand, in release:
+    /// `cargo test --release -p forklift-core spike_fork92_presence_rate -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn spike_fork92_presence_rate() {
+        use crate::model::remote::MAX_MISSING_BATCH;
+        use crate::util::remote_utils::PRESENCE_ALLOWANCE_MS_PER_OP;
+
+        for length in [1_000, MAX_CONTENT_READ_BYTES as usize - 1] {
+            let (root, _scope) = warehouse(&format!("spike-presence-{}", length));
+            let hashes: Vec<String> = (0..MAX_MISSING_BATCH)
+                .map(|n| {
+                    // Bytes that do not compress, so that the disk gives back all of them.
+                    let mut content = vec![0; length];
+                    let mut source = blake3::Hasher::new().update(&n.to_le_bytes()).finalize_xof();
+                    source.fill(&mut content);
+                    let object = LooseObjectBuilder::build_blob(&Blob { content });
+                    put_loose(&object);
+                    object.hash
+                })
+                .collect();
+
+            let start = std::time::Instant::now();
+            assert_eq!(held_intact(&hashes).unwrap().len(), hashes.len());
+            let per_hash = start.elapsed().as_secs_f64() * 1000.0 / hashes.len() as f64;
+            println!("{} bytes each: {:.3} ms a hash", length, per_hash);
+            assert!(per_hash < PRESENCE_ALLOWANCE_MS_PER_OP);
+            let _ = file_utils::remove_dir_all(&root);
+        }
     }
 
     /// Two deltas on each other end nowhere, so neither is held until one has another copy. Not

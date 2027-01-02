@@ -441,13 +441,13 @@ repeat it back. The object store answers for that spelling alone.
 
 ### `POST /v1/objects/missing`
 
-Body: `{"hashes": ["<hash>", …]}` (at most 10 000 per request — batch larger sets).
+Body: `{"hashes": ["<hash>", …]}` (at most 1 000 per request — batch larger sets).
 Response: `{"missing": ["<hash>", …]}` — the subset the remote does not have and would take. Used
 by `lift` to negotiate what to upload. A withheld hash is never listed, held or not. An object the
 remote stores only as a delta whose base it has lost counts as one it does not have, here and in
 `upload-targets`, and its upload is stored. On `forklift-server` so does an object whose stored
-bytes are damaged: it reads every object it is asked about, except that it judges file content over
-1 MiB by the object's header alone. The serverless head answers by the object's key in its store.
+bytes are damaged: it reads every object it is asked about before it answers, except that it judges
+file content over 1 MiB by the object's header alone unless it stores the object as a delta. The serverless head answers by the object's key in its store.
 
 Any other chunk of a redacted or withheld file is listed while the head withholds it to delete that
 file's chunks. On the serverless head that includes one it has not decided yet, which `GET` answers

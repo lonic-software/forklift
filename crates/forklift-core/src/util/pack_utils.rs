@@ -11195,6 +11195,11 @@ pub(crate) mod tests {
     }
 
     /// A full record of `content`.
+    /// How many forced reloads of the packs ran on this thread.
+    pub(crate) fn forced_reloads() -> usize {
+        FORCED_RELOADS.with(|reloads| reloads.get())
+    }
+
     pub(crate) fn full_record(content: &[u8]) -> Vec<u8> {
         let mut record = vec![RECORD_FULL];
         record.extend_from_slice(&zstd::encode_all(content, 0).unwrap());

@@ -28,11 +28,12 @@ use forklift_core::model::hooks::{
 };
 use forklift_core::model::remote::{
     BATCH_BYTE_BUDGET, BATCH_CUT_BUDGET, BATCH_HEADER, ErrorResponse, HoldAnswer, HoldsRequest,
-    HoldsResponse, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
-    MissingObjectsResponse, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH, RefDeleteRequest,
-    RefUpdateRequest, ResolveRequest, ResolveResponse, ServedRedaction, ServedRedactionState,
-    ServedWithholding, ServedWithholdingState, TrustAnchorDto, UploadTargetsRequest,
-    UploadTargetsResponse, WarehouseInfo, distinct_resolve_identifiers, resolve_answer_cap,
+    HoldsResponse, MAX_BATCH_HASHES, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH,
+    MissingObjectsRequest, MissingObjectsResponse, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
+    RefDeleteRequest, RefUpdateRequest, ResolveRequest, ResolveResponse, ServedRedaction,
+    ServedRedactionState, ServedWithholding, ServedWithholdingState, TrustAnchorDto,
+    UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo, distinct_resolve_identifiers,
+    resolve_answer_cap,
 };
 use forklift_core::util::applied_redactions::AppliedSet;
 use forklift_core::util::authority_utils::{self, Denied, Principal};
@@ -4480,10 +4481,10 @@ async fn post_objects_batch(
         Err(error) => return error_response(error),
     };
 
-    if request.hashes.len() > MAX_MISSING_BATCH {
+    if request.hashes.len() > MAX_BATCH_HASHES {
         return error_response(unprocessable(format!(
             "At most {} hashes per request; batch larger sets.",
-            MAX_MISSING_BATCH
+            MAX_BATCH_HASHES
         )));
     }
 
@@ -12766,6 +12767,26 @@ mod tests {
         assert_eq!(served, bytes);
         assert_eq!(negotiated().await, (vec![], vec![hash.clone()], vec![]), "held again");
 
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// `missing` takes 1,000 hashes, fewer than the 10,000 of `objects/batch`.
+    #[tokio::test]
+    async fn missing_over_its_cap_is_refused() {
+        let root = scratch_dir("missing-cap");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        for (count, expected) in [(1000, StatusCode::OK), (1001, StatusCode::UNPROCESSABLE_ENTITY)]
+        {
+            let hashes: Vec<String> = (0..count).map(|i| format!("{:064x}", i)).collect();
+            let request = Json(MissingObjectsRequest { hashes });
+            let response =
+                post_missing(State(Arc::clone(&state)), Path(PathParams::new()), request).await;
+            assert_eq!(response.status(), expected, "{} hashes", count);
+            let body = body_text(response).await;
+            let names_the_cap = body.contains("At most 1000 hashes");
+            assert_eq!(names_the_cap, expected != StatusCode::OK, "{} hashes", count);
+        }
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
