@@ -30,6 +30,11 @@ pub const MAX_MISSING_BATCH: usize = 10_000;
 /// (`forklift-server`) all read this one number so they can never drift.
 pub const MAX_UPLOAD_TARGETS_BATCH: usize = 1_000;
 
+/// The largest number of hashes accepted by one `POST /v1/objects/intact` request. The head reads
+/// every object asked about in full before it answers, so a longer list would mostly come back
+/// `unjudged`. Clients batch larger sets.
+pub const MAX_INTACT_BATCH: usize = 1_000;
+
 /// The response header a storage-backed head sets, with the value [`LIFT_COMMIT_NOT_READY`], on the
 /// `503` it answers a lift commit while a blob the batch names is still staged and not yet promoted
 /// (the staging verifier has not caught up). It is the remote's own word that retrying can help,
@@ -396,6 +401,26 @@ pub struct MissingObjectsRequest {
 #[derive(Serialize, Deserialize)]
 pub struct MissingObjectsResponse {
     pub missing: Vec<String>,
+}
+
+/// The body of `POST /v1/objects/intact`.
+#[derive(Serialize, Deserialize)]
+pub struct IntactObjectsRequest {
+    pub hashes: Vec<String>,
+}
+
+/// The response of `POST /v1/objects/intact`: which of the objects the remote can serve whole, each
+/// read back to its hash for this answer. A hash in neither list is not confirmed, and the answer
+/// does not say why: the remote may lack it, withhold it, or have failed to read it this once.
+#[derive(Serialize, Deserialize)]
+pub struct IntactObjectsResponse {
+    /// Objects read in full and found whole, which the remote serves to whoever asks for them.
+    pub intact: Vec<String>,
+
+    /// Objects the remote had no time to read: ask about them again. Each answer settles at least
+    /// one object. Empty, and left out, from a remote that read all it had to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unjudged: Vec<String>,
 }
 
 /// The most candidates one `POST /v1/holds/{name}` request may ask about. Both heads

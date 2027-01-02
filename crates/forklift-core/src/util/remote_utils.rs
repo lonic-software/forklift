@@ -11,10 +11,11 @@ use crate::error::{CoreError, RefusalCode};
 use crate::globals::{self, StorageRootScope};
 use crate::model::remote::{
     BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, ErrorResponse,
-    HoldAnswer, HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY,
-    MAX_HOLDS_CANDIDATES, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
-    MissingObjectsResponse, PROTOCOL_VERSION, RefUpdateRequest, ResolveRequest, ResolveResponse,
-    TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
+    HoldAnswer, HoldsRequest, HoldsResponse, IntactObjectsRequest, IntactObjectsResponse,
+    LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_HOLDS_CANDIDATES, MAX_INTACT_BATCH,
+    MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest, MissingObjectsResponse,
+    PROTOCOL_VERSION, RefUpdateRequest, ResolveRequest, ResolveResponse, TrustAnchorDto,
+    UploadTargetsRequest, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
     WithheldIntakeTarget,
 };
 use crate::util::body_utils::{self, BodyReadError, JsonReadError};
@@ -94,6 +95,9 @@ const HANDSHAKE_BODY_CAP: u64 = 64 * 1024 * 1024;
 /// Per-hash allowance in a `missing` answer: a 64-character hash, its quotes and separator, with
 /// room to spare.
 const MISSING_BODY_BYTES_PER_HASH: u64 = 128;
+
+/// Per-hash allowance in an `intact` answer, which names each hash once, as a `missing` answer does.
+const INTACT_BODY_BYTES_PER_HASH: u64 = MISSING_BODY_BYTES_PER_HASH;
 
 /// Per-candidate allowance in a `holds` answer: a 64-character hash, its quotes, the longest
 /// answer and the separators, with room to spare.
@@ -1129,7 +1133,7 @@ const UPLOAD_WATCHDOG_POLL_INTERVAL: std::time::Duration = std::time::Duration::
 /// that in fact succeeded. Every call this floor serves is idempotent, so a retry is the recovery.
 /// The floor is fixed rather than adaptive, so a retry against the same slow condition fails the
 /// same way.
-const RETRYABLE_HEAD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+pub const RETRYABLE_HEAD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// **The phase-precedence pin for the retryable class.** The same ordering
 /// [`BATCH_HEAD_PATIENCE`]'s assert pins for `fetch_batch`: a head-wait timer must fire strictly
@@ -1155,6 +1159,12 @@ const _: () = {
         (MAX_UPLOAD_TARGETS_BATCH as f64 * PRESENCE_ALLOWANCE_MS_PER_OP)
             < FETCH_OBJECT_READ_TIMEOUT.as_millis() as f64,
         "a MAX_UPLOAD_TARGETS_BATCH chunk's presence allowance must stay strictly under \
+        FETCH_OBJECT_READ_TIMEOUT"
+    );
+    assert!(
+        (MAX_INTACT_BATCH as f64 * PRESENCE_ALLOWANCE_MS_PER_OP)
+            < FETCH_OBJECT_READ_TIMEOUT.as_millis() as f64,
+        "a MAX_INTACT_BATCH chunk's presence allowance must stay strictly under \
         FETCH_OBJECT_READ_TIMEOUT"
     );
 };
@@ -2614,6 +2624,18 @@ impl From<HandshakeError> for String {
         }
     }
 }
+
+/// Why one attempt of [`RemoteClient::resending`] failed.
+enum AttemptError {
+    /// The remote kept refusing for now past the patience such a refusal gets.
+    Outlasted(String),
+    /// Anything else.
+    Failed(String),
+}
+
+/// How the handshake is sent: it is constant work for the remote.
+const HANDSHAKE_POSTURE: Posture = Posture::BoundedReads;
+
 /// The remote endpoint: base URL, optional bearer token, and the HTTP clients — see the
 /// [`clients`] module's own doc for why there is more than one of them and why they are not fields here
 /// any more.
@@ -3702,16 +3724,36 @@ impl RemoteClient {
     /// [`Self::fetch_info`], telling a remote that sent no response at all from every other
     /// failure ([`HandshakeError`]), for a caller whose remedy differs between the two.
     pub async fn fetch_info_answered(&self) -> Result<WarehouseInfo, HandshakeError> {
-        let posture = Posture::BoundedReads;
-        let outcome = self
-            .send_waiting_out(
-                posture,
-                reqwest::Method::GET,
-                "/v1/warehouse",
-                SendBody::Empty,
-                "the handshake",
-            )
-            .await?;
+        let outcome = self.send_handshake().await?;
+        self.read_handshake(outcome).await
+    }
+
+    /// [`Self::fetch_info`], sent again after a passing failure ([`Self::resending`]), for a caller
+    /// with long work behind it that one dropped connection must not lose.
+    pub async fn fetch_info_resending(&self) -> Result<WarehouseInfo, String> {
+        self.resending(|| async {
+            let outcome = self.send_handshake().await.map_err(AttemptError::Outlasted)?;
+            let info = self.read_handshake(outcome).await;
+            info.map_err(|error| AttemptError::Failed(error.into()))
+        })
+        .await
+    }
+
+    /// Ask for the handshake; the error is a refusal that outlasted its patience.
+    async fn send_handshake(&self) -> Result<SendOutcome, String> {
+        self.send_waiting_out(
+            HANDSHAKE_POSTURE,
+            reqwest::Method::GET,
+            "/v1/warehouse",
+            SendBody::Empty,
+            "the handshake",
+        )
+        .await
+    }
+
+    /// Read and check the handshake [`Self::send_handshake`] brought back.
+    async fn read_handshake(&self, outcome: SendOutcome) -> Result<WarehouseInfo, HandshakeError> {
+        let posture = HANDSHAKE_POSTURE;
         let unanswered = match &outcome {
             // A request that could not be built never left, and a redirect the policy refused was
             // an answer; every other transport failure is one no response came back from, however
@@ -4143,6 +4185,86 @@ impl RemoteClient {
         }
 
         Ok(missing)
+    }
+
+    /// Ask which of the given objects the remote can serve whole, each read back for the answer
+    /// (`POST /v1/objects/intact`, batched at the protocol cap), for a caller about to free its own
+    /// copies. An object not returned is not confirmed, for whatever reason.
+    ///
+    /// Only objects asked about are returned, so a remote cannot add one of its own. What an answer
+    /// leaves unjudged is asked about again. Each request is sent again after a passing failure
+    /// ([`Self::resending`]), on its own count: what earlier requests confirmed is kept. A remote
+    /// without the route is an error, never a fallback to [`Self::missing_objects`], which says only
+    /// that the remote has a copy.
+    ///
+    /// The head-wait and the body are bounded as for [`Self::upload_targets`], the other question a
+    /// head reads objects to answer. `progress` is told how many objects are settled.
+    pub async fn intact_objects(
+        &self,
+        hashes: &[String],
+        progress: &Progress,
+    ) -> Result<HashSet<String>, String> {
+        let mut intact: HashSet<String> = HashSet::new();
+        let mut settled = 0;
+        let mut batches: Vec<Vec<String>> =
+            hashes.chunks(MAX_INTACT_BATCH).rev().map(<[String]>::to_vec).collect();
+
+        while let Some(batch) = batches.pop() {
+            let answer = self.resending(|| self.ask_intact(&batch)).await?;
+            let unjudged = take_intact_answers(&batch, &answer, &mut intact)?;
+
+            settled += batch.len() - unjudged.len();
+            progress.fraction(settled, hashes.len(), || {
+                format!("{}/{} objects", settled, hashes.len())
+            });
+            if !unjudged.is_empty() {
+                batches.push(unjudged);
+            }
+        }
+
+        Ok(intact)
+    }
+
+    /// One request of [`Self::intact_objects`].
+    async fn ask_intact(&self, batch: &[String]) -> Result<IntactObjectsResponse, AttemptError> {
+        const ACTION: &str = "asking the remote which objects it can still read";
+        let posture = Posture::HeadDeadline { head: self.presence_negotiation_budget(batch.len()) };
+        let question = IntactObjectsRequest { hashes: batch.to_vec() };
+        let body = SendBody::json(&question).map_err(AttemptError::Failed)?;
+        let outcome = self
+            .send_waiting_out(
+                posture,
+                reqwest::Method::POST,
+                "/v1/objects/intact",
+                body,
+                "the question which objects it can still read",
+            )
+            .await
+            .map_err(AttemptError::Outlasted)?;
+        let response =
+            self.response_from_send(ACTION, posture, outcome).map_err(AttemptError::Failed)?;
+
+        if endpoint_absent(response.status()) {
+            return Err(AttemptError::Failed(format!(
+                "The remote cannot say which objects it can still read: it answered {} to the \
+                question. If it runs an older Forklift, whoever runs it has to update it.",
+                response.status().as_u16()
+            )));
+        }
+        if !response.status().is_success() {
+            let what = "the question which objects it can still read";
+            return Err(AttemptError::Failed(self.error_of(response, what).await));
+        }
+
+        self.read_presence_json(
+            response,
+            body_utils::per_item_body_cap(batch.len(), INTACT_BODY_BYTES_PER_HASH),
+            ACTION,
+            posture,
+            "answer which objects it can still read",
+        )
+        .await
+        .map_err(AttemptError::Failed)
     }
 
     /// Ask whether `pallet` (its wire name) still holds each of `candidates`: whether its current
@@ -4618,6 +4740,40 @@ impl RemoteClient {
                     return Err(self.outlasted(response, what, patience).await);
                 }
             }
+        }
+    }
+
+    /// Make `attempt`, a request that changes nothing, again while it fails for a passing reason
+    /// ([`is_transient_failure`]): a dropped connection, a timeout, or a `5xx` without
+    /// `Retry-After`. The pause before each resend doubles from [`RETRY_BACKOFF_START`] to
+    /// [`RETRY_BACKOFF_CAP`], and the last failure is the error once the next pause would pass
+    /// [`Budgets::unavailable_patience`] from the first one. That bounds when a resend may start,
+    /// not when it ends.
+    ///
+    /// A refusal [`Self::send_waiting_out`] already waited out is final. It is told apart by its
+    /// type, since its text reads as the passing `5xx` it also is.
+    async fn resending<T, A>(&self, attempt: impl Fn() -> A) -> Result<T, String>
+    where
+        A: std::future::Future<Output = Result<T, AttemptError>>,
+    {
+        let mut pause = RETRY_BACKOFF_START;
+        let mut first_failure: Option<std::time::Instant> = None;
+
+        loop {
+            let why = match attempt().await {
+                Ok(answer) => return Ok(answer),
+                Err(AttemptError::Outlasted(why)) => return Err(why),
+                Err(AttemptError::Failed(why)) => why,
+            };
+            let failing_since = *first_failure.get_or_insert_with(std::time::Instant::now);
+
+            if !is_transient_failure(&why)
+                || failing_since.elapsed() + pause > self.budgets.unavailable_patience
+            {
+                return Err(why);
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(RETRY_BACKOFF_CAP);
         }
     }
 
@@ -9088,6 +9244,33 @@ fn take_upload_answers(
         );
     }
     Ok(unjudged)
+}
+
+/// Add to `intact` what `answer` confirms of the objects in `asked`, and return those to ask about
+/// again. An object listed both ways is not confirmed but asked about again; anything else the
+/// answer names is dropped.
+///
+/// # Returns
+/// * `Err(String)` - If the answer settles none of them, so that no remote keeps the caller asking.
+fn take_intact_answers(
+    asked: &[String],
+    answer: &IntactObjectsResponse,
+    intact: &mut HashSet<String>,
+) -> Result<Vec<String>, String> {
+    let open: HashSet<&String> = answer.unjudged.iter().collect();
+    let whole: HashSet<&String> = answer.intact.iter().collect();
+    let (unjudged, settled): (Vec<&String>, Vec<&String>) =
+        asked.iter().partition(|hash| open.contains(hash));
+
+    if settled.is_empty() {
+        return Err(
+            "The remote's answer which objects it can still read settles none of those it was \
+            asked about."
+                .to_string(),
+        );
+    }
+    intact.extend(settled.into_iter().filter(|hash| whole.contains(hash)).cloned());
+    Ok(unjudged.into_iter().cloned().collect())
 }
 
 /// Ask the remote which of `candidates` to send and where: `upload-targets`, or `missing` from a

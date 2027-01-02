@@ -1,3 +1,4 @@
+use crate::events;
 use crate::output::{self, CommandOutput};
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::util::lock_utils::StoreAccessLock;
@@ -24,7 +25,7 @@ const ASKS_REMOTE: &str = "\"forklift scope prune\" asks the remote which histor
 /// correct — freed objects read as sealed-but-unfetched, never as missing. Nothing is destroyed
 /// on the origin, and nothing is freed that the origin does not hold: it asks the remote for its
 /// pallet heads first, and keeps whatever history they do not reach needs under the path — work
-/// stacked here and never lifted — then which objects under the path it has, and keeps the rest
+/// stacked here and never lifted — then which objects under the path it can serve, and keeps the rest
 /// with the folders above them, so everything freed is re-fetchable with `scope fetch` (FORK-251).
 ///
 /// It is also **resumable**: a path already outside the fetch scope — because an earlier prune
@@ -52,6 +53,10 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
     // remote that cannot be reached, and again under the hold below, which is what the plan uses.
     let to_reclaim = judge_request(&paths)?.to_reclaim;
 
+    // Tried and let go again: the remote may read for long, so a store in use is refused before it is
+    // asked. Taken below for the plan, which a store that became busy meanwhile still refuses.
+    drop(StoreAccessLock::try_exclusive()?);
+
     // The remote is asked next, outside the store hold, so a slow remote never keeps other bays'
     // writers out. A remote ref can move after this read, and the plan cannot see it; the store
     // hold does not reach the remote, so reading under it would leave the same window.
@@ -60,7 +65,7 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
         let store_access = StoreAccessLock::try_shared()?;
         prune_utils::prune_candidates(&to_reclaim, &journal_utils::removed_heads()?, &store_access)?
     };
-    let remote = history.confirm(candidates, ASKS_REMOTE).await?;
+    let remote = history.confirm(candidates, ASKS_REMOTE, &events::progress()).await?;
 
     // Exclusive store access before the judgement the plan uses (FORK-150). The keep-set depends
     // on the fetch scope `judge_request` reads and on every bay's checkout scope, not only
@@ -292,8 +297,8 @@ pub(crate) struct ScopePruneReport {
     /// copy.
     kept_withheld: usize,
 
-    /// Candidates kept because the remote did not confirm it has them or content beneath them,
-    /// though its history names them: the copy here may be the last one.
+    /// Candidates kept because the remote did not confirm it can serve them or content beneath them,
+    /// though its history names them: the copy here may be the last good one.
     kept_unconfirmed: usize,
 
     /// Candidates kept because lifting history the remote does not hold reads them: work stacked
@@ -452,9 +457,9 @@ impl CommandOutput for ScopePruneReport {
 
         if self.kept_unconfirmed > 0 {
             println!(
-                "{} object(s) were kept because the remote did not confirm that it has them, or \
+                "{} object(s) were kept because the remote did not confirm that it can serve them, or \
                 content beneath them, though its history names them. The copies here may be the last \
-                ones: tell whoever runs the remote.",
+                good ones. If running this again keeps them too, tell whoever runs the remote.",
                 self.kept_unconfirmed
             );
         }

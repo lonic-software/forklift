@@ -93,8 +93,8 @@ pub struct PrunePlan {
     /// the copy here stays; neither lifting nor a later prune frees it while the remote lists it so.
     pub kept_withheld: usize,
 
-    /// Candidates kept because the remote did not confirm it has them, or they lead to such
-    /// content, though its history names them. The copy here may be the last one.
+    /// Candidates kept because the remote did not confirm it can serve them, or they lead to such
+    /// content, though its history names them. The copy here may be the last good one.
     pub kept_unconfirmed: usize,
 
     /// Candidates kept because lifting history the remote is not known to hold reads them: work
