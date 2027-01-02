@@ -191,7 +191,9 @@ variable "control_plane_timeout_s" {
     compute after the client already has its 504, so this module rejects it at plan time (F9/C10).
     Batch downloads stop 10 seconds before this timeout, so at 10 or less each answer stops after
     looking for its first object, and only a value well above 10 lets them batch
-    (docs/DEPLOYMENT.md "Memory sizing"). A ref update stops reading the history it checks 3 seconds
+    (docs/DEPLOYMENT.md "Memory sizing"). The question "store evict" and "scope prune" ask about each
+    object stops 5 seconds before this timeout, so at 5 or less each answer covers eight objects at
+    most. A ref update stops reading the history it checks 3 seconds
     before this timeout, so at 3 or less none that has any to read could ever land, and this module
     rejects such a value.
   EOT

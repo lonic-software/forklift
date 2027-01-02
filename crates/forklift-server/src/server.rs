@@ -28,11 +28,12 @@ use forklift_core::model::hooks::{
 };
 use forklift_core::model::remote::{
     BATCH_BYTE_BUDGET, BATCH_CUT_BUDGET, BATCH_HEADER, ErrorResponse, HoldAnswer, HoldsRequest,
-    HoldsResponse, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
-    MissingObjectsResponse, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH, RefDeleteRequest,
-    RefUpdateRequest, ResolveRequest, ResolveResponse, ServedRedaction, ServedRedactionState,
-    ServedWithholding, ServedWithholdingState, TrustAnchorDto, UploadTargetsRequest,
-    UploadTargetsResponse, WarehouseInfo, distinct_resolve_identifiers, resolve_answer_cap,
+    HoldsResponse, IntactObjectsRequest, IntactObjectsResponse, MAX_INTACT_BATCH,
+    MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest, MissingObjectsResponse,
+    PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH, RefDeleteRequest, RefUpdateRequest,
+    ResolveRequest, ResolveResponse, ServedRedaction, ServedRedactionState, ServedWithholding,
+    ServedWithholdingState, TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse,
+    WarehouseInfo, distinct_resolve_identifiers, resolve_answer_cap,
 };
 use forklift_core::util::applied_redactions::AppliedSet;
 use forklift_core::util::authority_utils::{self, Denied, Principal};
@@ -1499,8 +1500,9 @@ enum Cost {
     /// Nothing unbounded on the request path: no history walk, no bundle built, or only a walk
     /// bounded otherwise (`post_holds`'s own cap, the chunk gate's one walk per warehouse).
     Light,
-    /// An unbounded history walk or an in-memory bundle on the request path, the redaction apply a
-    /// ref write answers after included. Its handler calls [`acquire_heavy`]; a test holds the two
+    /// An unbounded history walk, an in-memory bundle, or whole objects read back for as long as
+    /// [`whole_objects::MAX_JUDGING_TIME`] on the request path, the redaction apply a ref write
+    /// answers after included. Its handler calls [`acquire_heavy`]; a test holds the two
     /// to each other.
     Heavy,
 }
@@ -1578,6 +1580,16 @@ const ROUTES: &[RouteEntry] = &[
         cost: Cost::Light,
         admission: Admission::Read { pallet_tail: false },
         handler: |method| on(method, post_missing),
+    },
+    RouteEntry {
+        verb: Verb::Post,
+        path: "/objects/intact",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Heavy,
+        admission: Admission::Read { pallet_tail: false },
+        handler: |method| on(method, post_objects_intact),
     },
     RouteEntry {
         verb: Verb::Post,
@@ -4473,6 +4485,90 @@ fn upload_targets_of(
     Ok(response)
 }
 
+/// `POST /v1/objects/intact` — which of these objects can the server still read whole, and would
+/// serve? Each is read back in full for the answer, so a client may free its own copy of what the
+/// answer lists. No object is begun after [`whole_objects::MAX_JUDGING_TIME`] but the first. That time
+/// is counted from the permit, so it covers the look at what the server withholds too.
+async fn post_objects_intact(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+    Json(request): Json<IntactObjectsRequest>,
+) -> Response {
+    let warehouse = match resolve_warehouse(&state, &params).await {
+        Ok(warehouse) => warehouse,
+        Err(error) => return error_response(error),
+    };
+
+    if request.hashes.len() > MAX_INTACT_BATCH {
+        return error_response(unprocessable(format!(
+            "At most {} hashes per request; batch larger sets.",
+            MAX_INTACT_BATCH
+        )));
+    }
+
+    if let Err(error) = require_object_hashes(&request.hashes) {
+        return error_response(error);
+    }
+
+    if let Err(error) = await_applies(&warehouse).await {
+        return error_response(error);
+    }
+
+    let permit = match acquire_heavy(&state, &warehouse).await {
+        Ok(permit) => permit,
+        Err(error) => return error_response(error),
+    };
+
+    // As for a batch fetch: an apply owed since is not waited for holding the permit.
+    match applies_settled(&warehouse) {
+        Ok(true) => {}
+        Ok(false) => return error_response(applying_refusal()),
+        Err(error) => return error_response(error),
+    }
+
+    let gate = Arc::clone(&warehouse);
+    let result = permit
+        .run(
+            "Reading objects back failed",
+            request_blocking(warehouse, move || {
+                let started = std::time::Instant::now();
+                intact_of(&gate, &request.hashes, || {
+                    started.elapsed() >= whole_objects::MAX_JUDGING_TIME
+                })
+            }),
+        )
+        .await;
+
+    match result {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+/// The answer to [`post_objects_intact`], in the warehouse entered. Content redacted here, content
+/// the host withholds and chunks an owed deletion withholds are left out of the answer however
+/// whole they are stored: the server does not serve them, and may be about to delete them. So is an
+/// object it lacks, or cannot read back.
+fn intact_of(
+    gate: &Arc<WarehouseHandle>,
+    hashes: &[String],
+    is_time_up: impl FnMut() -> bool,
+) -> Result<IntactObjectsResponse, HandlerError> {
+    pack_utils::refresh_cached_packs().map_err(internal)?;
+
+    let (applied, withheld) = (read_applied()?, read_withheld()?);
+    let removed = withholding::removed_from(&applied, &withheld);
+    let owed_chunks = withheld_among(gate, &removed, hashes)?;
+    let asked =
+        hashes.iter().filter(|hash| !removed.contains(hash) && !owed_chunks.contains(*hash));
+    let judged = whole_objects::read_back(asked, is_time_up);
+
+    Ok(IntactObjectsResponse {
+        intact: judged.intact.into_iter().collect(),
+        unjudged: judged.unjudged.into_iter().collect(),
+    })
+}
+
 /// `POST /v1/objects/batch` — many objects in one round trip, as a bundle-format
 /// stream (the incremental counterpart of `GET /v1/bundles/latest`). Objects the
 /// warehouse lacks are simply absent from the stream; the client notices and falls
@@ -5806,18 +5902,26 @@ const REBUILD_SLOTS: usize = 1;
 ///
 /// The wait also counts against the client's head budget for the attempt. In `forklift-core`'s
 /// `remote_utils`, `PUT /v1/trust` and `DELETE /v1/pallets/{name}` ride `RETRYABLE_HEAD_PATIENCE`
-/// (30 s past connect) and a batch fetch rides `BATCH_HEAD_PATIENCE` (45 s past connect); both are
-/// private there, so this is stated, not asserted. The tightest case is a pallet deletion: up to
-/// 10 s on the admission hook, 5 s for its warehouse's opening to start where it is not live
-/// ([`OPENING_WAIT`]) and 5 s here leave about 10 s for that opening, the removal and the redaction
-/// apply it answers after. An overrun is an uncertain outcome at the client, whose retry is safe: a
-/// retried removal that finds its first try landed is answered as done ([`already_deleted`]). A
-/// batch fetch may wait [`APPLY_WAIT`] and this wait before its build starts; one whose answer
-/// comes past its budget is abandoned, and the client fetches the rest of that command with loose
-/// object requests, while the build it left finishes here on its permit.
+/// (30 s past connect), as does [`post_objects_intact`]; a batch fetch rides `BATCH_HEAD_PATIENCE`
+/// (45 s past connect), which is private there, so its sum is stated, not asserted. Of the two
+/// writes the tightest is a pallet deletion: up to 10 s on the admission hook, 5 s for its warehouse's opening to
+/// start where it is not live ([`OPENING_WAIT`]) and 5 s here leave about ten seconds for that
+/// opening, the removal and the redaction apply it answers after. An overrun is an uncertain
+/// outcome the client may safely retry: a retried removal that finds its first try landed is
+/// answered as done ([`already_deleted`]). A batch fetch may wait [`APPLY_WAIT`] and this wait
+/// before its build starts; one whose answer comes past its budget is abandoned, and the client
+/// fetches the rest with loose object requests, while the build it left finishes on its permit.
 const HEAVY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const _: () = assert!(APPLY_WAIT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
 const _: () = assert!(HOOK_CLIENT_TIMEOUT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
+// The waits a read-back always may meet, and its reading; what is left is for the one object it may
+// still be reading when its time is up. The admission hook ([`HOOK_CLIENT_TIMEOUT`]) and its
+// warehouse's opening ([`OPENING_WAIT`]) come on top, so when nearly every wait runs to its end the
+// client gives up first. It then asks again, having freed nothing.
+const _: () = assert!(
+    APPLY_WAIT.as_secs() + HEAVY_WAIT.as_secs() + whole_objects::MAX_JUDGING_TIME.as_secs()
+        < forklift_core::util::remote_utils::RETRYABLE_HEAD_PATIENCE.as_secs()
+);
 
 /// The number of Heavy requests a server runs at once when `max_heavy_requests` is not set: the
 /// parallelism the host reports, or this when it reports none.
@@ -5852,8 +5956,8 @@ fn heavy_capacity_when(
     match max_heavy_requests {
         Some(0) => Err(
             "--max-heavy-requests (\"max_heavy_requests\" in the config file) is 0, which would \
-            refuse every ref update, pallet deletion, trust install and batch fetch; pick a real \
-            limit, or leave it unset to use the host's available parallelism."
+            refuse every ref update, pallet deletion, trust install, batch fetch and object \
+            read-back; pick a real limit, or leave it unset to use the host's available parallelism."
                 .to_string(),
         ),
         Some(cap) => match usize::try_from(cap) {
@@ -6908,7 +7012,8 @@ async fn apply_discharging(
 /// Wait, up to [`APPLY_WAIT`], until no apply is owed for `warehouse` (see
 /// [`WarehouseHandle::applies_owed`]): content is answered only once every redaction a ref write
 /// here may have let apply is applied, and so refused. Every request that answers with content
-/// waits here first: an object, a batch and the bundle.
+/// waits here first (an object, a batch and the bundle), and so does the question which objects read
+/// back.
 ///
 /// # Returns
 /// * `Ok(())`            - No apply is owed.
@@ -8462,7 +8567,7 @@ mod tests {
         }
 
         let heavy = refused.iter().filter(|(_, cost, _)| *cost == Cost::Heavy).count();
-        assert_eq!(heavy, 8, "the four Heavy routes, in each mode: {refused:?}");
+        assert_eq!(heavy, 10, "the five Heavy routes, in each mode: {refused:?}");
         assert!(refused.len() > heavy, "some Light route was asked: {refused:?}");
     }
 
@@ -10457,6 +10562,7 @@ mod tests {
         let expected: BTreeSet<(bool, String, String, Option<String>)> = [
             ("GET /warehouse", "read", None),
             ("POST /objects/missing", "read", None),
+            ("POST /objects/intact", "read", None),
             ("POST /objects/upload-targets", "read", None),
             ("POST /objects/batch", "fetch", None),
             ("GET /objects/{hash}", "fetch", None),
@@ -12717,6 +12823,107 @@ mod tests {
         std::fs::write(path, b"not what was stored").unwrap();
         assert!(file_utils::retrieve_object_by_hash_uncached(&hash).is_err());
         (hash, bytes)
+    }
+
+    /// The server confirms an object only when every byte of it reads back. File content damaged
+    /// past its header, an object that cannot be opened and one that is gone with its pack are in
+    /// neither list, and none of them keeps the others from an answer.
+    ///
+    /// Revert: judge as the upload negotiation does (`whole_objects::judge`) → the long damaged
+    /// content is confirmed by its header, and the one that cannot be opened fails the request →
+    /// red. Stop refreshing the cached packs → the lost one is confirmed → red.
+    #[tokio::test]
+    async fn only_objects_that_read_back_in_full_are_confirmed() {
+        let root = scratch_dir("intact-answer");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let answer_for = |hashes: Vec<String>| async {
+            let response = post_objects_intact(
+                State(Arc::clone(&state)),
+                Path(PathParams::new()),
+                Json(IntactObjectsRequest { hashes }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let answer: IntactObjectsResponse =
+                serde_json::from_str(&body_text(response).await).unwrap();
+            (answer.intact, answer.unjudged)
+        };
+
+        // Alone and before anything loose is looked up, which would refresh the packs by itself.
+        let lost = parcel_read_from_a_lost_pack(&root);
+        assert_eq!(answer_for(vec![lost.clone()]).await, (Vec::new(), Vec::new()));
+
+        let (whole, damaged, unopened) = {
+            let _scope = StorageRootScope::enter(&root);
+            let path = |hash: &str| file_utils::get_path_for_object_file(hash).unwrap();
+            let long = |fill: u8| {
+                let bytes = object_utils::blob_bytes(&vec![fill; 2 * 1024 * 1024]);
+                let hash = object_utils::hash_object_bytes(&bytes);
+                object_utils::store_object_bytes(&hash, &bytes).unwrap();
+                hash
+            };
+            // The same type and length, other content.
+            let (whole, damaged) = (long(1), long(2));
+            std::fs::copy(path(&whole), path(&damaged)).unwrap();
+            let unopened = object_utils::hash_object_bytes(b"a folder stands in its place");
+            std::fs::create_dir_all(path(&unopened)).unwrap();
+            (whole, damaged, unopened)
+        };
+        let hashes = vec![unopened, damaged, lost, "0".repeat(64), whole.clone()];
+        assert_eq!(answer_for(hashes).await, (vec![whole], Vec::new()));
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// Out of time, the server still settles one object, so a client that asks again about the rest
+    /// always gets further, and it names the rest as not read.
+    ///
+    /// Revert: answer without the rest → the client takes them as not confirmed → red.
+    #[test]
+    fn a_read_back_out_of_time_settles_one_object_and_names_the_rest() {
+        let root = scratch_dir("intact-out-of-time");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let handle = resolve_handle(&state, &PathParams::new()).unwrap();
+        let _scope = StorageRootScope::enter(&root);
+        let hashes: Vec<String> = ["one", "two", "three"].map(store_bare_parcel).into();
+
+        let answer = intact_of(&handle, &hashes, || true).map_err(|(_, error)| error).unwrap();
+
+        assert_eq!((answer.intact.len(), answer.unjudged.len()), (1, 2));
+        let mut named = [answer.intact, answer.unjudged].concat();
+        named.sort();
+        let mut asked = hashes;
+        asked.sort();
+        assert_eq!(named, asked);
+
+        drop((_scope, handle, state));
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// The question names at most as many objects as the client sends, in the one spelling of a
+    /// hash.
+    ///
+    /// Revert: drop either check → `200` → red.
+    #[tokio::test]
+    async fn a_read_back_of_too_many_or_misspelled_objects_is_refused() {
+        let root = scratch_dir("intact-refusals");
+        mark_warehouse(&root);
+        let state = Arc::new(single_mode_state(root.clone()));
+        let many = (0..=1000).map(|n| format!("{n:064x}")).collect();
+
+        for hashes in [many, vec!["A".repeat(64)]] {
+            let response = post_objects_intact(
+                State(Arc::clone(&state)),
+                Path(PathParams::new()),
+                Json(IntactObjectsRequest { hashes }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
     /// An object the server holds and cannot read, for its delta base is lost or its bytes are
@@ -18097,13 +18304,14 @@ mod tests {
         Arc::new(AppState { heavy: Arc::clone(heavy), heavy_wait: wait, ..single_mode_state(root) })
     }
 
-    /// The four Heavy routes, asked through their handlers.
+    /// The five Heavy routes, asked through their handlers.
     #[derive(Clone, Copy, Debug)]
     enum HeavyRoute {
         RefUpdate,
         RefDelete,
         Trust,
         Batch,
+        Intact,
     }
 
     /// A served warehouse whose bay stands on "main", with pallet "side" at a head of its own, and
@@ -18184,6 +18392,14 @@ mod tests {
                     )
                     .await
                 }
+                HeavyRoute::Intact => {
+                    post_objects_intact(
+                        state,
+                        Path(PathParams::new()),
+                        Json(IntactObjectsRequest { hashes: vec![self.pushed.clone()] }),
+                    )
+                    .await
+                }
             }
         }
 
@@ -18195,8 +18411,8 @@ mod tests {
                 }
                 HeavyRoute::RefDelete => pallet_utils::get_pallet_head("side").unwrap().is_none(),
                 HeavyRoute::Trust => office_utils::read_trust_anchor().unwrap().is_some(),
-                // A fetch changes nothing; its answer is checked by status alone.
-                HeavyRoute::Batch => false,
+                // A read changes nothing; its answer is checked by status alone.
+                HeavyRoute::Batch | HeavyRoute::Intact => false,
             }
         }
     }
@@ -18216,6 +18432,7 @@ mod tests {
             (HeavyRoute::RefDelete, StatusCode::OK),
             (HeavyRoute::Trust, StatusCode::CREATED),
             (HeavyRoute::Batch, StatusCode::OK),
+            (HeavyRoute::Intact, StatusCode::OK),
         ];
 
         for (route, served) in cases {
@@ -18252,7 +18469,7 @@ mod tests {
             let answered = fixture.send(route, &state).await;
             assert_eq!(answered.status(), served, "{route:?} with a permit free");
             assert!(
-                fixture.changed(route) || matches!(route, HeavyRoute::Batch),
+                fixture.changed(route) || matches!(route, HeavyRoute::Batch | HeavyRoute::Intact),
                 "{route:?}: the admitted request made its change"
             );
             assert_eq!(heavy.available_permits(), 1, "{route:?}: the permit came back");
@@ -18374,31 +18591,42 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&fixture.root);
     }
 
-    /// A batch fetch that waited for its permit while a ref write came to owe an apply is refused
-    /// for now once it is granted one: it answers no content while an apply is owed, though it
-    /// found none owed before it waited.
+    /// A read of objects that waited for its permit while a ref write came to owe an apply is
+    /// refused for now once it is granted one: it answers no content, and vouches for none, while
+    /// an apply is owed, though it found none owed before it waited.
     ///
-    /// Revert: drop the batch's check after its permit → it answers `200` → red.
+    /// Revert: drop either handler's check after its permit → it answers `200` → red.
     #[tokio::test]
-    async fn a_batch_granted_while_an_apply_is_owed_is_refused_for_now() {
-        let fixture = HeavyFixture::new(HeavyRoute::Batch);
+    async fn a_read_granted_while_an_apply_is_owed_is_refused_for_now() {
+        for route in [HeavyRoute::Batch, HeavyRoute::Intact] {
+            a_read_granted_while_an_apply_is_owed(route).await;
+        }
+    }
+
+    async fn a_read_granted_while_an_apply_is_owed(route: HeavyRoute) {
+        let fixture = HeavyFixture::new(route);
         let heavy = Arc::new(tokio::sync::Semaphore::new(1));
         let state =
             heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
-        assert!(!handle.applies_closed(), "no apply is owed before the batch waits");
+        assert!(!handle.applies_closed(), "no apply is owed before it waits");
         let held = Arc::clone(&heavy).try_acquire_owned().unwrap();
 
-        let batch = tokio::spawn({
+        let waiting = tokio::spawn({
             let state = Arc::clone(&state);
-            let pushed = fixture.pushed.clone();
+            let hashes = vec![fixture.pushed.clone()];
             async move {
-                post_objects_batch(
-                    State(state),
-                    Path(PathParams::new()),
-                    Json(MissingObjectsRequest { hashes: vec![pushed] }),
-                )
-                .await
+                let (state, path) = (State(state), Path(PathParams::new()));
+                match route {
+                    HeavyRoute::Intact => {
+                        post_objects_intact(state, path, Json(IntactObjectsRequest { hashes }))
+                            .await
+                    }
+                    _ => {
+                        post_objects_batch(state, path, Json(MissingObjectsRequest { hashes }))
+                            .await
+                    }
+                }
             }
         });
 
@@ -18410,7 +18638,7 @@ mod tests {
         // A ref write's apply owed, as `owe_apply` counts it.
         handle.applies_owed.fetch_add(1, Ordering::SeqCst);
         drop(held);
-        let response = batch.await.unwrap();
+        let response = waiting.await.unwrap();
         handle
             .applies_discharged
             .fetch_max(handle.applies_owed.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -18423,10 +18651,10 @@ mod tests {
             ),
             "{body}"
         );
-        assert_eq!(heavy.available_permits(), 1, "the refused batch gave its permit back");
+        assert_eq!(heavy.available_permits(), 1, "the refused read gave its permit back");
 
-        // The same batch with nothing owed answers.
-        let answered = fixture.send(HeavyRoute::Batch, &state).await;
+        // The same question with nothing owed is answered.
+        let answered = fixture.send(route, &state).await;
         assert_eq!(answered.status(), StatusCode::OK);
 
         drop((handle, state));
@@ -18914,6 +19142,7 @@ mod tests {
         let expected: BTreeMap<String, Admission> = [
             ("GET /warehouse", read),
             ("POST /objects/missing", read),
+            ("POST /objects/intact", read),
             ("POST /objects/upload-targets", read),
             ("POST /objects/batch", fetch),
             ("GET /objects/{hash}", fetch),
@@ -19029,10 +19258,15 @@ mod tests {
         );
 
         // A literal, not read from ROUTES: making a route Heavy or Light is an edit here too.
-        let expected: BTreeSet<String> =
-            ["delete_ref", "post_objects_batch", "post_ref_update", "put_trust"]
-                .map(str::to_string)
-                .into();
+        let expected: BTreeSet<String> = [
+            "delete_ref",
+            "post_objects_batch",
+            "post_objects_intact",
+            "post_ref_update",
+            "put_trust",
+        ]
+        .map(str::to_string)
+        .into();
         assert_eq!(heavy, expected, "the Heavy routes");
     }
 

@@ -10,6 +10,7 @@ use forklift_core::util::object_utils;
 use forklift_core::util::redaction_utils::chunk_list_digest;
 
 use crate::common;
+use crate::mirror::RefusingProxy;
 use common::forklift_command;
 
 struct Warehouse {
@@ -918,6 +919,14 @@ impl Server {
         let path = self.root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
         forklift_core::util::file_utils::remove_file(&path)
             .unwrap_or_else(|error| panic!("{}: {}", path.display(), error));
+    }
+
+    /// Overwrite the loose object `hash` in this server's store, as a damaged disk would: it is
+    /// still present, and no read gives it.
+    fn damage_object(&self, hash: &str) {
+        let path = self.root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
+        assert!(path.is_file(), "{} is stored", path.display());
+        std::fs::write(&path, b"damaged").unwrap();
     }
 }
 
@@ -2541,6 +2550,19 @@ fn a_server_owing_a_deletion_serves_the_chunks_only_its_recipe_names_as_absent()
             assert!(status.starts_with("HTTP/1.1 200"), "{}", status);
             body.len()
         };
+        // The redacted recipe and the leak's own chunks are whole here, and not vouched for.
+        let asked = [recipe.clone(), own[0].clone(), shared[0].clone()];
+        let (status, body) = served(
+            "POST",
+            "/v1/objects/intact",
+            serde_json::json!({ "hashes": asked }).to_string().as_bytes(),
+        );
+        assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "intact": [shared[0]] })
+        );
+
         assert!(batch(&own) < 1024, "the bundle holds the leak's own chunks");
         assert!(batch(&shared) > 1024, "the bundle holds the shared chunks");
 
@@ -4410,6 +4432,19 @@ fn a_served_root_withholds_a_chunked_file_and_the_chunks_only_it_names() {
             assert!(status.starts_with("HTTP/1.1 200"), "{}", status);
             body.len()
         };
+        // The withheld recipe and the film's own chunks are whole here, and not vouched for.
+        let asked = [recipe.clone(), own[0].clone(), shared[0].clone()];
+        let (status, body) = ask(
+            "POST",
+            "/v1/objects/intact",
+            serde_json::json!({ "hashes": asked }).to_string().as_bytes(),
+        );
+        assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, body);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({ "intact": [shared[0]] })
+        );
+
         assert!(batch(&own) < 1024, "the bundle holds the film's own chunks");
         assert!(batch(&shared) > 1024, "the bundle holds the shared chunks");
 
@@ -4638,27 +4673,31 @@ fn a_prune_keeps_what_the_remote_withholds() {
     assert!(!sparse.holds_loose(&trailer_hash), "a served copy is freed: {}", pruned);
 }
 
-/// A cache and a sparse warehouse keep their copy of a file the remote lost, though its history
-/// still names it, where they free what the remote still has.
+/// A cache and a sparse warehouse keep their copies of a file the remote lost and of one whose
+/// stored copy there is damaged, though its history still names both, where they free what the
+/// remote can still read.
 ///
-/// Revert: take every candidate as confirmed → both free the film, the last copy → red.
+/// Revert: take every candidate as confirmed → both free the film, the last copy → red. Ask the
+/// remote only which objects are present → both free the score, the last good copy → red.
 #[test]
-fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
+fn an_eviction_and_a_prune_keep_what_the_remote_lost_or_cannot_read() {
     let server = Server::start(
         &std::env::temp_dir().join(format!("forklift-lost-content-server-{}", std::process::id())),
     );
     let owner = Warehouse::cloned("lost-content-owner", &server.url);
     owner.stack("media/film.mkv", b"film\n", "film");
+    owner.stack("media/score.mkv", b"score\n", "score");
     owner.stack("media/trailer.mkv", b"trailer\n", "trailer");
     owner.stack("src/keep.txt", b"keep\n", "keep");
     owner.run_ok(&["lift"]);
     let old = server.main();
     owner.stack("media/film.mkv", b"poster\n", "poster");
+    owner.stack("media/score.mkv", b"overture\n", "overture");
     owner.stack("media/trailer.mkv", b"teaser\n", "teaser");
     owner.run_ok(&["lift"]);
 
     let cache = Warehouse::cloned_with("lost-content-cache", &server.url, &["--cache"]);
-    for path in ["media/film.mkv", "media/trailer.mkv"] {
+    for path in ["media/film.mkv", "media/score.mkv", "media/trailer.mkv"] {
         cache.run_ok(&["show", &format!("{}:{}", old, path)]);
     }
     let sparse = Warehouse::cloned_with(
@@ -4666,12 +4705,13 @@ fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
         &server.url,
         &["--only", "media", "--only", "src"],
     );
-    let (film, trailer) = (hash_of(b"film\n"), hash_of(b"trailer\n"));
+    let (film, score, trailer) = (hash_of(b"film\n"), hash_of(b"score\n"), hash_of(b"trailer\n"));
     for copy in [&cache, &sparse] {
-        assert!(copy.holds_loose(&film) && copy.holds_loose(&trailer));
+        assert!([&film, &score, &trailer].iter().all(|hash| copy.holds_loose(hash)));
     }
 
     server.lose_object(&film);
+    server.damage_object(&score);
 
     let planned = cache.json(&["store", "evict", "--dry-run"]);
     let evicted = cache.json(&["store", "evict"]);
@@ -4680,6 +4720,7 @@ fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
         assert!(report["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", report);
     }
     assert!(cache.holds_loose(&film), "the last copy is kept: {}", evicted);
+    assert!(cache.holds_loose(&score), "the last good copy is kept: {}", evicted);
     assert!(!cache.holds_loose(&trailer), "a copy the origin has is freed: {}", evicted);
 
     sparse.run_ok(&["scope", "narrow", "media"]);
@@ -4688,6 +4729,109 @@ fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
     assert!(pruned["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", pruned);
     assert!(!sparse.holds_loose(&trailer), "a copy the remote has is freed: {}", pruned);
     assert!(sparse.holds_loose(&film), "the last copy is kept: {}", pruned);
+    assert!(sparse.holds_loose(&score), "the last good copy is kept: {}", pruned);
+}
+
+/// Content the remote withholds, or redacts, while it is being asked what it can read is kept as
+/// withheld, not only as unconfirmed: the remote's handshake is read again after its answer.
+///
+/// Revert: count by the first handshake's list alone, or add only the withheld content of the
+/// second → the film, or the leak, is counted as unconfirmed → red.
+#[test]
+fn an_eviction_keeps_as_withheld_what_the_remote_stops_serving_meanwhile() {
+    type StopServing = fn(&std::path::Path, &Warehouse, &[u8]);
+    let withheld: StopServing = |server, _, content| {
+        let added =
+            withhold(server, &["add", &hash_of(content), "--statement", "DMCA notice 2026-121"]);
+        assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    };
+    let redacted: StopServing = |_, owner, content| {
+        owner.redact_loaded("film.mkv", content, "a leak");
+        owner.run_ok(&["lift"]);
+    };
+
+    for (case, stop_serving) in [("withheld", withheld), ("redacted", redacted)] {
+        let server = Server::start(&std::env::temp_dir().join(format!(
+            "forklift-meanwhile-{}-server-{}",
+            case,
+            std::process::id()
+        )));
+        let content = b"a film\n";
+        let owner = Warehouse::cloned(&format!("meanwhile-{}-owner", case), &server.url);
+        owner.stack("film.mkv", content, "film");
+        owner.run_ok(&["lift"]);
+        let old = server.main();
+        owner.run_ok(&["remove", "film.mkv"]);
+        owner.run_ok(&["stack", "-m", "take it out"]);
+        owner.run_ok(&["lift"]);
+
+        let root = server.root.clone();
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let proxy = RefusingProxy::start(&server.url, move |request| {
+            if request.contains("/objects/intact")
+                && !asked.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                stop_serving(&root, &owner, content);
+            }
+            false
+        });
+        let cache =
+            Warehouse::cloned_with(&format!("meanwhile-{}-cache", case), &proxy.url, &["--cache"]);
+        cache.run_ok(&["show", &format!("{}:film.mkv", old)]);
+
+        let evicted = cache.json(&["store", "evict"]);
+
+        assert_eq!(evicted["ok"], true, "{}: {}", case, evicted);
+        assert!(cache.holds_loose(&hash_of(content)), "{}: {}", case, evicted);
+        assert!(evicted["data"]["kept_withheld"].as_u64().unwrap() >= 1, "{}: {}", case, evicted);
+        assert_eq!(evicted["data"]["kept_unconfirmed"], 0, "{}: {}", case, evicted);
+    }
+}
+
+/// An eviction and a prune of a store another process uses refuse before they ask the remote
+/// anything, since its answer may take long.
+///
+/// Revert: drop either command's first try of the locks → it sends the remote its questions → red.
+#[test]
+fn an_eviction_and_a_prune_of_a_store_in_use_ask_the_remote_nothing() {
+    let server = Server::start(
+        &std::env::temp_dir().join(format!("forklift-store-in-use-server-{}", std::process::id())),
+    );
+    let owner = Warehouse::cloned("store-in-use-owner", &server.url);
+    owner.stack("media/film.mkv", b"film\n", "film");
+    owner.stack("src/keep.txt", b"keep\n", "keep");
+    owner.run_ok(&["lift"]);
+
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&sent);
+    let proxy = RefusingProxy::start(&server.url, move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        false
+    });
+    let cache = Warehouse::cloned_with("store-in-use-cache", &proxy.url, &["--cache"]);
+    let sparse = Warehouse::cloned_with(
+        "store-in-use-sparse",
+        &proxy.url,
+        &["--only", "media", "--only", "src"],
+    );
+    sparse.run_ok(&["scope", "narrow", "media"]);
+
+    let commands: [(&Warehouse, &[&str]); 2] =
+        [(&cache, &["store", "evict"]), (&sparse, &["scope", "prune", "--confirm", "media"])];
+    for (copy, args) in commands {
+        let before = sent.load(std::sync::atomic::Ordering::SeqCst);
+        {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&copy.root);
+            let _in_use = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
+            let refused = copy.json(args);
+            assert_eq!(refused["ok"], false, "{:?}: {}", args, refused);
+        }
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), before, "{:?}", args);
+
+        let ran = copy.json(args);
+        assert_eq!(ran["ok"], true, "{:?}: {}", args, ran);
+        assert!(sent.load(std::sync::atomic::Ordering::SeqCst) > before, "{:?}", args);
+    }
 }
 
 /// A remote holding `media/film.mkv`, `media/trailer.mkv` and `src/code.txt` at `old`; once

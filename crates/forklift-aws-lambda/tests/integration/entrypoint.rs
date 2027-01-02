@@ -367,6 +367,16 @@ fn the_untrusted_lift_walk_maps_every_status() {
     let missing: MissingObjectsResponse = body_json(&response);
     assert!(missing.missing.is_empty());
 
+    // And each reads back.
+    let mut all: Vec<String> = harvest.objects.keys().cloned().collect();
+    all.sort();
+    let response =
+        fixture.call(post_json("/v1/objects/intact", &serde_json::json!({ "hashes": all })));
+    assert_eq!(status(&response), 200);
+    let mut answer: serde_json::Value = body_json(&response);
+    answer["intact"].as_array_mut().expect("a list").sort_by_key(|hash| hash.to_string());
+    assert_eq!(answer, serde_json::json!({ "intact": all }));
+
     // The lift commits.
     let commit = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
     let response = fixture.call(post_json("/v1/pallets/main", &commit));

@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use forklift_aws_lambda::error::Status;
 use forklift_aws_lambda::head::{
-    ObjectReadResult, ObjectWriteResult, SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE, TrustResult,
+    INTACT_ANSWER_RESERVE, ObjectReadResult, ObjectWriteResult, SEAL_INSTALL_RESERVE,
+    SEAL_LIFT_RESERVE, TrustResult,
 };
 use forklift_aws_lambda::memory::{MemoryObjectStore, MemoryRefStore};
 use forklift_aws_lambda::reissue::request_token;
@@ -3482,6 +3483,58 @@ fn a_batch_with_time_to_spare_before_the_deadline_answers_whole() {
         hashes,
         "the whole batch, in request order"
     );
+}
+
+/// The head confirms an object only when the store's own copy reads back to its hash: one damaged
+/// there, one that cannot be read and one it lacks are in neither list, and none of them keeps the
+/// others from an answer, while a copy in the scratch vouches for nothing.
+/// Revert: take the bytes unverified → the damaged one is confirmed → red. Answer a failed read as
+/// the request's → the request fails → red. Look in the scratch first → the object damaged behind
+/// it is confirmed → red.
+#[test]
+fn only_objects_the_store_reads_back_are_confirmed() {
+    let objects = sized_objects(4, 1024, "intact");
+    let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
+    let store = MemoryObjectStore::new().failing_reads_of(&hashes[1]);
+    let head = seeded_head(store, &objects[..3]);
+    head.objects.damage(&hashes[0], &objects[2].1);
+    let asked = [&hashes[..], &hashes[2..3]].concat();
+
+    let answer = head.intact(&asked).expect("intact");
+    assert_eq!((answer.intact, answer.unjudged), (vec![hashes[2].clone()], vec![]));
+
+    let (head, scratch) = pooled_holding(&objects, &hashes[..1], u64::MAX);
+    {
+        let _scope = StorageRootScope::enter(scratch.root());
+        file_utils::retrieve_object_by_hash_uncached(&hashes[0]).expect("the scratch's copy reads");
+    }
+    head.objects.damage(&hashes[0], b"damaged");
+    let answer = head.intact(&hashes[..1]).expect("intact");
+    assert_eq!((answer.intact, answer.unjudged), (vec![], vec![]));
+}
+
+/// Out of time after its first round of reads, the head judges every object the round brought back
+/// and names the rest as not read, so a client that asks again about them always gets further.
+/// Revert: judge the deadline before the first object, or before one in hand → fewer than the
+/// eight of the first round are confirmed → red. Revert: leave out the rest → red.
+#[test]
+fn a_read_back_over_a_slow_store_judges_its_first_round_and_names_the_rest() {
+    let objects = sized_objects(40, 1024, "intact-slow");
+    let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
+    let clock = TestClock::new();
+    let head = seeded_head(slow_store(&clock), &objects)
+        .with_deadline(clock.deadline_in(INTACT_ANSWER_RESERVE - SLOW_READ));
+
+    let answer = head.intact(&hashes).expect("intact");
+
+    assert_eq!((answer.intact, answer.unjudged), (hashes[..8].to_vec(), hashes[8..].to_vec()));
+    assert_eq!(head.objects.reads(), 8, "no second round ran");
+
+    let clock = TestClock::new();
+    let head = seeded_head(slow_store(&clock), &objects)
+        .with_deadline(clock.deadline_in(INTACT_ANSWER_RESERVE * 2));
+    let answer = head.intact(&hashes).expect("intact");
+    assert_eq!((answer.intact, answer.unjudged), (hashes, vec![]), "with time, all are read");
 }
 
 /// The body-less upload negotiation: one round trip sorts the hashes into already-present,
@@ -7626,7 +7679,14 @@ fn an_unheld_redaction_applies_and_its_content_is_refused_on_every_route() {
 
     let requested = vec![leak.clone(), other.clone()];
     let answer = head.batch(&requested).expect("batch");
-    assert_eq!(bundled(&area, "fetch", answer, &requested), vec![other]);
+    assert_eq!(bundled(&area, "fetch", answer, &requested), vec![other.clone()]);
+
+    // Put back behind the head, as an upload under way while it applied would be.
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    let content = forklift_core::model::blob::Blob { content: b"leaked\n".to_vec() };
+    let bytes = LooseObjectBuilder::build_blob(&content).content;
+    head.objects.put_verified(&leak, &bytes).expect("put");
+    assert_eq!(head.intact(&requested).expect("intact").intact, vec![other], "nor is it confirmed");
 
     assert_eq!(served_state(&head, &leak), Some(ServedRedactionState::DeletionOwed));
     assert!(forklift_aws_lambda::head::redaction_applied(&head.refs, &leak).expect("item"));
@@ -9188,8 +9248,8 @@ fn served_withheld<O: ObjectStore, R: RefStore>(
 /// handshake lists it, its deletion owed.
 // Revert: drop the refusal from `object_get` → it is served → red. Revert: from `object_put` → it
 // is stored → red. Revert: take no withheld list in `upload_targets` → it gets a target → red.
-// Revert: list it in `missing` → red. Revert: bundle it in `batch` → red. Revert: report nothing in
-// the handshake → red.
+// Revert: list it in `missing` → red. Revert: bundle it in `batch` → red. Revert: confirm it in
+// `intact` → red. Revert: report nothing in the handshake → red.
 #[test]
 fn withheld_content_is_refused_451_on_every_route() {
     let area = Area::new("withheld-routes");
@@ -9232,7 +9292,9 @@ fn withheld_content_is_refused_451_on_every_route() {
 
     let requested = vec![taken.clone(), other.clone()];
     let answer = head.batch(&requested).expect("batch");
-    assert_eq!(bundled(&area, "fetch", answer, &requested), vec![other]);
+    assert_eq!(bundled(&area, "fetch", answer, &requested), vec![other.clone()]);
+    let answer = head.intact(&requested).expect("intact");
+    assert_eq!((answer.intact, answer.unjudged), (vec![other], vec![]), "nor is it confirmed");
 
     assert_eq!(
         served_withheld(&head),
@@ -9294,6 +9356,7 @@ fn damaged_on_every_route(damage: impl FnOnce(&MemoryRefStore, &str)) {
     );
     damaged("missing", head.missing(std::slice::from_ref(&other)).expect_err("damaged"));
     damaged("batch", head.batch(std::slice::from_ref(&other)).expect_err("damaged"));
+    damaged("intact", head.intact(std::slice::from_ref(&other)).expect_err("damaged"));
     damaged("handshake", head.handshake().err().expect("damaged"));
 
     let never_uploaded = "e".repeat(64);
@@ -9603,6 +9666,8 @@ fn a_withheld_recipe_gates_its_chunks_and_a_round_deletes_the_ones_only_it_names
     assert_withheld(&head.object_get(&own[0]).expect_err("undecided"), &own[0]);
     let undecided = [own[0].clone(), shared[0].clone()];
     assert_eq!(head.missing(&undecided).expect("missing"), undecided);
+    let asked = [own[0].clone(), main.clone()];
+    assert_eq!(head.intact(&asked).expect("intact").intact, asked[1..], "nor is it confirmed");
     assert_host_withheld(&head.object_get(&recipe).expect_err("withheld"), &recipe);
     assert_eq!(
         served_withheld(&head),

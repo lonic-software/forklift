@@ -932,13 +932,18 @@ fn a_lift_reports_an_unreachable_mirror_without_failing() {
     );
 }
 
-/// A pass-through HTTP proxy that answers the requests `refuse` picks with a 500.
-struct RefusingProxy {
-    url: String,
+/// A pass-through HTTP proxy that answers the requests `refuse` picks, by their request line, with
+/// a 500. It sees each request before the server does.
+pub(crate) struct RefusingProxy {
+    pub(crate) url: String,
 }
 
 impl RefusingProxy {
-    fn start(upstream: &str, refuse: fn(&str) -> bool) -> RefusingProxy {
+    pub(crate) fn start(
+        upstream: &str,
+        refuse: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> RefusingProxy {
+        let refuse = std::sync::Arc::new(refuse);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let upstream = upstream.trim_start_matches("http://").trim_end_matches('/').to_string();
@@ -947,14 +952,19 @@ impl RefusingProxy {
             for stream in listener.incoming() {
                 let Ok(downstream) = stream else { continue };
                 let upstream = upstream.clone();
-                std::thread::spawn(move || RefusingProxy::serve(downstream, &upstream, refuse));
+                let refuse = std::sync::Arc::clone(&refuse);
+                std::thread::spawn(move || RefusingProxy::serve(downstream, &upstream, &*refuse));
             }
         });
 
         RefusingProxy { url }
     }
 
-    fn serve(mut downstream: std::net::TcpStream, upstream: &str, refuse: fn(&str) -> bool) {
+    fn serve(
+        mut downstream: std::net::TcpStream,
+        upstream: &str,
+        refuse: &(dyn Fn(&str) -> bool + Send + Sync),
+    ) {
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 8192];
 

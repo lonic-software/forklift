@@ -22,8 +22,8 @@
 //! - content the origin withholds or redacted (its handshake lists both), such a recipe's chunks,
 //!   and every tree on the way to one: the origin may no longer serve it, so the copy here is kept,
 //!   and a tree above it with it, since a sweep only keeps what a present path from a root reaches;
-//! - content the origin did not confirm it has, with the recipe and every tree above it: the copy
-//!   here may be the last one.
+//! - content the origin did not confirm it can serve, with the recipe and every tree above it: the
+//!   copy here may be the last good one.
 //!
 //! History only this warehouse holds (unlifted work, a haul, a deleted pallet's head) is never in
 //! the origin's closure, so it is never evicted, with no special case: the subtraction does it.
@@ -93,8 +93,8 @@ pub struct EvictPlan {
     /// the trees above either.
     pub kept_withheld: usize,
 
-    /// Objects that stay because the origin did not confirm it has them, or they lead to such
-    /// content, though its history names them.
+    /// Objects that stay because the origin did not confirm it can serve them, or they lead to
+    /// such content, though its history names them.
     pub kept_unconfirmed: usize,
 
     /// Present content only local history reaches, which the origin is not known to hold.
@@ -171,7 +171,7 @@ fn held_content(held_heads: &[String]) -> Result<Vec<String>, String> {
 ///
 /// # Arguments
 /// * `origin`        - What the origin answered: its heads and withheld content from a trusted
-///   handshake, and which of [`evict_candidates`] it has.
+///   handshake, and which of [`evict_candidates`] it read back.
 /// * `_store_access` - Exclusive store access, held until [`carry_out`] returns.
 ///
 /// # Returns

@@ -12,17 +12,17 @@ const ASKS_ORIGIN: &str = "\"forklift store evict\" asks the origin which histor
 /// Handle the evict command (§7.6.1): free the content of a cache warehouse that its origin holds
 /// and nothing here needs, so a later read fetches it again.
 ///
-/// It asks the origin which history it holds first, outside any hold, and refuses before anything
-/// changes when the configured remote is not the origin, or the origin cannot be reached or is not
-/// trusted. Then, under exclusive store access, it plans: the content of the origin's history,
-/// minus every meta pallet, each checkout's base tree, the parcels a parked, consolidating or
-/// picking bay names, the trust pins, staged work, and content the origin withholds, redacted or
-/// did not confirm it has (with every tree on the way to it). Every object it frees is
-/// recorded first, so an interrupted eviction leaves a readable warehouse and running it again
-/// finishes.
-/// Loose copies are deleted; packed objects go by a full repack that keeps everything else, so
-/// like `store compact --all` it refuses while the warehouse root is served. Last, the record is bounded:
-/// the record of an evicted object nothing present names any more is dropped.
+/// It asks the origin which history it holds first, outside any hold, then which of the content
+/// here it can serve whole, and refuses before anything changes when the configured remote is not
+/// the origin, or the origin cannot be reached or is not trusted. Then, under exclusive store
+/// access, it plans: the content of the origin's history, minus every meta pallet, each checkout's
+/// base tree, the parcels a parked, consolidating or picking bay names, the trust pins, staged
+/// work, and content the origin withholds, redacted or did not confirm it can serve (with every
+/// tree on the way to it). Every object it frees is recorded first, so an interrupted eviction
+/// leaves a readable warehouse and running it again finishes. Loose copies are deleted; packed
+/// objects go by a full repack that keeps everything else, so like `store compact --all` it refuses
+/// while the warehouse root is served. Last, the record is bounded: the record of an evicted object
+/// nothing present names any more is dropped.
 ///
 /// # Arguments
 /// * `dry_run` - Report what would be freed and change nothing.
@@ -41,12 +41,17 @@ pub async fn handle_command(dry_run: bool) -> Result<(), String> {
         );
     }
 
+    // Tried and let go again: the origin may read for long, so a store in use is refused before it
+    // is asked. Taken below for the eviction itself, which a store that became busy meanwhile still
+    // refuses.
+    drop((StoreLock::acquire()?, ServeLock::acquire()?, StoreAccessLock::try_exclusive()?));
+
     // Asked outside the store hold, so a slow origin never keeps other bays' writers out. A ref can
     // move on the origin after this; the hold does not reach the origin either way.
     let history = crate::remote_heads::held_by_remote(ASKS_ORIGIN).await?;
     let candidates =
         evict_utils::evict_candidates(&history.heads, &StoreAccessLock::try_shared()?)?;
-    let origin = history.confirm(candidates, ASKS_ORIGIN).await?;
+    let origin = history.confirm(candidates, ASKS_ORIGIN, &events::progress()).await?;
 
     // The locks a full repack takes, in its order, held from the plan to the last delete: the store
     // lock keeps out other maintenance, the serve lock a server answering "present" for an object
@@ -139,8 +144,8 @@ pub(crate) struct EvictReport {
     /// file's chunks, and the trees on the way to either.
     kept_withheld: usize,
 
-    /// Objects kept because the origin did not confirm it has them or content beneath them, though
-    /// its history names them: the copy here may be the last one.
+    /// Objects kept because the origin did not confirm it can serve them or content beneath them,
+    /// though its history names them: the copy here may be the last good one.
     kept_unconfirmed: usize,
 
     /// Present objects only local history reaches (unlifted work, a haul, a deleted pallet), which
@@ -238,9 +243,9 @@ impl CommandOutput for EvictReport {
 
         if self.kept_unconfirmed > 0 {
             println!(
-                "{} object(s) were kept because the origin did not confirm that it has them, or content \
-                beneath them, though its history names them. The copies here may be the last ones: \
-                tell whoever runs the origin.",
+                "{} object(s) were kept because the origin did not confirm that it can serve them, or \
+                content beneath them, though its history names them. The copies here may be the last \
+                good ones. If running this again keeps them too, tell whoever runs the origin.",
                 self.kept_unconfirmed
             );
         }

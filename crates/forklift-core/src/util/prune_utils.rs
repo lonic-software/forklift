@@ -25,7 +25,7 @@
 //! and every tree under the pruned path on the way to one. Keeping the trees above it means no
 //! object kept for withheld content sits under a freed tree, so a resumed prune walks to it again.
 //!
-//! Content the remote does not confirm it has is kept the same way, with the recipe and every tree
+//! Content the remote does not confirm it can still read is kept the same way, with the recipe and every tree
 //! above it: a damaged remote lists the same heads, and the copy here may be the last one
 //! ([`remote_keeps`](crate::util::remote_keeps)).
 //!
@@ -93,8 +93,8 @@ pub struct PrunePlan {
     /// the copy here stays; neither lifting nor a later prune frees it while the remote lists it so.
     pub kept_withheld: usize,
 
-    /// Candidates kept because the remote did not confirm it has them, or they lead to such
-    /// content, though its history names them. The copy here may be the last one.
+    /// Candidates kept because the remote did not confirm it can serve them, or they lead to such
+    /// content, though its history names them. The copy here may be the last good one.
     pub kept_unconfirmed: usize,
 
     /// Candidates kept because lifting history the remote is not known to hold reads them: work

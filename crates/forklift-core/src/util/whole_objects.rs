@@ -11,6 +11,9 @@
 //! [`judge`] reads the content too. A server asks it before telling a lift what to upload, and
 //! [`is_held_intact`] is what the store asks before it skips an object received on its own. Both
 //! are one check, so what a server asks for is what its store then takes.
+//!
+//! [`read_back`] is for a server whose client frees its own copy on the answer. It takes nothing
+//! for granted: every object is read in full, however long, and a failed read vouches for none.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -25,8 +28,8 @@ use crate::util::{file_utils, object_utils, pack_utils, taint_utils};
 /// ref update rebuilds it.
 const MAX_CONTENT_READ_BYTES: u64 = 1024 * 1024;
 
-/// How long a server reads for one request ([`judge`]), past the object it is reading when the time
-/// is up. The client waits longer than this for the first byte of the answer.
+/// How long a server reads for one request ([`judge`], [`read_back`]), past the object it is
+/// reading when the time is up. The client waits longer than this for the first byte of the answer.
 pub const MAX_JUDGING_TIME: Duration = Duration::from_secs(10);
 
 /// Whether the store holds `hash` whole. Any one copy is enough, of the object and of each base.
@@ -121,12 +124,13 @@ impl HeldWhole {
     }
 }
 
-/// What [`judge`] found of the objects asked about. One in neither set is not held.
+/// What [`judge`] or [`read_back`] found of the objects asked about. One in neither set is not
+/// held, or to [`read_back`] could not be read.
 pub struct Judged {
     /// Held whole, and read back.
     pub intact: HashSet<String>,
 
-    /// Held whole, and not read: the time was up.
+    /// Not read, since the time was up. [`judge`] names none here that it found not held.
     pub unjudged: HashSet<String>,
 }
 
@@ -171,6 +175,34 @@ pub fn judge<'a>(
         }
     }
     Ok(Judged { intact, unjudged: held.cloned().collect() })
+}
+
+/// Read each of `hashes` in full and name those that read back to their hash, past the caches of
+/// this process and without loading the packs again over a damaged record, as [`judge`] does, so
+/// call `pack_utils::refresh_cached_packs` first. A read that fails for any reason leaves that one
+/// object out and no other: the client then keeps its copy, which is the safe answer.
+///
+/// # Arguments
+/// * `is_time_up` - Asked after each object. At least one is always settled.
+pub fn read_back<'a>(
+    hashes: impl IntoIterator<Item = &'a String>,
+    mut is_time_up: impl FnMut() -> bool,
+) -> Judged {
+    let _fresh = file_utils::FreshReads::enter();
+    let _no_reloads = pack_utils::NoForcedReloads::enter();
+    let mut seen = HashSet::new();
+    let mut open = hashes.into_iter().filter(|hash| seen.insert(*hash));
+    let mut intact = HashSet::new();
+    for hash in open.by_ref() {
+        let outcome = file_utils::read_object_classified(hash);
+        if matches!(outcome, Ok(file_utils::StoreReadOutcome::Verified(_))) {
+            intact.insert(hash.clone());
+        }
+        if is_time_up() {
+            break;
+        }
+    }
+    Judged { intact, unjudged: open.cloned().collect() }
 }
 
 /// Whether the store holds `hash` whole and can still read it, judged as [`judge`] does. A read
@@ -488,6 +520,8 @@ pub(crate) mod tests {
                 assert_eq!(judged.intact.contains(&target.hash), *is_intact, "{}", shape);
                 assert!(judged.unjudged.is_empty(), "{}", shape);
                 assert_eq!(is_held_intact(&target.hash).unwrap(), *is_intact, "{}", shape);
+                let read = read_back([&target.hash], || false);
+                assert_eq!(read.intact.contains(&target.hash), *is_intact, "{} read back", shape);
                 assert_eq!(is_readable(&target), *is_intact, "a read of {}", shape);
 
                 assert_eq!(store(&target), !is_intact, "{} stored over {}", name, shape);
@@ -504,6 +538,7 @@ pub(crate) mod tests {
     ///
     /// Revert: `reading_of` answers either failure `Unservable` → the judgement passes → red.
     /// Revert: `is_held_intact` passes the failure on → the store fails → red.
+    /// Revert: `read_back` stops at a failed read → the object after it is not intact → red.
     #[test]
     fn a_read_the_store_could_not_make_is_no_verdict() {
         let put_folder_at = |hash: &str| {
@@ -520,6 +555,11 @@ pub(crate) mod tests {
             assert!(is_held_whole(hash).unwrap(), "{} is not even present", hash);
             assert!(judge([hash], || false).is_err(), "{} was judged", hash);
         }
+        let whole = version(4);
+        put_loose(&whole);
+        let read = read_back([&alone.hash, &target.hash, &whole.hash], || false);
+        assert_eq!(read.intact, HashSet::from([whole.hash.clone()]));
+        assert!(read.unjudged.is_empty(), "a failed read is an answer, not a question left open");
 
         assert!(object_utils::store_object_bytes(&target.hash, &target.content).unwrap());
         assert!(judge([&target.hash], || false).unwrap().intact.contains(&target.hash));
@@ -529,8 +569,11 @@ pub(crate) mod tests {
     /// Only file content over the limit is judged by its header: at the limit it is read, and an
     /// object of another kind is read whatever its length.
     ///
+    /// A read-back goes by no header.
+    ///
     /// Revert: judge every kind by its header → the tree is held → red. Judge content at the limit
     /// by its header too, or none → the shorter blob is held, or the longer one is not → red.
+    /// Revert: `read_back` asks `reading_of` → the longer blob is intact → red.
     #[test]
     fn only_file_content_over_the_limit_is_judged_by_its_header() {
         let (root, _scope) = warehouse("intact-limit");
@@ -548,6 +591,7 @@ pub(crate) mod tests {
         }
         assert!(!is_held_intact(&at_limit.hash).unwrap());
         assert!(is_held_intact(&over.hash).unwrap());
+        assert!(read_back([&over.hash], || false).intact.is_empty());
 
         // The same bytes under a tree's type code, the second byte of the header.
         let mut tree = over.content.clone();
@@ -560,7 +604,8 @@ pub(crate) mod tests {
 
     /// A base this process read before it was damaged does not vouch for the delta on it.
     ///
-    /// Revert: drop `FreshReads` from either function → the cached base rebuilds the object → red.
+    /// Revert: drop `FreshReads` from any of the three functions → the cached base rebuilds the
+    /// object → red.
     #[test]
     fn a_base_read_before_it_was_damaged_does_not_keep_a_delta_intact() {
         let (root, _scope) = warehouse("intact-cached-base");
@@ -574,6 +619,7 @@ pub(crate) mod tests {
         assert!(is_readable(&target), "the cached base still answers an ordinary read");
         assert!(!is_held_intact(&target.hash).unwrap());
         assert!(judge([&target.hash], || false).unwrap().intact.is_empty());
+        assert!(read_back([&target.hash], || false).intact.is_empty());
         let _ = file_utils::remove_dir_all(&root);
     }
 
@@ -583,7 +629,7 @@ pub(crate) mod tests {
     ///
     /// Revert: look at the time before the first read → nothing is settled → red. Read in the one
     /// pass that asks what is held → the absent object is left unjudged → red. Drop
-    /// `NoForcedReloads` → a reload for each damaged object → red.
+    /// `NoForcedReloads`, from either function → a reload for each damaged object → red.
     #[test]
     fn what_the_time_did_not_allow_is_named_unjudged() {
         let (root, _scope) = warehouse("judge-time");
@@ -620,6 +666,19 @@ pub(crate) mod tests {
             assert_eq!(judged.intact, intact, "{} reads", reads);
             assert_eq!(judged.unjudged, unjudged, "{} reads", reads);
             assert_eq!(read, reads.min(4), "each object is read once");
+
+            // A read-back asks nothing first, so what it did not reach may also be absent.
+            let mut read = 0;
+            let judged = read_back(asked.iter().copied(), || {
+                read += 1;
+                read >= reads
+            });
+            let mut open = unjudged;
+            if reads < 5 {
+                open.insert(absent.clone());
+            }
+            assert_eq!((judged.intact, judged.unjudged), (intact, open), "{} read back", reads);
+            assert_eq!(read, reads.min(5), "each object is read back once");
         }
         assert_eq!(pack_utils::tests::forced_reloads(), reloads);
         assert!(!is_held_intact(&damaged_one.hash).unwrap());

@@ -6790,7 +6790,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "integer"
     },
     "kept_unconfirmed": {
-      "description": "Candidates kept because the remote did not confirm it has them or content beneath them,\nthough its history names them: the copy here may be the last one.",
+      "description": "Candidates kept because the remote did not confirm it can serve them or content beneath\nthem, though its history names them: the copy here may be the last good one.",
       "format": "uint",
       "minimum": 0,
       "type": "integer"
@@ -7777,7 +7777,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "integer"
     },
     "kept_unconfirmed": {
-      "description": "Objects kept because the origin did not confirm it has them or content beneath them, though\nits history names them: the copy here may be the last one.",
+      "description": "Objects kept because the origin did not confirm it can serve them or content beneath them,\nthough its history names them: the copy here may be the last good one.",
       "format": "uint",
       "minimum": 0,
       "type": "integer"

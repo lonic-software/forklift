@@ -608,9 +608,10 @@ proxy's job.
 
 `max_heavy_requests` caps how many costly requests run at once, across every warehouse the
 process serves: ref updates (`POST /v1/pallets/{name}`), pallet deletions
-(`DELETE /v1/pallets/{name}`), trust installs (`PUT /v1/trust`) and batch fetches
-(`POST /v1/objects/batch`). Each of these can walk a whole history or build a bundle before it
-answers. The cap also bounds how many batch answers are being built at once: each one is built whole
+(`DELETE /v1/pallets/{name}`), trust installs (`PUT /v1/trust`), batch fetches
+(`POST /v1/objects/batch`) and the question which objects still read back (`POST /v1/objects/intact`,
+which `store evict` and `scope prune` ask). Each of these can walk a whole history, build a bundle, or
+read and hash objects for 10 seconds before it answers. The cap also bounds how many batch answers are being built at once: each one is built whole
 in memory, and stops at 32 MiB of object data plus the one object that crossed the line (up to
 64 MiB, and under 8 MiB for ordinary files, which are split into chunks above that). More
 memory comes on top of that. The object being added is held beside the answer. The objects read go
@@ -637,7 +638,7 @@ outside both bounds.
 caller is the principal its request authenticates as: an operator token or an `authentication`
 hook identity is one caller, everyone holding the static token is one caller, and every
 request to an `--open` server is one caller. Each caller has one budget per class, and the costly
-class is the four routes `max_heavy_requests` caps; every other authenticated route is cheap, and
+class is the five routes `max_heavy_requests` caps; every other authenticated route is cheap, and
 `/healthz` is never limited. A caller who has spent its budget is refused with a `429` carrying
 `Retry-After`, the time its next request takes to come back, before anything is read from the
 request or changed; the client waits it out and sends the request again, for up to 30 seconds. A
@@ -667,7 +668,10 @@ objects in batches sends one batch fetch, a costly request, per 512 objects, and
 one more each time an answer stops at 32 MiB of object data, so a costly limit also slows such a
 clone down. At 10 a minute, once the minute's worth it starts with is spent, that is very roughly
 320 MiB of batched objects a minute: less when the answers are not full, more when a large object
-crosses the line. The chunks of large files are fetched one by one and spend the cheap budget. A
+crosses the line. The chunks of large files are fetched one by one and spend the cheap budget.
+`store evict` and `scope prune` send one costly request per 1,000 objects they ask about, and one more
+each time an answer runs out of its 10 seconds. They have no cheaper way to ask, so one still refused
+after 30 seconds fails the command, with nothing freed. A
 `POST /v1/resolve` refused for its limit shows pseudonyms instead of display names, as any refusal
 of it does. No defaults are set because nothing has measured these routes yet; the serverless head
 has no per-caller limit, only API Gateway's throttle for all callers together.
