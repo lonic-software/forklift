@@ -48,7 +48,7 @@ impl<'a, O: ObjectStore + ?Sized> ReadAhead<'a, O> {
         match self.unread.iter().position(|next| next == hash) {
             // The ones passed over reached the scratch some other way since the list was made.
             Some(passed) => drop(self.unread.drain(..passed)),
-            // Not one that was to be read: the scratch held a copy that did not read.
+            // Not one that was to be read: the scratch held a copy that is not carried.
             None => return self.store.get(hash),
         }
 

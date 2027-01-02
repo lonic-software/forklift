@@ -1906,8 +1906,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// `POST /v1/objects/batch` — many objects in one bundle-format stream (forklift's
     /// packfile moment). Objects the store lacks are simply absent; the client falls back
     /// to loose fetches. Objects are read from the store several at a time ([`ReadAhead`]), then
-    /// each is mirrored into the scratch and written into the bundle, in request order. A bundle
-    /// carries no signatures, so none are read here.
+    /// each but a chunk is mirrored into the scratch, and each is written into the bundle, in
+    /// request order. A bundle carries no signatures, so none are read here.
     ///
     /// The answer stops early, with what it has, once the bundle holds [`BATCH_BYTE_BUDGET`]
     /// object bytes or the invocation deadline is within [`BATCH_ANSWER_RESERVE`] — a request
@@ -1968,22 +1968,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     break;
                 }
 
-                // A warm scratch may already hold it, mirrored from this same warehouse. Either way
-                // the bytes are verified against the hash before they enter the bundle: the scratch
-                // verified them when it stored them. A copy there that no longer reads is dropped,
-                // and the object is read from the store as one never mirrored.
-                let mirrored =
-                    if file_utils::does_object_exist(hash).map_err(HeadError::internal)? {
-                        match file_utils::retrieve_object_by_hash_uncached(hash) {
-                            Err(error) if is_unreadable(&error) => {
-                                forget_unreadable(hash, &error).map_err(HeadError::internal)?;
-                                None
-                            }
-                            read => Some(read.map_err(HeadError::internal)?),
-                        }
-                    } else {
-                        None
-                    };
+                // Either way the bytes are verified against the hash before they enter the bundle:
+                // the scratch verified them when it stored them.
+                let mirrored = mirrored_copy(hash).map_err(HeadError::internal)?;
 
                 // Neither in the scratch nor in hand, so it takes another read from the store.
                 if mirrored.is_none() && index > 0 && !ahead.holds(hash) {
@@ -2000,17 +1987,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         .map_err(HeadError::internal)?
                     {
                         Some(bytes) => {
-                            // Bytes the store holds that core would not take in are refused by
-                            // name, not answered as a failure of this head's own. Told apart only
-                            // once the store has refused them, so each object is checked once.
-                            if let Err(error) = object_utils::store_object_bytes(hash, &bytes) {
-                                return Err(
-                                    match object_utils::validate_imported_object(hash, &bytes) {
-                                        Err(refusal) => held_object_refused(refusal),
-                                        Ok(()) => HeadError::internal(error),
-                                    },
-                                );
-                            }
+                            check_and_mirror(hash, &bytes)?;
                             Some(bytes)
                         }
                         // The store lacks it: it is simply not in the bundle — the documented
@@ -2568,6 +2545,45 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 .to_string(),
         )
     }
+}
+
+/// The copy of `hash` a `batch` may carry from the current scratch: `None` for an object it lacks,
+/// for a copy that no longer reads, which is dropped, and for any chunk.
+///
+/// A chunk is carried from the store alone. Once a round has deleted a removed file's chunks, only
+/// their absence from the store tells that they are gone, and a scratch may outlive the round.
+fn mirrored_copy(hash: &str) -> Result<Option<Vec<u8>>, String> {
+    if !file_utils::does_object_exist(hash)? {
+        return Ok(None);
+    }
+
+    match file_utils::retrieve_object_by_hash_uncached(hash) {
+        Err(error) if is_unreadable(&error) => forget_unreadable(hash, &error).map(|()| None),
+        read => read.map(|bytes| (!is_chunk(&bytes)).then_some(bytes)),
+    }
+}
+
+/// Check `bytes`, which the store holds as `hash`, and mirror them into the current scratch unless
+/// they are a chunk, which [`mirrored_copy`] would never give back.
+///
+/// Bytes core would not take in are refused by name, not answered as a failure of this head's own.
+fn check_and_mirror(hash: &str, bytes: &[u8]) -> HeadResult<()> {
+    let failed = match is_chunk(bytes) {
+        true => None,
+        // Mirroring checks them too, so they are checked again only to tell why it failed.
+        false => match object_utils::store_object_bytes(hash, bytes) {
+            Ok(_) => return Ok(()),
+            Err(error) => Some(error),
+        },
+    };
+
+    object_utils::validate_imported_object(hash, bytes).map_err(held_object_refused)?;
+    failed.map_or(Ok(()), |error| Err(HeadError::internal(error)))
+}
+
+/// Whether the header of `bytes` says they are a chunk of a chunked file.
+fn is_chunk(bytes: &[u8]) -> bool {
+    matches!(object_utils::peek_object_type(bytes), Ok(ObjectType::Chunk))
 }
 
 /// Log the whole text of a refusal whose client is told less: it names the scratch's files.
