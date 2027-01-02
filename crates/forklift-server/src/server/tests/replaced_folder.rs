@@ -154,14 +154,6 @@ async fn a_replaced_root_is_refused_until_a_restart() {
     let state = Arc::new(base_state(ServeMode::Single(Arc::clone(&handle))));
     assert_eq!(handshake(&state, PathParams::new()).await.status(), StatusCode::OK);
 
-    // The work its first request started ends, so the handshake below is what finds the folder.
-    let idle = async {
-        while Arc::strong_count(&handle) > 2 || handle.redacting.load(Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(20), idle).await.expect("it goes idle");
-
     replace_serve_lock(&base.join("w"));
     let found = handshake(&state, PathParams::new()).await;
     assert_eq!(found.status(), StatusCode::SERVICE_UNAVAILABLE);

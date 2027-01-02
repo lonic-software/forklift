@@ -455,7 +455,7 @@ impl StoreAccessLock {
     }
 
     /// Take the shared hold at the current storage root without waiting: refused while a deleter
-    /// holds it exclusively. For the server, which must not block a runtime thread, and for
+    /// holds it exclusively. For the server, which opens only so many warehouses at once, and for
     /// incremental compaction, which is maintenance and is retried later rather than waiting.
     ///
     /// # Returns

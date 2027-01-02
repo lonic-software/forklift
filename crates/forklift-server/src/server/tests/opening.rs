@@ -8,10 +8,13 @@ use std::time::Duration;
 const TOO_LONG: Duration = Duration::from_secs(30);
 
 /// A warehouse whose opening stops while it reads its record of unavailable content, which is a
-/// pipe here, until this is finished, dropped or [`TOO_LONG`] old. A thread of its own holds the
-/// pipe and removes it, so a request that blocks the test's runtime fails the test rather than
-/// hanging it.
-struct Stall(std::sync::mpsc::Sender<Vec<u8>>);
+/// pipe here, until this is finished or dropped, or [`TOO_LONG`] has passed. A thread of its own
+/// writes the pipe and removes it, so a request that blocks the test's runtime fails the test rather
+/// than hanging it.
+struct Stall {
+    record: std::sync::mpsc::Sender<Vec<u8>>,
+    reached: Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl Stall {
     fn of(base: &std::path::Path, id: &str) -> Stall {
@@ -19,22 +22,31 @@ impl Stall {
 
         let pipe = base.join(id).join(FOLDER_NAME_FORKLIFT_ROOT).join("unavailable");
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-        // Open for both, so that neither end waits for the other.
-        let mut held = std::fs::File::options().read(true).write(true).open(&pipe).unwrap();
-        let (finish, finished) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (record, finished) = std::sync::mpsc::channel::<Vec<u8>>();
+        let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_came = Arc::clone(&reached);
         std::thread::spawn(move || {
+            // Returns once the opening has the pipe open to read it.
+            let mut held = std::fs::File::options().write(true).open(&pipe).unwrap();
+            reader_came.store(true, Ordering::SeqCst);
             let record = finished.recv_timeout(TOO_LONG).unwrap_or_default();
             // Removed first, so the next opening finds no record rather than a pipe nothing writes.
             let _ = forklift_core::util::file_utils::remove_file(&pipe);
             let _ = held.write_all(&record);
         });
 
-        Stall(finish)
+        Stall { record, reached }
+    }
+
+    /// Wait until the opening is stalled, with its locks taken. Not told by trying its serve lock,
+    /// which it takes earlier and which the try could take from it.
+    async fn reached(&self) {
+        eventually("the opening is stalled", || self.reached.load(Ordering::SeqCst)).await;
     }
 
     /// Let the stalled opening read `record` and go on.
     fn finish(self, record: Vec<u8>) {
-        self.0.send(record).unwrap();
+        self.record.send(record).unwrap();
     }
 }
 
@@ -91,7 +103,7 @@ fn a_stalled_opening_holds_up_no_other_warehouse() {
 
         let stall = Stall::of(&base, "slow");
         let first = resolving(&state, "slow");
-        eventually("the opening has its locks", || serve_lock_held(&base, "slow")).await;
+        stall.reached().await;
         let waiting: Vec<Resolving> = (0..3).map(|_| resolving(&state, "slow")).collect();
         at_the_gate(&state, "slow", 4).await;
         assert_eq!(
@@ -130,7 +142,7 @@ fn a_refused_opening_is_not_the_answer_of_the_request_behind_it() {
     runtime(2).block_on(async {
         let stall = Stall::of(&base, "slow");
         let first = resolving(&state, "slow");
-        eventually("the opening has its locks", || serve_lock_held(&base, "slow")).await;
+        stall.reached().await;
         let second = resolving(&state, "slow");
         at_the_gate(&state, "slow", 2).await;
         assert!(!second.is_finished(), "it waits");
@@ -161,7 +173,7 @@ fn an_opening_whose_client_left_still_serves_its_warehouse() {
     runtime(2).block_on(async {
         let stall = Stall::of(&base, "slow");
         let left = resolving(&state, "slow");
-        eventually("the opening has its locks", || serve_lock_held(&base, "slow")).await;
+        stall.reached().await;
         left.abort();
         assert!(left.await.err().unwrap().is_cancelled());
         let next = resolving(&state, "slow");
@@ -206,7 +218,7 @@ fn requests_past_the_openings_run_at_once_are_refused_after_their_wait() {
         drop(resolve_warehouse(&state, &warehouse_params("live")).await.unwrap());
         let stall = Stall::of(&base, "slow");
         let first = resolving(&state, "slow");
-        eventually("the opening has its locks", || serve_lock_held(&base, "slow")).await;
+        stall.reached().await;
         let second = resolving(&state, "slow");
         at_the_gate(&state, "slow", 2).await;
         waits(Duration::from_millis(20));
