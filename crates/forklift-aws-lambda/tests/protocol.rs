@@ -2615,7 +2615,8 @@ fn signatures_are_read_last_and_only_for_an_audit_of_them() {
 // scratch holds → two rounds → red.
 #[test]
 fn a_read_ahead_outlives_a_failed_round() {
-    let failing = "a".repeat(64);
+    // Rounds go by hash, so this one is in the first.
+    let failing = "0".repeat(64);
     let rounds = Arc::new(AtomicU64::new(0));
     let counter = rounds.clone();
     let store = MemoryObjectStore::new().failing_reads_of(&failing).on_read(move || {
@@ -2624,6 +2625,7 @@ fn a_read_ahead_outlives_a_failed_round() {
     let head = Head::new(store, MemoryRefStore::new());
     let mut hashes = vec![failing];
     hashes.extend((0..129).map(|n| gate_file(&head, "f", &format!("{n}\n")).hash));
+    hashes.sort();
 
     Scratch::new()
         .expect("scratch")

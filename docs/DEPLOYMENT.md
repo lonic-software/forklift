@@ -279,10 +279,9 @@ of the invocation's deadline, it answers `503` with `Retry-After`, having change
 sends the request again by itself for up to two minutes, and a try the same container answers goes on
 from what it already holds. Only signatures a parcel does not have are asked for again each time, up
 to 64 at once, and only where the audit reads them: in a warehouse with trust set up, and for a
-metadata pallet. So a new pallet with tens of thousands of unsigned parcels, stacked before trust was
-set up, may be answered `503` on every try. The audit that follows the copy does not watch the
-deadline. A `PUT /v1/trust` with
-`adopts` reads the history it adopts the same way.
+metadata pallet. There, a push that brings in tens of thousands of unsigned parcels at once may be
+answered `503` on every try. The audit that follows the copy does not watch the deadline. A
+`PUT /v1/trust` with `adopts` reads the history it adopts the same way, but asks for no signatures.
 
 `POST /v1/holds/{name}` needs no headroom of its own. Its ancestry walk reads parcels
 from S3 in concurrent rounds of up to 64, taken from the front of the walk. A straight chain of

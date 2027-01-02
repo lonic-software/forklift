@@ -54,7 +54,8 @@
 //! A history one request has no time to read is read over several: [`Mirror::until`] stops a pass
 //! while there is still time to answer, and a later request served by the same container goes on
 //! from what the scratch holds by then. The scratch cannot record that a parcel has no signature, so
-//! a history with more unsigned parcels than one request has time to ask about is never read.
+//! where the audit reads signatures, a history with more unsigned parcels than one request has time
+//! to ask about never gets to its audit.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -316,7 +317,8 @@ pub fn materialize(
     // fetched.
     //
     // After the trees: a scratch cannot record that a parcel has no sidecar, so a repeated request
-    // asks for the missing ones again, and must not spend its time on that before the rest of this history is read.
+    // asks for the missing ones again, and must not spend its time on that before the rest of this
+    // history is read.
     mirror_signatures(store, &expanded, mirror)
 }
 
