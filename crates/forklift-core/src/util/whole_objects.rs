@@ -275,6 +275,26 @@ mod tests {
                     put_loose(base);
                 },
             ),
+            ("a delta on itself", false, |target, _, _| pack(target, Some(target))),
+            ("two deltas on each other", false, |target, base, _| {
+                pack(target, Some(base));
+                pack(base, Some(target));
+            }),
+            ("a delta on two that stand on each other", false, |target, base, root| {
+                pack(target, Some(base));
+                pack(base, Some(root));
+                pack(root, Some(base));
+            }),
+            ("two deltas on each other, beside a whole copy of the other", true, |t, base, _| {
+                pack(t, Some(base));
+                pack(base, Some(t));
+                pack(base, None);
+            }),
+            ("two deltas on each other, beside a loose copy of the object", true, |t, base, _| {
+                pack(t, Some(base));
+                pack(base, Some(t));
+                put_loose(t);
+            }),
             ("a delta cut off before its base", false, |target, base, _| {
                 let record = delta_record(&base.hash, &base.content, &target.content);
                 write_named_pack(&[(target.hash.clone(), record[..20].to_vec())]);
@@ -500,21 +520,6 @@ mod tests {
         assert_eq!(pack_utils::tests::forced_reloads(), reloads);
         assert!(!is_held_intact(&damaged_one.hash).unwrap());
         assert_eq!(pack_utils::tests::forced_reloads(), reloads + 1, "the count is of this thread");
-        let _ = file_utils::remove_dir_all(&root);
-    }
-
-    /// Two deltas on each other end nowhere, so neither is held until one has another copy. Not
-    /// held to a read, which follows the circle to its depth limit and needs a deep stack for it.
-    #[test]
-    fn two_deltas_on_each_other_are_not_held() {
-        let (root, _scope) = warehouse("whole-circle");
-        let (object, base) = (version(1), version(2));
-        pack(&object, Some(&base));
-        pack(&base, Some(&object));
-        assert!(!is_held_whole(&object.hash).unwrap());
-
-        pack(&base, None);
-        assert!(is_held_whole(&object.hash).unwrap());
         let _ = file_utils::remove_dir_all(&root);
     }
 
