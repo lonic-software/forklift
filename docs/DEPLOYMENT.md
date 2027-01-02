@@ -411,11 +411,6 @@ hash, with its `x-amz-meta-forklift-kind: recipe` metadata, or deploy a build th
 chunks are then withheld until its next round, up to a day later, deletes them. Deleting the damaged
 object instead ends the `503`s by serving all chunks again, the redacted file's own among them.
 
-An object already damaged when its redaction or its withhold is first judged is not taken for what
-its bytes say: the redaction stays `undecided`, or the withheld item unsettled, and the content is
-refused. No chunk is withheld for it, so if it was a recipe its chunks are served until the object
-is restored.
-
 ### Event notification wiring
 
 Configure S3 Event Notifications (bucket-level, or EventBridge if you prefer) for

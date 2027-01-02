@@ -401,18 +401,6 @@ fn stored_type<O: ObjectStore + ?Sized>(
         .map_err(|error| format!("Object {} cannot be read: {:?}", hash, error))
 }
 
-/// The type of the object `bytes`, read from `hash`, once they are checked against it.
-///
-/// # Returns
-/// * `Err(String)` - They are damaged, or their header could not be parsed.
-pub(super) fn checked_type(hash: &str, bytes: &[u8]) -> Result<ObjectType, String> {
-    object_utils::verify_object_bytes(hash, bytes)?;
-
-    object_utils::peek_object_header(bytes)
-        .map(|(object_type, _)| object_type)
-        .map_err(|error| format!("Object {} cannot be read: {:?}", hash, error))
-}
-
 /// What [`delete_if_applied`] found, and did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppliedCopies {
@@ -1302,15 +1290,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// # Returns
     /// * `Ok(Err(Verdict))` - What keeps it from applying: `Pending` when the store holds it as no
     ///   file's content (a tree, a parcel or a chunk, which other content may
-    ///   share), so it never applies; `Undecided` when it cannot be read, or is damaged: a damaged
-    ///   recipe taken for a blob would leave its chunks stored with nothing to delete them.
+    ///   share), so it never applies; `Undecided` when its header cannot be
+    ///   read.
     fn kept_as(&self, hash: &str) -> HeadResult<Result<Option<ObjectType>, Verdict>> {
-        let kept = self
-            .objects
-            .get(hash)
-            .and_then(|bytes| bytes.map(|bytes| checked_type(hash, &bytes)).transpose());
-
-        match kept {
+        match stored_type(&self.objects, hash) {
             Ok(kept @ (None | Some(ObjectType::Blob | ObjectType::Recipe))) => Ok(Ok(kept)),
             Ok(Some(_)) => Ok(Err(Verdict::Pending)),
             Err(error) => Ok(Err(Verdict::Undecided(error))),
@@ -1554,13 +1537,12 @@ mod tests {
         assert!(late_sweep_due(applied_at) >= response_cutoff(applied_at) + 900 + 60);
     }
 
-    /// A damaged recipe is never taken for the blob its header says: a redaction not yet applied
-    /// stays undecided over it, and one the chunk ledger holds is kept by the late sweep and by a
-    /// lift commit's step, so its chunks stay withheld. Off the ledger, a copy is deleted as before.
-    // Revert: judge by the header alone → it applies as a blob → red. Revert: sweep by the header →
-    // the recipe is deleted → red. Revert: have the lift commit's step judge by the header → red.
+    /// A recipe the chunk ledger holds, damaged into a blob since, is kept by the late sweep and by
+    /// a lift commit's step, so its chunks stay withheld. Off the ledger, a copy is deleted.
+    // Revert: sweep by the header → the recipe is deleted → red. Revert: have the lift commit's step
+    // judge by the header → red.
     #[test]
-    fn a_recipe_damaged_into_a_blob_is_not_deleted_as_one() {
+    fn a_recipe_the_ledger_holds_is_not_deleted_as_the_blob_it_was_damaged_into() {
         let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() });
         let recipe = "a".repeat(64);
         let chunk = LooseObjectBuilder::build_chunk(&Chunk { content: b"some chunk".to_vec() });
@@ -1576,11 +1558,6 @@ mod tests {
             let head = Head::new(MemoryObjectStore::new(), refs);
             head.objects.put_verified(&chunk.hash, &chunk.content).expect("a chunk");
             head.objects.damage(&recipe, &blob.content);
-            assert!(
-                matches!(head.kept_as(&recipe), Ok(Err(Verdict::Undecided(_)))),
-                "nothing tells what it was"
-            );
-
             head.refs.edit_row(&format!("redaction#{}", recipe), Some(item));
             if held {
                 let (_, ledger) =

@@ -1129,8 +1129,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   could make it delete another file's content, or leave chunks of the redacted file stored and
   served after the redaction said `deleted`. It now keeps the damaged list, logs why, and finds no
   chunks to delete by it. Until the list is mended it serves no chunk of any large file, unless the
-  redacted file's chunks were deleted once already. Deleting other redacted files goes on. A file
-  already damaged when its redaction is first judged stays `undecided` instead of being deleted.
+  redacted file's chunks were deleted once already. Deleting other redacted files goes on.
 
 - **`scope prune` and `store evict` keep a chunk a serverless remote has not decided.** While that
   head works out whether a redacted or withheld file's chunks are still needed, it does not serve

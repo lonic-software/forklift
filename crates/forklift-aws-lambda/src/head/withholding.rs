@@ -204,8 +204,8 @@ enum Copies {
 
     /// The item was settled as a blob, or while the store lacked the object, and the canonical copy
     /// the late step was about to delete is a recipe, which landed through a race with the
-    /// withhold: its digest, if its bytes give one. The item is settled again as a recipe, and the
-    /// copy goes on the recipe's path, after its chunks.
+    /// withhold, or one the chunk ledger holds: its digest, if its bytes give one. The item is
+    /// settled again as a recipe, and the copy goes on the recipe's path, after its chunks.
     Recipe(Option<String>),
 
     /// As [`Copies::Recipe`], but the copy that landed is a tree, a parcel or a chunk, which is
@@ -353,10 +353,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // A store that cannot be read leaves the item for a later request. One that lacks the
             // object cannot tell what it is, so the item applies, whatever it names, as a
             // redaction's does: a tree or a chunk of that hash a lift uploads later is refused, and
-            // the lift fails rather than landing without it. A damaged object, or a header this build
-            // cannot read, is never guessed at: the item stays unsettled, so it applies and only its own hash is
-            // refused, and each request reads and logs it again. The verifier checks an object's
-            // hash and form, so this is damage, or content no client of this build writes,
+            // the lift fails rather than landing without it. A header this build cannot read is
+            // never guessed at: the item stays unsettled, so it applies and only its own hash is
+            // refused, and each request reads and logs it again. The verifier checks only that an
+            // object's bytes hash to its key, so this is content no client of this build writes,
             // and it stays loud rather than cheap. Only one that lands after its item was settled
             // as a blob without it is read as a blob's, since that item's late step is owed
             // ([`Head::landed_copy`]).
@@ -371,11 +371,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 }
             };
             let kind = match bytes.as_deref() {
-                Some(bytes) => match super::redaction::checked_type(&hash, bytes) {
-                    Ok(object_type) => Some(object_type),
+                Some(bytes) => match object_utils::peek_object_header(bytes) {
+                    Ok((object_type, _)) => Some(object_type),
                     Err(error) => {
                         eprintln!(
-                            "forklift-aws-lambda: object {} is damaged or this build cannot read it ({}), so \
+                            "forklift-aws-lambda: object {} has a header this build cannot read ({:?}), so \
                             whether its host withholds it as a file's content cannot be settled; it is \
                             refused until it can be.",
                             hash, error
@@ -652,6 +652,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 Keepers::None => {
                     if let Some(copies) = retyped()? {
                         return Ok(copies);
+                    }
+
+                    // Settled as a blob by a header that damage wrote: deleted, the recipe would read
+                    // as lost, which withholds no chunk.
+                    if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
+                        return Ok(Copies::Recipe(None));
                     }
 
                     self.objects.delete_canonical(hash).map_err(HeadError::internal)?;
@@ -1397,6 +1403,40 @@ mod tests {
                 "{}",
                 case
             );
+        }
+    }
+
+    /// A recipe the chunk ledger holds, damaged into a blob before its withhold was settled, is
+    /// settled again as a recipe by the late step, and not deleted as a blob is.
+    // Revert: delete it without asking the ledger → red.
+    #[test]
+    fn the_late_step_deletes_no_recipe_the_ledger_holds() {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+        use forklift_core::model::blob::Blob;
+
+        let (hash, _) = a_recipe();
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() });
+        let item = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"swept":true}"#;
+
+        for held in [true, false] {
+            let head = head_with(&hash, Some(item), Some(WITNESS));
+            head.objects.damage(&hash, &blob.content);
+            if held {
+                deleting(&head, &hash, true);
+            }
+
+            let listed = head.withheld_listing().expect("a listing").remove(0);
+            let stepped = head
+                .withheld_deletion_step(
+                    &listed,
+                    epoch_seconds(SystemTime::now()),
+                    &mut head.scan_budget(),
+                )
+                .expect("a step")
+                .expect("written");
+
+            assert_eq!(head.objects.exists(&hash).expect("exists"), held);
+            assert_eq!((stepped.item.recipe, stepped.item.deleted), (held, !held));
         }
     }
 
