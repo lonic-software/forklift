@@ -85,10 +85,11 @@ pub struct WithheldItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settled: bool,
 
-    /// Whether the store lacked the object when the item was settled, so it was settled as a blob
-    /// without one: what settling saw, kept after the late step deletes a blob that landed since.
-    /// A recipe, tree, parcel or chunk a racing upload lands later is settled again as what it
-    /// is, which clears it, and so is a hash the chunk ledger holds.
+    /// Whether the store lacked the object when the item was settled, or held a damaged copy of a
+    /// recipe already deleted once: it was settled as a blob with no good copy read. Kept after the
+    /// late step deletes a blob that landed since, or that damaged copy. A whole recipe, tree,
+    /// parcel or chunk the late step finds is settled again as what it is, which clears this; so is
+    /// a hash the chunk ledger holds, or a damaged copy of a recipe this item has the digest of.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub absent: bool,
 
@@ -97,9 +98,10 @@ pub struct WithheldItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub never_applies: bool,
 
-    /// Whether the store held the content as a recipe when it was settled, or the late step found
-    /// the chunk ledger holding it as one. The write that sets it journals the recipe in the chunk
-    /// ledger in the same transaction.
+    /// Whether the content was a recipe when it was settled or the late step ran: by the stored
+    /// object, or, where that is damaged, because the chunk ledger held it or this item had its
+    /// digest. The write that sets it journals the recipe in the chunk ledger in the same
+    /// transaction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recipe: bool,
 

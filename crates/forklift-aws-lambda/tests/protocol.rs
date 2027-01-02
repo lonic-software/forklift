@@ -9405,7 +9405,7 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
         assert_eq!(delete(&damaged), AppliedCopies::CanonicalKept, "the late sweep decides");
         assert!(objects.exists(&damaged).expect("exists"));
         plant_item(&refs, &damaged, over);
-        assert_eq!(delete(&damaged), AppliedCopies::Deleted, "its chunks are done: {}", over);
+        assert_eq!(delete(&damaged), AppliedCopies::Deleted, "no sweep will journal it: {}", over);
         assert!(!objects.exists(&damaged).expect("exists"));
     }
 }
@@ -9697,6 +9697,125 @@ fn a_withheld_object_whose_header_cannot_be_read_is_refused_alone() {
     assert_host_withheld(&head.object_get(&odd).expect_err("not guessed at"), &odd);
     let listed = forklift_aws_lambda::withheld::list(&head.refs).expect("list");
     assert!(!listed[0].item.settled, "{:?}", listed[0].item);
+}
+
+/// A withheld object whose bytes are not the ones its hash names is never taken for what their header
+/// says: its item stays unsettled and applies, past its late step too, so its own hash is refused,
+/// its copy is kept, nothing is journaled, and other content is served. Restored, it is settled as
+/// what it is.
+// Revert: type the object by its header alone → red.
+#[test]
+fn a_withheld_object_damaged_before_it_was_settled_is_refused_and_kept_until_it_is_restored() {
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::{chunk::Chunk, recipe::Recipe, recipe::RecipeChunk};
+
+    let area = Area::new("withheld-damaged");
+    let (recorded, main, recipe, own, _) = chunked_leak(&area);
+    let blob = blob_hash("taken down\n");
+    let listing = LooseObjectBuilder::build_recipe(&Recipe {
+        content_hash: "c".repeat(64),
+        total_size: 1,
+        chunks: vec![RecipeChunk { hash: "d".repeat(64), size: 1 }],
+    })
+    .content;
+    let chunk =
+        LooseObjectBuilder::build_chunk(&Chunk { content: b"in its place".to_vec() }).content;
+    let unreadable = b"\x63 of no version this build reads".to_vec();
+    let in_place = [
+        ("a blob", blob_object("in its place")),
+        ("a recipe", listing),
+        ("a chunk", chunk),
+        ("an unreadable header", unreadable),
+    ];
+    let mut wrong = Vec::new();
+
+    for (name, hash, intact) in [
+        ("recipe", &recipe, recorded.objects[&recipe].clone()),
+        ("blob", &blob, blob_object("taken down\n")),
+    ] {
+        for (case, bytes) in &in_place {
+            let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+            upload_all(&head, &recorded);
+            plant(&head.refs, "main", &main);
+            head.objects.damage(hash, bytes);
+            withhold(&head, hash);
+            served_withheld(&head);
+            age_withheld(&head.refs, hash, LATE_SWEEP_AFTER + 40);
+            served_withheld(&head);
+
+            let on_ledger = |head: &Head<MemoryObjectStore, MemoryRefStore>| {
+                head.refs
+                    .get_item(ItemKey::ChunkLedger)
+                    .expect("the ledger")
+                    .is_some_and(|ledger| ledger.contains(hash.as_str()))
+            };
+            let item = withheld_item(&head, hash);
+            let found = (
+                item.settled,
+                head.objects.exists(hash).expect("exists"),
+                on_ledger(&head),
+                head.object_get(hash).err().map(|err| err.status),
+                head.object_get(&main).is_ok() && head.object_get(&own[0]).is_ok(),
+            );
+            if found != (false, true, false, Some(Status::UnavailableForLegalReasons), true) {
+                wrong.push(format!("a {} damaged into {}: {:?}", name, case, found));
+                continue;
+            }
+
+            head.objects.damage(hash, &intact);
+            served_withheld(&head);
+            let item = withheld_item(&head, hash);
+            let is_recipe = name == "recipe";
+            let found = (item.settled, item.recipe, item.never_applies, on_ledger(&head));
+            if found != (true, is_recipe, false, is_recipe) {
+                wrong.push(format!("a {} restored from {}: {:?}", name, case, found));
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{:#?}", wrong);
+}
+
+/// A damaged copy that lands after its withheld hash was settled absent is kept by the late step,
+/// which stays owed: its hash is refused, and the steps of other items go on. Restored, the next
+/// due step deletes it.
+// Revert: take a damaged copy for a blob → it is deleted → red. Revert: give a failed step no lease
+// → the other item never gets its step → red.
+#[test]
+fn a_damaged_copy_landing_after_its_item_was_settled_absent_stays_and_blocks_no_other_item() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+    plant(&head.refs, "main", &main);
+    // The items are listed by hash, and the damaged one has to be the first to get a step.
+    let mut contents = ["taken down\n", "taken down too\n"];
+    contents.sort_by_key(|content| blob_hash(content));
+    let [damaged, other] = contents.map(blob_hash);
+    withhold(&head, &damaged);
+    withhold(&head, &other);
+    served_withheld(&head);
+
+    head.objects.damage(&damaged, b"not what its hash names");
+    head.objects.put_verified(&other, &blob_object(contents[1])).expect("a racing upload");
+    for hash in [&damaged, &other] {
+        assert!(withheld_item(&head, hash).absent);
+        age_withheld(&head.refs, hash, LATE_SWEEP_AFTER + 40);
+    }
+    served_withheld(&head);
+    let states: Vec<_> = served_withheld(&head).into_iter().map(|(_, _, state)| state).collect();
+
+    use ServedWithholdingState::{Deleted, DeletionOwed};
+    assert_eq!(states, [DeletionOwed, Deleted], "the other item's step went on");
+    assert!(!head.objects.exists(&other).expect("exists"));
+    assert!(head.objects.exists(&damaged).expect("exists"), "never taken for a blob");
+    assert_host_withheld(&head.object_get(&damaged).expect_err("refused"), &damaged);
+
+    head.objects.damage(&damaged, &blob_object(contents[0]));
+    rewrite_withheld(&head.refs, &damaged, |item| {
+        item.as_object_mut().expect("an object").remove("lease_until").expect("a failed step's");
+    });
+    served_withheld(&head);
+    assert!(withheld_item(&head, &damaged).deleted);
+    assert!(!head.objects.exists(&damaged).expect("exists"));
 }
 
 /// An applied redaction of withheld content wins: it is for good, and is answered `410`.

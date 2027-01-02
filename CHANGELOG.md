@@ -1145,6 +1145,15 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   list is mended, and until then no chunk of any large file is served, unless the file's chunks were
   deleted once already.
 
+- **The serverless server no longer guesses what a damaged withheld object was.** It read from the
+  stored object whether withheld content was a large file, a small one or no file at all. A damaged
+  object could answer wrongly: the content was served again, the only copy of a large file's chunk
+  list was deleted and its chunks stayed served, or no chunk of any large file was served. Now only
+  an object that matches its hash is trusted, and for any other the server uses what it has recorded.
+  With nothing recorded, it refuses that one hash and keeps the object until the operator restores or
+  removes it, or until a lift shows that it was a large file's chunk list. From then on no chunk of
+  any large file is served until the operator acts. The deployment guide says how.
+
 - **`scope prune` and `store evict` keep a chunk a serverless remote has not decided.** While that
   head works out whether a redacted or withheld file's chunks are still needed, it does not serve
   them, but it told a client about to free its own copies that it had them. It now lists them as

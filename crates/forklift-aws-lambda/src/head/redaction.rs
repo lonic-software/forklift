@@ -143,9 +143,10 @@ struct Record {
     swept: bool,
 
     /// Whether the content was a recipe when it applied or was swept: by the stored object, by
-    /// [`recorded_kind`] where that tells no type, or because the chunk ledger held it. A recipe's object is its chunk list, so it is kept
-    /// until the chunk ledger has deleted its chunks (`chunks.rs`); every write that sets this
-    /// journals it there in the same transaction. Written only once true.
+    /// [`recorded_kind`] where that tells no type, or because the chunk ledger held it. A recipe's
+    /// object is its chunk list, so it is kept until the chunk ledger has deleted its chunks
+    /// (`chunks.rs`); every write that sets this journals it there in the same transaction. Written
+    /// only once true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     recipe: bool,
 
@@ -396,7 +397,7 @@ pub(super) fn epoch_seconds(time: SystemTime) -> u64 {
 
 /// What the store holds under a hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stored {
+pub(super) enum Stored {
     /// No object.
     Absent,
     /// An object of this type, its bytes hashing to the hash.
@@ -411,16 +412,21 @@ enum Stored {
 /// # Returns
 /// * `Err(String)` - The store could not be read.
 fn stored_type<O: ObjectStore + ?Sized>(objects: &O, hash: &str) -> Result<Stored, String> {
-    let Some(bytes) = objects.get(hash)? else {
-        return Ok(Stored::Absent);
+    Ok(stored_as(hash, objects.get(hash)?.as_deref()))
+}
+
+/// What `bytes`, all the store holds under `hash`, are.
+pub(super) fn stored_as(hash: &str, bytes: Option<&[u8]>) -> Stored {
+    let Some(bytes) = bytes else {
+        return Stored::Absent;
     };
 
-    if object_utils::verify_object_bytes(hash, &bytes).is_err() {
-        return Ok(Stored::Untyped);
+    if object_utils::verify_object_bytes(hash, bytes).is_err() {
+        return Stored::Untyped;
     }
 
-    Ok(object_utils::peek_object_header(&bytes)
-        .map_or(Stored::Untyped, |(object_type, _)| Stored::Whole(object_type)))
+    object_utils::peek_object_header(bytes)
+        .map_or(Stored::Untyped, |(object_type, _)| Stored::Whole(object_type))
 }
 
 /// What to take the content of `redaction`, whose item says `record`, for when the stored bytes
@@ -720,10 +726,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// Refuse a lift commit naming a hash whose redaction applied, or that its host withholds,
     /// deleting the session's staged copy of each such content first, and a redacted one's
-    /// canonical object ([`delete_if_applied`]): it is never promoted, and a copy an earlier
-    /// attempt of the commit promoted after the redaction's sweep is deleted too. Reads only the
-    /// items, and applies nothing. A redaction is answered `410`, winning over a withhold's `451`,
-    /// since it is for good.
+    /// canonical object unless it is left to the chunk ledger or a sweep ([`delete_if_applied`]):
+    /// it is never promoted, and a copy an earlier attempt of the commit promoted after the
+    /// redaction's sweep is deleted too. Applies nothing. A redaction is answered `410`, winning
+    /// over a withhold's `451`, since it is for good.
     pub(super) fn refuse_applied_staged(
         &self,
         session: &str,
@@ -734,7 +740,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// After a lift commit promoted `promoted`, delete each one whose redaction applied while it
-    /// was promoted, and refuse the commit as
+    /// was promoted, unless it is left to the chunk ledger or a sweep, and refuse the commit as
     /// [`refuse_applied_staged`](Self::refuse_applied_staged) does. `promoted` includes what was
     /// already present: an earlier attempt of the same commit may have written it and ended
     /// before this check. `@redactions` is read after the promotions landed, so a redaction it
@@ -1603,9 +1609,10 @@ mod tests {
     /// withholds its chunks, and leaves the deletion owed; and a lift commit's step before the sweep
     /// leaves it too.
     // Revert: sweep by the header → row 1 is deleted → red. Revert: judge the lift commit's step by
-    // the header → red; by `recipe_deleted` alone → row 4 → red. Revert: take damaged bytes for a blob → row 2 → red; for a recipe → row 3 →
-    // red. Revert: leave `recipe_deleted` standing → rows 4 and 6 → red. Revert: take damaged bytes
-    // for the recipe after the ledger finished → row 5 → red.
+    // the header → red; by `recipe_deleted` alone → row 4 → red. Revert: take damaged bytes for a
+    // blob → row 2 → red; for a recipe → row 3 → red. Revert: leave `recipe_deleted` standing →
+    // rows 4 and 6 → red. Revert: take damaged bytes for the recipe after the ledger finished →
+    // row 5 → red.
     #[test]
     fn the_late_sweep_keeps_what_is_a_recipe_and_deletes_every_other_copy() {
         let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() });
