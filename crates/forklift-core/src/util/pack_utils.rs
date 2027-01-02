@@ -11582,7 +11582,8 @@ pub(crate) mod tests {
     }
 
     /// An object that failed beneath a base, because its chain came back to that base, is tried again
-    /// once the base was read from another copy.
+    /// once the base was read from another copy. The packs are asked directly: a whole read goes
+    /// over them twice, and the second time `base` is cached.
     ///
     /// Revert: `read_delta_base` keeps the failures found beneath a base that then reads → red.
     #[test]
@@ -11615,8 +11616,7 @@ pub(crate) mod tests {
         write_raw_pack(&pack_folder(), "second", &second);
 
         let met = CIRCLES_MET.get();
-        let read = file_utils::retrieve_object_by_hash(&hashes[top]);
-        assert_eq!(read.as_ref(), Ok(&contents[top]));
+        assert_eq!(packs_verified(&hashes[top]), contents[top]);
         assert!(CIRCLES_MET.get() > met, "the read met no circle");
         file_utils::remove_dir_all(&temp).ok();
     }
@@ -11624,7 +11624,8 @@ pub(crate) mod tests {
     /// What a read remembers of failed bases never hides a copy that can serve it. Random stores of
     /// a few objects, each with up to three copies (whole or a delta on any object, itself included,
     /// and either of them sometimes damaged) spread over three packs: a read succeeds exactly when
-    /// the object can be rebuilt, worked out here by adding whatever stands on a good object.
+    /// the object can be rebuilt, worked out here by adding whatever stands on a good object. The
+    /// packs are asked directly, as a whole read goes over them twice.
     ///
     /// Revert: `read_delta_base` keeps the failures found beneath a base that then reads → an
     /// object that can be rebuilt fails → red.
@@ -11637,10 +11638,7 @@ pub(crate) mod tests {
         let temp = fresh_root("random-copies");
         let _scope = StorageRootScope::enter(&temp);
         let mut state = 1u64;
-        let mut random = |below: usize| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (state >> 33) as usize % below
-        };
+        let mut random = |below: usize| lcg(&mut state) as usize % below;
 
         let (mut served, mut refused) = (0, 0);
         for round in 0..400 {
@@ -11679,15 +11677,9 @@ pub(crate) mod tests {
 
             for i in 0..OBJECTS {
                 let _fresh = file_utils::FreshReads::enter(); // Each read finds its own way.
-                let read = file_utils::retrieve_object_by_hash(&hashes[i]);
-                assert_eq!(
-                    read.is_ok(),
-                    good[i],
-                    "round {}, object {}: {:?}",
-                    round,
-                    i,
-                    read.err()
-                );
+                let read = retrieve_from_packs(&hashes[i]).unwrap();
+                let is_read = matches!(&read, PackRetrieval::Verified(b) if *b == contents[i]);
+                assert_eq!(is_read, good[i], "round {}, object {}: {:?}", round, i, read);
                 *if good[i] { &mut served } else { &mut refused } += 1;
             }
         }
