@@ -4283,7 +4283,9 @@ const PARALLEL_RECORD_SCAN_THRESHOLD: usize = 256;
 /// Every record of every loaded pack that does not rebuild to the object it is filed under:
 /// heal's check of the packed store's bytes, which a reachability walk, reading a leaf's presence
 /// only, never looks at. Each record is resolved on its own, so a hash two packs hold is listed
-/// once for each record that fails, and a good copy elsewhere is the caller's to look for. Only
+/// once for each record that fails, and a good copy elsewhere is the caller's to look for. That
+/// holds too for a record whose base stands on its object again: it is listed even where the base
+/// could be rebuilt from the object's good copy. Only
 /// the buckets of an index that pass validation are read: a damaged bucket is already reported
 /// unreadable to the walk, and a pack the registry could not load is not here at all. This
 /// decodes every packed object, in parallel above a threshold.
@@ -11382,7 +11384,8 @@ pub(crate) mod tests {
     }
 
     /// Two deltas that stand on each other, each in two packs, fail the read of either, and of a
-    /// delta on them, as damage that names the circle. On this thread's default stack, which a read
+    /// delta on them, as damage that names the circle. A whole copy of one, in a pack read after
+    /// theirs, serves all three. On this thread's default stack, which a read
     /// following the circle to `MAX_RECONSTRUCT_DEPTH` overflows in a debug build. With two records
     /// of each object such a read would also double its work at every step.
     ///
@@ -11412,6 +11415,12 @@ pub(crate) mod tests {
             assert!(error.contains(&circle), "the error must name the circle: {}", error);
         }
         assert!(!in_reconstruction(), "a failed read leaves nothing marked as being rebuilt");
+
+        // Packs are read in the order of their names, so each read meets the circle first.
+        write_raw_pack(&pack_folder(), "third", &[(b_hash.as_str(), full_record(&b))]);
+        for (hash, content) in [(&c_hash, &c), (&b_hash, &b), (&t_hash, &t)] {
+            assert_eq!(file_utils::retrieve_object_by_hash(hash).as_ref(), Ok(content));
+        }
 
         file_utils::remove_dir_all(&temp).ok();
     }
