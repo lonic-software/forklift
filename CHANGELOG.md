@@ -1048,6 +1048,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`store evict` and `scope prune` keep content a remote is still deciding to redact.** A server
+  that had not yet settled whether a redaction applies refused the file but reported the redaction
+  as `pending`, which means the file is still served, so either command could free the local copy
+  just before the redaction applied. Both server heads now report it as `undecided`, and the copy
+  stays. Taking the server's history works as it does for a pending redaction.
+
 - **A warehouse `forklift-server` is slow to open no longer holds up the others.** With
   `--warehouses`, every request waited while the server opened a warehouse it was not serving yet, so
   one on a slow disk, or one it refused over and over, slowed them all. Other warehouses are now

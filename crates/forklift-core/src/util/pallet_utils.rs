@@ -1965,7 +1965,7 @@ pub fn update_meta_pallet_head_served(
 
 /// [`update_pallet_head`] for a client adopting `served`, what the remote served for this user
 /// pallet in the same command: a lower or clone taking the remote's head. When `new` is exactly
-/// that head and this root has never been served, the redactions the remote reports pending do
+/// that head and this root has never been served, the redactions the remote reports unapplied do
 /// not refuse it (see
 /// [`redaction_utils::check_head_write`](crate::util::redaction_utils::check_head_write));
 /// otherwise the write is checked like any other. Never for a write a remote sends this
@@ -8100,9 +8100,9 @@ pub(crate) mod tests {
 
         // Revert: ignore the remote's report → adopting a head naming a redaction the remote
         // reports applied lands; or read any reported state as pending → a state this build does
-        // not know exempts too.
+        // not know exempts too; or exempt only a pending one → the undecided one is refused.
         #[test]
-        fn adopting_is_exempt_only_from_what_the_remote_reports_pending() {
+        fn adopting_is_exempt_only_from_what_the_remote_reports_unapplied() {
             use crate::model::remote::{ServedRedaction, ServedRedactionState};
             use crate::util::redaction_utils::Served;
 
@@ -8133,11 +8133,16 @@ pub(crate) mod tests {
                 );
             }
 
-            let report = reported(ServedRedactionState::Pending);
-            let adopting =
-                Served { head: &served, redactions: Some(&redactions), report: Some(&report) };
-            adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE).unwrap();
-            assert_eq!(get_pallet_head("side").unwrap().as_deref(), Some(served.as_str()));
+            for (pallet, state) in
+                [("side", ServedRedactionState::Pending), ("open", ServedRedactionState::Undecided)]
+            {
+                let report = reported(state);
+                let adopting =
+                    Served { head: &served, redactions: Some(&redactions), report: Some(&report) };
+                adopt_pallet_head(pallet, None, &served, adopting, &RefPreconditions::NONE)
+                    .unwrap();
+                assert_eq!(get_pallet_head(pallet).unwrap().as_deref(), Some(served.as_str()));
+            }
         }
 
         // Revert: exempt any served `@redactions` head the store holds → one this warehouse never

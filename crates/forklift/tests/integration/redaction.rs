@@ -2247,10 +2247,11 @@ fn a_server_back_from_a_crash_before_an_apply_serves_none_of_its_content() {
 }
 
 /// An apply that cannot tell whether a head still names a redaction leaves the apply owed: the
-/// content stays unserved until a retry can tell, and is then refused as redacted.
+/// content stays unserved, and the handshake lists it `undecided`, until a retry can tell; it is
+/// then refused as redacted and listed applied.
 ///
 /// Revert: count an undecided redaction as decided → the apply is discharged and the restored
-/// bytes are served `200` → red.
+/// bytes are served `200` → red. List it `pending` while the apply is owed → red.
 #[test]
 fn a_server_serves_no_content_while_an_apply_cannot_decide_a_redaction() {
     let (root, hash, _) = crashed_before_apply("undecided");
@@ -2266,10 +2267,19 @@ fn a_server_serves_no_content_while_an_apply_cannot_decide_a_redaction() {
     let server = Server::serve(&root);
     let (status, body) = http(&server.url, "GET", &object, b"");
     assert!(status.starts_with("HTTP/1.1 503"), "{} / {} bytes", status, body.len());
+    let listed = || {
+        // The server refuses every request while it deletes what the apply found.
+        let (status, info) = past_503(&server, "/v1/warehouse");
+        assert!(status.starts_with("HTTP/1.1 200"), "{} / {}", status, info);
+        serde_json::from_str::<serde_json::Value>(&info).unwrap()["redactions"].clone()
+    };
+    assert_eq!(listed(), serde_json::json!([{ "hash": hash, "state": "undecided" }]));
 
     std::fs::write(&parcel, &parcel_bytes).unwrap();
     let (status, body) = past_503(&server, &object);
     assert!(status.starts_with("HTTP/1.1 410"), "{} / {}", status, body);
+    let state = listed()[0]["state"].clone();
+    assert!(state == "deletion_owed" || state == "deleted", "{}", state);
 }
 
 /// A pallet deleted on forklift-server leaves a tombstone that keeps its head served and
@@ -2637,9 +2647,10 @@ fn a_lower_applies_what_the_remote_reports_applied_and_deletes_the_copy_here() {
 
     // Once the server's main no longer names the content, the server applies the redaction.
     holder.run_ok(&["lift"]);
-    let (_, info) = http(&server.url, "GET", "/v1/warehouse", b"");
+    let (_, info) = past_503(&server, "/v1/warehouse");
     let info: serde_json::Value = serde_json::from_str(&info).unwrap();
-    assert_ne!(info["redactions"][0]["state"], "pending", "{}", info);
+    let state = &info["redactions"][0]["state"];
+    assert!(state == "deletion_owed" || state == "deleted", "{}", info);
 
     let lowered = holder.json(&["lower"]);
     assert_eq!(lowered["ok"], true, "{}", lowered);

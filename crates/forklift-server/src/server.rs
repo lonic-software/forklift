@@ -2405,20 +2405,31 @@ fn log_trust_copy(copy: office_utils::TrustCopyLevel) {
 /// warehouse, or keeps a copy a bay here still holds. Nothing is walked: what holds a pending one
 /// is the scan's business after each ref write, not every handshake's. A cell this build cannot
 /// read is not reported.
-fn served_redactions() -> Result<Vec<ServedRedaction>, HandlerError> {
+///
+/// While an apply is owed, `warehouse` serves no content ([`await_applies`]), and that apply may
+/// still apply any unapplied one: each is reported undecided.
+fn served_redactions(warehouse: &WarehouseHandle) -> Result<Vec<ServedRedaction>, HandlerError> {
+    // The order matters. A redaction listed here was owed its apply before it was recorded, so the
+    // apply still shows as owed below, or has ended and shows in the applied record read after it.
+    let recorded = redaction_utils::read_redactions().map_err(internal)?;
+    ref_write_test_checkpoint(HANDSHAKE_LISTED_SEAM);
+    let unapplied = match warehouse.applies_closed() {
+        true => ServedRedactionState::Undecided,
+        false => ServedRedactionState::Pending,
+    };
+    ref_write_test_checkpoint(HANDSHAKE_OWED_SEAM);
     let applied = read_applied()?;
     // Deleted is claimed only on seeing the object and its owed chunks absent: a journal or a store
     // that cannot be read reports the deletion owed, as a handshake must not fail over one object.
     let owing_chunks = redaction_deleter::recipes_owing_chunks();
 
-    redaction_utils::read_redactions()
-        .map_err(internal)?
+    recorded
         .redactions
         .iter()
         .map(|attributed| {
             let hash = attributed.redaction.hash.clone();
             let state = match applied.contains(&hash) {
-                false => ServedRedactionState::Pending,
+                false => unapplied,
                 true => match (file_utils::does_object_exist(&hash), &owing_chunks) {
                     (Ok(false), Ok(owing)) if !owing.contains(&hash) => {
                         ServedRedactionState::Deleted
@@ -3208,6 +3219,11 @@ const TRUST_WRITE_SEAM: &str = "/v1/trust";
 /// The key [`REF_WRITE_TEST_SEAMS`] arms a redaction apply's storage task under, at its start
 /// ([`apply_redactions`]): no pallet name holds a `/`.
 const APPLY_SEAM: &str = "/apply";
+
+/// The keys [`REF_WRITE_TEST_SEAMS`] arms a handshake under, in [`served_redactions`]: once it read
+/// the recorded redactions, and once it looked at whether an apply is owed.
+const HANDSHAKE_LISTED_SEAM: &str = "/handshake/listed";
+const HANDSHAKE_OWED_SEAM: &str = "/handshake/owed";
 
 /// How many times a ref update decides at most: a further attempt runs only when the write found
 /// that the office or the trust anchor its decision consumed moved meanwhile.
@@ -4163,6 +4179,7 @@ async fn get_warehouse(
         Err(error) => return error_response(error),
     };
 
+    let applying = Arc::clone(&warehouse);
     let result = request_blocking(warehouse, move || {
         let mut pallets = std::collections::BTreeMap::new();
 
@@ -4194,7 +4211,7 @@ async fn get_warehouse(
                     .map_err(damage_refusal)?
                     .named,
             ),
-            redactions: Some(served_redactions()?),
+            redactions: Some(served_redactions(&applying)?),
             withheld: Some(served_withheld()?),
             // `PUT /v1/withheld/{hash}/recipe` records the digest of a withheld recipe this head
             // never held a copy of.
@@ -13445,6 +13462,57 @@ mod tests {
         assert!(handle.applies_closed(), "and it stays owed for the next round");
 
         drop((handle, state));
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// A handshake never lists a redaction `pending` that was recorded, or applied, while it was
+    /// being answered: one recorded after the list was read is left out, and one applied after the
+    /// handshake saw the apply owed is listed applied.
+    ///
+    /// Revert: look at whether an apply is owed before reading the list → the first is `pending` →
+    /// red. Read the applied record before looking → the second is `pending` → red.
+    #[test]
+    fn a_handshake_lists_no_redaction_pending_that_moved_meanwhile() {
+        use forklift_core::util::redaction_utils::{Redaction, record_redaction};
+
+        let root = scratch_dir("handshake-order");
+        mark_warehouse(&root);
+        let handle = Arc::new(WarehouseHandle::new(root.clone()));
+        let _scope = StorageRootScope::enter(&root);
+
+        let pushing = Arc::clone(&handle);
+        let seam = arm_write_seam(&root, HANDSHAKE_LISTED_SEAM, move || {
+            drop(pushing.owe_apply());
+            let redaction = Redaction {
+                hash: "a".repeat(64),
+                reason: "leaked".to_string(),
+                redacted_at: 0,
+                chunks: None,
+            };
+            let operator = forklift_core::model::operator::Operator { identifier: "ann".into() };
+            record_redaction(
+                &redaction,
+                &forklift_core::util::meta_tree::MetaWriter::Unsigned,
+                &operator,
+            )
+            .unwrap();
+        });
+        assert_eq!(served_redactions(&handle).unwrap(), [], "recorded after the list was read");
+        drop(seam);
+
+        let applying = Arc::clone(&handle);
+        let _seam = arm_write_seam(&root, HANDSHAKE_OWED_SEAM, move || {
+            let read = redaction_utils::read_redactions().unwrap();
+            applied_redactions::apply(&read, None, None).unwrap();
+            let owed = applying.applies_owed.load(Ordering::SeqCst);
+            applying.applies_discharged.store(owed, Ordering::SeqCst);
+        });
+        assert!(handle.applies_closed(), "the push's apply is owed");
+        let states: Vec<_> =
+            served_redactions(&handle).unwrap().into_iter().map(|served| served.state).collect();
+        assert_eq!(states, [ServedRedactionState::Deleted], "applied after the look");
+
+        drop((_seam, _scope, handle));
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 

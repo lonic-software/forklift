@@ -215,6 +215,10 @@ pub enum ServedRedactionState {
     /// there may name it.
     Pending,
 
+    /// Not applied as far as the head can tell, and it may apply as soon as the head can: until
+    /// then the head may refuse the content, and nobody can count on fetching it again.
+    Undecided,
+
     /// Applied: the head refuses the content, and has not deleted every copy of it yet.
     DeletionOwed,
 
@@ -232,6 +236,12 @@ impl ServedRedactionState {
     pub fn is_applied(self) -> bool {
         matches!(self, ServedRedactionState::DeletionOwed | ServedRedactionState::Deleted)
     }
+
+    /// Whether the head has not applied the redaction, decided or not: a head it serves naming the
+    /// content may be adopted.
+    pub fn is_unapplied(self) -> bool {
+        matches!(self, ServedRedactionState::Pending | ServedRedactionState::Undecided)
+    }
 }
 
 impl WarehouseInfo {
@@ -247,9 +257,9 @@ impl WarehouseInfo {
     }
 
     /// The hashes this head lists as not served, for a command that frees what it can fetch again:
-    /// what its host withholds, and every redaction it does not report pending. A state this build
-    /// does not know counts, unlike in [`WarehouseInfo::applied_redactions`]: it only keeps a copy.
-    /// A pending one may apply at any time, and a head still deciding one reports it pending too.
+    /// what its host withholds, and every redaction it does not report pending. An undecided one
+    /// and a state this build does not know count, unlike in
+    /// [`WarehouseInfo::applied_redactions`]: that only keeps a copy.
     pub fn unserved(&self) -> std::collections::HashSet<String> {
         let withheld = self.withheld.iter().flatten().map(|item| &item.hash);
         let redacted = self
@@ -604,24 +614,30 @@ pub struct ErrorResponse {
 mod tests {
     use super::*;
 
-    /// Everything a head may not serve is listed, a redaction in a state this build does not know
-    /// too; one it reports pending it still serves.
+    /// Everything a head may not serve is listed, a redaction it has not decided or in a state this
+    /// build does not know too; one it reports pending it still serves.
     ///
-    /// Revert: list only the applied redactions → `odd` is missing → red.
+    /// Revert: list only the applied redactions → `open` and `odd` are missing → red.
     #[test]
-    fn what_a_head_may_not_serve_counts_an_unknown_redaction_state() {
+    fn what_a_head_may_not_serve_counts_an_undecided_and_an_unknown_redaction() {
         let info: WarehouseInfo = serde_json::from_str(
             r#"{"protocol": "1", "pallets": {}, "default_pallet": "main",
                 "withheld": [{"hash": "taken", "statement": "notice", "state": "deleted"}],
                 "redactions": [{"hash": "owed", "state": "deletion_owed"},
                     {"hash": "gone", "state": "deleted"}, {"hash": "odd", "state": "later"},
+                    {"hash": "open", "state": "undecided"},
                     {"hash": "pending", "state": "pending"}]}"#,
         )
         .unwrap();
 
         assert_eq!(
             info.unserved(),
-            ["taken", "owed", "gone", "odd"].map(str::to_string).into_iter().collect()
+            ["taken", "owed", "gone", "odd", "open"].map(str::to_string).into_iter().collect()
+        );
+        assert_eq!(
+            info.applied_redactions(),
+            ["owed", "gone"].into_iter().collect(),
+            "an undecided one is not applied"
         );
     }
 

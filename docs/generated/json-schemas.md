@@ -6802,7 +6802,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "integer"
     },
     "kept_withheld": {
-      "description": "Candidates kept because the remote withholds or redacted them, or content beneath them, which\nit may not serve again: the content, a chunked file's chunks, and the trees on the way to\neither. A later prune frees what is withheld once the withholding ends, and the trees above\nredacted content once `redact apply` deleted the copy.",
+      "description": "Candidates kept because the remote withholds or redacted them or content beneath them, or has\nnot decided a redaction of it, so it may not serve it again: the content, a chunked\nfile's chunks, and the trees on the way to either. A later prune frees what is withheld once\nthe withholding ends, and the trees above redacted content once `redact apply` deleted the\ncopy.",
       "format": "uint",
       "minimum": 0,
       "type": "integer"
@@ -7783,7 +7783,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "integer"
     },
     "kept_withheld": {
-      "description": "Objects kept because the origin withholds or redacted them or content beneath them, which it\nmay not serve again: the content, a chunked file's chunks, and the trees on the way to\neither.",
+      "description": "Objects kept because the origin withholds or redacted them or content beneath them, or has\nnot decided a redaction of it, so it may not serve it again: the content, a chunked\nfile's chunks, and the trees on the way to either.",
       "format": "uint",
       "minimum": 0,
       "type": "integer"
