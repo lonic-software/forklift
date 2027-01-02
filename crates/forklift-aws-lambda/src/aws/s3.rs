@@ -561,6 +561,20 @@ impl S3ObjectStore {
         }
     }
 
+    /// [`key_bytes`](Self::key_bytes) of every key, in the order given, at most
+    /// [`MISSING_PROBE_CONCURRENCY`] of them in flight at once.
+    fn keys_bytes(&self, keys: Vec<String>) -> Vec<Result<Option<Vec<u8>>, String>> {
+        use futures::stream::{self, StreamExt};
+
+        self.bridge.block_on(async {
+            stream::iter(keys.iter())
+                .map(|key| self.key_bytes(key))
+                .buffered(MISSING_PROBE_CONCURRENCY)
+                .collect()
+                .await
+        })
+    }
+
     /// Start reading a key: S3's answer with the body still to come, or `None` when the key is
     /// absent. Dropped, the rest of the body is never read.
     async fn open_key(&self, key: &str) -> Result<Option<GetObjectOutput>, String> {
@@ -913,15 +927,7 @@ impl ObjectStore for S3ObjectStore {
     /// shape: `buffered` keeps the results in the order of `hashes`, and one failed read fails only
     /// its own entry.
     fn get_many(&self, hashes: &[String]) -> Vec<Result<Option<Vec<u8>>, String>> {
-        use futures::stream::{self, StreamExt};
-
-        self.bridge.block_on(async {
-            stream::iter(hashes.iter())
-                .map(|hash| async move { self.key_bytes(&object_key(&self.warehouse, hash)).await })
-                .buffered(MISSING_PROBE_CONCURRENCY)
-                .collect()
-                .await
-        })
+        self.keys_bytes(hashes.iter().map(|hash| object_key(&self.warehouse, hash)).collect())
     }
 
     /// Opens every object at once, then reads the bodies of the ones that fit, also at once: S3
@@ -985,6 +991,13 @@ impl ObjectStore for S3ObjectStore {
 
     fn get_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
         self.bridge.block_on(self.key_bytes(&signature_key(&self.warehouse, parcel_hash)))
+    }
+
+    /// [`get_many`](ObjectStore::get_many)'s batch, of the sidecar keys.
+    fn get_signatures(&self, parcel_hashes: &[String]) -> Vec<Result<Option<Vec<u8>>, String>> {
+        self.keys_bytes(
+            parcel_hashes.iter().map(|hash| signature_key(&self.warehouse, hash)).collect(),
+        )
     }
 
     fn put_signature(&self, parcel_hash: &str, bytes: &[u8]) -> Result<SignatureOutcome, String> {

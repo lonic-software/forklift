@@ -588,12 +588,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         let scratch = self.scratch().map_err(HeadError::internal)?;
-        let read = scratch
-            .scoped(|| {
-                materialize_state(&self.objects, &head, &mut Mirror::default())?;
-                redaction_utils::read_redactions_at(&head)
-            })
-            .map_err(HeadError::internal)?;
+        let read = scratch.scoped(|| {
+            materialize_state(&self.objects, &head, &mut Mirror::default())?;
+            redaction_utils::read_redactions_at(&head).map_err(HeadError::internal)
+        })?;
 
         let recorded = Arc::new(Recorded {
             readable: read

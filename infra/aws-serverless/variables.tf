@@ -191,14 +191,16 @@ variable "control_plane_timeout_s" {
     compute after the client already has its 504, so this module rejects it at plan time (F9/C10).
     Batch downloads stop 10 seconds before this timeout, so at 10 or less each answer stops after
     looking for its first object, and only a value well above 10 lets them batch
-    (docs/DEPLOYMENT.md "Memory sizing").
+    (docs/DEPLOYMENT.md "Memory sizing"). A ref update stops reading the history it checks 3 seconds
+    before this timeout, so at 3 or less none that has any to read could ever land, and this module
+    rejects such a value.
   EOT
   type        = number
   default     = 29
 
   validation {
-    condition     = var.control_plane_timeout_s >= 1 && var.control_plane_timeout_s <= 29
-    error_message = "control_plane_timeout_s cannot exceed API Gateway's non-configurable 29-second integration timeout ceiling."
+    condition     = var.control_plane_timeout_s >= 4 && var.control_plane_timeout_s <= 29
+    error_message = "control_plane_timeout_s must be at least 4, as a ref update keeps 3 seconds to answer in, and cannot exceed API Gateway's non-configurable 29-second integration timeout ceiling."
   }
 }
 

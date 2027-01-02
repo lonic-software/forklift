@@ -36,3 +36,31 @@ impl TestClock {
         *self.0.lock().unwrap()
     }
 }
+
+/// A slow commit: when it is first tried, time passes until `left` of the deadline remains.
+pub struct RunsOutAtCommit {
+    clock: TestClock,
+    deadline: Deadline,
+    left: Duration,
+}
+
+impl RunsOutAtCommit {
+    /// On a deadline with an hour to go.
+    pub fn leaving(left: Duration) -> RunsOutAtCommit {
+        let clock = TestClock::new();
+        let deadline = clock.deadline_in(Duration::from_secs(3600));
+
+        RunsOutAtCommit { clock, deadline, left }
+    }
+
+    pub fn deadline(&self) -> Deadline {
+        self.deadline.clone()
+    }
+
+    /// The commit is tried.
+    pub fn tried(&self) {
+        if self.deadline.left() > self.left {
+            self.clock.pass_until(&self.deadline, self.left);
+        }
+    }
+}

@@ -714,8 +714,9 @@ anchor either way: read the trust anchor before repeating the request (repeating
 harmless, since an identical anchor is answered `200`, but it reports nothing new). Clients do
 not retry it automatically. The AWS serverless head also answers `503` with `Retry-After`, having
 stored no anchor: while another install holds the warehouse's ref updates off, when that hold
-changed under its own install, when too little of its invocation was left to install the
-anchor, or, for a first anchor with `adopts`, while it cannot yet tell what a withheld hash names.
+changed under its own install, when too little of its invocation was left to read the history
+`adopts` names or to install the anchor, or, for a first anchor with `adopts`, while it cannot yet
+tell what a withheld hash names.
 While an install holds them off, a ref update there is answered `503` with `Retry-After`
 too.
 
@@ -837,13 +838,19 @@ status in this section, `503` makes no claim about server or
 request state, including whether the update itself landed: an attempt that timed out or was
 still in progress when the budget ran out may commit, and a retry of the identical request
 would then be answered `409`, the pallet having moved to the client's own new head. So a client
-fetches before retrying any `503` here: a pallet already at the pushed head means the push
+fetches before retrying a `503` of the commit: a pallet already at the pushed head means the push
 succeeded, and a pallet still at `old_head` means the identical request can be sent again —
 though an attempt still in progress can land just after that fetch, so a resend answered `409`
 calls for one more fetch: a pallet at the pushed head then is a push that succeeded, not a
 conflict, whatever the `409`'s message advises. The
 message says which kind of `503` it is for a person reading it; nothing in the status or headers
-distinguishes them, and a client must not parse the message to decide.
+distinguishes the kinds the commit ends in, and a client must not parse the message to decide.
+
+The same head answers `503` with `Retry-After: 1` when its invocation has too little time left to
+read the history these checks need. No commit of that request has landed: nothing was changed, and
+the client sends the identical request again without fetching first. A repeat usually has less to
+read, but it is not certain to succeed: a history with very many unsigned parcels can run out of time
+on each.
 
 The consequence, stated plainly: a remote that has *lost* an object behind `old_head` no
 longer fails at ref-update time. It never failed on a lost tree or blob behind it either —

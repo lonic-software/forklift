@@ -1065,7 +1065,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         if let Some(head) = self.refs.get_head(PalletNamespace::Meta, HAUL_PALLET_NAME)?.live() {
             let scratch = self.scratch()?;
             let proposed = scratch.scoped(|| {
-                materialize_state(&self.objects, head, &mut Mirror::default())?;
+                materialize_state(&self.objects, head, &mut Mirror::default())
+                    .map_err(|error| error.message)?;
                 haul_utils::unmerged_haul_heads_at(head)
             })?;
 

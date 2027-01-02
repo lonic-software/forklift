@@ -163,7 +163,8 @@ impl HeadError {
     }
 
     /// A `503 Service Unavailable` answered with `Retry-After: seconds`: the request may succeed
-    /// once work this head has started finishes, with nothing the client sent having changed.
+    /// once work this head has started finishes, or when what this one read need not be read again,
+    /// with nothing the client sent having changed.
     pub fn retry_after(message: impl Into<String>, seconds: u32) -> HeadError {
         HeadError {
             retry_after_seconds: Some(seconds),

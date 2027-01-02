@@ -105,7 +105,7 @@ Build the two zips with `cargo lambda build --release --arm64` (see
   (`GET /v1/signatures/{hash}`), which an HTTP API handles transparently.
 - **A control-plane timeout above the gateway's ceiling.** API Gateway enforces a hard,
   non-configurable 29-second integration timeout; `control_plane_timeout_s` is validated at plan
-  time and cannot exceed it.
+  time and cannot exceed it. Nor can it be below 4 seconds, as a ref update keeps 3 to answer in.
 
 **Not closed by construction — still worth knowing:**
 
