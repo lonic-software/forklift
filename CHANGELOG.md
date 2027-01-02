@@ -1124,6 +1124,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   for it and stores it. A lift offers only what its new parcels change, so `heal` is still what
   finds the loss. A local warehouse also stores such a version again when it next writes it.
 
+- **The serverless server stops sending deleted chunks of a removed file.** After a large file was
+  redacted or withheld and its chunks were deleted, a server instance that had sent some of them in a
+  batch fetch before could still send them from its own temporary copy. Batch fetches now read
+  chunks only from S3.
+
 - **The serverless server no longer trusts a damaged chunk list when it deletes a redacted file.** It
   took the list of a large file's chunks from its object storage without checking it. A damaged list
   could make it delete another file's content, or leave chunks of the redacted file stored and

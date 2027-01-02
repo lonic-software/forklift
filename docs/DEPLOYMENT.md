@@ -216,6 +216,8 @@ persists on `/tmp`, keyed by warehouse, across warm invocations — so most invo
 the *new* parcels since the last one. The exception: the very first audit against a cold
 container has no commit-graph yet, so it loads the **whole** parcel-body ancestry of the ref
 being moved (bodies only, not trees/blobs below the bound — see `scratch.rs`'s module docs).
+A batch fetch keeps what it reads there too, except a chunked file's chunks, which it reads from S3
+each time.
 Lambda's default 512 MB of ephemeral storage is likely fine to start; **operator decision** —
 raise it (configurable up to 10,240 MB) if a warehouse has a long history and cold starts are
 common (low traffic, or aggressive Lambda recycling). There is no code-side cap here; running

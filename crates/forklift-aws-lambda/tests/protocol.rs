@@ -8590,6 +8590,61 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
     assert!(served(&head, &shared[0]), "a chunk the kept file names is still served");
 }
 
+/// A chunk a round deleted is in no later batch of a container that read it while it was served:
+/// neither one an earlier batch carried, nor one a malformed lift left in the scratch by naming it
+/// as a pallet's head. So for a redacted file and for a withheld one.
+// Revert: carry a chunk the scratch holds → the one the lift left is carried → red.
+// Revert: mirror every object a batch reads → its chunk is in the scratch → red.
+#[test]
+fn a_chunk_a_round_deleted_is_not_carried_from_a_warm_scratch() {
+    let area = Area::new("warm-chunks");
+    let (recorded, main, recipe, own, shared) = chunked_leak(&area);
+    let asked = [own[0].clone(), own[1].clone(), shared[0].clone()];
+
+    for case in ["redacted", "withheld"] {
+        let warehouse = format!("warm-chunks-{}-{}", std::process::id(), unique_suffix());
+        let head = Head::pooled(
+            MemoryObjectStore::new(),
+            MemoryRefStore::new(),
+            &warehouse,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+        )
+        .with_chunk_round_wait(0);
+        upload_all(&head, &recorded);
+        plant(&head.refs, "main", &main);
+
+        let request =
+            RefUpdateRequest { old_head: None, new_head: own[1].clone(), tombstone: None };
+        head.ref_update(&Principal::Static, "chunk", &request).expect_err("a chunk is no parcel");
+        let answer = head.batch(&asked).expect("batch");
+        assert_eq!(bundled(&area, &format!("{}-before", case), answer, &asked), asked);
+        {
+            let scratch = Scratch::shared(&warehouse).expect("scratch");
+            let _scope = StorageRootScope::enter(scratch.root());
+            let held = |hash: &str| file_utils::does_object_exist(hash).expect("presence");
+            assert!(held(&own[1]), "{}: the lift left its chunk in the scratch", case);
+            assert!(!held(&own[0]), "{}: a batch leaves none there", case);
+        }
+
+        if case == "redacted" {
+            let redactions = recorded.head_of("@redactions").expect("@redactions");
+            plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
+            served_state(&head, &recipe);
+            served_state(&head, &recipe);
+        } else {
+            withhold(&head, &recipe);
+            served_withheld(&head);
+            served_withheld(&head);
+        }
+        for chunk in &own[..2] {
+            assert!(!head.objects.exists(chunk).expect("exists"), "{}: the round ran", case);
+        }
+
+        let answer = head.batch(&asked).expect("batch");
+        assert_eq!(bundled(&area, &format!("{}-after", case), answer, &asked), asked[2..]);
+    }
+}
+
 /// A store whose next presence probe is met by the end of a chunk round: just after it answers, the
 /// chunk in `deletes` is deleted, the recipes are settled and the fence is lowered.
 struct RoundEndsAfterTheProbe {
@@ -10550,23 +10605,26 @@ fn a_lift_commit_out_of_time_answers_not_ready_and_its_retry_carries_on() {
 /// An object the store holds that core does not take in (one a newer build wrote, or one promoted
 /// before its form was checked) is refused by name in a batch, `422`, not answered as an internal
 /// error of the head's own.
-// Revert: drop the form check before the batch mirror's `store_object_bytes` → the scratch
-// store's own refusal surfaces as a `500` → red.
+// Revert: answer the failed store without asking why → the blob is a `500` → red. Revert: check no
+// chunk → the chunk is carried → red.
 #[test]
 fn a_batch_refuses_a_held_object_core_does_not_take_in() {
-    let store = MemoryObjectStore::new();
     let (_, respelled, _) = respelled_objects().remove(0);
-    let hash = object_utils::hash_object_bytes(&respelled);
-    store.plant_unreadable(&hash, &respelled);
-    let head = Head::new(store, MemoryRefStore::new());
+    let (_, _, mut overlong) = respelled_objects().remove(1);
+    overlong.push(b'x');
 
-    let err = head.batch(std::slice::from_ref(&hash)).expect_err("batch");
-    assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
-    assert!(
-        err.message.contains("cannot serve") && err.message.contains("not a well-formed object"),
-        "{}",
-        err.message
-    );
+    for (what, bytes) in [("a respelled blob", respelled), ("an overlong chunk", overlong)] {
+        let store = MemoryObjectStore::new();
+        let hash = object_utils::hash_object_bytes(&bytes);
+        store.plant_unreadable(&hash, &bytes);
+        let head = Head::new(store, MemoryRefStore::new());
+
+        let err = head.batch(std::slice::from_ref(&hash)).expect_err(what);
+        assert_eq!(err.status, Status::Unprocessable, "{}: {}", what, err.message);
+        for named in ["cannot serve", "not a well-formed object"] {
+            assert!(err.message.contains(named), "{}: {}", what, err.message);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------

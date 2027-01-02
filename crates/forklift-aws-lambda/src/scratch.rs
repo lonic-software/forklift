@@ -51,6 +51,11 @@
 //! warehouse. Sharing one scratch across warehouses would let a closure check pass on an
 //! object the tenant's own store never had.
 //!
+//! The store may since have deleted an object a scratch still holds. A removed object is refused by
+//! its recorded hash, but nothing refuses a removed file's chunks once they are deleted, since
+//! another file may name them again. So a `batch` neither mirrors a chunk nor carries one from a
+//! scratch.
+//!
 //! A history one request has no time to read is read over several: [`Mirror::until`] stops a pass
 //! while there is still time to answer, and a later request served by the same container goes on
 //! from what the scratch holds by then. The scratch cannot record that a parcel has no signature, so
