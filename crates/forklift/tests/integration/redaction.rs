@@ -919,6 +919,14 @@ impl Server {
         forklift_core::util::file_utils::remove_file(&path)
             .unwrap_or_else(|error| panic!("{}: {}", path.display(), error));
     }
+
+    /// Overwrite the loose object `hash` in this server's store, as a damaged disk would: it is
+    /// still present, and no read gives it.
+    fn damage_object(&self, hash: &str) {
+        let path = self.root.join(".forklift/objects").join(&hash[..2]).join(&hash[2..]);
+        assert!(path.is_file(), "{} is stored", path.display());
+        std::fs::write(&path, b"damaged").unwrap();
+    }
 }
 
 /// A head stacked before a redaction came down by `lower` is refused by this warehouse's own check
@@ -4638,27 +4646,31 @@ fn a_prune_keeps_what_the_remote_withholds() {
     assert!(!sparse.holds_loose(&trailer_hash), "a served copy is freed: {}", pruned);
 }
 
-/// A cache and a sparse warehouse keep their copy of a file the remote lost, though its history
-/// still names it, where they free what the remote still has.
+/// A cache and a sparse warehouse keep their copies of a file the remote lost and of one whose
+/// stored copy there is damaged, though its history still names both, where they free what the
+/// remote can still read.
 ///
-/// Revert: take every candidate as confirmed → both free the film, the last copy → red.
+/// Revert: take every candidate as confirmed → both free the film, the last copy → red. Ask the
+/// remote only which objects are present → both free the score, the last good copy → red.
 #[test]
-fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
+fn an_eviction_and_a_prune_keep_what_the_remote_lost_or_cannot_read() {
     let server = Server::start(
         &std::env::temp_dir().join(format!("forklift-lost-content-server-{}", std::process::id())),
     );
     let owner = Warehouse::cloned("lost-content-owner", &server.url);
     owner.stack("media/film.mkv", b"film\n", "film");
+    owner.stack("media/score.mkv", b"score\n", "score");
     owner.stack("media/trailer.mkv", b"trailer\n", "trailer");
     owner.stack("src/keep.txt", b"keep\n", "keep");
     owner.run_ok(&["lift"]);
     let old = server.main();
     owner.stack("media/film.mkv", b"poster\n", "poster");
+    owner.stack("media/score.mkv", b"overture\n", "overture");
     owner.stack("media/trailer.mkv", b"teaser\n", "teaser");
     owner.run_ok(&["lift"]);
 
     let cache = Warehouse::cloned_with("lost-content-cache", &server.url, &["--cache"]);
-    for path in ["media/film.mkv", "media/trailer.mkv"] {
+    for path in ["media/film.mkv", "media/score.mkv", "media/trailer.mkv"] {
         cache.run_ok(&["show", &format!("{}:{}", old, path)]);
     }
     let sparse = Warehouse::cloned_with(
@@ -4666,12 +4678,13 @@ fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
         &server.url,
         &["--only", "media", "--only", "src"],
     );
-    let (film, trailer) = (hash_of(b"film\n"), hash_of(b"trailer\n"));
+    let (film, score, trailer) = (hash_of(b"film\n"), hash_of(b"score\n"), hash_of(b"trailer\n"));
     for copy in [&cache, &sparse] {
-        assert!(copy.holds_loose(&film) && copy.holds_loose(&trailer));
+        assert!([&film, &score, &trailer].iter().all(|hash| copy.holds_loose(hash)));
     }
 
     server.lose_object(&film);
+    server.damage_object(&score);
 
     let planned = cache.json(&["store", "evict", "--dry-run"]);
     let evicted = cache.json(&["store", "evict"]);
@@ -4680,6 +4693,7 @@ fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
         assert!(report["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", report);
     }
     assert!(cache.holds_loose(&film), "the last copy is kept: {}", evicted);
+    assert!(cache.holds_loose(&score), "the last good copy is kept: {}", evicted);
     assert!(!cache.holds_loose(&trailer), "a copy the origin has is freed: {}", evicted);
 
     sparse.run_ok(&["scope", "narrow", "media"]);
@@ -4688,6 +4702,7 @@ fn an_eviction_and_a_prune_keep_what_the_remote_lost() {
     assert!(pruned["data"]["kept_unconfirmed"].as_u64().unwrap() >= 2, "{}", pruned);
     assert!(!sparse.holds_loose(&trailer), "a copy the remote has is freed: {}", pruned);
     assert!(sparse.holds_loose(&film), "the last copy is kept: {}", pruned);
+    assert!(sparse.holds_loose(&score), "the last good copy is kept: {}", pruned);
 }
 
 /// A remote holding `media/film.mkv`, `media/trailer.mkv` and `src/code.txt` at `old`; once
