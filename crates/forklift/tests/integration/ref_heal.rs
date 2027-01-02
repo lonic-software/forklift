@@ -1788,26 +1788,53 @@ fn a_corrupt_loose_object_refuses_reads_and_heal_names_it_lost() {
         "{}",
         text(&human.stderr)
     );
+}
 
-    // A damaged file no history needs is not counted lost, only noted as left in place.
+#[test]
+fn heal_says_a_damaged_file_beneath_a_lost_parcel_may_still_be_needed() {
+    // A damaged loose file the closing check meets in no history is not counted lost, only noted
+    // as left in place, and the note says history may still need it. Beneath a lost parcel it does:
+    // with the parcel back, the same file is the one named lost.
+    // Mutation: say that no history needs it → red.
+    let area = Area::new("damaged-beneath");
+    let root = area.warehouse();
+    // Later content for `a.txt`, so its first is reached through the history alone.
+    area.stack(&root, "a.txt", "three");
+    healed(&area, &root);
+
+    let beneath = loose_object(&root, &blob_hash("one\n"));
+    let parcel = loose_object(&root, &head(&root, "main"));
+    let kept_parcel = std::fs::read(&parcel).unwrap();
+    let left = "1 damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.";
+    let refused = || {
+        let output = area.run(&root, &["--json", "heal"]);
+        assert_eq!(output.status.code(), Some(58), "{}", text(&output.stdout));
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        value["error"]["details"].clone()
+    };
+    let notes_it = |data: &serde_json::Value, note: &str| {
+        data["notes"].as_array().unwrap().iter().any(|said| said.as_str() == Some(note))
+    };
+
+    // Nothing is lost: a stray file is noted.
     let stray = loose_object(&root, &blob_hash("never stored\n"));
     std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
     std::fs::write(&stray, b"not zstd").unwrap();
-    let again = area.run(&root, &["--json", "heal"]);
-    assert_eq!(again.status.code(), Some(58), "{}", text(&again.stdout));
-    let value: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
-    assert_eq!(value["error"]["details"]["objects_lost"]["corrupt"], 1, "{}", value);
-    assert!(
-        value["error"]["details"]["notes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| note.as_str().unwrap().starts_with(
-                "1 damaged loose object file(s) that no history needs are left in place"
-            )),
-        "{}",
-        value
-    );
+    let data = healed(&area, &root);
+    assert!(notes_it(&data, left), "{}", data);
+    forklift_core::util::file_utils::remove_file(&stray).unwrap();
+
+    std::fs::write(&beneath, b"not zstd").unwrap();
+    std::fs::write(&parcel, b"not zstd").unwrap();
+    let data = refused();
+    assert_eq!(data["objects_lost"]["hashes"][0]["hash"], head(&root, "main"), "{}", data);
+    assert_eq!(data["objects_lost"]["corrupt"], 1, "{}", data);
+    assert!(notes_it(&data, left), "{}", data);
+
+    std::fs::write(&parcel, kept_parcel).unwrap();
+    let data = refused();
+    assert_eq!(data["objects_lost"]["hashes"][0]["hash"], blob_hash("one\n"), "{}", data);
+    assert_eq!(data["objects_lost"]["corrupt"], 1, "{}", data);
 }
 
 #[test]

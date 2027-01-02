@@ -4248,13 +4248,14 @@ pub struct LostObjects {
     /// Reachable hashes whose every copy, a loose file or a pack record, does not decode to them,
     /// each with why. The damaged copies are left in place.
     pub corrupt: BTreeMap<String, String>,
-    /// How many corrupt loose files no history reaches. They are not lost, and are left in place.
+    /// How many corrupt loose files the walk met in no history. They are not counted lost, and are
+    /// left in place. History may still name one: the walk does not report all it passes by.
     pub damaged_unreached: usize,
     /// How many corrupt loose files history reaches at an address the sealed record holds (by
     /// hash alone, redacted or withheld), which the walk never counts lost either. They are left
     /// in place.
     pub damaged_held: usize,
-    /// How many objects whose pack records are all damaged no history reaches, counted as
+    /// How many objects whose pack records are all damaged the walk met in no history, counted as
     /// `damaged_unreached` is.
     pub damaged_records_unreached: usize,
     /// How many objects whose pack records are all damaged history reaches at an address the

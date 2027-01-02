@@ -1102,30 +1102,7 @@ pub async fn handle_command(
         }
     }
     if let Ok(lost) = &lost {
-        if lost.damaged_unreached > 0 {
-            notes.push(format!(
-                "{} damaged loose object file(s) that no history needs are left in place; storing the same content again would keep the damaged file.",
-                lost.damaged_unreached
-            ));
-        }
-        if lost.damaged_held > 0 {
-            notes.push(format!(
-                "{} damaged loose object file(s) sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; they are left in place, and a read of one fails until the file is removed.",
-                lost.damaged_held
-            ));
-        }
-        if lost.damaged_records_unreached > 0 {
-            notes.push(format!(
-                "{} object(s) with damaged pack records that no history needs are left in place; storing the same content again would keep the damaged records.",
-                lost.damaged_records_unreached
-            ));
-        }
-        if lost.damaged_records_held > 0 {
-            notes.push(format!(
-                "{} object(s) with damaged pack records sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; the records are left in place, and a read of one fails.",
-                lost.damaged_records_held
-            ));
-        }
+        notes.extend(damaged_left_notes(lost));
         // A refusal lists them among the reasons its check may be short.
         if lost.is_empty() {
             for unchecked in &lost.unchecked {
@@ -1314,6 +1291,39 @@ pub async fn handle_command(
     }
 
     Err(ref_refusal(&report, None).into())
+}
+
+/// What heal says of the damaged copies it leaves in place without counting them lost, one note per
+/// kind. Nothing tells whether history needs a copy the walk did not meet: the walk also passes by
+/// what is out of the fetch scope, beneath an object held by hash alone or under a ref heal could
+/// not rebuild, and reports none of these. So both notes on such copies always say it may.
+fn damaged_left_notes(lost: &recovery_utils::LostObjects) -> Vec<String> {
+    let mut notes = Vec::new();
+    if lost.damaged_unreached > 0 {
+        notes.push(format!(
+            "{} damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+            lost.damaged_unreached
+        ));
+    }
+    if lost.damaged_held > 0 {
+        notes.push(format!(
+            "{} damaged loose object file(s) sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; they are left in place, and a read of one fails until the file is removed.",
+            lost.damaged_held
+        ));
+    }
+    if lost.damaged_records_unreached > 0 {
+        notes.push(format!(
+            "{} object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+            lost.damaged_records_unreached
+        ));
+    }
+    if lost.damaged_records_held > 0 {
+        notes.push(format!(
+            "{} object(s) with damaged pack records sit at addresses this warehouse holds by hash alone, redacted or withheld, so they are not counted lost; the records are left in place, and a read of one fails.",
+            lost.damaged_records_held
+        ));
+    }
+    notes
 }
 
 /// Refuse the specs of one flag that name a meta pallet, each named once in the order given (by
@@ -2900,11 +2910,11 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 mod tests {
     use super::{
         LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet, append_notes,
-        deferred_sentences, index_rebuild_failed_line, ref_heal, taint_sentence, trust_after_said,
-        unjudged_sentences, unload_step_when,
+        damaged_left_notes, deferred_sentences, index_rebuild_failed_line, ref_heal,
+        taint_sentence, trust_after_said, unjudged_sentences, unload_step_when,
     };
     use forklift_core::util::office_utils::{TrustFileWritten, TrustRestored};
-    use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun};
+    use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun, LostObjects};
 
     // Only a failed rebuild adds a line to a refusal another step leads, and it names the failure.
     #[test]
@@ -2920,6 +2930,25 @@ mod tests {
                 "The check for lost objects may be short: the pack-index rebuild could not run, so fix what stopped it, \
                 then run \"forklift heal\"; it failed with: the lock file is a folder"
             ),
+        );
+    }
+
+    // Both notes on damaged copies the check did not meet say that history may still need them, also
+    // when nothing was lost and every source was read: the walk does not report all it passes by.
+    #[test]
+    fn a_damaged_copy_the_check_did_not_meet_is_always_said_to_be_maybe_needed() {
+        assert_eq!(damaged_left_notes(&LostObjects::default()), Vec::<String>::new());
+        let lost = LostObjects {
+            damaged_unreached: 2,
+            damaged_records_unreached: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            damaged_left_notes(&lost),
+            [
+                "2 damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+                "3 object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+            ]
         );
     }
 

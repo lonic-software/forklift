@@ -512,7 +512,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   uncoded message, and `heal` exited 0 over it, since its closing check never read a file's bytes.
   Now such a read is refused with exit 57 (`object_unreadable`), and `heal` reads every loose file:
   one that history still reaches is counted as `corrupt` in its `objects_lost` refusal (exit 58),
-  with the pallets that reach it. The file is left in place; one no history needs, or one at an
+  with the pallets that reach it. The file is left in place; one it finds in no history, or one at an
   address the warehouse holds by hash alone, redacted or withheld, is noted, not counted lost. A
   loose file `heal` cannot read at all is not judged: it says its check may be short. The `--json`
   schema is now 47.
@@ -523,7 +523,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   stopped with an error, naming nothing, over a damaged directory record. Now such a read is refused
   with exit 57 (`object_unreadable`), and `heal` decodes every pack record: one that history still
   reaches and that no other copy stands in for is counted as `corrupt` in its `objects_lost`
-  refusal (exit 58). The pack is left as it is; a damaged record no history needs, or one the
+  refusal (exit 58). The pack is left as it is; a damaged record it finds in no history, or one the
   warehouse holds by hash alone, is noted, not counted lost. This makes `heal` read the whole pack
   store.
 
@@ -1047,6 +1047,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   [Proof Load guide](docs/guide/proof-load.md#11-measuring-performance) describes it.
 
 ### Fixed
+
+- **`heal` no longer says that no history needs a damaged file it could not judge.** With a folder or
+  parcel lost, its check cannot see what lies beneath, yet it noted a damaged loose file or pack
+  record there as one no history needs, so removing it looked safe. The note now says the check did
+  not find it in any history, and that history may still need it.
 
 - **`store evict` and `scope prune` keep content a remote is still deciding to redact.** A server
   that had not yet settled whether a redaction applies refused the file but reported the redaction
