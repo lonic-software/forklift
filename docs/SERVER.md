@@ -141,6 +141,9 @@ in warehouses (and never more than 1024) is live. When it needs to serve one mor
 of the least recently used warehouse that no request is using. It never refuses a request
 because of that cap: when every live warehouse is busy, it serves the new one over the cap. A
 warehouse that was let go is served again on its next request. Below the cap nothing is let go.
+While a warehouse is being opened, requests for the live ones are served. At most 16 warehouses are
+opened at once, and each by one request at a time. A request whose opening has not started within 5
+seconds is refused with a `503` and `Retry-After`.
 While a warehouse is not live, `gc` and a full repack can run on it. A lift whose
 objects were deleted between its requests is refused at the ref update (`422`) and can be
 retried; nothing is ever left pointing at a deleted object. The auto-rebuild lift count

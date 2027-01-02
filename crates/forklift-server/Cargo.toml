@@ -39,5 +39,7 @@ sha2 = { workspace = true }
 # timestamp is a `chrono::DateTime<Utc>`, and forklift-server has no production need
 # for the crate itself.
 chrono = { workspace = true }
+# Its paused clock, for a test of a wait's length.
+tokio = { workspace = true, features = ["test-util"] }
 # Only for the route-registration scan over the crate's own source.
 syn = { workspace = true }

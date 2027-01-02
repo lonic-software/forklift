@@ -1048,6 +1048,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A warehouse `forklift-server` is slow to open no longer holds up the others.** With
+  `--warehouses`, every request waited while the server opened a warehouse it was not serving yet, so
+  one on a slow disk, or one it refused over and over, slowed them all. Other warehouses are now
+  served meanwhile. At most 16 are opened at once, and a request whose opening has not started within
+  5 seconds gets a `503` with `Retry-After`.
+
 - **`forklift-server` announces a change whose client hung up.** When a client left while its
   warehouse was being created, or its trust anchor installed, the server finished the work but never
   sent the events hook `warehouse_created`, `trust_established` or `trust_reset`, and a retry sent
