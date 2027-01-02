@@ -111,6 +111,11 @@ impl MemoryObjectStore {
         self.objects.lock().unwrap().insert(hash.to_string(), bytes.to_vec());
     }
 
+    /// Replace what the canonical key of `hash` holds, checking nothing: an object damaged in place.
+    pub fn damage(&self, hash: &str, bytes: &[u8]) {
+        self.objects.lock().unwrap().insert(hash.to_string(), bytes.to_vec());
+    }
+
     /// Land `bytes` at the intake key of `hash`, as a client's `PUT` to the URL
     /// [`intake_target`](ObjectStore::intake_target) handed out would.
     pub fn land_intake(&self, hash: &str, bytes: Vec<u8>) {

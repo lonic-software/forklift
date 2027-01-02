@@ -399,6 +399,14 @@ recipe object is deleted, and only then is the redaction `deleted`. A delete S3 
 and that recipe waits an hour for its next round, twice that after each further refusal, up to a
 day; it stays `deletion_owed` meanwhile. Rounds run only when a request reaches the warehouse.
 
+A recipe object that is lost, or whose bytes no longer match its hash, gives no chunk list, so no
+round deletes anything for it: the function logs why, and the recipe backs off as after a refused
+delete, while the others go on. If a damaged one still owes its first round, any chunk in the
+warehouse may be one of its own, so **every** chunk object answers `503` and is left out of `batch`;
+files stored whole are served. Restore the object at `objects/{warehouse}/{hash}` from a copy whose
+bytes match its hash to end that; a next round then deletes its chunks. Deleting the damaged object instead ends
+the `503`s by serving all chunks again, the redacted file's own among them.
+
 ### Event notification wiring
 
 Configure S3 Event Notifications (bucket-level, or EventBridge if you prefer) for
