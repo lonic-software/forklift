@@ -11599,9 +11599,9 @@ pub(crate) mod tests {
     }
 
     /// A failed read hashes each copy of each object at most a few times, however long the chain:
-    /// one whose root is damaged, one that runs in a circle, and one longer than a read follows, each
-    /// held by two packs. Trying both copies of every base again under each copy of the delta above it would double the
-    /// work at every level.
+    /// one whose root is damaged, one that runs in a circle, and one longer than a read follows,
+    /// each held by two packs. Trying both copies of every base again under each copy of the delta
+    /// above it would double the work at every level.
     ///
     /// What failed is forgotten with the read: a whole copy of an object in the chain, stored
     /// afterwards, serves the next one.
@@ -11702,7 +11702,7 @@ pub(crate) mod tests {
         file_utils::remove_dir_all(&temp).ok();
     }
 
-    /// What a read remembers of failed bases never hides a copy that can serve it, and keeps its work
+    /// What a read remembers of failed bases never hides a copy within the limit, and keeps its work
     /// small. Random stores, each object with up to three copies (whole or a delta, either of them
     /// sometimes damaged) spread over three packs: a few objects that stand on any other, circles
     /// included, then more of them that stand on one of the two before.
@@ -11718,8 +11718,6 @@ pub(crate) mod tests {
     #[test]
     fn a_read_succeeds_exactly_when_some_copy_can_be_rebuilt() {
         const LOW_LIMIT: usize = 4;
-        let temp = fresh_root("random-copies");
-        let _scope = StorageRootScope::enter(&temp);
         let mut state = 1u64;
         let mut random = |below: usize| lcg(&mut state) as usize % below;
 
@@ -11731,6 +11729,9 @@ pub(crate) mod tests {
                 let low = if is_layered { 2 * LOW_LIMIT } else { LOW_LIMIT };
                 let limit = [MAX_RECONSTRUCT_DEPTH as usize, low][round % 2];
                 DEPTH_LIMIT.set(limit);
+                // Windows cannot replace the packs of the round before: they are still mapped.
+                let temp = fresh_root("random-copies");
+                let _scope = StorageRootScope::enter(&temp);
                 // The bases of each object's good deltas, and how many deltas it is from a whole copy.
                 let mut bases: Vec<Vec<usize>> = vec![Vec::new(); objects];
                 let mut away: Vec<Option<usize>> = vec![None; objects];
@@ -11785,11 +11786,12 @@ pub(crate) mod tests {
                     assert_eq!(is_read, expected, "objects, round, object {:?}: {:?}", store, read);
                     *if is_read { &mut served } else { &mut refused } += 1;
                 }
+                invalidate_cache();
+                file_utils::remove_dir_all(&temp).ok();
             }
         }
         DEPTH_LIMIT.set(MAX_RECONSTRUCT_DEPTH as usize);
         assert!(served > 400 && refused > 400, "{} served, {} refused", served, refused);
-        file_utils::remove_dir_all(&temp).ok();
     }
 
     fn numbered_hash(n: usize) -> String {
