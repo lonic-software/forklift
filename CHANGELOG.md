@@ -1051,8 +1051,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **`heal` no longer says that no history needs a damaged file it could not judge.** With a folder or
   parcel lost, its check cannot see what lies beneath, yet it noted a damaged loose file or pack
   record there as one no history needs, so removing it looked safe. The note now says the check did
-  not find it in any history, and, when the check could not see everything, that history may still
-  need it.
+  not find it in any history, and that history may still need it.
 
 - **`store evict` and `scope prune` keep content a remote is still deciding to redact.** A server
   that had not yet settled whether a redaction applies refused the file but reported the redaction

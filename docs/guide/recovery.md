@@ -419,8 +419,8 @@ as `<name>.idx.damaged-<time>`, and the command then works. If the data file its
 gone, the loose file or pack record is corrupt, or the object is missing altogether, nothing in
 this store can bring it back; when history still reaches it, `heal` refuses with `objects_lost`. A
 corrupt loose file or pack record is left where it is, and `heal` notes one its check did not
-find in any history. When the same run lists lost objects, history may still need that one: the check
-does not see past a lost folder or parcel.
+find in any history. History may still need that one: the check does not always see all of it, for
+example what lies beneath a lost folder or parcel.
 A loose file `heal` cannot read at all, or a pack record whose delta base it cannot judge, is not
 counted lost; it says its check may be short instead.
 `forklift store status` lists each damaged pack file under `pack problems:`.

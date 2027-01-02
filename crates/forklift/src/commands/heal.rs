@@ -1293,21 +1293,16 @@ pub async fn handle_command(
     Err(ref_refusal(&report, None).into())
 }
 
-/// What heal says of the damaged copies it leaves in place without counting them lost, one sentence
-/// per kind. The walk stops at a lost object and passes over a source it cannot read, so a copy it
-/// did not meet is one it did not find in any history, never one that no history needs.
+/// What heal says of the damaged copies it leaves in place without counting them lost, one note per
+/// kind. Nothing tells whether history needs a copy the walk did not meet: the walk also passes by
+/// what is out of the fetch scope, beneath an object held by hash alone or under a ref heal could
+/// not rebuild, and reports none of these. So both notes on such copies always say it may.
 fn damaged_left_notes(lost: &recovery_utils::LostObjects) -> Vec<String> {
-    let unseen = match lost.is_empty() && lost.degraded_sources.is_empty() {
-        true => "",
-        false => {
-            " History may still need them: the check does not see past a lost object or a source it could not read."
-        }
-    };
     let mut notes = Vec::new();
     if lost.damaged_unreached > 0 {
         notes.push(format!(
-            "{} damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file.{}",
-            lost.damaged_unreached, unseen
+            "{} damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+            lost.damaged_unreached
         ));
     }
     if lost.damaged_held > 0 {
@@ -1318,8 +1313,8 @@ fn damaged_left_notes(lost: &recovery_utils::LostObjects) -> Vec<String> {
     }
     if lost.damaged_records_unreached > 0 {
         notes.push(format!(
-            "{} object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records.{}",
-            lost.damaged_records_unreached, unseen
+            "{} object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+            lost.damaged_records_unreached
         ));
     }
     if lost.damaged_records_held > 0 {
@@ -2938,36 +2933,23 @@ mod tests {
         );
     }
 
-    // Both notes on damaged copies the check did not meet say that history may still need them when
-    // the check could not see all of it, whatever it lost or could not read, and only then.
+    // Both notes on damaged copies the check did not meet say that history may still need them, also
+    // when nothing was lost and every source was read: the walk does not report all it passes by.
     #[test]
-    fn a_damaged_copy_the_check_did_not_meet_may_be_needed_when_it_could_not_see_everything() {
-        let damaged = || LostObjects {
+    fn a_damaged_copy_the_check_did_not_meet_is_always_said_to_be_maybe_needed() {
+        assert_eq!(damaged_left_notes(&LostObjects::default()), Vec::<String>::new());
+        let lost = LostObjects {
             damaged_unreached: 2,
             damaged_records_unreached: 3,
             ..Default::default()
         };
-        let hash = || "abc".to_string();
-        let why = || "its pack index is damaged".to_string();
-        let files = "2 damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file.";
-        let records = "3 object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records.";
-        let unseen = " History may still need them: the check does not see past a lost object or a source it could not read.";
-
-        assert_eq!(damaged_left_notes(&LostObjects::default()), Vec::<String>::new());
-        assert_eq!(damaged_left_notes(&damaged()), [files, records]);
-        for (short, lost) in [
-            ("absent", LostObjects { absent: [hash()].into(), ..damaged() }),
-            ("unreadable", LostObjects { unreadable: [(hash(), why())].into(), ..damaged() }),
-            ("corrupt", LostObjects { corrupt: [(hash(), why())].into(), ..damaged() }),
-            ("a source unread", LostObjects { degraded_sources: vec![why()], ..damaged() }),
-        ] {
-            assert_eq!(
-                damaged_left_notes(&lost),
-                [format!("{}{}", files, unseen), format!("{}{}", records, unseen)],
-                "{}",
-                short
-            );
-        }
+        assert_eq!(
+            damaged_left_notes(&lost),
+            [
+                "2 damaged loose object file(s) that the check did not find in any history are left in place; storing the same content again would keep the damaged file. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+                "3 object(s) with damaged pack records that the check did not find in any history are left in place; storing the same content again would keep the damaged records. History may still need them: the check does not always see all of it, for example what lies beneath a lost folder or parcel.",
+            ]
+        );
     }
 
     // A failure after the taint recovery says the taint it cleared, with the paths it restaged and
