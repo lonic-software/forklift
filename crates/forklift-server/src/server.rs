@@ -5902,16 +5902,16 @@ const REBUILD_SLOTS: usize = 1;
 ///
 /// The wait also counts against the client's head budget for the attempt. In `forklift-core`'s
 /// `remote_utils`, `PUT /v1/trust` and `DELETE /v1/pallets/{name}` ride `RETRYABLE_HEAD_PATIENCE`
-/// (30 s past connect), and so does the question which objects read back; a batch fetch rides
-/// `BATCH_HEAD_PATIENCE` (45 s past connect), which is private there, so its sum is stated, not
-/// asserted. The tightest case is a pallet deletion: up to 10 s on the admission hook, 5 s for its
-/// warehouse's opening to start where it is not live ([`OPENING_WAIT`]) and 5 s here leave about 10
-/// s for that opening, the removal and the redaction apply it answers after. An overrun is an
-/// uncertain outcome at the client, whose retry is safe: a retried removal that finds its first try
-/// landed is answered as done ([`already_deleted`]). A batch fetch may wait [`APPLY_WAIT`] and this
-/// wait before its build starts; one whose answer comes past its budget is abandoned, and the
-/// client fetches the rest of that command with loose object requests, while the build it left
-/// finishes here on its permit.
+/// (30 s past connect), as does [`post_objects_intact`]; a batch fetch rides `BATCH_HEAD_PATIENCE`
+/// (45 s past connect), which is private there, so its sum is stated, not asserted. The tightest
+/// case is a pallet deletion: up to 10 s on the admission hook, 5 s for its warehouse's opening to
+/// start where it is not live ([`OPENING_WAIT`]) and 5 s here leave about ten seconds for that
+/// opening, the removal and the redaction apply it answers after. An overrun is an uncertain
+/// outcome the client may safely retry: a retried removal that finds its first try landed is
+/// answered as done ([`already_deleted`]). A batch fetch may wait [`APPLY_WAIT`] and this wait
+/// before its build starts; one whose answer comes past its budget is abandoned, and the client
+/// fetches the rest of that command with loose object requests, while the build it left finishes
+/// here on its permit.
 const HEAVY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const _: () = assert!(APPLY_WAIT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
 const _: () = assert!(HOOK_CLIENT_TIMEOUT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
