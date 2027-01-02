@@ -1451,8 +1451,11 @@ mod tests {
             head.objects.put_verified(&hash, &bytes).expect("the recipe");
             deleting(&head, &hash, redacted);
 
-            // The staging verifier's step for an event delivered late leaves it to the ledger.
+            // The staging verifier's step for an event delivered late leaves it to the ledger, the
+            // redaction's late sweep done as it is by then.
             if redacted {
+                let swept = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true,"deleted":true}"#;
+                head.refs.edit_row(&format!("redaction#{}", hash), Some(swept));
                 let left = crate::head::delete_if_redaction_applied(
                     &head.objects,
                     &head.refs,
