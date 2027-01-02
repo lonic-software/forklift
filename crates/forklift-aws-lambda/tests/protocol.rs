@@ -2592,13 +2592,17 @@ fn signatures_are_read_last_and_only_for_an_audit_of_them() {
 
     // Time for three rounds: the parcel, its tree and the file.
     let deadline = clock.deadline_in(std::time::Duration::from_secs(6));
-    Scratch::new().expect("scratch").scoped(|| {
-        let mut mirror = Mirror::until(Some(deadline.clone()));
-        let error = materialize(&head.objects, &top, true, None, &mut mirror)
-            .expect_err("no time for the signature");
-        assert_ran_out_reading(&error, &deadline);
-        assert!(file_utils::does_object_exist(&blob).expect("look"), "the file was read first");
-    });
+    Scratch::new()
+        .expect("scratch")
+        .scoped(|| {
+            let mut mirror = Mirror::until(Some(deadline.clone()));
+            let error = materialize(&head.objects, &top, true, None, &mut mirror)
+                .expect_err("no time for the signature");
+            assert_ran_out_reading(&error, &deadline);
+            assert!(file_utils::does_object_exist(&blob).expect("look"), "the file was read first");
+            Ok::<(), String>(())
+        })
+        .expect("in the scratch");
     assert_eq!(head.objects.signature_reads(), 0);
 
     let request = RefUpdateRequest { old_head: None, new_head: top, tombstone: None };
@@ -2616,12 +2620,16 @@ fn a_read_ahead_outlives_a_failed_round() {
     let mut hashes = vec![failing];
     hashes.extend((0..129).map(|n| gate_file(&head, "f", &format!("{n}\n")).hash));
 
-    Scratch::new().expect("scratch").scoped(|| {
-        MirroredObjects::new(&head.objects).prefetch(&hashes);
-        for hash in &hashes[64..] {
-            assert!(file_utils::does_object_exist(hash).expect("look"), "{hash} was not read");
-        }
-    });
+    Scratch::new()
+        .expect("scratch")
+        .scoped(|| {
+            MirroredObjects::new(&head.objects).prefetch(&hashes);
+            for hash in &hashes[64..] {
+                assert!(file_utils::does_object_exist(hash).expect("look"), "{hash} was not read");
+            }
+            Ok::<(), String>(())
+        })
+        .expect("in the scratch");
 }
 
 /// A trusted update whose history cannot be read within one request is answered `503` with
