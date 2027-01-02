@@ -490,10 +490,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///   late step, and a recipe's for the chunk ledger, which settling journaled it in.
     /// - Once it is due, no request begun before the withhold is still running: for a blob not
     ///   kept, walk every meta pallet's history and the adopted history for one naming it, saving
-    ///   the walk between requests. Named, it is kept; otherwise its canonical copy is deleted,
-    ///   unless that copy is a recipe that landed after the item was settled, or the chunk ledger
-    ///   holds the hash: then the item is settled again as a recipe, its digest and its chunk ledger
-    ///   entry in the same write, and the next step takes the recipe's path.
+    ///   the walk between requests. Named, it is kept; otherwise its canonical copy is deleted.
+    ///   But a hash the chunk ledger holds, or a recipe that landed after the item was settled, is
+    ///   settled again as a recipe, whatever names it: its digest, if its bytes give one, and its
+    ///   chunk ledger entry go in the same write, and the next step takes the recipe's path.
     ///   Either is for good: a meta ref update never comes to name content that is neither
     ///   ([`Head::refuse_meta_naming_withheld`]). Then delete every staged copy again, every response
     ///   bundle written before [`response_cutoff`], and the item's work objects.
@@ -629,7 +629,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // Whatever its bytes say: a damaged recipe deleted as a blob would read as lost, which
             // withholds no chunk.
             if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
-                return Ok(Some(Copies::Recipe(None)));
+                return Ok(Some(Copies::Recipe(self.canonical_recipe(hash)?.flatten())));
             }
             if !item.absent {
                 return Ok(None);
@@ -1115,9 +1115,19 @@ mod tests {
         item: Option<&str>,
         witness: Option<&str>,
     ) -> Head<MemoryObjectStore, MemoryRefStore> {
+        head_over("main", hash, item, witness)
+    }
+
+    /// As [`head_with`], its one pallet `pallet`, whose head parcel is lost.
+    fn head_over(
+        pallet: &str,
+        hash: &str,
+        item: Option<&str>,
+        witness: Option<&str>,
+    ) -> Head<MemoryObjectStore, MemoryRefStore> {
         let refs = MemoryRefStore::from_items(&[
             ("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string()),
-            ("pallet#main".to_string(), "head".to_string(), "a".repeat(64)),
+            (format!("pallet#{}", pallet), "head".to_string(), "a".repeat(64)),
         ])
         .expect("a served store");
         let (item_row, witness_row) = rows(hash);
@@ -1408,40 +1418,44 @@ mod tests {
         }
     }
 
-    /// A recipe the chunk ledger holds, damaged into a blob before its withhold was settled, is
-    /// settled again as a recipe by the late step, and not deleted as a blob is.
-    // Revert: delete it without asking the ledger → red. Revert: ask only after the walk for its
-    // keepers → the walk fails → red.
+    /// A hash the chunk ledger holds is settled again as a recipe by the late step, and not deleted
+    /// as a blob is, though its bytes were damaged into one; an intact recipe's digest is recorded.
+    // Revert: do not ask the ledger → the damaged one is deleted → red. Revert: ask only after the
+    // walk for its keepers → the walk fails → red. Revert: record no digest → red.
     #[test]
     fn the_late_step_deletes_no_recipe_the_ledger_holds() {
         use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
         use forklift_core::model::blob::Blob;
 
-        let (hash, _) = a_recipe();
-        let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() });
+        let (hash, intact) = a_recipe();
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() }).content;
+        let digest = withholding::recipe_digest(&hash, &intact).expect("a digest");
         let item = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"swept":true}"#;
 
-        for held in [true, false] {
-            let head = head_with(&hash, Some(item), Some(WITNESS));
-            head.objects.damage(&hash, &blob.content);
+        // A walk for its keepers would fail on `@office`'s lost head, so none may be taken.
+        for (held, pallet, bytes, chunks) in [
+            (true, "main", &blob, None),
+            (true, "@office", &blob, None),
+            (true, "@office", &intact, Some(digest)),
+            (false, "main", &blob, None),
+        ] {
+            let head = head_over(pallet, &hash, Some(item), Some(WITNESS));
+            head.objects.damage(&hash, bytes);
             if held {
                 deleting(&head, &hash, true);
-                // No walk is needed: one would fail on this lost parcel.
-                head.refs.edit_row("pallet#@office", Some(&"b".repeat(64)));
             }
 
             let listed = head.withheld_listing().expect("a listing").remove(0);
+            let now = epoch_seconds(SystemTime::now());
             let stepped = head
-                .withheld_deletion_step(
-                    &listed,
-                    epoch_seconds(SystemTime::now()),
-                    &mut head.scan_budget(),
-                )
+                .withheld_deletion_step(&listed, now, &mut head.scan_budget())
                 .expect("a step")
-                .expect("written");
+                .expect("written")
+                .item;
 
             assert_eq!(head.objects.exists(&hash).expect("exists"), held);
-            assert_eq!((stepped.item.recipe, stepped.item.deleted), (held, !held));
+            assert_eq!((stepped.recipe, stepped.deleted), (held, !held));
+            assert_eq!(stepped.chunks, chunks);
         }
     }
 

@@ -115,8 +115,8 @@ pub struct WithheldItem {
 
     /// For a recipe, the digest of its ordered chunk list that a chunk-list redaction compares
     /// (`forklift_core::util::withholding::recipe_digest`), taken from the head's own copy of the
-    /// recipe while it held one: by settling, by the deletion step's re-settle of an item settled
-    /// while the store lacked the object, or by the chunk ledger before it deletes the recipe; or
+    /// recipe while it held one: by settling, by the deletion step's re-settle of an item as a
+    /// recipe, or by the chunk ledger before it deletes the recipe; or
     /// from the copy an uploader sent the digest intake, which is read once and never kept.
     /// Absent while no copy was at hand, and for content the store holds as a blob: read as not
     /// known. The intake records it on any item that applies and has none, and changes nothing
