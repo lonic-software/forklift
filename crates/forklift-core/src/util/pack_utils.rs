@@ -3790,6 +3790,12 @@ thread_local! {
     static REBUILDING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a read on this thread came back to an object it was rebuilding.
+    static CIRCLES_MET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One delta's place among those being rebuilt, given up when this drops: on the normal return and
 /// on every early error alike.
 struct Rebuilding;
@@ -3800,6 +3806,8 @@ impl Rebuilding {
     fn start(hash: &str) -> Result<Rebuilding, String> {
         REBUILDING.with_borrow_mut(|rebuilding| {
             if rebuilding.iter().any(|outer| outer == hash) {
+                #[cfg(test)]
+                CIRCLES_MET.with(|met| met.set(met.get() + 1));
                 return Err(format!("Packed delta {} stands on itself (corrupt pack?).", hash));
             }
             if rebuilding.len() >= MAX_RECONSTRUCT_DEPTH as usize {
@@ -11416,12 +11424,13 @@ pub(crate) mod tests {
         }
         assert!(!in_reconstruction(), "a failed read leaves nothing marked as being rebuilt");
 
-        // Packs are read in the order of their names, and no read finds what another one cached, so
-        // each of them meets the circle first.
+        // Packs are read in the order of their names, so each read meets the circle first.
         write_raw_pack(&pack_folder(), "third", &[(b_hash.as_str(), full_record(&b))]);
         for (hash, content) in [(&c_hash, &c), (&b_hash, &b), (&t_hash, &t)] {
-            let _fresh = file_utils::FreshReads::enter();
+            let _fresh = file_utils::FreshReads::enter(); // Else the first read's cache serves the rest.
+            let met = CIRCLES_MET.get();
             assert_eq!(file_utils::retrieve_object_by_hash(hash).as_ref(), Ok(content));
+            assert!(CIRCLES_MET.get() > met, "the read of {} met no circle", hash);
         }
 
         file_utils::remove_dir_all(&temp).ok();

@@ -285,11 +285,6 @@ mod tests {
                 pack(base, Some(root));
                 pack(root, Some(base));
             }),
-            ("two deltas on each other, beside a whole copy of the other", true, |t, base, _| {
-                pack(t, Some(base));
-                pack(base, Some(t));
-                pack(base, None);
-            }),
             ("two deltas on each other, beside a loose copy of the object", true, |t, base, _| {
                 pack(t, Some(base));
                 pack(base, Some(t));
