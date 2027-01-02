@@ -204,8 +204,8 @@ enum Copies {
 
     /// The item was settled as a blob, or while the store lacked the object, and the canonical copy
     /// the late step was about to delete is a recipe, which landed through a race with the
-    /// withhold: its digest, if its bytes give one. The item is settled again as a recipe, and the
-    /// copy goes on the recipe's path, after its chunks.
+    /// withhold, or one the chunk ledger holds: its digest, if its bytes give one. The item is
+    /// settled again as a recipe, and the copy goes on the recipe's path, after its chunks.
     Recipe(Option<String>),
 
     /// As [`Copies::Recipe`], but the copy that landed is a tree, a parcel or a chunk, which is
@@ -490,10 +490,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///   late step, and a recipe's for the chunk ledger, which settling journaled it in.
     /// - Once it is due, no request begun before the withhold is still running: for a blob not
     ///   kept, walk every meta pallet's history and the adopted history for one naming it, saving
-    ///   the walk between requests. Named, it is kept; otherwise its canonical copy is deleted,
-    ///   unless that copy is a recipe that landed after the item was settled: then the item is
-    ///   settled again as a recipe, its digest and its chunk ledger entry in the same write, and
-    ///   the next step takes the recipe's path.
+    ///   the walk between requests. Named, it is kept; otherwise its canonical copy is deleted.
+    ///   But a hash the chunk ledger holds, or a recipe that landed after the item was settled, is
+    ///   settled again as a recipe, whatever names it: its digest, if its bytes give one, and its
+    ///   chunk ledger entry go in the same write, and the next step takes the recipe's path.
     ///   Either is for good: a meta ref update never comes to name content that is neither
     ///   ([`Head::refuse_meta_naming_withheld`]). Then delete every staged copy again, every response
     ///   bundle written before [`response_cutoff`], and the item's work objects.
@@ -594,6 +594,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Delete the copies the store keeps of `hash`, withheld as `item`, for the step
     /// [`withheld_deletion_step`](Self::withheld_deletion_step) describes.
     ///
+    /// A hash the chunk ledger holds goes down the recipe's path, whatever its bytes say.
+    ///
     /// For an item settled while the store lacked the object, it reads the canonical copy's type
     /// before the walk for its keepers and again once the walk is done, whatever it found: a recipe
     /// that a racing upload landed since is never kept or deleted as a blob, so its chunks are
@@ -621,8 +623,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             return Ok(Copies::Done(item.kept));
         }
 
-        // What a copy that landed since settling makes of the item, if anything.
+        // What the chunk ledger, or a copy that landed since settling, makes of the item, if anything.
         let retyped = || -> HeadResult<Option<Copies>> {
+            // Whatever its bytes say: a damaged recipe deleted as a blob would read as lost, which
+            // withholds no chunk.
+            if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
+                return Ok(Some(Copies::Recipe(self.canonical_recipe(hash)?.flatten())));
+            }
             if !item.absent {
                 return Ok(None);
             }
@@ -717,7 +724,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// Record the chunk-list digest on the withheld item of the recipe `hash`, when the item has
     /// none, from the canonical copy: what the chunk ledger runs before it deletes the recipe. No
-    /// other deleter takes a recipe the ledger holds ([`recipe_may_go`](super::chunks::recipe_may_go)).
+    /// other deleter takes a recipe the ledger holds ([`holds`](super::chunks::holds)).
     ///
     /// Every item that applies is filled, settled as a recipe or not: a redaction may have had the
     /// recipe's deletion under way before the hash was withheld, so the item may still be unsettled,
@@ -1107,9 +1114,19 @@ mod tests {
         item: Option<&str>,
         witness: Option<&str>,
     ) -> Head<MemoryObjectStore, MemoryRefStore> {
+        head_over("main", hash, item, witness)
+    }
+
+    /// As [`head_with`], its one pallet `pallet`, whose head parcel is lost.
+    fn head_over(
+        pallet: &str,
+        hash: &str,
+        item: Option<&str>,
+        witness: Option<&str>,
+    ) -> Head<MemoryObjectStore, MemoryRefStore> {
         let refs = MemoryRefStore::from_items(&[
             ("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string()),
-            ("pallet#main".to_string(), "head".to_string(), "a".repeat(64)),
+            (format!("pallet#{}", pallet), "head".to_string(), "a".repeat(64)),
         ])
         .expect("a served store");
         let (item_row, witness_row) = rows(hash);
@@ -1400,6 +1417,47 @@ mod tests {
         }
     }
 
+    /// A hash the chunk ledger holds is settled again as a recipe by the late step, and not deleted
+    /// as a blob is, though its bytes were damaged into one; an intact recipe's digest is recorded.
+    // Revert: do not ask the ledger → the damaged one is deleted → red. Revert: ask only after the
+    // walk for its keepers → the walk fails → red. Revert: record no digest → red.
+    #[test]
+    fn the_late_step_deletes_no_recipe_the_ledger_holds() {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+        use forklift_core::model::blob::Blob;
+
+        let (hash, intact) = a_recipe();
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() }).content;
+        let digest = withholding::recipe_digest(&hash, &intact).expect("a digest");
+        let item = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"swept":true}"#;
+
+        // A walk for its keepers would fail on `@office`'s lost head, so none may be taken.
+        for (held, pallet, bytes, chunks) in [
+            (true, "main", &blob, None),
+            (true, "@office", &blob, None),
+            (true, "@office", &intact, Some(digest)),
+            (false, "main", &blob, None),
+        ] {
+            let head = head_over(pallet, &hash, Some(item), Some(WITNESS));
+            head.objects.damage(&hash, bytes);
+            if held {
+                deleting(&head, &hash, true);
+            }
+
+            let listed = head.withheld_listing().expect("a listing").remove(0);
+            let now = epoch_seconds(SystemTime::now());
+            let stepped = head
+                .withheld_deletion_step(&listed, now, &mut head.scan_budget())
+                .expect("a step")
+                .expect("written")
+                .item;
+
+            assert_eq!(head.objects.exists(&hash).expect("exists"), held);
+            assert_eq!((stepped.recipe, stepped.deleted), (held, !held));
+            assert_eq!(stepped.chunks, chunks);
+        }
+    }
+
     /// The digest intake refuses a hash whose item is lost, at both its endpoints, where a hash
     /// never withheld needs no digest.
     /// Mutation: read the item alone in `intake_owed` → red.
@@ -1431,7 +1489,7 @@ mod tests {
     /// Mutations: fill only an item settled as a recipe → the unsettled one loses its digest → red;
     /// read the item alone → the recipe goes over a lost item → red; drop
     /// `require_redaction_of_recipe` → the recipe goes with nothing to record it → red; have
-    /// `recipe_may_go` allow a recipe the ledger is deleting → the verifier's step deletes it → red.
+    /// `holds` pass over a recipe the ledger is deleting → the verifier's step deletes it → red.
     #[test]
     fn the_chunk_ledger_deletes_no_recipe_before_its_digest_is_recorded() {
         let (hash, bytes) = a_recipe();
@@ -1451,8 +1509,11 @@ mod tests {
             head.objects.put_verified(&hash, &bytes).expect("the recipe");
             deleting(&head, &hash, redacted);
 
-            // The staging verifier's step for an event delivered late leaves it to the ledger.
+            // The staging verifier's step for an event delivered late leaves it to the ledger, the
+            // redaction's late sweep done as it is by then.
             if redacted {
+                let swept = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true,"deleted":true}"#;
+                head.refs.edit_row(&format!("redaction#{}", hash), Some(swept));
                 let left = crate::head::delete_if_redaction_applied(
                     &head.objects,
                     &head.refs,

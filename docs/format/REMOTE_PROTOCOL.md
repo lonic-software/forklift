@@ -333,7 +333,9 @@ stored again; while the census and the deletion run, a ref update answers `503` 
 absent as on forklift-server, and any other is served. A second round, at least 1920 seconds after
 the redaction applied, deletes a copy that landed since, then the recipe; only then is the
 redaction `deleted`. Between rounds, a chunk the first round deleted that is written again is
-served until the second deletes it.
+served until the second deletes it. Such a recipe whose stored bytes have since been damaged gives no
+chunk list, so its chunks' deletion waits until it is mended; where the first round is still owed,
+every chunk object in the warehouse answers `503` and is left out of `batch` meanwhile.
 
 forklift-server deletes an applied redaction's content in its own process right after applying
 it. It drains that one warehouse: new requests for it get `503` until the deletion ends (which may

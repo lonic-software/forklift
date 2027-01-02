@@ -1053,8 +1053,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   still counted the first as held, moved the pallet to history it could not read, and failed or left
   the damage for later. It now fetches the object again and stores it. A cache warehouse records
   such a file as it records one it never fetched, and `restore` or `shift` fetches it. `audit --full`
-  reports such an object as missing unless a cache has it recorded, `stack` does for a file it
-  stacks, and `forklift-server` answers that it lacks it instead of failing the request.
+  reports such an object as missing, except a file or chunk a cache has recorded, `stack` does for a
+  file it stacks, and `forklift-server` answers that it lacks it instead of failing the request.
 
 - **A read of a damaged packed object ends soon.** Packed objects can be recorded as a chain of
   changes. Where two packs held the same chain and its first object was damaged, a read of a later one
@@ -1123,6 +1123,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   a lift offering the version that it had it already, so the good copy was never sent. It now asks
   for it and stores it. A lift offers only what its new parcels change, so `heal` is still what
   finds the loss. A local warehouse also stores such a version again when it next writes it.
+
+- **The serverless server no longer trusts a damaged chunk list when it deletes a redacted file.** It
+  took the list of a large file's chunks from its object storage without checking it. A damaged list
+  could make it delete another file's content, or leave chunks of the redacted file stored and
+  served after the redaction said `deleted`. Once a redacted file's chunks are due for deletion, it
+  now keeps a list that was damaged since, logs why, and deletes no chunk by it, while the other
+  files due go on. Until the list is mended it serves no chunk of any large file, unless the
+  redacted file's chunks were deleted once already.
 
 - **`scope prune` and `store evict` keep a chunk a serverless remote has not decided.** While that
   head works out whether a redacted or withheld file's chunks are still needed, it does not serve

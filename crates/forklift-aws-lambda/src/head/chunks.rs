@@ -21,7 +21,10 @@
 //!    leaves the ledger, in one transaction.
 //!
 //! A recipe whose delete S3 refused keeps its state, and its next round backs off from an hour,
-//! doubling to a day.
+//! doubling to a day. So does one whose object is lost or damaged, for which no census is taken:
+//! what a damaged one lists may be another file's. While a damaged one is `owed`, nothing tells its
+//! chunks from others, so every chunk object is withheld. A request that read the list before the
+//! damage may still go by it ([`RECIPE_CHUNKS`]).
 //!
 //! # The fence
 //!
@@ -30,9 +33,9 @@
 //! No item reads as `down` at version 0.
 //!
 //! 1. **Announced.** A request that finds the fence down and a ledger entry due raises it. While
-//!    a round runs, no promotion writes a chunk of one of its recipes. A promotion that read the
-//!    fence down ends within one invocation, so the census waits that out first: nothing it
-//!    judges can still be landing.
+//!    a round runs, no promotion writes a chunk of one of its recipes, but for a recipe that gives
+//!    no chunk list. A promotion that read the fence down ends within one invocation, so the census
+//!    waits that out first: nothing it judges can still be landing.
 //! 2. **Census.** Every ref update commits on the fence's exact bytes, so one that read it before
 //!    the census began fails its commit, and none starts while the census or the delete runs.
 //!    The census walks every pallet's whole history, tombstones and meta pallets included, and the
@@ -48,6 +51,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use forklift_core::enums::object_type::ObjectType;
+use forklift_core::util::file_utils::{Decided, ReadFault};
 use forklift_core::util::haul_utils::{self, HAUL_PALLET_NAME};
 use forklift_core::util::object_utils;
 use forklift_core::util::pallet_utils::PalletNamespace;
@@ -171,7 +176,8 @@ struct Journal {
     /// The last round that settled it; `None` before the first.
     settled_round: Option<u64>,
 
-    /// How many deletes S3 has refused it in a row.
+    /// How many of its rounds in a row ended with its chunks still owed: S3 refused a delete, no
+    /// census could be taken, or it gave no chunk list.
     refusals: u32,
 }
 
@@ -234,7 +240,24 @@ pub enum Withheld {
 enum CensusRun {
     Frozen,
     Stopped,
-    Failed(String),
+
+    /// It could not be taken, over these of the round's recipes.
+    Failed {
+        why: String,
+        recipes: Vec<String>,
+    },
+}
+
+/// What the store holds as a recipe's chunk list.
+enum ChunkList {
+    Listed(Arc<Vec<String>>),
+
+    /// No list: the object is absent, or whole and no recipe, or `damaged`: its bytes do not match
+    /// its hash, or this build cannot read them. `why` says which.
+    Unlisted {
+        why: String,
+        damaged: bool,
+    },
 }
 
 /// The chunk lists of recipes read so far, by recipe hash. A recipe is content-addressed, so an
@@ -342,54 +365,54 @@ pub fn items_read<R: RefStore + ?Sized>(refs: &R) -> Result<(), String> {
     Ok(())
 }
 
-/// The chunk list of the recipe `hash`; `None` when the store holds no such object.
-fn recipe_chunks<O: ObjectStore + ?Sized>(
-    objects: &O,
-    hash: &str,
-) -> Result<Option<Arc<Vec<String>>>, String> {
+/// The chunk list of the recipe `hash`, from bytes checked against it.
+///
+/// # Returns
+/// * `Err(String)` - The store could not be asked, which says nothing of the recipe.
+fn recipe_chunks<O: ObjectStore + ?Sized>(objects: &O, hash: &str) -> Result<ChunkList, String> {
     let cache = RECIPE_CHUNKS.get_or_init(|| Mutex::new(HashMap::new()));
 
     if let Some(chunks) = cache.lock().map_err(|error| error.to_string())?.get(hash) {
-        return Ok(Some(Arc::clone(chunks)));
+        return Ok(ChunkList::Listed(Arc::clone(chunks)));
     }
 
-    let Some(bytes) = objects.get(hash)? else {
-        return Ok(None);
+    let chunks = match super::stored_recipe_chunks(hash, objects.get(hash)) {
+        Ok(chunks) => Arc::new(chunks),
+        Err((why, ReadFault::Untold)) => return Err(why),
+        Err((why, fault)) => {
+            let damaged =
+                !matches!(fault, ReadFault::Decided(Decided::Absent | Decided::OtherKind));
+            return Ok(ChunkList::Unlisted { why, damaged });
+        }
     };
-
-    let chunks: Arc<Vec<String>> = Arc::new(
-        object_utils::parse_recipe_bytes(hash, &bytes)?
-            .chunks
-            .into_iter()
-            .map(|chunk| chunk.hash)
-            .collect(),
-    );
     cache.lock().map_err(|error| error.to_string())?.insert(hash.to_string(), Arc::clone(&chunks));
 
-    Ok(Some(chunks))
+    Ok(ChunkList::Listed(chunks))
 }
 
-/// Recipes' chunk lists by recipe, and the recipes whose object the store lacks.
-type ChunkLists = (HashMap<String, Arc<Vec<String>>>, Vec<String>);
+/// Recipes' chunk lists by recipe, and the recipes the store gives no list for, each with why.
+type ChunkLists = (HashMap<String, Arc<Vec<String>>>, BTreeMap<String, String>);
 
-/// The union of the chunk lists of `recipes`, and the recipes whose object the store lacks.
+/// The chunk lists of `recipes`.
 fn round_chunks<O: ObjectStore + ?Sized>(
     objects: &O,
     recipes: &[String],
 ) -> Result<ChunkLists, String> {
     let mut lists = HashMap::new();
-    let mut lacking = Vec::new();
+    let mut unlisted = BTreeMap::new();
 
     for recipe in recipes {
         match recipe_chunks(objects, recipe)? {
-            Some(chunks) => {
+            ChunkList::Listed(chunks) => {
                 lists.insert(recipe.clone(), chunks);
             }
-            None => lacking.push(recipe.clone()),
+            ChunkList::Unlisted { why, .. } => {
+                unlisted.insert(recipe.clone(), why);
+            }
         }
     }
 
-    Ok((lists, lacking))
+    Ok((lists, unlisted))
 }
 
 /// The ledger entry and its write that journal the recipe `hash`, applied at `applied_at`, as owed
@@ -427,9 +450,9 @@ pub(super) fn journal<R: RefStore + ?Sized>(
     Ok((stored, encode(&ledger)?))
 }
 
-/// Whether a caller other than the ledger may delete the applied recipe `hash`. Never while the
-/// ledger holds it, its chunks done or not: the ledger deletes it, once a withheld recipe's digest
-/// is recorded. Off the ledger, a promotion that writes it again has it deleted, as a blob's is.
+/// Whether the ledger holds the applied recipe `hash`, its chunks done or not. Then no other caller
+/// deletes it: the ledger does, once a withheld recipe's digest is recorded. Off the ledger, a
+/// promotion that writes it again has it deleted, as a blob's is.
 ///
 /// A copy written after the ledger's own deletion of the object would be left with nothing to
 /// delete it: until the next upload of `hash` if it is redacted, for good if it is only withheld
@@ -438,17 +461,8 @@ pub(super) fn journal<R: RefStore + ?Sized>(
 /// invocation, and every one that checked before the content was refused has ended by
 /// [`late_sweep_due`], which comes before a recipe is `recipe_deleting`. A withheld item lost with
 /// its witness and added again is a gap in that refusal.
-///
-/// `unjournaled` is the answer when the ledger does not hold it: no round will find its chunks
-/// unless a sweep still to run journals it.
-pub(super) fn recipe_may_go<R: RefStore + ?Sized>(
-    refs: &R,
-    hash: &str,
-    unjournaled: bool,
-) -> Result<bool, String> {
-    let (_, ledger) = read_ledger(refs)?;
-
-    Ok(unjournaled && !ledger.recipes.contains_key(hash))
+pub(super) fn holds<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<bool, String> {
+    Ok(read_ledger(refs)?.1.recipes.contains_key(hash))
 }
 
 /// Whether a promotion of `hash` must be refused now: a round is running, and `hash` is a chunk of
@@ -478,7 +492,9 @@ pub fn refuses_promotion<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
 /// - every chunk of a recipe no round has deleted the chunks of yet, and of a recipe in the
 ///   running round, is unavailable;
 /// - once the round's census is frozen, a chunk of one of its recipes is absent when the census
-///   found nothing else naming it, and served when it found something.
+///   found nothing else naming it, and served when it found something;
+/// - while a recipe no round has deleted the chunks of yet is damaged, every chunk object is
+///   unavailable: any of them may be one of its chunks.
 ///
 /// A recipe whose chunks a round has deleted is served as usual between rounds: a later head may
 /// name its chunks legitimately. Unavailable wins over absent.
@@ -528,10 +544,22 @@ pub fn withheld<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
         .map(|(recipe, _)| recipe);
     let withheld: BTreeSet<&String> = unsettled.chain(round.iter()).collect();
     let wanted: HashSet<&str> = hashes.iter().map(String::as_str).collect();
+    let mut owes_unlisted = false;
 
     for recipe in withheld {
-        let Some(chunks) = recipe_chunks(objects, recipe)? else {
-            continue;
+        let chunks = match recipe_chunks(objects, recipe)? {
+            ChunkList::Listed(chunks) => chunks,
+            ChunkList::Unlisted { why, damaged } => {
+                if damaged && ledger.recipes.get(recipe).is_some_and(|it| it.state == State::Owed) {
+                    eprintln!(
+                        "forklift-aws-lambda: no chunk is served while redacted or withheld recipe {} \
+                        cannot be read: {}",
+                        recipe, why
+                    );
+                    owes_unlisted = true;
+                }
+                continue;
+            }
         };
         let frozen = unnamed.as_ref().filter(|_| round.contains(recipe));
 
@@ -547,6 +575,12 @@ pub fn withheld<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
                 *entry = Withheld::Unavailable;
             }
         }
+    }
+
+    if owes_unlisted {
+        let chunks =
+            objects.kinds(hashes)?.into_iter().filter(|(_, kind)| *kind == Some(ObjectType::Chunk));
+        answer.extend(chunks.map(|(chunk, _)| (chunk, Withheld::Unavailable)));
     }
 
     Ok(answer)
@@ -613,8 +647,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
                 Err(HeadError::retry_after(
                     format!(
-                        "Object {} is a chunk of a redacted or withheld file, and whether anything else in this \
-                        warehouse names it is not decided yet, so it is not served. Try again later.",
+                        "Object {} is or may be a chunk of a redacted or withheld file, and whether this \
+                        warehouse may serve it is not decided yet, so it is not served. Try again later.",
                         hash
                     ),
                     ROUND_RETRY_AFTER_SECONDS,
@@ -722,13 +756,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         self.write_fence(&next, stored.as_deref(), &mut budget)?;
                     }
                     CensusRun::Stopped => return Ok(()),
-                    CensusRun::Failed(why) => {
+                    CensusRun::Failed { why, recipes } => {
                         eprintln!(
                             "forklift-aws-lambda: chunk round {} stopped: its census could not be taken: {}",
                             fence.round, why
                         );
 
-                        if self.back_off(&fence.recipes, now, &mut budget)? {
+                        if self.back_off(&recipes, now, &mut budget)? {
                             self.write_fence(&fence.lowered(), stored.as_deref(), &mut budget)?;
                         }
                     }
@@ -913,15 +947,22 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// Take the census of the round `fence` holds as far as `budget` goes, saving it on the way
-    /// out, and freeze it once finished.
+    /// out, and freeze it once finished. None is taken of a round with a recipe that gives no chunk
+    /// list, and only that recipe is backed off: a round without it, under another number, then
+    /// shares no saved census with a request that still has the list.
     fn run_census(&self, fence: &Fence, budget: &mut Budget) -> HeadResult<CensusRun> {
         if self.objects.work_get(&frozen_name(fence.round)).map_err(HeadError::internal)?.is_some()
         {
             return Ok(CensusRun::Frozen);
         }
 
-        let (lists, _) =
+        let (lists, unlisted) =
             round_chunks(&self.objects, &fence.recipes).map_err(HeadError::internal)?;
+        if !unlisted.is_empty() {
+            let (recipes, why): (Vec<_>, Vec<_>) = unlisted.into_iter().unzip();
+            return Ok(CensusRun::Failed { why: why.join(" "), recipes });
+        }
+        let failed = |why| Ok(CensusRun::Failed { why, recipes: fence.recipes.clone() });
         let wanted: BTreeSet<String> =
             lists.values().flat_map(|chunks| chunks.iter().cloned()).collect();
         // A recipe redacted or withheld is no root's to keep: neither is ever taken back.
@@ -930,23 +971,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             &super::withholding::applying(&self.withheld_listing()?),
         );
 
-        // A census still running holds no verdict, so one this build cannot read is taken again,
-        // never read as some other progress.
-        let saved = self
-            .objects
-            .work_get(&census_name(fence.round))
-            .map_err(HeadError::internal)?
-            .and_then(|bytes| {
-                let read = String::from_utf8(bytes)
-                    .map_err(|_| "it is not text".to_string())
-                    .and_then(|stored| decode::<Census>("chunk census", &stored, CENSUS_VERSION));
-                read.map_err(|why| eprintln!(
-                    "forklift-aws-lambda: the saved census of chunk round {} is taken again: {}",
-                    fence.round, why
-                )).ok()
-            });
-
-        let mut census = match saved {
+        let mut census = match self.saved_census(fence.round)? {
             Some(census) => census,
             None => match self.census_roots() {
                 Ok(frontier) => Census {
@@ -955,7 +980,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     visited: BTreeSet::new(),
                     named: BTreeSet::new(),
                 },
-                Err(why) => return Ok(CensusRun::Failed(why)),
+                Err(why) => return failed(why),
             },
         };
 
@@ -1027,7 +1052,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let done = match walked {
             Ok(done) => done,
-            Err(why) => return Ok(CensusRun::Failed(why)),
+            Err(why) => return failed(why),
         };
 
         if !done {
@@ -1049,6 +1074,29 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             .map_err(HeadError::internal)?;
 
         Ok(CensusRun::Frozen)
+    }
+
+    /// The census of `round` an earlier request saved part way. It holds no verdict, so one this
+    /// build cannot read is taken again, never read as some other progress.
+    fn saved_census(&self, round: u64) -> HeadResult<Option<Census>> {
+        let Some(bytes) =
+            self.objects.work_get(&census_name(round)).map_err(HeadError::internal)?
+        else {
+            return Ok(None);
+        };
+
+        let read = String::from_utf8(bytes)
+            .map_err(|_| "it is not text".to_string())
+            .and_then(|stored| decode::<Census>("chunk census", &stored, CENSUS_VERSION));
+
+        Ok(read
+            .map_err(|why| {
+                eprintln!(
+                    "forklift-aws-lambda: the saved census of chunk round {} is taken again: {}",
+                    round, why
+                )
+            })
+            .ok())
     }
 
     /// Where a census starts: every pallet's head, live or a tombstone, meta pallets' included,
@@ -1083,17 +1131,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(bool)` - Whether the round is settled; `false` when time ran out first.
     fn delete_round(&self, fence: &Fence, now: u64, budget: &mut Budget) -> HeadResult<bool> {
         let unnamed = read_frozen(&self.objects, fence.round).map_err(HeadError::internal)?;
-        let (lists, lacking) =
+        let (lists, mut refused) =
             round_chunks(&self.objects, &fence.recipes).map_err(HeadError::internal)?;
 
-        let mut refused: BTreeMap<String, String> = BTreeMap::new();
-        for recipe in lacking {
+        for (recipe, why) in &refused {
             eprintln!(
-                "forklift-aws-lambda: the object of redacted recipe {} in chunk round {} is missing, so its \
-                chunks cannot be found",
-                recipe, fence.round
+                "forklift-aws-lambda: the chunks of redacted recipe {} in chunk round {} cannot be found: {}",
+                recipe, fence.round, why
             );
-            refused.insert(recipe, "its object is missing".to_string());
         }
 
         for chunk in &unnamed {
@@ -1191,6 +1236,164 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Status;
+    use crate::memory::{MemoryObjectStore, MemoryRefStore};
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::blob::Blob;
+    use forklift_core::model::chunk::Chunk;
+    use forklift_core::model::recipe::{Recipe, RecipeChunk};
+
+    /// A head over a served warehouse that names nothing, whose rounds wait for nothing.
+    fn an_empty_head() -> Head<MemoryObjectStore, MemoryRefStore> {
+        let format = crate::format::AWS_FORMAT.to_string();
+        let refs = MemoryRefStore::from_items(&[("format".into(), "state".into(), format)])
+            .expect("a served store");
+
+        Head::new(MemoryObjectStore::new(), refs).with_chunk_round_wait(0)
+    }
+
+    /// Store a chunk of `text`, and give its hash.
+    fn a_chunk(head: &Head<MemoryObjectStore, MemoryRefStore>, text: &str) -> String {
+        let chunk = LooseObjectBuilder::build_chunk(&Chunk { content: text.as_bytes().to_vec() });
+        head.objects.put_verified(&chunk.hash, &chunk.content).expect("a chunk");
+        chunk.hash
+    }
+
+    /// The recipe of a file of the one chunk `hash`: its own hash, and its bytes.
+    fn a_recipe_of(hash: &str) -> (String, Vec<u8>) {
+        let recipe = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: hash.to_string(),
+            total_size: 1,
+            chunks: vec![RecipeChunk { hash: hash.to_string(), size: 1 }],
+        });
+        (recipe.hash, recipe.content)
+    }
+
+    /// An entry due now, whose late round is not.
+    fn due(state: State) -> Journal {
+        let applied_at = epoch_seconds(SystemTime::now());
+        Journal { state, applied_at, next_round_after: 1, settled_round: None, refusals: 0 }
+    }
+
+    /// Plant `entries` as the whole ledger.
+    fn plant_ledger(
+        head: &Head<MemoryObjectStore, MemoryRefStore>,
+        entries: impl IntoIterator<Item = (String, Journal)>,
+    ) {
+        let recipes = entries.into_iter().collect();
+        let ledger = encode(&Ledger { version: LEDGER_VERSION, recipes }).expect("a ledger");
+        head.refs.edit_row("chunk-ledger", Some(&ledger));
+    }
+
+    /// A recipe damaged in place decides nothing: no round deletes what its bytes list, and while
+    /// its own chunks are owed every chunk object is withheld, and nothing else is. Like a lost one,
+    /// it is backed off alone, and the next round takes the other recipes. Mended, its chunks are
+    /// deleted, and a whole object that is no recipe withholds nothing.
+    // Revert: parse the bytes without checking them → the blob is deleted → red. Revert: pass a
+    // damaged recipe over as an absent one → its chunk is served → red. Revert: withhold whatever
+    // the kind → the blob is refused → red. Revert: back off the whole round → the other recipe's
+    // chunk stays → red. Revert: take the census without the unlisted recipe → the others go in its
+    // round → red. Revert: count a whole object of another kind as damaged → the unrelated chunk is
+    // refused at the end → red.
+    #[test]
+    fn a_recipe_without_its_chunk_list_deletes_nothing_and_holds_up_no_other() {
+        for (case, state, damaged, withheld) in [
+            ("another list", State::Owed, true, true),
+            ("no recipe", State::Owed, true, true),
+            ("another list, late", State::Late, true, false),
+            ("lost", State::Owed, false, false),
+        ] {
+            let head = an_empty_head();
+            let blob = LooseObjectBuilder::build_blob(&Blob { content: case.into() });
+            head.objects.put_verified(&blob.hash, &blob.content).expect("a blob");
+            let own = a_chunk(&head, &format!("{}: its own", case));
+            let others = a_chunk(&head, &format!("{}: the other's", case));
+            let kept = a_chunk(&head, &format!("{}: unrelated", case));
+            let (recipe, bytes) = a_recipe_of(&own);
+            let (other, other_bytes) = a_recipe_of(&others);
+            head.objects.put_verified(&other, &other_bytes).expect("a recipe");
+            if damaged {
+                let listing = a_recipe_of(&blob.hash).1;
+                head.objects.damage(&recipe, if case == "no recipe" { b"none" } else { &listing });
+            }
+            plant_ledger(&head, [(recipe.clone(), due(state)), (other.clone(), due(State::Owed))]);
+
+            head.advance_round().unwrap_or_else(|failed| panic!("{}: {}", case, failed.message));
+
+            let stored = |hash: &str| head.objects.exists(hash).expect("exists");
+            assert!(stored(&blob.hash), "{}: a blob the damage lists is kept", case);
+            assert!(stored(&own) && !stored(&others), "{}: only the other's chunk goes", case);
+            let fence = read_fence(&head.refs).expect("a fence").1;
+            assert_eq!(
+                (fence.phase, fence.round),
+                (Phase::Down, 2),
+                "{}: a round of its own",
+                case
+            );
+            let ledger = read_ledger(&head.refs).expect("a ledger").1.recipes;
+            assert_eq!((ledger[&recipe].state, ledger[&recipe].refusals), (state, 1), "{}", case);
+            assert_eq!(ledger[&other].state, State::Late, "{}", case);
+
+            for chunk in [&own, &kept] {
+                match head.object_get(chunk) {
+                    Ok(_) => assert!(!withheld, "{}: a chunk is served", case),
+                    Err(refused) => {
+                        assert!(withheld, "{}: {}", case, refused.message);
+                        assert_eq!(refused.status, Status::ServiceUnavailable, "{}", case);
+                    }
+                }
+            }
+            assert!(head.object_get(&blob.hash).is_ok(), "{}: a blob is served", case);
+            let asked = [own.clone(), blob.hash.clone()];
+            let listed = head.missing(&asked).expect("missing");
+            assert_eq!(listed, asked[..usize::from(withheld)], "{}", case);
+
+            head.objects.damage(&recipe, &bytes);
+            let no_recipe = (blob.hash.clone(), due(State::Owed));
+            plant_ledger(&head, [(recipe.clone(), due(state)), no_recipe]);
+            head.advance_round().unwrap_or_else(|failed| panic!("{}: {}", case, failed.message));
+            assert!(!stored(&own), "{}: mended, its chunk is deleted", case);
+            assert!(head.object_get(&kept).is_ok(), "{}: and the others are served", case);
+        }
+    }
+
+    /// A recipe damaged after its round's census keeps its deletion owed, and the round still ends.
+    /// Until then another chunk is withheld while the recipe is `owed`, and served while `late`.
+    // Revert: fail the delete over it → the fence stays up → red. Revert: settle it as deleted →
+    // it is `late` → red. Revert: withhold over a `late` recipe too → the other chunk is refused →
+    // red.
+    #[test]
+    fn a_recipe_damaged_after_its_census_stays_owed_and_the_round_ends() {
+        let head = an_empty_head();
+        let own = a_chunk(&head, "found unnamed before the damage");
+        let (recipe, _) = a_recipe_of(&own);
+        head.objects.damage(&recipe, b"none");
+        let kept = a_chunk(&head, "unrelated to the damage");
+        let fence = Fence {
+            round: 1,
+            phase: Phase::Deleting,
+            recipes: vec![recipe.clone()],
+            ..Fence::none()
+        };
+        head.refs.edit_row("chunk-fence", Some(&encode(&fence).expect("a fence")));
+        let frozen = Frozen { version: CENSUS_VERSION, unnamed: BTreeSet::from([own.clone()]) };
+        let frozen = encode(&frozen).expect("a census");
+        head.objects.work_create(&frozen_name(1), frozen.as_bytes()).expect("a census");
+
+        for (state, served) in [(State::Late, true), (State::Owed, false)] {
+            plant_ledger(&head, [(recipe.clone(), due(state))]);
+            let asked = std::slice::from_ref(&kept);
+            let refused = withheld(&head.objects, &head.refs, asked).expect("the gate");
+            assert_eq!(refused.is_empty(), served, "{:?}", state);
+        }
+
+        head.advance_round().expect("the round ends");
+
+        assert!(!head.objects.exists(&own).expect("exists"), "its census had decided");
+        assert_eq!(read_fence(&head.refs).expect("a fence").1.phase, Phase::Down);
+        let ledger = read_ledger(&head.refs).expect("a ledger").1.recipes;
+        assert_eq!((ledger[&recipe].state, ledger[&recipe].refusals), (State::Owed, 1));
+    }
 
     #[test]
     fn a_refused_recipe_backs_off_from_an_hour_doubling_to_a_day() {

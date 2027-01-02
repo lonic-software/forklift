@@ -399,6 +399,20 @@ recipe object is deleted, and only then is the redaction `deleted`. A delete S3 
 and that recipe waits an hour for its next round, twice that after each further refusal, up to a
 day; it stays `deletion_owed` meanwhile. Rounds run only when a request reaches the warehouse.
 
+While a recipe is in `chunk-ledger`, if its object is lost, damaged (its bytes no longer match its
+hash) or in a form this build cannot read, it gives no chunk list, so no census is taken for it: the
+function logs why, and the recipe backs off as after a refused delete, while the others go on. If a
+damaged or unreadable one still owes its first round, any chunk in the warehouse may be one of its
+own, so **every** chunk object answers `503` and is left out of `batch`; files stored whole are
+served. A function instance that read the list before the damage may go on using it until it is
+recycled.
+
+To end that, restore the object at `objects/{warehouse}/{hash}` from a copy whose bytes match its
+hash, with its `x-amz-meta-forklift-kind: recipe` metadata, or deploy a build that reads it. Its own
+chunks are then withheld until its next round, up to a day later, deletes them. Deleting the damaged
+object instead ends the `503`s by serving all chunks again, the redacted file's own among them, and
+its redaction stays `deletion_owed`.
+
 ### Event notification wiring
 
 Configure S3 Event Notifications (bucket-level, or EventBridge if you prefer) for

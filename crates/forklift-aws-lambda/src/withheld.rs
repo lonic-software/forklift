@@ -88,7 +88,7 @@ pub struct WithheldItem {
     /// Whether the store lacked the object when the item was settled, so it was settled as a blob
     /// without one: what settling saw, kept after the late step deletes a blob that landed since.
     /// A recipe, tree, parcel or chunk a racing upload lands later is settled again as what it
-    /// is, which clears it.
+    /// is, which clears it, and so is a hash the chunk ledger holds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub absent: bool,
 
@@ -97,8 +97,9 @@ pub struct WithheldItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub never_applies: bool,
 
-    /// Whether the store held the content as a recipe when it was settled. The write that sets it
-    /// journals the recipe in the chunk ledger in the same transaction.
+    /// Whether the store held the content as a recipe when it was settled, or the late step found
+    /// the chunk ledger holding it as one. The write that sets it journals the recipe in the chunk
+    /// ledger in the same transaction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recipe: bool,
 
@@ -114,8 +115,8 @@ pub struct WithheldItem {
 
     /// For a recipe, the digest of its ordered chunk list that a chunk-list redaction compares
     /// (`forklift_core::util::withholding::recipe_digest`), taken from the head's own copy of the
-    /// recipe while it held one: by settling, by the deletion step's re-settle of an item settled
-    /// while the store lacked the object, or by the chunk ledger before it deletes the recipe; or
+    /// recipe while it held one: by settling, by the deletion step's re-settle of an item as a
+    /// recipe, or by the chunk ledger before it deletes the recipe; or
     /// from the copy an uploader sent the digest intake, which is read once and never kept.
     /// Absent while no copy was at hand, and for content the store holds as a blob: read as not
     /// known. The intake records it on any item that applies and has none, and changes nothing
