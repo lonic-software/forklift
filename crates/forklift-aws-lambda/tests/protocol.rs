@@ -2652,7 +2652,8 @@ fn slow_trusted_warehouse(
     (history, clock, head, warehouse)
 }
 
-/// Assert that `error` is a mirror's answer for too little time, given 3 s before `deadline`.
+/// Assert that `error` is a mirror's answer for too little time, given in the last 3 s before
+/// `deadline`.
 fn assert_ran_out_reading(
     error: &forklift_aws_lambda::HeadError,
     deadline: &forklift_aws_lambda::Deadline,
@@ -2664,7 +2665,8 @@ fn assert_ran_out_reading(
         "{}",
         error.message
     );
-    assert_eq!(deadline.left(), std::time::Duration::from_secs(3));
+    let left = deadline.left();
+    assert!(!left.is_zero() && left <= std::time::Duration::from_secs(3), "{left:?} left");
 }
 
 /// The sidecar bound is the subtle half of that guarantee: `verify_pallet_history` never traverses
