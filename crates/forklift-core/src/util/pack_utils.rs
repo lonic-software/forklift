@@ -11396,8 +11396,7 @@ pub(crate) mod tests {
     /// `MAX_RECONSTRUCT_DEPTH` fails with the depth-limit error, and one exactly at the limit reads
     /// back: the recursion to the limit fits that stack, so the backstop is reached as an error and
     /// not as a stack overflow, which aborts the process. Both reads start beneath 4 MiB of used
-    /// stack, standing in for the frames above a real read (the async entry point, the command,
-    /// clap's), so the test pins headroom and not only a fit at the top of a fresh thread. In a
+    /// stack, standing in for the frames above a real read, so the test pins headroom too. In a
     /// debug build the failing read was measured at about 7.5 MiB and the at-limit read under
     /// 4 MiB: the at-limit read succeeds on the unverified attempt, while the failing one also
     /// redoes the chain on the verified route, the deeper of the two. The past-limit read goes
@@ -11583,9 +11582,9 @@ pub(crate) mod tests {
     }
 
     /// What a read remembers of failed bases never hides a copy that can serve it. Random stores of
-    /// a few objects, each with up to three copies (whole, damaged or a delta on any object, itself
-    /// included) spread over three packs: a read succeeds exactly when the object can be rebuilt,
-    /// worked out here by adding whatever stands on an object already known to be good.
+    /// a few objects, each with up to three copies (whole or a delta on any object, itself included,
+    /// and either of them sometimes damaged) spread over three packs: a read succeeds exactly when
+    /// the object can be rebuilt, worked out here by adding whatever stands on a good object.
     ///
     /// Revert: `read_delta_base` keeps the failures found beneath a base that then reads → an
     /// object that can be rebuilt fails → red.
@@ -11617,6 +11616,10 @@ pub(crate) mod tests {
                         3 if random(2) == 0 => {
                             good[i] = true;
                             full_record(&contents[i])
+                        }
+                        4..=6 => {
+                            let base = random(OBJECTS);
+                            delta_record(&hashes[base], &contents[base], b"damaged")
                         }
                         _ => {
                             let base = random(OBJECTS);
