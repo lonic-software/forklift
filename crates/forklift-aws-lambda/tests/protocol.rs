@@ -2541,6 +2541,81 @@ fn the_mirror_reads_a_wide_history_in_rounds() {
     assert_eq!(rounds.load(Ordering::Relaxed), 12);
 }
 
+/// A round of reads holds at most 16 MiB of objects.
+// Revert: read a round with no limit → one round for the files → red.
+#[test]
+fn a_round_of_the_mirror_holds_16_mib() {
+    let rounds = Arc::new(AtomicU64::new(0));
+    let counter = rounds.clone();
+    let store = MemoryObjectStore::new().on_read(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let head = Head::new(store, MemoryRefStore::new());
+    let files = ["a", "b", "c"].map(|name| gate_file(&head, name, &name.repeat(6 * 1024 * 1024)));
+    let top = gate_parcel(&head, &[], files.to_vec());
+
+    rounds.store(0, Ordering::Relaxed);
+    let mut mirror = Mirror::default();
+    Scratch::new()
+        .expect("scratch")
+        .scoped(|| materialize(&head.objects, &top, true, None, &mut mirror))
+        .expect("mirror the history");
+
+    assert_eq!(mirror.met().len(), 5, "the parcel, its tree and the files");
+    // The parcel, its tree, two files, the third file, and the signature.
+    assert_eq!(rounds.load(Ordering::Relaxed), 5);
+}
+
+/// A parcel's missing signature is asked for again by every request, so the signatures are read
+/// last: a request that runs out of time has spent none on them before the rest was read. Where no
+/// audit reads them, they are not asked for at all.
+// Revert: read the signatures before the trees → the file is not there → red. Revert: read them for
+// a user pallet of a warehouse without trust → red.
+#[test]
+fn signatures_are_read_last_and_only_for_an_audit_of_them() {
+    let clock = TestClock::new();
+    let slow = clock.clone();
+    let store =
+        MemoryObjectStore::new().on_read(move || slow.pass(std::time::Duration::from_secs(1)));
+    let head = Head::new(store, MemoryRefStore::new());
+    let file = gate_file(&head, "f.txt", "unsigned\n");
+    let blob = file.hash.clone();
+    let top = gate_parcel(&head, &[], vec![file]);
+
+    // Time for three rounds: the parcel, its tree and the file.
+    let deadline = clock.deadline_in(std::time::Duration::from_secs(6));
+    Scratch::new().expect("scratch").scoped(|| {
+        let mut mirror = Mirror::until(Some(deadline.clone()));
+        let error = materialize(&head.objects, &top, true, None, &mut mirror)
+            .expect_err("no time for the signature");
+        assert_ran_out_reading(&error, &deadline);
+        assert!(file_utils::does_object_exist(&blob).expect("look"), "the file was read first");
+    });
+    assert_eq!(head.objects.signature_reads(), 0);
+
+    let request = RefUpdateRequest { old_head: None, new_head: top, tombstone: None };
+    head.ref_update(&Principal::Static, "main", &request).expect("an untrusted push");
+    assert_eq!(head.objects.signature_reads(), 0, "no audit reads a signature here");
+}
+
+/// A bulk read ahead that meets an object it cannot store still reads the later rounds ahead.
+// Revert: stop at the first failed round → red.
+#[test]
+fn a_read_ahead_outlives_a_failed_round() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let damaged = "a".repeat(64);
+    head.objects.plant_unreadable(&damaged, b"not an object");
+    let mut hashes = vec![damaged];
+    hashes.extend((0..129).map(|n| gate_file(&head, "f", &format!("{n}\n")).hash));
+
+    Scratch::new().expect("scratch").scoped(|| {
+        MirroredObjects::new(&head.objects).prefetch(&hashes);
+        for hash in &hashes[64..] {
+            assert!(file_utils::does_object_exist(hash).expect("look"), "{hash} was not read");
+        }
+    });
+}
+
 /// A trusted update whose history cannot be read within one request is answered `503` with
 /// `Retry-After` while there is still time to answer, with nothing changed. What was read stays in
 /// the warm container's scratch, so repeating the same request gets it through, and an update whose

@@ -482,6 +482,19 @@ run "c10_control_plane_timeout_above_ceiling_rejected" {
   ]
 }
 
+# A ref update keeps 3 seconds to answer in (`MIRROR_ANSWER_RESERVE`), so 3 leaves none to read in.
+run "control_plane_timeout_within_the_answer_reserve_rejected" {
+  command = plan
+
+  variables {
+    control_plane_timeout_s = 3
+  }
+
+  expect_failures = [
+    var.control_plane_timeout_s,
+  ]
+}
+
 # ---------------------------------------------------------------------------------------------
 # C12/C13 — create_api (added 2026-07-26): an internal, test-harness-only toggle that skips the
 # HTTP API entirely (Layer 2's LocalStack CI needs this, since LocalStack

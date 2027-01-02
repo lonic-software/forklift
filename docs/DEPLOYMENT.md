@@ -274,10 +274,13 @@ verifier for visibility into anything that exhausts its retries.
 **A long history on a cold container.** Before the audit, the head copies what it reads into
 `/tmp`: for a trusted warehouse, the whole office history, and for the pallet, every parcel. It
 reads up to 64 objects at a time, but a straight chain still costs one round trip per parcel, since
-a parent cannot be asked for before its child is read. Within 3 s of the invocation's deadline it
-starts no further read and answers `503` with `Retry-After`, having changed nothing. The client
+a parent cannot be asked for before its child is read. If something is still to be copied within 3 s
+of the invocation's deadline, it answers `503` with `Retry-After`, having changed nothing. The client
 sends the request again by itself for up to two minutes, and a try the same container answers goes on
-from what it already holds. A `PUT /v1/trust` with `adopts` reads the history it adopts the same way.
+from what it already holds. Only signatures a parcel does not have are asked for again each time, up
+to 64 at once, and only where the audit reads them: in a warehouse with trust set up, and for a
+metadata pallet. The audit that follows the copy does not watch the deadline. A `PUT /v1/trust` with
+`adopts` reads the history it adopts the same way.
 
 `POST /v1/holds/{name}` needs no headroom of its own. Its ancestry walk reads parcels
 from S3 in concurrent rounds of up to 64, taken from the front of the walk. A straight chain of

@@ -1255,7 +1255,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         });
 
         scratch.scoped(|| -> HeadResult<()> {
-            let mut mirror = Mirror::until(self.deadline.clone());
+            let mut mirror =
+                Mirror::until(self.deadline.clone()).with_signatures(anchor.is_some() || is_meta);
 
             // On a trusted warehouse the office chain must be readable (it carries the keys
             // that verify every other pallet). Its "blobs" are tracked-metadata records the

@@ -182,6 +182,9 @@ pub struct Mirror {
     /// When the invocation must have answered by. `None` reads for as long as it takes.
     deadline: Option<Deadline>,
 
+    /// Leave the signature sidecars out.
+    skips_signatures: bool,
+
     /// Trees and file blobs this pass has mirrored and read whole.
     objects: HashSet<String>,
 
@@ -193,9 +196,14 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    /// A pass that starts no read of the store within [`MIRROR_ANSWER_RESERVE`] of `deadline`.
+    /// A pass that starts no round of reads within [`MIRROR_ANSWER_RESERVE`] of `deadline`.
     pub fn until(deadline: Option<Deadline>) -> Mirror {
         Mirror { deadline, ..Mirror::default() }
+    }
+
+    /// Mirror signature sidecars only if `read`: whether the audit this pass is for reads them.
+    pub fn with_signatures(self, read: bool) -> Mirror {
+        Mirror { skips_signatures: !read, ..self }
     }
 
     /// Refuse another round of reads once too little of the invocation is left for one. The
@@ -228,24 +236,19 @@ impl Mirror {
 /// Mirror into the current scratch (the caller must already be inside [`Scratch::scoped`])
 /// every object the audit reads while walking the closure of `head`.
 ///
-/// `include_file_blobs` is `true` for a meta pallet (the office), whose "blobs" are the
-/// tracked-metadata records that `verify_office_chain` reads; it is `false` for a working
-/// pallet, whose blobs are file content the audit only existence-checks — those stay in
-/// the object store and are answered by [`ObjectStore::exists`].
+/// `include_file_blobs` is `true` for a meta pallet, whose "blobs" are the tracked-metadata
+/// records the audit reads; a working pallet's are file content it only existence-checks, which
+/// stays in the object store.
 ///
-/// `known_complete` is the pallet's current head: everything reachable from it was audited
-/// when it was committed. Below it the walk mirrors parcel *bodies* only — the closure
-/// check still reads them (see the module docs) — and skips the trees, blobs and sidecars
-/// that make the mirror expensive. `None` mirrors everything, for a pallet creation and for
-/// the office chain.
+/// `known_complete` is the pallet's current head, audited when it was committed. Below it only
+/// parcel *bodies* are mirrored, which the closure check still reads (see the module docs). `None`
+/// mirrors everything, for a pallet creation and for the office chain.
 ///
 /// Objects the store lacks are skipped rather than erroring: the subsequent
 /// `verify_parcel_closure` produces the authoritative "history incomplete" diagnostic.
 ///
-/// The store is read in bulk: the parcels one generation at a time, since only a parcel names its
-/// parents, then every signature, then the trees and blobs of all those parcels one level at a
-/// time. So a straight history costs one round trip per parcel, and one per [`MIRROR_ROUND`] of
-/// whatever else it is made of.
+/// A straight history costs one round trip per parcel, since only a parcel names its parents, and
+/// one per [`MIRROR_ROUND`] of whatever else it is made of.
 ///
 /// Answers `503` with `Retry-After` when `mirror`'s deadline comes too near first.
 pub fn materialize(
@@ -304,13 +307,16 @@ pub fn materialize(
         }
     }
 
+    materialize_trees(store, trees, include_file_blobs, mirror)?;
+
     // Exactly the parcels `verify_pallet_history` will check. It never traverses *through* the
     // bound (it skips it before enqueueing its parents), so the set it discovers is the set reached
     // here with `full` still set — which is why a sidecar below the bound is never read, and never
     // fetched.
-    mirror_signatures(store, &expanded, mirror)?;
-
-    materialize_trees(store, trees, include_file_blobs, mirror)
+    //
+    // After the trees: a scratch cannot record that a parcel has no sidecar, so a repeated request
+    // asks for the missing ones again, and must not spend its time on that before the rest is read.
+    mirror_signatures(store, &expanded, mirror)
 }
 
 /// Mirror one parcel's whole tree, blobs included: the state a meta pallet's content
@@ -429,7 +435,10 @@ impl WalkObjects for MirroredObjects<'_> {
 
     fn prefetch(&self, hashes: &[String]) {
         // Best effort: an object this fails to mirror is fetched again, or reported, by its read.
-        let _ = mirror_objects(self.store, hashes, &Mirror::default());
+        // Round by round, so a failed read costs its own round at most.
+        for round in hashes.chunks(MIRROR_ROUND) {
+            let _ = mirror_objects(self.store, round, &Mirror::default());
+        }
     }
 }
 
@@ -504,6 +513,10 @@ fn mirror_signatures(
     parcels: &[String],
     mirror: &Mirror,
 ) -> HeadResult<()> {
+    if mirror.skips_signatures {
+        return Ok(());
+    }
+
     let mut absent = Vec::new();
     for hash in parcels {
         if sign_utils::load_raw_parcel_signature(hash).map_err(HeadError::internal)?.is_none() {

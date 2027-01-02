@@ -847,8 +847,8 @@ message says which kind of `503` it is for a person reading it; nothing in the s
 distinguishes the kinds the commit ends in, and a client must not parse the message to decide.
 
 The same head answers `503` with `Retry-After: 1` when its invocation has too little time left to
-read the history these checks need. That one is sent before the commit is tried: nothing was
-changed, and the client sends the identical request again without fetching first.
+read the history these checks need. No commit of that request has landed: nothing was changed, and
+the client sends the identical request again without fetching first.
 
 The consequence, stated plainly: a remote that has *lost* an object behind `old_head` no
 longer fails at ref-update time. It never failed on a lost tree or blob behind it either —
