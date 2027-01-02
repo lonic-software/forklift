@@ -8750,14 +8750,23 @@ fn an_object_damaged_before_its_redaction_applies_is_deleted_as_what_the_redacti
     assert!(wrong.is_empty(), "{:#?}", wrong);
 }
 
+/// What [`small_recipe_leak`] set up.
+struct SmallRecipeLeak {
+    _area: Area,
+    head: Head<MemoryObjectStore, MemoryRefStore>,
+    /// The redacted recipe's hash, and its object.
+    recipe: String,
+    bytes: Vec<u8>,
+    /// The one chunk the recipe lists.
+    own: String,
+    /// A chunk it does not list.
+    other: String,
+}
+
 /// A head that records the redaction of a small recipe, and holds it, its one chunk and a chunk it
-/// does not list: the area, the head, the recipe with its bytes, its own chunk and the other. A
-/// recipe's chunk list is cached by its hash for the whole process, so each test passes a `seed` no
-/// other uses.
-fn small_recipe_leak(
-    name: &str,
-    seed: &str,
-) -> (Area, Head<MemoryObjectStore, MemoryRefStore>, (String, Vec<u8>), String, String) {
+/// does not list. A recipe's chunk list is cached by its hash for the whole process, so each test
+/// passes a `seed` no other uses.
+fn small_recipe_leak(name: &str, seed: &str) -> SmallRecipeLeak {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::model::{chunk::Chunk, recipe::Recipe, recipe::RecipeChunk};
 
@@ -8771,7 +8780,8 @@ fn small_recipe_leak(
         total_size: size,
         chunks: vec![RecipeChunk { hash: own.hash.clone(), size }],
     });
-    let digest = forklift_core::util::redaction_utils::chunk_list_digest(&[own.hash.clone()]);
+    let digest =
+        forklift_core::util::redaction_utils::chunk_list_digest(std::slice::from_ref(&own.hash));
     let area = Area::new(name);
     let recorded = recorded_by_hand(&area, &recipe.hash, Some(digest));
     let head = head_recording(MemoryObjectStore::new(), &recorded);
@@ -8779,7 +8789,14 @@ fn small_recipe_leak(
         head.objects.put_verified(&object.hash, &object.content).expect("put");
     }
 
-    (area, head, (recipe.hash, recipe.content), own.hash, other.hash)
+    SmallRecipeLeak {
+        _area: area,
+        head,
+        recipe: recipe.hash,
+        bytes: recipe.content,
+        own: own.hash,
+        other: other.hash,
+    }
 }
 
 /// A redaction applies over an item that says the chunk ledger already finished with the recipe,
@@ -8794,7 +8811,7 @@ fn a_redaction_applying_after_a_withhold_deleted_the_recipe_deletes_what_is_stor
         head.refs.get_item(ItemKey::ChunkLedger).expect("the ledger").unwrap_or_default()
     };
 
-    let (_area, head, (recipe, _), own, other) =
+    let SmallRecipeLeak { _area, head, recipe, own, other, .. } =
         small_recipe_leak("redaction-after-withhold", "stored again after a withhold");
     plant_item(&head.refs, &recipe, item);
     assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
@@ -8806,7 +8823,7 @@ fn a_redaction_applying_after_a_withhold_deleted_the_recipe_deletes_what_is_stor
     assert!(after.contains(r#""swept":true"#) && after.contains(r#""recipe":true"#), "{}", after);
     assert!(!after.contains("recipe_deleted"), "the ledger owes it again: {}", after);
 
-    let (_area, head, (recipe, _), _, other) =
+    let SmallRecipeLeak { _area, head, recipe, other, .. } =
         small_recipe_leak("redaction-after-withhold-damaged", "damaged after a withhold");
     head.objects.damage(&recipe, b"not the recipe");
     plant_item(&head.refs, &recipe, item);
@@ -8822,7 +8839,7 @@ fn a_redaction_applying_after_a_withhold_deleted_the_recipe_deletes_what_is_stor
 // Revert: type the object by its header alone → the redaction does not apply → red.
 #[test]
 fn a_recipe_damaged_before_its_redaction_and_restored_is_deleted_with_its_chunks() {
-    let (_area, head, (recipe, bytes), own, other) =
+    let SmallRecipeLeak { _area, head, recipe, bytes, own, other } =
         small_recipe_leak("redaction-restored", "damaged and restored");
     head.objects.damage(&recipe, b"not the recipe");
     let head = head.with_chunk_round_wait(0);
