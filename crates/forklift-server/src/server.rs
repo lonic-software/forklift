@@ -13471,7 +13471,8 @@ mod tests {
     /// handshake saw the apply owed is listed applied.
     ///
     /// Revert: swap the list and the look at whether an apply is owed, around the checkpoint between
-    /// them → the first is `pending` → red. Read the applied record before looking → the second is `pending` → red.
+    /// them → the first is `pending` → red. Read the applied record before looking → the second is
+    /// `undecided` → red.
     #[test]
     fn a_handshake_lists_no_redaction_pending_that_moved_meanwhile() {
         use forklift_core::util::redaction_utils::{Redaction, record_redaction};

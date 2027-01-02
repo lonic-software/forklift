@@ -447,9 +447,9 @@ by `lift` to negotiate what to upload. A withheld hash is never listed, held or 
 remote stores only as a delta whose base it has lost counts as one it does not have, here and in
 `upload-targets`, and its upload is stored.
 
-A chunk of a redacted or withheld file is listed for as long as `GET` does not serve it. On the
-serverless head that includes one it has not decided yet, which `GET` answers `503`, so a client about
-to free its own copy keeps it. `upload-targets` there answers such a chunk `present` while it is
+Any other chunk of a redacted or withheld file is listed while the head withholds it to delete that
+file's chunks. On the serverless head that includes one it has not decided yet, which `GET` answers
+`503`, so a client about to free its own copy keeps it. `upload-targets` there answers such a chunk `present` while it is
 stored.
 
 ### `POST /v1/objects/upload-targets` (additive; storage-backed heads)

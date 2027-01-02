@@ -449,17 +449,19 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let withholding = self.withholding()?;
         let withheld_content = withholding.applying();
 
+        // A chunk withheld for a round is listed, one not yet decided too: a client frees its own
+        // copy of what is not listed, and the round may still delete the one here. Read before the
+        // probe: after it, a round that ended in between would leave a chunk it deleted both found
+        // and no longer withheld.
+        let withheld =
+            chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
+
         let mut absent: HashSet<String> = self
             .objects
             .objects_missing(hashes)
             .map_err(HeadError::internal)?
             .into_iter()
             .collect();
-
-        // A chunk `GET` refuses is listed, one not yet decided too: a client frees its own copy of
-        // what is not listed, and the round may still delete the one here.
-        let withheld =
-            chunks::withheld(&self.objects, &self.refs, hashes).map_err(HeadError::internal)?;
         absent.extend(withheld.into_keys());
 
         Ok(hashes

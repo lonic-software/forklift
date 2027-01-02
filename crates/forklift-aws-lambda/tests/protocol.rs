@@ -7233,8 +7233,8 @@ fn assert_gone(err: &forklift_aws_lambda::error::HeadError, hash: &str) {
 }
 
 /// Where the handshake says the redaction of `hash` stands.
-fn served_state(
-    head: &Head<MemoryObjectStore, MemoryRefStore>,
+fn served_state<O: ObjectStore, R: RefStore>(
+    head: &Head<O, R>,
     hash: &str,
 ) -> Option<ServedRedactionState> {
     let info = head.handshake().expect("handshake");
@@ -8240,6 +8240,115 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
     assert!(ledger.contains(r#""recipes":{}"#), "{}", ledger);
     assert!(head.objects.exists(&shared[0]).expect("exists"));
     assert!(served(&head, &shared[0]), "a chunk the kept file names is still served");
+}
+
+/// A store whose next presence probe is met by the end of a chunk round: just after it answers, the
+/// chunk in `deletes` is deleted, the recipes are settled and the fence is lowered.
+struct RoundEndsAfterTheProbe {
+    inner: MemoryObjectStore,
+    refs: Arc<MemoryRefStore>,
+    deletes: std::sync::Mutex<Option<String>>,
+}
+
+impl ObjectStore for RoundEndsAfterTheProbe {
+    fn exists(&self, hash: &str) -> Result<bool, String> {
+        self.inner.exists(hash)
+    }
+
+    fn objects_missing(&self, hashes: &[String]) -> Result<Vec<String>, String> {
+        let missing = self.inner.objects_missing(hashes)?;
+        let Some(chunk) = self.deletes.lock().expect("lock").take() else {
+            return Ok(missing);
+        };
+
+        self.inner.delete_canonical(&chunk)?;
+        let item = |key| self.refs.get_item(key).expect("item").expect("a round's item");
+        let (stored_ledger, stored_fence) = (item(ItemKey::ChunkLedger), item(ItemKey::ChunkFence));
+        let mut ledger: serde_json::Value = serde_json::from_str(&stored_ledger).expect("json");
+        let mut fence: serde_json::Value = serde_json::from_str(&stored_fence).expect("json");
+        for journal in ledger["recipes"].as_object_mut().expect("recipes").values_mut() {
+            journal["state"] = "late".into();
+            journal["settled_round"] = fence["round"].clone();
+            journal["next_round_after"] = 99_999_999_999u64.into();
+        }
+        fence["phase"] = "down".into();
+        fence["started"] = 0.into();
+        fence["recipes"] = serde_json::json!([]);
+        let (ledger, fence) = (ledger.to_string(), fence.to_string());
+        let written = self
+            .refs
+            .put_items(
+                &[
+                    ItemWrite {
+                        key: ItemKey::ChunkLedger,
+                        state: &ledger,
+                        expected: Some(&stored_ledger),
+                    },
+                    ItemWrite {
+                        key: ItemKey::ChunkFence,
+                        state: &fence,
+                        expected: Some(&stored_fence),
+                    },
+                ],
+                &forklift_aws_lambda::format::gate(&*self.refs).expect("format gate"),
+            )
+            .expect("write");
+        assert_eq!(written, RedactionWrite::Written);
+
+        Ok(missing)
+    }
+
+    fn objects_staged(&self, session: &str, hashes: &[String]) -> Result<Vec<String>, String> {
+        self.inner.objects_staged(session, hashes)
+    }
+
+    fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.get(hash)
+    }
+
+    fn put_verified(&self, hash: &str, bytes: &[u8]) -> Result<PutOutcome, String> {
+        self.inner.put_verified(hash, bytes)
+    }
+
+    fn get_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.get_signature(parcel_hash)
+    }
+
+    fn put_signature(&self, parcel_hash: &str, bytes: &[u8]) -> Result<SignatureOutcome, String> {
+        self.inner.put_signature(parcel_hash, bytes)
+    }
+}
+
+/// A chunk a round deletes while `missing` is answered is listed, though the probe found it.
+// Revert: probe the store before reading what the round withholds → nothing is listed → red.
+#[test]
+fn missing_lists_a_chunk_a_round_deletes_while_it_is_answered() {
+    let area = Area::new("missing-round-race");
+    let (recorded, main, recipe, own, _shared) = chunked_leak(&area);
+    let refs = Arc::new(MemoryRefStore::new());
+    let head = Head::new(
+        RoundEndsAfterTheProbe {
+            inner: MemoryObjectStore::new(),
+            refs: refs.clone(),
+            deletes: std::sync::Mutex::new(None),
+        },
+        SharedMemoryRefs(refs.clone()),
+    );
+    upload_all(&head, &recorded);
+    plant(&refs, "main", &main);
+    plant_meta(
+        &refs,
+        REDACTIONS_PALLET_NAME,
+        None,
+        &recorded.head_of("@redactions").expect("@redactions"),
+    );
+    assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
+    assert!(head.objects.exists(&own[0]).expect("exists"), "stored when the request starts");
+
+    *head.objects.deletes.lock().expect("lock") = Some(own[0].clone());
+    let asked = std::slice::from_ref(&own[0]);
+    assert_eq!(head.missing(asked).expect("missing"), asked);
+    assert!(!head.objects.exists(&own[0]).expect("exists"), "the round ended meanwhile");
 }
 
 /// A recipe whose round S3 refused a delete of stays owed: once that round is down, its chunks are
