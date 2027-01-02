@@ -491,9 +491,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// - Once it is due, no request begun before the withhold is still running: for a blob not
     ///   kept, walk every meta pallet's history and the adopted history for one naming it, saving
     ///   the walk between requests. Named, it is kept; otherwise its canonical copy is deleted,
-    ///   unless that copy is a recipe that landed after the item was settled: then the item is
-    ///   settled again as a recipe, its digest and its chunk ledger entry in the same write, and
-    ///   the next step takes the recipe's path.
+    ///   unless that copy is a recipe that landed after the item was settled, or the chunk ledger
+    ///   holds the hash: then the item is settled again as a recipe, its digest and its chunk ledger
+    ///   entry in the same write, and the next step takes the recipe's path.
     ///   Either is for good: a meta ref update never comes to name content that is neither
     ///   ([`Head::refuse_meta_naming_withheld`]). Then delete every staged copy again, every response
     ///   bundle written before [`response_cutoff`], and the item's work objects.
@@ -594,6 +594,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Delete the copies the store keeps of `hash`, withheld as `item`, for the step
     /// [`withheld_deletion_step`](Self::withheld_deletion_step) describes.
     ///
+    /// A hash the chunk ledger holds goes down the recipe's path, whatever its bytes say, and is
+    /// asked about at both the moments below.
+    ///
     /// For an item settled while the store lacked the object, it reads the canonical copy's type
     /// before the walk for its keepers and again once the walk is done, whatever it found: a recipe
     /// that a racing upload landed since is never kept or deleted as a blob, so its chunks are
@@ -621,8 +624,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             return Ok(Copies::Done(item.kept));
         }
 
-        // What a copy that landed since settling makes of the item, if anything.
+        // What the chunk ledger, or a copy that landed since settling, makes of the item, if anything.
         let retyped = || -> HeadResult<Option<Copies>> {
+            // Whatever its bytes say: a damaged recipe deleted as a blob would read as lost, which
+            // withholds no chunk.
+            if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
+                return Ok(Some(Copies::Recipe(None)));
+            }
             if !item.absent {
                 return Ok(None);
             }
@@ -652,12 +660,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 Keepers::None => {
                     if let Some(copies) = retyped()? {
                         return Ok(copies);
-                    }
-
-                    // Settled as a blob by a header that damage wrote: deleted, the recipe would read
-                    // as lost, which withholds no chunk.
-                    if super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)? {
-                        return Ok(Copies::Recipe(None));
                     }
 
                     self.objects.delete_canonical(hash).map_err(HeadError::internal)?;
@@ -1408,7 +1410,8 @@ mod tests {
 
     /// A recipe the chunk ledger holds, damaged into a blob before its withhold was settled, is
     /// settled again as a recipe by the late step, and not deleted as a blob is.
-    // Revert: delete it without asking the ledger → red.
+    // Revert: delete it without asking the ledger → red. Revert: ask only after the walk for its
+    // keepers → the walk fails → red.
     #[test]
     fn the_late_step_deletes_no_recipe_the_ledger_holds() {
         use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -1423,6 +1426,8 @@ mod tests {
             head.objects.damage(&hash, &blob.content);
             if held {
                 deleting(&head, &hash, true);
+                // No walk is needed: one would fail on this lost parcel.
+                head.refs.edit_row("pallet#@office", Some(&"b".repeat(64)));
             }
 
             let listed = head.withheld_listing().expect("a listing").remove(0);
