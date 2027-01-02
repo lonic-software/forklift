@@ -555,6 +555,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             targets: BTreeMap::new(),
             direct: Vec::new(),
             withheld: Vec::new(),
+            unjudged: Vec::new(),
         };
 
         // Dedupe, keeping first-occurrence order — the order `present`/`direct` are built in

@@ -552,8 +552,10 @@ The remote refused to move the pallet because part of the new head's history is 
 cannot be read. A lift refused this way has already asked the remote again what it lacks and
 uploaded that, and was refused a second time. Nothing moved, and your warehouse is unchanged. The
 remote may have deleted content it owed a deletion again as the lift ran, or failed to read its own
-store for a moment: run `forklift lift` again. If it is refused the same way each time, the
-remote's store is damaged or lost content, and only whoever runs it can repair it.
+store for a moment: run `forklift lift` again. A `forklift-server` that holds a damaged copy of an
+object the lift offers asks for it again and replaces it. If the lift is refused the same way each
+time, the remote's store has damage or a loss that the lift does not repair, and only whoever runs
+it can.
 
 ### `config_damaged` (exit 65)
 

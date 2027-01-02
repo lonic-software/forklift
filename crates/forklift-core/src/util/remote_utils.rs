@@ -27,7 +27,7 @@ use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::{
     audit_utils, bundle_utils, config_utils, fetch_ledger, file_utils, held_heads, merge_utils,
     meta_tree, object_utils, office_utils, origin_utils, pack_utils, pallet_utils, redaction_utils,
-    sealed_utils, sign_utils, tag_utils, take_utils, tree_utils, trust_utils,
+    sealed_utils, sign_utils, tag_utils, take_utils, tree_utils, trust_utils, whole_objects,
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1117,6 +1117,8 @@ const UPLOAD_WATCHDOG_POLL_INTERVAL: std::time::Duration = std::time::Duration::
 ///   two upper bounds: under 30s, which this floor matches with no margin. A deployment whose two
 ///   hooks both run to their timeout can therefore be abandoned. That is an accepted residual: the
 ///   write is idempotent, and the server's own answer in that case is a refusal anyway.
+/// - `forklift-server`, the objects `upload_targets` asks it to read: it stops after
+///   `whole_objects::MAX_JUDGING_TIME`, past the object it is reading then. Asserted below.
 /// - `forklift-server`, presence checks: `spike_fork92_presence_rate` (in `file_utils.rs`) checks
 ///   the per-hash rate against [`PRESENCE_ALLOWANCE_MS_PER_OP`] directly. It re-runs on demand.
 ///
@@ -1138,6 +1140,10 @@ const _: () = {
     assert!(
         RETRYABLE_HEAD_PATIENCE.as_nanos() < FETCH_OBJECT_READ_TIMEOUT.as_nanos(),
         "RETRYABLE_HEAD_PATIENCE must stay strictly under FETCH_OBJECT_READ_TIMEOUT"
+    );
+    assert!(
+        whole_objects::MAX_JUDGING_TIME.as_nanos() * 2 < RETRYABLE_HEAD_PATIENCE.as_nanos(),
+        "a server must stop reading well before the client stops waiting"
     );
     assert!(
         (MAX_MISSING_BATCH as f64 * PRESENCE_ALLOWANCE_MS_PER_OP)
@@ -1192,8 +1198,9 @@ fn post_send_verify_budget(base: std::time::Duration, body_len: usize) -> std::t
 /// `missing_objects`/`upload_targets`'s head-wait by, once a chunk is large enough to lift it above
 /// [`RETRYABLE_HEAD_PATIENCE`]. Calibrated client policy: the scaling quantity (`n`, the hashes
 /// this client just sent) is the call's own, and the rate is checked against `does_object_exist`'s
-/// (`file_utils.rs`) real per-hash cost, the primitive both calls' server side loops over, as an
-/// acceptance check rather than derived from it. `pub(crate)`, not `pub` — every sibling budget
+/// (`file_utils.rs`) real per-hash cost, what both calls' server side asks of every hash first, as
+/// an acceptance check rather than derived from it. The content `upload_targets` then has read is
+/// bounded by time instead (`whole_objects::MAX_JUDGING_TIME`). `pub(crate)`, not `pub` — every sibling budget
 /// constant in this file ([`REMOTE_READ_TIMEOUT`], [`UPLOAD_SILENCE_BUDGET`],
 /// [`RETRYABLE_HEAD_PATIENCE`]) is module-private; this one only needs to reach `file_utils.rs`'s
 /// own FORK-92 measurement spike (`spike_fork92_presence_rate`, `cargo test --release -p
@@ -4940,13 +4947,14 @@ impl RemoteClient {
     /// A storage-backed head answers `targets` (presigned staging `PUT` URLs) for what it wants
     /// staged and `direct` for what it verifies inline; a direct head answers every missing hash
     /// in `direct` with empty `targets`, so one client code path serves both heads. `present`
-    /// is skipped, and so is `withheld`.
+    /// is skipped, and so is `withheld`. What a head had no time to judge is asked about again until
+    /// every object has its answer, so `unjudged` is always empty here.
     ///
     /// Deliberately **not** on [`Posture::BoundedReads`], the same reasoning as
     /// [`Self::missing_objects`]: the server side (`forklift-server/src/server.rs`'s
-    /// `post_upload_targets`) walks up to `MAX_UPLOAD_TARGETS_BATCH` (1,000) hashes, checking each
-    /// against on-disk object presence, before its first response byte — work that scales with the
-    /// batch rather than being O(constant). Rides [`Posture::HeadDeadline`] like
+    /// `post_upload_targets`) walks up to `MAX_UPLOAD_TARGETS_BATCH` (1,000) hashes, and reads
+    /// the objects it holds for up to `whole_objects::MAX_JUDGING_TIME`, before its first response
+    /// byte — work that scales with the batch rather than being O(constant). Rides [`Posture::HeadDeadline`] like
     /// `missing_objects`, its head-wait bounded per batch by [`Self::presence_negotiation_budget`]
     /// and its body by [`Self::presence_body_budget`] — same accepted residual: a remote slower
     /// than either budget gets abandoned rather than waited out, recovered by an ordinary retry
@@ -4961,9 +4969,13 @@ impl RemoteClient {
             targets: BTreeMap::new(),
             direct: Vec::new(),
             withheld: Vec::new(),
+            unjudged: Vec::new(),
         };
 
-        for batch in hashes.chunks(MAX_UPLOAD_TARGETS_BATCH) {
+        let mut batches: Vec<Vec<String>> =
+            hashes.chunks(MAX_UPLOAD_TARGETS_BATCH).rev().map(<[String]>::to_vec).collect();
+
+        while let Some(batch) = batches.pop() {
             let posture =
                 Posture::HeadDeadline { head: self.presence_negotiation_budget(batch.len()) };
             let outcome = self
@@ -4973,7 +4985,7 @@ impl RemoteClient {
                     "/v1/objects/upload-targets",
                     SendBody::json(&UploadTargetsRequest {
                         session: session.to_string(),
-                        hashes: batch.to_vec(),
+                        hashes: batch.clone(),
                     })?,
                     "the upload-target request",
                 )
@@ -4999,10 +5011,10 @@ impl RemoteClient {
                 )
                 .await?;
 
-            merged.present.extend(body.present);
-            merged.targets.extend(body.targets);
-            merged.direct.extend(body.direct);
-            merged.withheld.extend(body.withheld);
+            let unjudged = take_upload_answers(&batch, body, &mut merged)?;
+            if !unjudged.is_empty() {
+                batches.push(unjudged);
+            }
         }
 
         Ok(Some(merged))
@@ -8239,10 +8251,7 @@ async fn upload_history_without(
         }
 
         let session = new_lift_session();
-        let mut negotiation = negotiate(client, &session, &walk.candidates).await?;
-
-        // Only what was offered can come back withheld; anything else is not this history's.
-        negotiation.retain_withheld(|hash| offered.contains(hash));
+        let negotiation = negotiate(client, &session, &walk.candidates).await?;
 
         let late: Vec<String> = negotiation
             .withheld()
@@ -9033,13 +9042,49 @@ impl Negotiation {
             Negotiation::Targets(response) => &response.withheld,
         }
     }
+}
 
-    /// Keep only the withheld hashes `keep` accepts.
-    fn retain_withheld(&mut self, keep: impl Fn(&str) -> bool) {
-        if let Negotiation::Targets(response) = self {
-            response.withheld.retain(|hash| keep(hash));
-        }
+/// Move the answers of `body` for the objects in `asked` to `merged`, and return those to ask about
+/// again. Anything else `body` names is not this history's, and is dropped.
+///
+/// # Returns
+/// * `Err(String)` - If an object has no answer or two, or if `body` settles none: a lift that went
+///   on would skip an object the remote lacks, or ask for ever.
+fn take_upload_answers(
+    asked: &[String],
+    body: UploadTargetsResponse,
+    merged: &mut UploadTargetsResponse,
+) -> Result<Vec<String>, String> {
+    let asked: HashSet<&str> = asked.iter().map(String::as_str).collect();
+    let mut open = asked.clone();
+    let mut is_answered_twice = false;
+    let mut takes = |hash: &str| {
+        let is_open = open.remove(hash);
+        is_answered_twice |= !is_open && asked.contains(hash);
+        is_open
+    };
+
+    merged.present.extend(body.present.into_iter().filter(|hash| takes(hash)));
+    merged.targets.extend(body.targets.into_iter().filter(|(hash, _)| takes(hash)));
+    merged.direct.extend(body.direct.into_iter().filter(|hash| takes(hash)));
+    merged.withheld.extend(body.withheld.into_iter().filter(|hash| takes(hash)));
+    let unjudged: Vec<String> = body.unjudged.into_iter().filter(|hash| takes(hash)).collect();
+
+    if is_answered_twice || !open.is_empty() {
+        return Err(
+            "The remote's answer to the upload negotiation does not name every object it was \
+            asked about exactly once."
+                .to_string(),
+        );
     }
+    if unjudged.len() == asked.len() && !asked.is_empty() {
+        return Err(
+            "The remote's answer to the upload negotiation settles none of the objects it was \
+            asked about."
+                .to_string(),
+        );
+    }
+    Ok(unjudged)
 }
 
 /// Ask the remote which of `candidates` to send and where: `upload-targets`, or `missing` from a
@@ -13190,6 +13235,7 @@ mod tests {
                             targets: BTreeMap::new(),
                             direct,
                             withheld: held,
+                            unjudged: Vec::new(),
                         })
                         .unwrap()
                     } else {
@@ -13563,6 +13609,7 @@ mod tests {
                                     targets: BTreeMap::new(),
                                     direct: request.hashes,
                                     withheld: Vec::new(),
+                                    unjudged: Vec::new(),
                                 })
                                 .unwrap(),
                             )
@@ -13707,7 +13754,19 @@ mod tests {
     }
 
     impl RefusingRefRemote {
+        /// A remote that holds nothing it is asked about.
         fn start(refs: Vec<(u16, String)>) -> RefusingRefRemote {
+            Self::start_judging(refs, |_, hashes| UploadTargetsResponse {
+                direct: hashes,
+                ..no_answers()
+            })
+        }
+
+        /// [`Self::start`], answering the `n`th negotiation (from 0) of some hashes with `judge`.
+        fn start_judging(
+            refs: Vec<(u16, String)>,
+            judge: impl Fn(usize, Vec<String>) -> UploadTargetsResponse + Send + 'static,
+        ) -> RefusingRefRemote {
             use std::io::Write;
 
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -13729,17 +13788,13 @@ mod tests {
 
                     let (status, response) = if path == "/v1/objects/upload-targets" {
                         let request: UploadTargetsRequest = serde_json::from_slice(&body).unwrap();
-                        negotiated_log.lock().unwrap().push(request.hashes.clone());
-                        (
-                            200,
-                            serde_json::to_string(&UploadTargetsResponse {
-                                present: Vec::new(),
-                                targets: BTreeMap::new(),
-                                direct: request.hashes,
-                                withheld: Vec::new(),
-                            })
-                            .unwrap(),
-                        )
+                        let asked_before = {
+                            let mut negotiated = negotiated_log.lock().unwrap();
+                            negotiated.push(request.hashes.clone());
+                            negotiated.len() - 1
+                        };
+                        let answer = judge(asked_before, request.hashes);
+                        (200, serde_json::to_string(&answer).unwrap())
                     } else if method == "POST" && path == "/v1/pallets/main" {
                         ref_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         refs.next().unwrap_or((200, "{}".to_string()))
@@ -13773,6 +13828,112 @@ mod tests {
                 "code": "remote_history_incomplete",
                 "next_step": "forklift lift",
             }).to_string())
+        }
+    }
+
+    fn no_answers() -> UploadTargetsResponse {
+        UploadTargetsResponse {
+            present: Vec::new(),
+            targets: BTreeMap::new(),
+            direct: Vec::new(),
+            withheld: Vec::new(),
+            unjudged: Vec::new(),
+        }
+    }
+
+    /// An object the remote had no time to judge is asked about again, and uploaded only once it is
+    /// wanted. One it then calls present is never read here, so it may be one this warehouse no
+    /// longer holds.
+    ///
+    /// Revert: take `unjudged` as `direct` → the absent object is read for its upload → red. Drop it
+    /// instead → the last object is never uploaded → red.
+    #[test]
+    fn an_object_the_remote_had_no_time_to_judge_is_asked_about_again() {
+        let _scratch = Scratch::new("negotiate-unjudged");
+        let (first, last) = (store_blob("first"), store_blob("last"));
+        let not_held = "a".repeat(64);
+        let asked = vec![first.clone(), not_held.clone(), last.clone()];
+
+        let remote = RefusingRefRemote::start_judging(Vec::new(), |n, mut hashes| {
+            let settled = vec![hashes.remove(0)];
+            let answers = UploadTargetsResponse { unjudged: hashes, ..no_answers() };
+            match n {
+                1 => UploadTargetsResponse { present: settled, ..answers },
+                _ => UploadTargetsResponse { direct: settled, ..answers },
+            }
+        });
+        let client = RemoteClient::new(&remote.url, None).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let uploaded = runtime.block_on(async {
+            let negotiation = negotiate(&client, "session", &asked).await.unwrap();
+            upload_negotiated(
+                &client,
+                "session",
+                negotiation,
+                &HashSet::new(),
+                true,
+                &Progress::NONE,
+            )
+            .await
+        });
+        assert_eq!(uploaded, Ok(2));
+
+        let questions = vec![asked.clone(), asked[1..].to_vec(), asked[2..].to_vec()];
+        assert_eq!(*remote.negotiated.lock().unwrap(), questions);
+        let put: HashSet<String> = remote.put.lock().unwrap().iter().cloned().collect();
+        assert_eq!(put, HashSet::from([first, last]));
+    }
+
+    /// The answer to an upload negotiation names every object asked about once, and settles some.
+    /// One that does not is refused, so no lift skips an object the remote lacks or asks for ever.
+    /// An object nobody asked about is not taken from it.
+    ///
+    /// Revert: drop either check → its rows are taken, or asked about for ever → red. Merge the
+    /// lists unfiltered → the stranger is offered for upload → red.
+    #[test]
+    fn an_upload_negotiation_that_does_not_answer_each_object_once_is_refused() {
+        let [one, two, stranger] = ["1", "2", "3"].map(|digit| digit.repeat(64));
+        let unnamed = "does not name every object";
+        let unsettled = "settles none of the objects";
+        let rows = [
+            ("one left out", vec![&one], vec![], vec![], Err(unnamed)),
+            ("one in two lists", vec![&one, &two], vec![&one], vec![], Err(unnamed)),
+            ("one unjudged and direct", vec![&one, &two], vec![], vec![&two], Err(unnamed)),
+            ("one twice in a list", vec![&one, &two, &two], vec![], vec![], Err(unnamed)),
+            ("none settled", vec![], vec![], vec![&one, &two], Err(unsettled)),
+            ("one not asked about", vec![&one, &stranger], vec![&two], vec![], Ok(())),
+        ];
+
+        for (row, direct, present, unjudged, expected) in rows {
+            let [direct, present, unjudged] = [direct, present, unjudged]
+                .map(|hashes| hashes.into_iter().cloned().collect::<Vec<String>>());
+            let remote =
+                RefusingRefRemote::start_judging(Vec::new(), move |_, _| UploadTargetsResponse {
+                    present: present.clone(),
+                    direct: direct.clone(),
+                    unjudged: unjudged.clone(),
+                    ..no_answers()
+                });
+            let client = RemoteClient::new(&remote.url, None).unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let answer =
+                runtime.block_on(client.upload_targets("session", &[one.clone(), two.clone()]));
+
+            assert_eq!(remote.negotiated.lock().unwrap().len(), 1, "{}", row);
+            match expected {
+                Err(said) => {
+                    let refusal = answer.err().unwrap_or_else(|| panic!("{}: taken", row));
+                    assert!(refusal.contains(said), "{}: {}", row, refusal);
+                }
+                Ok(()) => {
+                    let taken = answer.unwrap().unwrap();
+                    assert_eq!(
+                        (taken.direct, taken.present),
+                        (vec![one.clone()], vec![two.clone()])
+                    );
+                }
+            }
         }
     }
 
@@ -14262,6 +14423,7 @@ mod tests {
                 targets,
                 direct: Vec::new(),
                 withheld: Vec::new(),
+                unjudged: Vec::new(),
             };
             ("200 OK", serde_json::to_string(&response).unwrap())
         } else {

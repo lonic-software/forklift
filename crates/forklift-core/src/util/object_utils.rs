@@ -1010,22 +1010,23 @@ pub fn check_object_form(claimed_hash: &str, bytes: &[u8]) -> Result<(), String>
 ///
 /// # Returns
 /// * `Ok(true)`    - If the object was stored.
-/// * `Ok(false)`   - If the object was already held whole (nothing written).
+/// * `Ok(false)`   - If the store already holds it intact ([`whole_objects::is_held_intact`]), so
+///   nothing was written. A damaged copy is replaced.
 /// * `Err(String)` - If the hash does not match the bytes, or the write failed.
 pub fn store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Result<bool, String> {
     store_object_bytes_impl(claimed_hash, bytes, true)
 }
 
 /// The gate-free sibling of [`store_object_bytes`]: identical hash verification, ceilings,
-/// compression and atomic write, but never consults [`whole_objects::is_held_whole`] first — so
+/// compression and atomic write, but never consults [`whole_objects::is_held_intact`] first — so
 /// it overwrites whatever bytes are already at the object's path rather than skipping the write.
 /// A sibling entry point, not a flag on [`store_object_bytes`] itself: every existing caller of
-/// that function still skips an object the store holds whole.
+/// that function still skips an object the store holds intact.
 ///
 /// This exists for two callers. The D4 corrupt-candidate refetch (DESIGN.html §3.1.1,
 /// [`remote_utils::fetch_corrupt_replacements`](crate::util::remote_utils::fetch_corrupt_replacements)),
 /// and a full repack's salvage of a damaged pack (FORK-194), which writes a recovered object over
-/// an unreadable copy that check would count as held.
+/// an unreadable copy, which that check can count as held where the file content is long.
 /// A corrupt loose dentry is never deleted before its replacement is fetched — deleting it would
 /// create a window with no copy at all if the fetch then failed. Instead, once a verified good
 /// copy is in hand, this function's call into [`file_utils::write_object_to_file`] (→
@@ -1041,7 +1042,7 @@ pub(crate) fn force_store_object_bytes(claimed_hash: &str, bytes: &[u8]) -> Resu
 }
 
 /// Shared body for [`store_object_bytes`] and [`force_store_object_bytes`]: the only difference
-/// between the two is whether `whole_objects::is_held_whole` is consulted
+/// between the two is whether `whole_objects::is_held_intact` is consulted
 /// before writing — everything else (hash check, ceilings, compression, the write itself) is one
 /// code path so the two can never silently drift apart.
 fn store_object_bytes_impl(
@@ -1064,7 +1065,7 @@ fn store_object_bytes_impl(
     // over-size chunk and loosening the streaming-assembly memory bound.
     check_object_form(claimed_hash, bytes)?;
 
-    if check_presence && whole_objects::is_held_whole(claimed_hash)? {
+    if check_presence && whole_objects::is_held_intact(claimed_hash)? {
         return Ok(false);
     }
 
@@ -1280,6 +1281,13 @@ pub fn peek_object_type(prefix: &[u8]) -> Result<ObjectType, String> {
         )),
         Err(PeekError::Malformed(reason)) => Err(reason),
     }
+}
+
+/// The type and content length the header at the start of `prefix` declares, or `None` where it is
+/// not one this build reads. Neither is checked against the content.
+pub(crate) fn peek_type_and_length(prefix: &[u8]) -> Option<(ObjectType, u64)> {
+    let peeked = peek_object_header_prefix(prefix).ok()?;
+    Some((peeked.object_type, peeked.content_length))
 }
 
 /// Enforce an object's form on the way *into* the store. An object whose version this build does
@@ -1675,7 +1683,7 @@ impl ObjectFormCheck {
 ///   root on the re-check that runs right before this returns (see
 ///   [`file_utils::sync_dir_or_taint`]). An unactivated process skips that
 ///   re-check entirely.
-/// * `Ok(false)`   - The object was already held whole (temp discarded, nothing written).
+/// * `Ok(false)`   - As [`store_object_bytes`] (temp discarded, nothing written).
 /// * `Err(String)` - On a short/truncated stream, a hash mismatch, an over-ceiling chunk, an
 ///   object that is not well formed (an unknown version, a header or blob version
 ///   in a second spelling, a tree, parcel or recipe that does not parse or is not
@@ -1746,7 +1754,7 @@ pub fn store_object_stream(
     outcome.form.finish()?;
 
     // Already present (an idempotent re-import): drop the temp and report the skip.
-    if whole_objects::is_held_whole(claimed_hash)? {
+    if whole_objects::is_held_intact(claimed_hash)? {
         return Ok(false);
     }
 

@@ -6985,17 +6985,31 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
     }
 }
 
-/// A remote that lost some of the office history a reset adopts refuses the anchor, whether the lost
-/// object is a parcel, a tree or a record, and keeps the one it holds. `lift`, the step the refusal
-/// names, brings the history back and then lands the reset, so a new clone can fetch all of it. The
-/// same holds where the remote's office has to move to the adopted head first.
+/// A remote that lost some of the office history a reset adopts, or holds it damaged, refuses the
+/// anchor, whether the object is a parcel, a tree or a record, and keeps the one it holds. `lift`,
+/// the step the refusal names, brings the history back and then lands the reset, so a new clone can
+/// fetch all of it. The same holds where the remote's office has to move to the adopted head first.
 // Revert: drop the re-genesis's history check from `put_trust` → the anchor lands, 201.
 // Revert: drop the upload from `send_reset` → the lift is refused.
+// Revert: `judge` asks for presence alone → the lift offers a damaged object nowhere, refused.
 #[test]
 fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
-    for (lost, behind) in [("parcel", false), ("tree", false), ("record", false), ("record", true)]
-    {
-        let row = format!("{} {}", lost, if behind { "behind" } else { "in sync" });
+    for (lost, behind, is_damaged) in [
+        ("parcel", false, false),
+        ("tree", false, false),
+        ("record", false, false),
+        ("record", true, false),
+        ("parcel", false, true),
+        ("tree", false, true),
+        ("record", false, true),
+        ("record", true, true),
+    ] {
+        let row = format!(
+            "{} {} {}",
+            lost,
+            if behind { "behind" } else { "in sync" },
+            if is_damaged { "damaged" } else { "gone" }
+        );
         let area = TestArea::new(&format!("regenesis-lost-{}", row.replace(' ', "-")));
         let server = enrolled_over_a_remote(&area, "behind");
         let first_office = served_trust(&area).1.unwrap();
@@ -7025,7 +7039,12 @@ fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
                 hash
             }
         };
-        lose_object_in(&area, "server-root", &gone);
+        if is_damaged {
+            let path = object_store_path(&area, "server-root", &gone);
+            std::fs::write(path, b"not what was stored").unwrap();
+        } else {
+            lose_object_in(&area, "server-root", &gone);
+        }
         let before = served_trust(&area);
 
         if !behind {
@@ -7047,7 +7066,7 @@ fn a_regenesis_over_lost_office_history_is_refused_until_a_lift_restores_it() {
         assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("c"));
         assert!(
-            forklift_core::util::file_utils::does_object_exist(&gone).unwrap(),
+            forklift_core::util::file_utils::retrieve_object_by_hash(&gone).is_ok(),
             "{}: the clone holds what was lost",
             row
         );

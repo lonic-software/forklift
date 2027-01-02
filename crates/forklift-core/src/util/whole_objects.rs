@@ -2,15 +2,30 @@
 //! from. A packed delta whose base is lost is present, as `file_utils::does_object_exist` answers,
 //! and yet no read can serve it.
 //!
-//! This is the question for a write about to be skipped, and for a server telling a client what to
-//! upload. The two ask it here, so what a server asks for is what its store then takes. Code that
-//! must not lose sight of bytes on disk, such as a sweep or a redaction, asks for presence instead.
-//! Nothing here reads an object's content, so a copy damaged past its first bytes counts as held.
+//! This is the question for a write about to be skipped. Code that must not lose sight of bytes on
+//! disk, such as a sweep or a redaction, asks for presence instead.
+//!
+//! [`is_held_whole`] reads no content, so a copy damaged past its first bytes counts as held. It
+//! is what local writes ask, once for every unchanged file of a `load`; damage there is `heal`'s.
+//! [`judge`] reads the content too. A server asks it before telling a lift what to upload, and
+//! [`is_held_intact`] is what the store asks before it skips an object received on its own. Both
+//! are one check, so what a server asks for is what its store then takes.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
+use crate::enums::object_type::ObjectType;
 use crate::globals::forklift_root;
-use crate::util::{file_utils, pack_utils, taint_utils};
+use crate::util::{file_utils, object_utils, pack_utils, taint_utils};
+
+/// File content longer than this is judged by its header alone, where a whole or loose copy gives
+/// it one. A packed delta has no header of its own and is rebuilt whole, as the closure check of a
+/// ref update rebuilds it.
+const MAX_CONTENT_READ_BYTES: u64 = 1024 * 1024;
+
+/// How long a server reads for one request ([`judge`]), past the object it is reading when the time
+/// is up. The client waits longer than this for the first byte of the answer.
+pub const MAX_JUDGING_TIME: Duration = Duration::from_secs(10);
 
 /// Whether the store holds `hash` whole. Any one copy is enough, of the object and of each base.
 /// The cost is an index lookup and a record header for each delta in the object's chain.
@@ -48,6 +63,105 @@ pub fn is_held_whole(hash: &str) -> Result<bool, String> {
     Ok(false)
 }
 
+/// What [`judge`] found of the objects asked about. One in neither set is not held.
+pub struct Judged {
+    /// Held whole, and read back.
+    pub intact: HashSet<String>,
+
+    /// Held whole, and not read: the time was up.
+    pub unjudged: HashSet<String>,
+}
+
+/// Judge which of `hashes` the store holds whole and can still read. Every one is asked about first
+/// without reading content, as [`is_held_whole`] asks. Those held are then read and hashed, past the
+/// caches of this process and without loading the packs again over a damaged record, so call
+/// `pack_utils::refresh_cached_packs` first. File content over [`MAX_CONTENT_READ_BYTES`] is judged
+/// by its header where it has one.
+///
+/// # Arguments
+/// * `is_time_up` - Asked after each object read. At least one is always read.
+///
+/// # Returns
+/// * `Err(String)` - The store could not be consulted, for an object's presence or its content. A
+///   damaged copy is not held, never an error.
+pub fn judge<'a>(
+    hashes: impl IntoIterator<Item = &'a String>,
+    mut is_time_up: impl FnMut() -> bool,
+) -> Result<Judged, String> {
+    let _fresh = file_utils::FreshReads::enter();
+    let _no_reloads = pack_utils::NoForcedReloads::enter();
+    let mut seen = HashSet::new();
+    let mut held: Vec<&String> = Vec::new();
+    for hash in hashes {
+        if seen.insert(hash) && is_held_whole(hash)? {
+            held.push(hash);
+        }
+    }
+
+    let mut held = held.into_iter();
+    let mut intact = HashSet::new();
+    for hash in held.by_ref() {
+        match reading_of(hash) {
+            Reading::Intact => {
+                intact.insert(hash.clone());
+            }
+            Reading::Unservable => {}
+            Reading::Unknown(error) => return Err(error),
+        }
+        if is_time_up() {
+            break;
+        }
+    }
+    Ok(Judged { intact, unjudged: held.cloned().collect() })
+}
+
+/// Whether the store holds `hash` whole and can still read it, judged as [`judge`] does. A read
+/// that tells nothing of the object is a no: the caller holds verified bytes, so the wrong answer
+/// costs one write.
+pub fn is_held_intact(hash: &str) -> Result<bool, String> {
+    if !is_held_whole(hash)? {
+        return Ok(false);
+    }
+    let _fresh = file_utils::FreshReads::enter();
+    Ok(matches!(reading_of(hash), Reading::Intact))
+}
+
+/// What reading an object says of it.
+enum Reading {
+    Intact,
+
+    /// No read of this store gives the object until it is stored again, or `heal` rebuilds the
+    /// damaged pack index it is behind.
+    Unservable,
+
+    /// The store could not be consulted, which says nothing of the object.
+    Unknown(String),
+}
+
+/// Read `hash`, or its header alone where it is long file content.
+fn reading_of(hash: &str) -> Reading {
+    use file_utils::{StoreReadOutcome, Unreadable};
+
+    let header = file_utils::stored_header(hash);
+    let declared = header.and_then(|header| object_utils::peek_type_and_length(&header));
+    let is_long_content = matches!(declared, Some((ObjectType::Blob | ObjectType::Chunk, length))
+        if length > MAX_CONTENT_READ_BYTES);
+    if is_long_content {
+        return Reading::Intact;
+    }
+    match file_utils::read_object_classified(hash) {
+        Ok(StoreReadOutcome::Verified(_)) => Reading::Intact,
+        Ok(StoreReadOutcome::Absent) => Reading::Unservable,
+        Ok(StoreReadOutcome::Unverifiable(error, cause)) => match cause {
+            Unreadable::LooseCorrupt | Unreadable::RecordDamage | Unreadable::PackDamage => {
+                Reading::Unservable
+            }
+            Unreadable::Other => Reading::Unknown(error),
+        },
+        Err(error) => Reading::Unknown(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,7 +169,6 @@ mod tests {
     use crate::globals::StorageRootScope;
     use crate::model::blob::Blob;
     use crate::model::object::loose_object::LooseObject;
-    use crate::util::object_utils;
     use crate::util::pack_utils::tests::{
         delta_record, full_record, stack_history, write_named_pack,
     };
@@ -178,6 +291,216 @@ mod tests {
             assert_eq!(is_readable(&target), *is_held, "a read of {}", shape);
             let _ = file_utils::remove_dir_all(&root);
         }
+    }
+
+    /// Put a loose copy at `hash` that decompresses to `content`, whatever that hashes to.
+    fn put_loose_as(hash: &str, content: &[u8]) {
+        let path = file_utils::get_path_for_object_file(hash).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, zstd::encode_all(content, 0).unwrap()).unwrap();
+    }
+
+    /// `object`'s bytes with a middle one changed: its header still reads, and a delta on it takes
+    /// the changed byte over.
+    fn damaged(object: &LooseObject) -> Vec<u8> {
+        let mut bytes = object.content.clone();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        bytes
+    }
+
+    fn pack_damaged(object: &LooseObject) {
+        write_named_pack(&[(object.hash.clone(), full_record(&damaged(object)))]);
+    }
+
+    /// An object is held intact exactly when one of its copies reads back to its hash, wherever the
+    /// damage is, and where none does, both ways of storing bytes from elsewhere replace it.
+    ///
+    /// Revert: `judge` or `is_held_intact` drops `reading_of` → a damaged row is held → red.
+    /// Revert: a store asks `is_held_whole` → it skips the write → red.
+    #[test]
+    fn a_damaged_object_is_not_held_intact_and_a_store_replaces_it() {
+        type Arrange = fn(&LooseObject, &LooseObject);
+        let shapes: &[(&str, bool, Arrange)] = &[
+            ("absent", false, |_, _| {}),
+            ("loose", true, |target, _| put_loose(target)),
+            ("packed whole", true, |target, _| pack(target, None)),
+            ("a delta on a packed base", true, |target, base| {
+                pack(target, Some(base));
+                pack(base, None);
+            }),
+            ("a damaged loose copy", false, |t, _| put_loose_as(&t.hash, &damaged(t))),
+            ("a loose copy that is not zstd", false, |target, _| {
+                put_loose(target);
+                let path = file_utils::get_path_for_object_file(&target.hash).unwrap();
+                std::fs::write(path, b"not zstd at all").unwrap();
+            }),
+            ("a damaged packed copy", false, |target, _| pack_damaged(target)),
+            ("a delta on a damaged base", false, |target, base| {
+                pack(target, Some(base));
+                pack_damaged(base);
+            }),
+            ("a damaged packed copy beside a whole loose one", true, |target, _| {
+                pack_damaged(target);
+                put_loose(target);
+            }),
+        ];
+        type Store = fn(&LooseObject) -> bool;
+        let stores: &[(&str, Store)] = &[
+            ("bytes", |o| object_utils::store_object_bytes(&o.hash, &o.content).unwrap()),
+            ("stream", |o| {
+                let length = o.content.len() as u64;
+                object_utils::store_object_stream(&o.hash, &mut &o.content[..], length).unwrap()
+            }),
+        ];
+
+        for (i, (shape, is_intact, arrange)) in shapes.iter().enumerate() {
+            for (name, store) in stores {
+                let (root, _scope) = warehouse(&format!("intact-{}-{}", i, name));
+                let (target, base) = (version(1), version(2));
+                arrange(&target, &base);
+
+                let judged = judge([&target.hash], || false).unwrap();
+                assert_eq!(judged.intact.contains(&target.hash), *is_intact, "{}", shape);
+                assert!(judged.unjudged.is_empty(), "{}", shape);
+                assert_eq!(is_held_intact(&target.hash).unwrap(), *is_intact, "{}", shape);
+                assert_eq!(is_readable(&target), *is_intact, "a read of {}", shape);
+
+                assert_eq!(store(&target), !is_intact, "{} stored over {}", name, shape);
+                assert!(is_readable(&target), "{} left {} unreadable", name, shape);
+                assert!(!store(&target), "{} stored {} twice", name, shape);
+                let _ = file_utils::remove_dir_all(&root);
+            }
+        }
+    }
+
+    /// A read the store could not make is no verdict: the judgement fails, and a store with the
+    /// bytes in hand writes them. A folder in an object's place stands for such a read, of the
+    /// object itself and of a delta's base.
+    ///
+    /// Revert: `reading_of` answers either failure `Unservable` → the judgement passes → red.
+    /// Revert: `is_held_intact` passes the failure on → the store fails → red.
+    #[test]
+    fn a_read_the_store_could_not_make_is_no_verdict() {
+        let put_folder_at = |hash: &str| {
+            let path = file_utils::get_path_for_object_file(hash).unwrap();
+            std::fs::create_dir_all(path).unwrap();
+        };
+        let (root, _scope) = warehouse("unknown");
+        let (target, base, alone) = (version(1), version(2), version(3));
+        pack(&target, Some(&base));
+        put_folder_at(&base.hash);
+        put_folder_at(&alone.hash);
+
+        for hash in [&target.hash, &alone.hash] {
+            assert!(is_held_whole(hash).unwrap(), "{} is not even present", hash);
+            assert!(judge([hash], || false).is_err(), "{} was judged", hash);
+        }
+
+        assert!(object_utils::store_object_bytes(&target.hash, &target.content).unwrap());
+        assert!(judge([&target.hash], || false).unwrap().intact.contains(&target.hash));
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// Only file content over the limit is judged by its header: at the limit it is read, and an
+    /// object of another kind is read whatever its length.
+    ///
+    /// Revert: judge every kind by its header → the tree is held → red. Judge content at the limit
+    /// by its header too, or none → the shorter blob is held, or the longer one is not → red.
+    #[test]
+    fn only_file_content_over_the_limit_is_judged_by_its_header() {
+        let (root, _scope) = warehouse("intact-limit");
+        let blob = |length: u64| {
+            // The body of a blob is its own version byte and then the file's content.
+            let content = vec![7; length as usize - 1];
+            LooseObjectBuilder::build_blob(&Blob { content })
+        };
+        let (at_limit, over) = (blob(MAX_CONTENT_READ_BYTES), blob(MAX_CONTENT_READ_BYTES + 1));
+        let length = |bytes: &[u8]| object_utils::peek_type_and_length(bytes).unwrap();
+        assert_eq!(length(&at_limit.content), (ObjectType::Blob, MAX_CONTENT_READ_BYTES));
+
+        for object in [&at_limit, &over] {
+            put_loose_as(&object.hash, &damaged(object));
+        }
+        assert!(!is_held_intact(&at_limit.hash).unwrap());
+        assert!(is_held_intact(&over.hash).unwrap());
+
+        // The same bytes under a tree's type code, the second byte of the header.
+        let mut tree = over.content.clone();
+        tree[1] = ObjectType::Tree.get_code() as u8;
+        assert_eq!(length(&tree).0, ObjectType::Tree);
+        put_loose_as(&over.hash, &tree);
+        assert!(!is_held_intact(&over.hash).unwrap());
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// A base this process read before it was damaged does not vouch for the delta on it.
+    ///
+    /// Revert: drop `FreshReads` from either function → the cached base rebuilds the object → red.
+    #[test]
+    fn a_base_read_before_it_was_damaged_does_not_keep_a_delta_intact() {
+        let (root, _scope) = warehouse("intact-cached-base");
+        let (target, base) = (version(1), version(2));
+        pack(&target, Some(&base));
+        put_loose(&base);
+        file_utils::retrieve_object_by_hash(&base.hash).unwrap();
+        assert!(is_readable(&target) && is_held_intact(&target.hash).unwrap());
+
+        put_loose_as(&base.hash, &damaged(&base));
+        assert!(is_readable(&target), "the cached base still answers an ordinary read");
+        assert!(!is_held_intact(&target.hash).unwrap());
+        assert!(judge([&target.hash], || false).unwrap().intact.is_empty());
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// When the time is up, the held objects not read yet are named as such, and never an absent one,
+    /// wherever it stands in the question. One object is read even with no time at all. A damaged
+    /// packed object does not make the batch load the packs again.
+    ///
+    /// Revert: look at the time before the first read → nothing is settled → red. Read in the one
+    /// pass that asks what is held → the absent object is left unjudged → red. Drop
+    /// `NoForcedReloads` → a reload for each damaged object → red.
+    #[test]
+    fn what_the_time_did_not_allow_is_named_unjudged() {
+        let (root, _scope) = warehouse("judge-time");
+        let objects: Vec<LooseObject> = (0..4).map(version).collect();
+        let [first, damaged_one, damaged_two, last] = &objects[..] else { unreachable!() };
+        write_named_pack(&[
+            (first.hash.clone(), full_record(&first.content)),
+            (damaged_one.hash.clone(), full_record(&damaged(damaged_one))),
+            (damaged_two.hash.clone(), full_record(&damaged(damaged_two))),
+            (last.hash.clone(), full_record(&last.content)),
+        ]);
+        pack_utils::refresh_cached_packs().unwrap();
+        let absent = version(9).hash;
+        let mut asked: Vec<&String> = objects.iter().map(|object| &object.hash).collect();
+        asked.push(&absent);
+        asked.push(&first.hash);
+
+        let set = |objects: &[&LooseObject]| -> HashSet<String> {
+            objects.iter().map(|object| object.hash.clone()).collect()
+        };
+        let reloads = pack_utils::tests::forced_reloads();
+        for (reads, intact, unjudged) in [
+            (1, set(&[first]), set(&[damaged_one, damaged_two, last])),
+            (3, set(&[first]), set(&[last])),
+            (4, set(&[first, last]), set(&[])),
+            (9, set(&[first, last]), set(&[])),
+        ] {
+            let mut read = 0;
+            let judged = judge(asked.iter().copied(), || {
+                read += 1;
+                read >= reads
+            })
+            .unwrap();
+            assert_eq!(judged.intact, intact, "{} reads", reads);
+            assert_eq!(judged.unjudged, unjudged, "{} reads", reads);
+            assert_eq!(read, reads.min(4), "each object is read once");
+        }
+        assert_eq!(pack_utils::tests::forced_reloads(), reloads);
+        assert!(!is_held_intact(&damaged_one.hash).unwrap());
+        assert_eq!(pack_utils::tests::forced_reloads(), reloads + 1, "the count is of this thread");
+        let _ = file_utils::remove_dir_all(&root);
     }
 
     /// Two deltas on each other end nowhere, so neither is held until one has another copy. Not

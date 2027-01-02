@@ -4587,9 +4587,8 @@ pub fn object_type_of(hash: &str) -> Result<Option<crate::enums::object_type::Ob
         return Ok(None);
     }
 
-    let peeked = super::pack_utils::packed_header(hash).or_else(|| loose_header(hash));
-    if let Some(object_type) =
-        peeked.and_then(|header| crate::util::object_utils::peek_object_type(&header).ok())
+    if let Some(object_type) = stored_header(hash)
+        .and_then(|header| crate::util::object_utils::peek_object_type(&header).ok())
     {
         return Ok(Some(object_type));
     }
@@ -4614,6 +4613,12 @@ fn whole_object_type(hash: &str) -> Result<crate::enums::object_type::ObjectType
     crate::util::object_utils::peek_object_type(&bytes).map_err(|reason| {
         format!("Object {} has a header this build cannot read: {}", hash, reason)
     })
+}
+
+/// The first decompressed bytes of a copy of `hash`, a full pack record's or else the loose one's,
+/// not verified. `None` says nothing of the object: read it whole.
+pub(crate) fn stored_header(hash: &str) -> Option<Vec<u8>> {
+    super::pack_utils::packed_header(hash).or_else(|| loose_header(hash))
 }
 
 /// The first [`object_utils::MAX_HEADER_BYTES`](crate::util::object_utils::MAX_HEADER_BYTES)

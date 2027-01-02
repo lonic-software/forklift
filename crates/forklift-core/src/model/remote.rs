@@ -446,7 +446,7 @@ pub struct UploadTargetsRequest {
 /// The response of `POST /v1/objects/upload-targets`: one verdict per requested hash, so a
 /// client learns in a single body-less round trip what to skip, what to send straight to
 /// storage, and what to hand the control plane. It subsumes `POST /v1/objects/missing` for
-/// the upload path.
+/// the upload path. A client refuses an answer that leaves out an object it asked about.
 #[derive(Serialize, Deserialize)]
 pub struct UploadTargetsResponse {
     /// Objects the remote already has at their canonical key. Do not upload them.
@@ -466,6 +466,12 @@ pub struct UploadTargetsResponse {
     /// that withholds none of those asked about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withheld: Vec<String>,
+
+    /// Objects the head holds and had no time to read, so it cannot say yet whether they are
+    /// `present`: ask about them again. Each answer settles at least one object. Empty, and left
+    /// out, from a head that read all it had to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unjudged: Vec<String>,
 }
 
 /// The body of `POST /v1/pallets/{name}` — the CAS ref update.

@@ -1048,6 +1048,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A lift repairs the damaged objects it offers to `forklift-server`.** The server told a lift it
+  already held an object whose stored bytes were damaged, and skipped an upload of it, so a push or a
+  trust reset refused over that object stayed refused. It now reads an object before it tells a lift
+  it holds it, asks for a damaged one, and replaces it with the upload. It reads for up to 10 seconds
+  per request, and the lift asks again about the rest. A lift offers the history the remote's pallet
+  lacks, so damage behind the head the remote already has is not repaired this way. Most file content
+  over 1 MiB is judged by its header alone, so damage deeper in it is not found either.
+
 - **A push to the AWS head no longer times out while it copies a long office history.** For every
   push to a warehouse with trust set up, a fresh function instance copied the whole office history
   from S3 one object at a time, and never looked at how much time was left, so a long history could
