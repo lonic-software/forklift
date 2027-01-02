@@ -399,13 +399,22 @@ recipe object is deleted, and only then is the redaction `deleted`. A delete S3 
 and that recipe waits an hour for its next round, twice that after each further refusal, up to a
 day; it stays `deletion_owed` meanwhile. Rounds run only when a request reaches the warehouse.
 
-A recipe object that is lost, or whose bytes no longer match its hash, gives no chunk list, so no
-round deletes anything for it: the function logs why, and the recipe backs off as after a refused
-delete, while the others go on. If a damaged one still owes its first round, any chunk in the
-warehouse may be one of its own, so **every** chunk object answers `503` and is left out of `batch`;
-files stored whole are served. Restore the object at `objects/{warehouse}/{hash}` from a copy whose
-bytes match its hash to end that; a next round then deletes its chunks. Deleting the damaged object instead ends
-the `503`s by serving all chunks again, the redacted file's own among them.
+A recipe object that is lost, damaged (its bytes no longer match its hash) or in a form this build
+cannot read gives no chunk list, so no census is taken for it: the function logs why, and the recipe
+backs off as after a refused delete, while the others go on. If a damaged or unreadable one still
+owes its first round, any chunk in the warehouse may be one of its own, so **every** chunk object
+answers `503` and is left out of `batch`; files stored whole are served. A function instance that
+read the list before the damage may go on using it until it is recycled.
+
+To end that, restore the object at `objects/{warehouse}/{hash}` from a copy whose bytes match its
+hash, with its `x-amz-meta-forklift-kind: recipe` metadata, or deploy a build that reads it. Its own
+chunks are then withheld until its next round, up to a day later, deletes them. Deleting the damaged
+object instead ends the `503`s by serving all chunks again, the redacted file's own among them.
+
+An object already damaged when its redaction or its withhold is first judged is not taken for what
+its bytes say: the redaction stays `undecided`, or the withheld item unsettled, and the content is
+refused. No chunk is withheld for it, so if it was a recipe its chunks are served until the object
+is restored.
 
 ### Event notification wiring
 

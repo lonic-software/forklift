@@ -21,9 +21,10 @@
 //!    leaves the ledger, in one transaction.
 //!
 //! A recipe whose delete S3 refused keeps its state, and its next round backs off from an hour,
-//! doubling to a day. So does one whose object is lost or damaged, which no round can take on: what
-//! a damaged one lists may be another file's. While a damaged one is `owed`, nothing tells its
-//! chunks from others, so every chunk object is withheld.
+//! doubling to a day. So does one whose object is lost or damaged, for which no census is taken:
+//! what a damaged one lists may be another file's. While a damaged one is `owed`, nothing tells its
+//! chunks from others, so every chunk object is withheld. A request that read the list before the
+//! damage may still go by it ([`RECIPE_CHUNKS`]).
 //!
 //! # The fence
 //!
@@ -32,9 +33,9 @@
 //! No item reads as `down` at version 0.
 //!
 //! 1. **Announced.** A request that finds the fence down and a ledger entry due raises it. While
-//!    a round runs, no promotion writes a chunk of one of its recipes. A promotion that read the
-//!    fence down ends within one invocation, so the census waits that out first: nothing it
-//!    judges can still be landing.
+//!    a round runs, no promotion writes a chunk of one of its recipes, but for a recipe that gives
+//!    no chunk list. A promotion that read the fence down ends within one invocation, so the census
+//!    waits that out first: nothing it judges can still be landing.
 //! 2. **Census.** Every ref update commits on the fence's exact bytes, so one that read it before
 //!    the census began fails its commit, and none starts while the census or the delete runs.
 //!    The census walks every pallet's whole history, tombstones and meta pallets included, and the
@@ -175,7 +176,8 @@ struct Journal {
     /// The last round that settled it; `None` before the first.
     settled_round: Option<u64>,
 
-    /// How many deletes S3 has refused it in a row.
+    /// How many of its rounds in a row ended with its chunks still owed: S3 refused a delete, no
+    /// census could be taken, or it gave no chunk list.
     refusals: u32,
 }
 
@@ -448,9 +450,9 @@ pub(super) fn journal<R: RefStore + ?Sized>(
     Ok((stored, encode(&ledger)?))
 }
 
-/// Whether a caller other than the ledger may delete the applied recipe `hash`. Never while the
-/// ledger holds it, its chunks done or not: the ledger deletes it, once a withheld recipe's digest
-/// is recorded. Off the ledger, a promotion that writes it again has it deleted, as a blob's is.
+/// Whether the ledger holds the applied recipe `hash`, its chunks done or not. Then no other caller
+/// deletes it: the ledger does, once a withheld recipe's digest is recorded. Off the ledger, a
+/// promotion that writes it again has it deleted, as a blob's is.
 ///
 /// A copy written after the ledger's own deletion of the object would be left with nothing to
 /// delete it: until the next upload of `hash` if it is redacted, for good if it is only withheld
@@ -459,17 +461,8 @@ pub(super) fn journal<R: RefStore + ?Sized>(
 /// invocation, and every one that checked before the content was refused has ended by
 /// [`late_sweep_due`], which comes before a recipe is `recipe_deleting`. A withheld item lost with
 /// its witness and added again is a gap in that refusal.
-///
-/// `unjournaled` is the answer when the ledger does not hold it: no round will find its chunks
-/// unless a sweep still to run journals it.
-pub(super) fn recipe_may_go<R: RefStore + ?Sized>(
-    refs: &R,
-    hash: &str,
-    unjournaled: bool,
-) -> Result<bool, String> {
-    let (_, ledger) = read_ledger(refs)?;
-
-    Ok(unjournaled && !ledger.recipes.contains_key(hash))
+pub(super) fn holds<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<bool, String> {
+    Ok(read_ledger(refs)?.1.recipes.contains_key(hash))
 }
 
 /// Whether a promotion of `hash` must be refused now: a round is running, and `hash` is a chunk of
@@ -1389,7 +1382,9 @@ mod tests {
 
         for (state, served) in [(State::Late, true), (State::Owed, false)] {
             plant_ledger(&head, [(recipe.clone(), due(state))]);
-            assert_eq!(head.object_get(&kept).is_ok(), served, "{:?}", state);
+            let asked = std::slice::from_ref(&kept);
+            let refused = withheld(&head.objects, &head.refs, asked).expect("the gate");
+            assert_eq!(refused.is_empty(), served, "{:?}", state);
         }
 
         head.advance_round().expect("the round ends");

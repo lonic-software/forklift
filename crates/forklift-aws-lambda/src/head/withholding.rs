@@ -353,10 +353,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // A store that cannot be read leaves the item for a later request. One that lacks the
             // object cannot tell what it is, so the item applies, whatever it names, as a
             // redaction's does: a tree or a chunk of that hash a lift uploads later is refused, and
-            // the lift fails rather than landing without it. A header this build cannot read is
-            // never guessed at: the item stays unsettled, so it applies and only its own hash is
-            // refused, and each request reads and logs it again. The verifier checks only that an
-            // object's bytes hash to its key, so this is content no client of this build writes,
+            // the lift fails rather than landing without it. A damaged object, or a header this build
+            // cannot read, is never guessed at: the item stays unsettled, so it applies and only its own hash is
+            // refused, and each request reads and logs it again. The verifier checks an object's
+            // hash and form, so this is damage, or content no client of this build writes,
             // and it stays loud rather than cheap. Only one that lands after its item was settled
             // as a blob without it is read as a blob's, since that item's late step is owed
             // ([`Head::landed_copy`]).
@@ -371,11 +371,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 }
             };
             let kind = match bytes.as_deref() {
-                Some(bytes) => match object_utils::peek_object_header(bytes) {
-                    Ok((object_type, _)) => Some(object_type),
+                Some(bytes) => match super::redaction::checked_type(&hash, bytes) {
+                    Ok(object_type) => Some(object_type),
                     Err(error) => {
                         eprintln!(
-                            "forklift-aws-lambda: object {} has a header this build cannot read ({:?}), so \
+                            "forklift-aws-lambda: object {} is damaged or this build cannot read it ({}), so \
                             whether its host withholds it as a file's content cannot be settled; it is \
                             refused until it can be.",
                             hash, error
@@ -717,7 +717,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// Record the chunk-list digest on the withheld item of the recipe `hash`, when the item has
     /// none, from the canonical copy: what the chunk ledger runs before it deletes the recipe. No
-    /// other deleter takes a recipe the ledger holds ([`recipe_may_go`](super::chunks::recipe_may_go)).
+    /// other deleter takes a recipe the ledger holds ([`holds`](super::chunks::holds)).
     ///
     /// Every item that applies is filled, settled as a recipe or not: a redaction may have had the
     /// recipe's deletion under way before the hash was withheld, so the item may still be unsettled,
@@ -1431,7 +1431,7 @@ mod tests {
     /// Mutations: fill only an item settled as a recipe → the unsettled one loses its digest → red;
     /// read the item alone → the recipe goes over a lost item → red; drop
     /// `require_redaction_of_recipe` → the recipe goes with nothing to record it → red; have
-    /// `recipe_may_go` allow a recipe the ledger is deleting → the verifier's step deletes it → red.
+    /// `holds` pass over a recipe the ledger is deleting → the verifier's step deletes it → red.
     #[test]
     fn the_chunk_ledger_deletes_no_recipe_before_its_digest_is_recorded() {
         let (hash, bytes) = a_recipe();

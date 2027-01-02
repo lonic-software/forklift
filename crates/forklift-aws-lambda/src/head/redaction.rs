@@ -401,6 +401,18 @@ fn stored_type<O: ObjectStore + ?Sized>(
         .map_err(|error| format!("Object {} cannot be read: {:?}", hash, error))
 }
 
+/// The type of the object `bytes`, read from `hash`, once they are checked against it.
+///
+/// # Returns
+/// * `Err(String)` - They are damaged, or their header could not be parsed.
+pub(super) fn checked_type(hash: &str, bytes: &[u8]) -> Result<ObjectType, String> {
+    object_utils::verify_object_bytes(hash, bytes)?;
+
+    object_utils::peek_object_header(bytes)
+        .map(|(object_type, _)| object_type)
+        .map_err(|error| format!("Object {} cannot be read: {:?}", hash, error))
+}
+
 /// What [`delete_if_applied`] found, and did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppliedCopies {
@@ -431,7 +443,7 @@ impl AppliedCopies {
 /// a recipe the chunk ledger holds, or has still to be given, to delete. What the staging verifier and a
 /// lift commit check before they promote, and again after: a redaction that applied between the
 /// first check and the promotion's write may already have been swept, finding no canonical object
-/// to delete. This reads the items of `hash` alone, and the ledger for a recipe, so a client
+/// to delete. This reads the items of `hash` alone, and the ledger once it has applied, so a client
 /// retrying applied content costs no listing. Other
 /// sessions' copies are not touched: one staged before the sweep is the sweep's, one staged after
 /// it is deleted by its own verifier event or the lift commit naming it, and one neither reaches is
@@ -472,8 +484,9 @@ pub(super) fn delete_if_applied<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
     // copy promoted after its deletion is deleted as a blob's is. One the ledger has never held, as
     // when it lands after a redaction that applied without it, is kept for the late sweep, which
     // journals it; landed after that sweep, it is deleted as a blob's is.
-    if stored_type(objects, hash)? == Some(ObjectType::Recipe)
-        && !super::chunks::recipe_may_go(refs, hash, record.deleted || record.recipe_deleted)?
+    let unjournaled = record.deleted || record.recipe_deleted;
+    if super::chunks::holds(refs, hash)?
+        || (!unjournaled && stored_type(objects, hash)? == Some(ObjectType::Recipe))
     {
         return Ok(AppliedCopies::RecipeKept);
     }
@@ -1289,10 +1302,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// # Returns
     /// * `Ok(Err(Verdict))` - What keeps it from applying: `Pending` when the store holds it as no
     ///   file's content (a tree, a parcel or a chunk, which other content may
-    ///   share), so it never applies; `Undecided` when its header cannot be
-    ///   read.
+    ///   share), so it never applies; `Undecided` when it cannot be read, or is damaged: a damaged
+    ///   recipe taken for a blob would leave its chunks stored with nothing to delete them.
     fn kept_as(&self, hash: &str) -> HeadResult<Result<Option<ObjectType>, Verdict>> {
-        match stored_type(&self.objects, hash) {
+        let kept = self
+            .objects
+            .get(hash)
+            .and_then(|bytes| bytes.map(|bytes| checked_type(hash, &bytes)).transpose());
+
+        match kept {
             Ok(kept @ (None | Some(ObjectType::Blob | ObjectType::Recipe))) => Ok(Ok(kept)),
             Ok(Some(_)) => Ok(Err(Verdict::Pending)),
             Err(error) => Ok(Err(Verdict::Undecided(error))),
@@ -1357,18 +1375,23 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// Delete every staged copy of `hash`, and its canonical object unless the store holds it as
-    /// a recipe. An object that cannot be read is kept: the deletion stays owed. For the late
-    /// sweep of a redaction that applied at `late`, delete too every response bundle written
-    /// before [`response_cutoff`], and the scan's work objects: no request still walking for it
-    /// can outlive the wait before the late sweep.
+    /// a recipe, or the chunk ledger does, whatever its bytes say: that one may be damaged, and
+    /// deleted it would read as lost, which withholds no chunk. Any other object that cannot be read
+    /// is kept: the deletion stays owed. For the late sweep of a redaction that applied at `late`,
+    /// delete too every response bundle written before [`response_cutoff`], and the scan's work
+    /// objects: no request still walking for it can outlive the wait before the late sweep.
     ///
     /// # Returns
-    /// * `Ok(Option<ObjectType>)` - The type the store held the canonical object as before the
-    ///   deletion; `None` when it held none.
+    /// * `Ok(Option<ObjectType>)` - The type the canonical object was held as before the deletion;
+    ///   `None` when the store held none.
     fn delete_copies(&self, hash: &str, late: Option<u64>) -> HeadResult<Option<ObjectType>> {
         self.objects.delete_staged(hash).map_err(HeadError::internal)?;
 
-        let stored = stored_type(&self.objects, hash).map_err(HeadError::internal)?;
+        let held = super::chunks::holds(&self.refs, hash).map_err(HeadError::internal)?;
+        let stored = match held {
+            true => Some(ObjectType::Recipe),
+            false => stored_type(&self.objects, hash).map_err(HeadError::internal)?,
+        };
         if stored != Some(ObjectType::Recipe) {
             self.objects.delete_canonical(hash).map_err(HeadError::internal)?;
         }
@@ -1515,6 +1538,10 @@ fn undecided(hash: &str, why: &str) -> HeadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::{MemoryObjectStore, MemoryRefStore};
+    use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+    use forklift_core::model::blob::Blob;
+    use forklift_core::model::chunk::Chunk;
 
     /// A bundle written up to the Lambda ceiling after the apply, and a moment past it on a clock
     /// that disagrees, is swept; the sweep waits a URL's lifetime past that, and a moment more.
@@ -1525,6 +1552,50 @@ mod tests {
         // The Lambda ceiling and the presigned URL TTL are 900 s each, with 60 s past each.
         assert!(response_cutoff(applied_at) >= applied_at + 900 + 60);
         assert!(late_sweep_due(applied_at) >= response_cutoff(applied_at) + 900 + 60);
+    }
+
+    /// A damaged recipe is never taken for the blob its header says: a redaction not yet applied
+    /// stays undecided over it, and one the chunk ledger holds is kept by the late sweep and by a
+    /// lift commit's step, so its chunks stay withheld. Off the ledger, a copy is deleted as before.
+    // Revert: judge by the header alone → it applies as a blob → red. Revert: sweep by the header →
+    // the recipe is deleted → red. Revert: have the lift commit's step judge by the header → red.
+    #[test]
+    fn a_recipe_damaged_into_a_blob_is_not_deleted_as_one() {
+        let blob = LooseObjectBuilder::build_blob(&Blob { content: "in its place".into() });
+        let recipe = "a".repeat(64);
+        let chunk = LooseObjectBuilder::build_chunk(&Chunk { content: b"some chunk".to_vec() });
+        let item = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true}"#;
+
+        for held in [true, false] {
+            let refs = MemoryRefStore::from_items(&[(
+                "format".into(),
+                "state".into(),
+                crate::format::AWS_FORMAT.to_string(),
+            )])
+            .expect("a served store");
+            let head = Head::new(MemoryObjectStore::new(), refs);
+            head.objects.put_verified(&chunk.hash, &chunk.content).expect("a chunk");
+            head.objects.damage(&recipe, &blob.content);
+            assert!(
+                matches!(head.kept_as(&recipe), Ok(Err(Verdict::Undecided(_)))),
+                "nothing tells what it was"
+            );
+
+            head.refs.edit_row(&format!("redaction#{}", recipe), Some(item));
+            if held {
+                let (_, ledger) =
+                    super::super::chunks::journal(&head.refs, &recipe, 1).expect("a ledger");
+                head.refs.edit_row("chunk-ledger", Some(&ledger));
+                let left = delete_if_applied(&head.objects, &head.refs, "lift-1", &recipe);
+                assert_eq!(left, Ok(AppliedCopies::RecipeKept));
+            }
+
+            let record = decode_record(&recipe, item).expect("a record");
+            head.sweep(&recipe, item, &record, true, &mut head.scan_budget()).expect("swept");
+
+            assert_eq!(head.objects.exists(&recipe).expect("exists"), held);
+            assert_eq!(head.object_get(&chunk.hash).is_err(), held, "its chunks stay withheld");
+        }
     }
 
     #[test]

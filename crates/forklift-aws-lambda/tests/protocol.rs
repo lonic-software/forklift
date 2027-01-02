@@ -39,7 +39,7 @@ use forklift_core::util::authority_utils::Principal;
 use forklift_core::util::office_utils::{self, OFFICE_PALLET_NAME};
 use forklift_core::util::pallet_utils;
 use forklift_core::util::redaction_utils::{
-    LocalObjects, REDACTIONS_PALLET_NAME, WalkObjects, walk_files,
+    self, LocalObjects, REDACTIONS_PALLET_NAME, WalkObjects, walk_files,
 };
 use forklift_core::util::{bundle_utils, file_utils, object_utils, sign_utils};
 
@@ -7727,55 +7727,6 @@ fn a_redaction_many_pallets_name_is_decided_in_one_request() {
     assert!(served(&head, &leak), "twelve holders keep it pending, decided in this request");
 }
 
-/// An object store that holds a tree's bytes under `hash`, the hash a redaction records, and
-/// delegates everything else.
-struct PosesAsATree {
-    inner: MemoryObjectStore,
-    hash: String,
-    tree: Vec<u8>,
-}
-
-impl ObjectStore for PosesAsATree {
-    fn exists(&self, hash: &str) -> Result<bool, String> {
-        Ok(hash == self.hash || self.inner.exists(hash)?)
-    }
-
-    fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, String> {
-        match hash == self.hash {
-            true => Ok(Some(self.tree.clone())),
-            false => self.inner.get(hash),
-        }
-    }
-
-    fn objects_staged(&self, session: &str, hashes: &[String]) -> Result<Vec<String>, String> {
-        self.inner.objects_staged(session, hashes)
-    }
-
-    fn put_verified(&self, hash: &str, bytes: &[u8]) -> Result<PutOutcome, String> {
-        self.inner.put_verified(hash, bytes)
-    }
-
-    fn get_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
-        self.inner.get_signature(parcel_hash)
-    }
-
-    fn put_signature(&self, parcel_hash: &str, bytes: &[u8]) -> Result<SignatureOutcome, String> {
-        self.inner.put_signature(parcel_hash, bytes)
-    }
-
-    fn work_get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        self.inner.work_get(name)
-    }
-
-    fn work_put(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        self.inner.work_put(name, bytes)
-    }
-
-    fn work_delete(&self, name: &str) -> Result<(), String> {
-        self.inner.work_delete(name)
-    }
-}
-
 /// A redaction naming an object the store holds as a tree never applies, as core never applies
 /// it: nothing holds it, yet it stays pending, and the object is served.
 // Revert: answer such a redaction undecided → the object answers `503` → red. Revert: drop the
@@ -7786,19 +7737,31 @@ fn a_redaction_naming_a_tree_stays_pending_and_is_served() {
     use forklift_core::enums::dir_entry_type::DirEntryType;
 
     let area = Area::new("redaction-tree");
-    let (redactions, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
-    let leak = blob_hash("leaked\n");
+    prepare(&area, "red");
     let tree = LooseObjectBuilder::build_tree(&forklift_core::model::tree_item::TreeItem::new(
         String::new(),
         String::new(),
         DirEntryType::Tree,
     ));
-    let head = Head::new(
-        PosesAsATree { inner: MemoryObjectStore::new(), hash: leak.clone(), tree: tree.content },
-        MemoryRefStore::new(),
-    );
-    upload_all(&head, &recorded);
-    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
+    let leak = tree.hash;
+    // `redact record` refuses a tree, so its cell is written beneath it.
+    let redactions = {
+        let _scope = StorageRootScope::enter(&area.path("red"));
+        let redaction = redaction_utils::Redaction {
+            hash: leak.clone(),
+            reason: "a leak".to_string(),
+            redacted_at: 1,
+            chunks: None,
+        };
+        let tester =
+            forklift_core::model::operator::Operator { identifier: "tester@forklift".to_string() };
+        let unsigned = forklift_core::util::meta_tree::MetaWriter::Unsigned;
+        redaction_utils::record_redaction(&redaction, &unsigned, &tester).expect("recorded")
+    };
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    upload_all(&head, &harvest(&area.path("red")));
+    head.objects.put_verified(&leak, &tree.content).expect("the tree");
+    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
 
     assert!(served(&head, &leak), "a tree's redaction never applies, and is served");
     let item = head.refs.get_redaction(&leak).expect("item").expect("the judge wrote the item");
@@ -9328,23 +9291,31 @@ fn a_withheld_tree_landing_after_it_was_settled_absent_never_applies_and_stays()
     assert!(served(&head, &tree), "a tree is no file's content");
 }
 
-/// An object whose header this build cannot read is never guessed at: its withheld item stays
-/// unsettled and applies, so its own hash is refused `451`, while other content is served.
+/// An object whose header this build cannot read, or whose bytes are damaged into another object's,
+/// is never guessed at: its withheld item stays unsettled and applies, so its own hash is refused
+/// `451`, while other content is served.
 // Revert: settle an unreadable header as never applying → it is served → red. Revert: fail the
-// listing on it → other content is refused → red.
+// listing on it → other content is refused → red. Revert: read the header without checking the bytes
+// → the damaged one is settled as a blob → red.
 #[test]
 fn a_withheld_object_whose_header_cannot_be_read_is_refused_alone() {
-    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
-    plant(&head.refs, "main", &main);
-    let odd = object_utils::hash_object_bytes(b"no header at all");
-    head.objects.plant_unreadable(&odd, b"no header at all");
-    withhold(&head, &odd);
+    for damaged in [false, true] {
+        let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+        let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+        plant(&head.refs, "main", &main);
+        let odd = object_utils::hash_object_bytes(b"no header at all");
+        head.objects.plant_unreadable(&odd, b"no header at all");
+        if damaged {
+            let blob = head.objects.get(&blob_hash("1")).expect("get").expect("the file's blob");
+            head.objects.damage(&odd, &blob);
+        }
+        withhold(&head, &odd);
 
-    assert!(served(&head, &main), "other content is served");
-    assert_host_withheld(&head.object_get(&odd).expect_err("not guessed at"), &odd);
-    let listed = forklift_aws_lambda::withheld::list(&head.refs).expect("list");
-    assert!(!listed[0].item.settled, "{:?}", listed[0].item);
+        assert!(served(&head, &main), "other content is served");
+        assert_host_withheld(&head.object_get(&odd).expect_err("not guessed at"), &odd);
+        let listed = forklift_aws_lambda::withheld::list(&head.refs).expect("list");
+        assert!(!listed[0].item.settled, "{}: {:?}", damaged, listed[0].item);
+    }
 }
 
 /// An applied redaction of withheld content wins: it is for good, and is answered `410`.
