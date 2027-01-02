@@ -144,11 +144,6 @@ struct WarehouseHandle {
     /// Wakes a redaction run waiting to retry an owed deletion, when a ref write asks for a round.
     redaction_wake: Arc<tokio::sync::Notify>,
 
-    /// Whether this handle's first redaction run is still to start. Set for a served handle, so
-    /// a deletion owed when an earlier process stopped serving the warehouse is carried out once
-    /// it is served again, ref write or not.
-    first_run_due: std::sync::atomic::AtomicBool,
-
     /// The applies owed here, numbered in order, and the number up to which an apply has since
     /// discharged them ([`apply_discharging`]): while one is not discharged, a redaction the
     /// warehouse's scan would apply may be unapplied, and no content is served
@@ -229,7 +224,6 @@ impl WarehouseHandle {
             redact_again: std::sync::atomic::AtomicBool::new(false),
             redactions_asked: std::sync::atomic::AtomicU64::new(0),
             redaction_wake: Arc::new(tokio::sync::Notify::new()),
-            first_run_due: std::sync::atomic::AtomicBool::new(false),
             applies_owed: std::sync::atomic::AtomicU64::new(0),
             applies_discharged: std::sync::atomic::AtomicU64::new(0),
             applies_in_flight: std::sync::Mutex::new(std::collections::BTreeSet::new()),
@@ -250,12 +244,12 @@ impl WarehouseHandle {
     /// written yet. Every handle the server registers must come from here, in single and multi
     /// mode alike.
     ///
-    /// The shared hold is tried, never waited for: this runs under the registry mutex, on a
-    /// runtime thread.
+    /// The shared hold is tried, never waited for: a wait would keep one of the
+    /// [`OPENINGS_AT_ONCE`] for as long as another process holds its lock.
     ///
     /// The root is marked as served (`tombstone_utils::mark_served`) before the handle is
     /// returned, durably, and a root whose mark cannot be written is refused. A first mark waits for
-    /// a bay's ref lock only when `wait` (a single root, served once at startup, under no registry);
+    /// a bay's ref lock only when `wait` (a single root, served once at startup, before any request);
     /// otherwise the root is refused as [`ServingRefusal::Changing`], and a later request serves
     /// it: from then on every ref removal there leaves a tombstone, which a client that freed its
     /// copy of a head this server listed relies on.
@@ -387,7 +381,6 @@ impl WarehouseHandle {
         let mut handle = WarehouseHandle::new(root);
         handle._serve_lock = Some(serve_lock);
         handle.store_access = std::sync::Mutex::new(Some(store_access));
-        handle.first_run_due = std::sync::atomic::AtomicBool::new(true);
         // A ref write an earlier process took may have let a redaction apply, and the process
         // stopped before applying it: the first run's apply is owed before any content is served.
         // With every redaction applied, that apply reads two records and settles it.
@@ -674,15 +667,59 @@ struct RegistryEntry {
 /// [`WarehouseHandle::serving`]'s refusal: a 503 when the clone gate cannot be checked, a 500
 /// when a lock file cannot be opened, or the marker, fetch scope, sealed-object record or origin
 /// record cannot be read.
+///
+/// Opening a warehouse reads its files, so it never runs under this registry's mutex, which every
+/// request takes ([`resolve_warehouse`]).
 struct WarehouseRegistry {
     entries: HashMap<String, RegistryEntry>,
     clock: u64,
     cap: usize,
+
+    /// Held by the one opening running for an id, so an id never has two at once: the second would
+    /// find the serve lock held. Weak, so a gate lives as long as an opening or its waiters.
+    gates: HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
+
+    /// One permit per opening running, of any warehouse ([`OPENINGS_AT_ONCE`]).
+    openings: Arc<tokio::sync::Semaphore>,
+
+    /// How long a request waits for its opening to start: [`OPENING_WAIT`], shorter in tests.
+    opening_wait: std::time::Duration,
 }
+
+/// How many warehouses are opened at once. Each opening takes a blocking thread, and one on a
+/// stalled disk keeps it, so this leaves the rest of the pool to requests for live warehouses. The
+/// files an opening holds (its three locks and the one it reads) come on top of the live
+/// warehouses' share of the limit ([`live_warehouse_cap`]). Uncalibrated.
+const OPENINGS_AT_ONCE: usize = 16;
+
+/// How long a request waits, in all, for another opening of its warehouse to end and for one of the
+/// [`OPENINGS_AT_ONCE`], before it is refused with the `503` of [`opening_refusal`]. An opening
+/// that has started is waited for to its end, so its own answer reaches the client.
+const OPENING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl WarehouseRegistry {
     fn new(cap: usize) -> WarehouseRegistry {
-        WarehouseRegistry { entries: HashMap::new(), clock: 0, cap }
+        WarehouseRegistry {
+            entries: HashMap::new(),
+            clock: 0,
+            cap,
+            gates: HashMap::new(),
+            openings: Arc::new(tokio::sync::Semaphore::new(OPENINGS_AT_ONCE)),
+            opening_wait: OPENING_WAIT,
+        }
+    }
+
+    /// The gate of `id`'s openings. Adding one drops those nothing holds any more.
+    fn gate(&mut self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        if let Some(gate) = self.gates.get(id).and_then(std::sync::Weak::upgrade) {
+            return gate;
+        }
+
+        self.gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        self.gates.insert(id.to_string(), Arc::downgrade(&gate));
+
+        gate
     }
 
     fn tick(&mut self) -> u64 {
@@ -1356,9 +1393,7 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
     // A deletion owed when the warehouse was last served is carried out now, not at the first
     // ref write.
     if let ServeMode::Single(handle) = &state.mode {
-        if handle.first_run_due.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            start_serving(&state, handle);
-        }
+        start_serving(&state, handle);
     }
 
     // `auth_configured` was computed above, before the startup refusal, and is still valid here
@@ -3311,19 +3346,61 @@ fn validate_warehouse_id(id: &str) -> Result<(), HandlerError> {
     forklift_core::util::warehouse_utils::validate_warehouse_id(id).map_err(unprocessable)
 }
 
-/// Resolve the warehouse a request addresses ([`resolve_handle`]), and start serving a handle
-/// served for it just now ([`start_serving`]).
-fn resolve_warehouse(
+/// Resolve the warehouse a request addresses, opening it first when it is not live
+/// ([`open_warehouse`]).
+///
+/// At most one opening runs per warehouse, and [`OPENINGS_AT_ONCE`] in all. A request waits for
+/// both on no thread, and is refused with a `503` when its opening has not started within
+/// [`OPENING_WAIT`]. Each request that finds its warehouse still not live opens it itself, so no
+/// refusal is shared. An opening that has started runs to its end though its client leaves.
+async fn resolve_warehouse(
     state: &Arc<AppState>,
     params: &PathParams,
 ) -> Result<Arc<WarehouseHandle>, HandlerError> {
-    let handle = resolve_handle(state, params)?;
+    let Opening { id, root, gate, openings, wait } = match look_up(state, params)? {
+        Lookup::Live(handle) => return Ok(handle),
+        Lookup::NotLive(opening) => opening,
+    };
+    let deadline = tokio::time::Instant::now() + wait;
 
-    if handle.first_run_due.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        start_serving(state, &handle);
+    // The gate first: a permit is for an opening that can run.
+    let Ok(gate) = tokio::time::timeout_at(deadline, gate.lock_owned()).await else {
+        return Err(opening_refusal(&id));
+    };
+    if let Some(opened_meanwhile) = lock_registry(state)?.live(&id) {
+        return opened_meanwhile;
     }
+    let Ok(permit) = tokio::time::timeout_at(deadline, openings.acquire_owned()).await else {
+        return Err(opening_refusal(&id));
+    };
 
-    Ok(handle)
+    let state = Arc::clone(state);
+    request_blocking_unscoped(move || {
+        let _until_it_ends = (gate, permit);
+        let handle = open_warehouse(&state, &id, root)?;
+        start_serving(&state, &handle);
+
+        Ok(handle)
+    })
+    .await
+}
+
+/// The `503` of a request whose warehouse's opening did not start within [`OPENING_WAIT`].
+fn opening_refusal(id: &str) -> HandlerError {
+    tracing::warn!(
+        warehouse = %id,
+        "a request was refused: its warehouse's opening did not start in time, behind another \
+        opening of it or too many of others"
+    );
+
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "Warehouse \"{}\" is not open yet: the server is busy opening it or others. Try again \
+            shortly.",
+            id
+        ),
+    )
 }
 
 /// How long a client refused while a warehouse is drained, or otherwise unavailable for now, is
@@ -3385,27 +3462,48 @@ fn undrained(handle: Arc<WarehouseHandle>) -> Result<Arc<WarehouseHandle>, Handl
     }
 }
 
-/// Resolve the warehouse a request addresses: the served one in single mode, the one
-/// named by the `warehouse` path parameter in multi mode. A warehouse that does not
-/// exist on disk is a `404` — creation is explicit (`PUT /warehouses/{id}`), never a
-/// side effect. One drained for the redaction deleter is refused ([`drained_refusal`]), and so is
-/// one whose folder was replaced, until its handle is let go and the folder there now is served.
-///
-/// Every reference to a served handle is taken here, under the registry mutex, which is what
-/// lets the deleter's drain ([`drain`]) tell that nothing holds the handle but the registry and
-/// itself.
-fn resolve_handle(
+/// What [`look_up`] finds of the warehouse a request addresses.
+enum Lookup {
+    /// It is served, and this is a reference to it.
+    Live(Arc<WarehouseHandle>),
+
+    /// It has to be opened first.
+    NotLive(Opening),
+}
+
+/// What [`resolve_warehouse`] opens a warehouse with.
+struct Opening {
+    id: String,
+    root: PathBuf,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    openings: Arc<tokio::sync::Semaphore>,
+    wait: std::time::Duration,
+}
+
+fn lock_registry(
     state: &AppState,
-    params: &PathParams,
-) -> Result<Arc<WarehouseHandle>, HandlerError> {
-    let mut registry = state
+) -> Result<std::sync::MutexGuard<'_, WarehouseRegistry>, HandlerError> {
+    state
         .warehouses
         .lock()
-        .map_err(|_| internal("The warehouse registry lock is poisoned.".to_string()))?;
+        .map_err(|_| internal("The warehouse registry lock is poisoned.".to_string()))
+}
+
+/// Look up the warehouse a request addresses: the served one in single mode, the one named by the
+/// `warehouse` path parameter in multi mode. One drained for the redaction deleter is refused
+/// ([`drained_refusal`]), and so is one whose folder was replaced, until its handle is let go and
+/// the folder there now is served.
+///
+/// Every reference to a served handle is taken under the registry mutex: here, in
+/// [`still_served`], or by the request whose opening registers it ([`open_warehouse`]). That is
+/// what lets the deleter's drain ([`drain`]) tell that nothing holds the handle but the registry
+/// and itself.
+fn look_up(state: &AppState, params: &PathParams) -> Result<Lookup, HandlerError> {
+    let mut registry = lock_registry(state)?;
 
     let base = match &state.mode {
         ServeMode::Single(handle) if handle.is_replaced() => return Err(restart_refusal()),
-        ServeMode::Single(handle) => return undrained(Arc::clone(handle)),
+        ServeMode::Single(handle) => return undrained(Arc::clone(handle)).map(Lookup::Live),
         ServeMode::Multi { base } => base,
     };
 
@@ -3413,11 +3511,43 @@ fn resolve_handle(
     validate_warehouse_id(&id)?;
 
     if let Some(live) = registry.live(&id) {
-        return live;
+        return live.map(Lookup::Live);
     }
 
-    let root = base.join(&id);
+    Ok(Lookup::NotLive(Opening {
+        root: base.join(&id),
+        gate: registry.gate(&id),
+        openings: Arc::clone(&registry.openings),
+        wait: registry.opening_wait,
+        id,
+    }))
+}
 
+/// Open the warehouse `id` at `root` and register its handle: judge the folder
+/// ([`require_openable`]), take its locks ([`WarehouseHandle::serving`]), then make room for it.
+/// The caller holds the id's gate ([`WarehouseRegistry::gate`]) and has found it not live. Blocking
+/// work, all of it outside the registry mutex but the last step.
+fn open_warehouse(
+    state: &AppState,
+    id: &str,
+    root: PathBuf,
+) -> Result<Arc<WarehouseHandle>, HandlerError> {
+    require_openable(id, &root)?;
+    let handle = WarehouseHandle::serving(root, false)
+        .map(Arc::new)
+        .map_err(|refusal| serving_refusal(id, refusal))?;
+
+    // Only once it is served: a refused warehouse must not cost a live one its place.
+    let mut registry = lock_registry(state)?;
+    registry.make_room();
+    registry.insert(id.to_string(), Arc::clone(&handle));
+
+    Ok(handle)
+}
+
+/// Refuse a folder that holds no warehouse to open: a `404` where a create would take its name
+/// (creation is explicit, `PUT /warehouses/{id}`, never a side effect), else a `409`.
+fn require_openable(id: &str, root: &std::path::Path) -> Result<(), HandlerError> {
     // Only a name the create would take (nothing there, or an empty folder) is missing. Anything
     // else that is not a warehouse (a file, a folder with content but no marker, a bay's) would
     // refuse the create a 404 points at, so it is answered as unusable instead. One that cannot
@@ -3429,139 +3559,131 @@ fn resolve_handle(
     };
     let missing = match bay_utils::classify_forklift(&root.join(FOLDER_NAME_FORKLIFT_ROOT)) {
         Ok(bay_utils::ForkliftKind::Warehouse) => None,
-        Ok(bay_utils::ForkliftKind::Unprepared) if franchise_utils::gate(&root).is_err() => None,
+        Ok(bay_utils::ForkliftKind::Unprepared) if franchise_utils::gate(root).is_err() => None,
         Ok(bay_utils::ForkliftKind::Absent) => {
-            Some(is_missing_or_empty_folder(&root).map_err(|e| unchecked(e.to_string()))?)
+            Some(is_missing_or_empty_folder(root).map_err(|e| unchecked(e.to_string()))?)
         }
         Err(error) => return Err(unchecked(error)),
         Ok(_) => Some(false),
     };
     match missing {
-        None => (),
-        Some(true) => {
-            return Err((
-                StatusCode::NOT_FOUND,
-                format!(
-                    "No warehouse \"{}\" exists on this server. Create it first: \
+        None => Ok(()),
+        Some(true) => Err((
+            StatusCode::NOT_FOUND,
+            format!(
+                "No warehouse \"{}\" exists on this server. Create it first: \
                 PUT /warehouses/{}.",
-                    id, id
-                ),
-            ));
-        }
-        Some(false) => {
-            return Err((
-                StatusCode::CONFLICT,
-                format!(
-                    "\"{}\" exists on this server but is not a usable warehouse. The server's operator must \
+                id, id
+            ),
+        )),
+        Some(false) => Err((
+            StatusCode::CONFLICT,
+            format!(
+                "\"{}\" exists on this server but is not a usable warehouse. The server's operator must \
                 re-create it or remove it.",
-                    id
-                ),
-            ));
-        }
+                id
+            ),
+        )),
     }
+}
 
-    // Acquire this warehouse's serve lock as it is served, and hold it in the registry's handle
-    // until the handle is let go. Each refusal's status is its arm below.
-    let handle = Arc::new(
-        WarehouseHandle::serving(root, false).map_err(|refusal| match refusal {
-            // Not the reader's words: a lock's names its path on this server and what holds it, a
-            // process only the operator can stop. They go to the log. The holder may run on, so the
-            // text promises nothing about when it ends.
-            ServingRefusal::Busy(reason) => {
-                tracing::error!(warehouse = %id, %reason, "the warehouse is busy: another process holds its locks");
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!(
-                        "Warehouse \"{}\" is temporarily unavailable: the server could not take its \
-                        locks, which another process may hold. Its operator can find the cause in the \
-                        server's log.",
-                        id
-                    ),
-                )
-            }
-            // The ref lock is held, not a lock serving keeps, and nothing is at fault: the first
-            // serve waits for the command, which ends by itself, so the client is told to try
-            // again. Logged, so the operator can tell this 503 from a held serve or store-access
-            // lock's.
-            ServingRefusal::Changing => {
-                tracing::warn!(warehouse = %id, "the warehouse is not served yet: a command holds its ref lock at its first serve");
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!(
-                        "Warehouse \"{}\" is temporarily unavailable: a command on the server is \
-                        writing to it. Try again once it finishes.",
-                        id
-                    ),
-                )
-            }
-            // Not the gate's own refusal: its code and next step name this server's directories,
-            // and a client would read them as a clone of its own to resume.
-            ServingRefusal::Unfinished(_) => (
+/// The answer to a request whose warehouse `id` cannot be served. Each refusal's status is its
+/// arm's.
+fn serving_refusal(id: &str, refusal: ServingRefusal) -> HandlerError {
+    match refusal {
+        // Not the reader's words: a lock's names its path on this server and what holds it, a
+        // process only the operator can stop. They go to the log. The holder may run on, so the
+        // text promises nothing about when it ends.
+        ServingRefusal::Busy(reason) => {
+            tracing::error!(warehouse = %id, %reason, "the warehouse is busy: another process holds its locks");
+            (
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!(
-                    "Warehouse \"{}\" is temporarily unavailable: it holds a clone that has not \
-                    finished, or that could not be checked. It is served once the clone is resumed \
-                    or deleted.",
+                    "Warehouse \"{}\" is temporarily unavailable: the server could not take its \
+                    locks, which another process may hold. Its operator can find the cause in the \
+                    server's log.",
                     id
                 ),
+            )
+        }
+        // The ref lock is held, not a lock serving keeps, and nothing is at fault: the first
+        // serve waits for the command, which ends by itself, so the client is told to try
+        // again. Logged, so the operator can tell this 503 from a held serve or store-access
+        // lock's.
+        ServingRefusal::Changing => {
+            tracing::warn!(warehouse = %id, "the warehouse is not served yet: a command holds its ref lock at its first serve");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "Warehouse \"{}\" is temporarily unavailable: a command on the server is \
+                    writing to it. Try again once it finishes.",
+                    id
+                ),
+            )
+        }
+        // Not the gate's own refusal: its code and next step name this server's directories,
+        // and a client would read them as a clone of its own to resume.
+        ServingRefusal::Unfinished(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "Warehouse \"{}\" is temporarily unavailable: it holds a clone that has not \
+                finished, or that could not be checked. It is served once the clone is resumed \
+                or deleted.",
+                id
             ),
-            // Not the gate's own refusal: its next step names this server's directories and a
-            // command only its operator can run. The cause goes to the log for the same reason.
-            // No wait ends it, so a 409, which carries no `Retry-After` (a 503 that is not damage
-            // would, and a client would wait it out).
-            ServingRefusal::OtherFormat(reason) => {
-                tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its format");
-                (
-                    StatusCode::CONFLICT,
-                    format!(
-                        "Warehouse \"{}\" is unavailable: it is not in the format this server reads, or \
-                        an upgrade of it stopped before it finished. Only the server's operator can \
-                        fix it, and the server's log says how.",
-                        id
-                    ),
-                )
-            }
-            // The upgrade ends by itself, so the client is told to try again: a 503, which carries
-            // `Retry-After`. The message promises no serve after it: an upgrade to a format newer
-            // than this server reads ends in the 409 above.
-            ServingRefusal::Upgrading(reason) => {
-                tracing::warn!(warehouse = %id, %reason, "the warehouse is not served: it is being upgraded");
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    format!(
-                        "Warehouse \"{}\" is unavailable while it is being upgraded. Try again once \
-                        the upgrade finishes.",
-                        id
-                    ),
-                )
-            }
-            // Its trust file: upgrading the warehouse would not help, and no wait ends it, so a
-            // 409, which carries no `Retry-After` (a 503 that is not damage would).
-            ServingRefusal::NewerTrust(reason) => {
-                tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its trust file");
-                (
-                    StatusCode::CONFLICT,
-                    format!(
-                        "Warehouse \"{}\" is unavailable: a newer version of Forklift wrote its trust file or \
-                        that file's copy. The server's operator has to upgrade this server.",
-                        id
-                    ),
-                )
-            }
-            ServingRefusal::Unreadable(reason) => damage_refusal(reason),
-            refusal @ (ServingRefusal::Partial | ServingRefusal::Sealed(_) | ServingRefusal::Origin
-                | ServingRefusal::Unavailable(_) | ServingRefusal::Unaccounted(_)) => (
+        ),
+        // Not the gate's own refusal: its next step names this server's directories and a
+        // command only its operator can run. The cause goes to the log for the same reason.
+        // No wait ends it, so a 409, which carries no `Retry-After` (a 503 that is not damage
+        // would, and a client would wait it out).
+        ServingRefusal::OtherFormat(reason) => {
+            tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its format");
+            (
                 StatusCode::CONFLICT,
-                refusal.message(&format!("Warehouse \"{}\"", id)),
-            ),
-        })?
-    );
-
-    // Only once it is served: a refused warehouse must not cost a live one its place.
-    registry.make_room();
-    registry.insert(id, Arc::clone(&handle));
-
-    Ok(handle)
+                format!(
+                    "Warehouse \"{}\" is unavailable: it is not in the format this server reads, or \
+                    an upgrade of it stopped before it finished. Only the server's operator can \
+                    fix it, and the server's log says how.",
+                    id
+                ),
+            )
+        }
+        // The upgrade ends by itself, so the client is told to try again: a 503, which carries
+        // `Retry-After`. The message promises no serve after it: an upgrade to a format newer
+        // than this server reads ends in the 409 above.
+        ServingRefusal::Upgrading(reason) => {
+            tracing::warn!(warehouse = %id, %reason, "the warehouse is not served: it is being upgraded");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "Warehouse \"{}\" is unavailable while it is being upgraded. Try again once \
+                    the upgrade finishes.",
+                    id
+                ),
+            )
+        }
+        // Its trust file: upgrading the warehouse would not help, and no wait ends it, so a
+        // 409, which carries no `Retry-After` (a 503 that is not damage would).
+        ServingRefusal::NewerTrust(reason) => {
+            tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its trust file");
+            (
+                StatusCode::CONFLICT,
+                format!(
+                    "Warehouse \"{}\" is unavailable: a newer version of Forklift wrote its trust file or \
+                    that file's copy. The server's operator has to upgrade this server.",
+                    id
+                ),
+            )
+        }
+        ServingRefusal::Unreadable(reason) => damage_refusal(reason),
+        refusal @ (ServingRefusal::Partial
+        | ServingRefusal::Sealed(_)
+        | ServingRefusal::Origin
+        | ServingRefusal::Unavailable(_)
+        | ServingRefusal::Unaccounted(_)) => {
+            (StatusCode::CONFLICT, refusal.message(&format!("Warehouse \"{}\"", id)))
+        }
+    }
 }
 
 /// Run blocking storage work on the blocking pool, inside the warehouse's storage-root
@@ -4013,8 +4135,9 @@ async fn put_warehouse(
             // Served as every request is, through the registry, never by `serving` directly: the
             // serve lock refuses even its own holder. The empty task finds a handle of the folder
             // that was here before, and one more resolve lets it go unless a request runs on it.
-            let resolve_and_look =
-                async || request_blocking(resolve_warehouse(&state, &params)?, || Ok(())).await;
+            let resolve_and_look = async || {
+                request_blocking(resolve_warehouse(&state, &params).await?, || Ok(())).await
+            };
             let mut served = resolve_and_look().await;
             if served.as_ref().is_err_and(|error| *error == replaced_refusal()) {
                 served = resolve_and_look().await;
@@ -4035,7 +4158,7 @@ async fn get_warehouse(
     State(state): State<Arc<AppState>>,
     Path(params): Path<PathParams>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4092,7 +4215,7 @@ async fn post_missing(
     Path(params): Path<PathParams>,
     Json(request): Json<MissingObjectsRequest>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4157,7 +4280,7 @@ async fn post_holds(
     Path(params): Path<PathParams>,
     Json(request): Json<HoldsRequest>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4242,7 +4365,7 @@ async fn post_upload_targets(
     Path(params): Path<PathParams>,
     Json(request): Json<UploadTargetsRequest>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4334,7 +4457,7 @@ async fn post_objects_batch(
     Path(params): Path<PathParams>,
     Json(request): Json<MissingObjectsRequest>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4433,7 +4556,7 @@ async fn get_object(
     State(state): State<Arc<AppState>>,
     Path(params): Path<PathParams>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4491,7 +4614,7 @@ async fn put_object(
     Path(params): Path<PathParams>,
     body: Bytes,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4534,7 +4657,7 @@ async fn put_withheld_recipe(
     Path(params): Path<PathParams>,
     body: Bytes,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4568,7 +4691,7 @@ async fn get_signature(
     State(state): State<Arc<AppState>>,
     Path(params): Path<PathParams>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4601,7 +4724,7 @@ async fn put_signature(
     Path(params): Path<PathParams>,
     body: Bytes,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4675,7 +4798,7 @@ async fn put_trust(
         return error_response(unprocessable(problem));
     }
 
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -4836,7 +4959,7 @@ async fn post_ref_update(
     Path(params): Path<PathParams>,
     Json(request): Json<RefUpdateRequest>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -5273,7 +5396,7 @@ async fn delete_ref(
     Path(params): Path<PathParams>,
     Query(request): Query<RefDeleteRequest>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -5633,8 +5756,9 @@ const REBUILD_SLOTS: usize = 1;
 /// `remote_utils`, `PUT /v1/trust` and `DELETE /v1/pallets/{name}` ride `RETRYABLE_HEAD_PATIENCE`
 /// (30 s past connect) and a batch fetch rides `BATCH_HEAD_PATIENCE` (45 s past connect); both are
 /// private there, so this is stated, not asserted. The tightest case is a pallet deletion: up to
-/// 10 s on the admission hook and 5 s here leave about 15 s for the removal and the redaction apply
-/// it answers after. An overrun is an uncertain outcome at the client, whose retry is safe: a
+/// 10 s on the admission hook, 5 s for its warehouse's opening to start where it is not live
+/// ([`OPENING_WAIT`]) and 5 s here leave about 10 s for that opening, the removal and the redaction
+/// apply it answers after. An overrun is an uncertain outcome at the client, whose retry is safe: a
 /// retried removal that finds its first try landed is answered as done ([`already_deleted`]). A
 /// batch fetch may wait [`APPLY_WAIT`] and this wait before its build starts; one whose answer
 /// comes past its budget is abandoned, and the client fetches the rest of that command with loose
@@ -5895,7 +6019,7 @@ fn run_redactions(state: Arc<AppState>, warehouse: Arc<WarehouseHandle>) {
 
 /// The handle `weak` names, when it is still the one served for its warehouse; one whose folder was
 /// replaced is not, so the background work on it ends and it can be let go. Taken under the
-/// registry mutex, as every reference to a served handle is (see [`resolve_handle`]): a handle
+/// registry mutex, as every reference to a served handle is (see [`look_up`]): a handle
 /// being let go is never taken back. With `undrained`, a handle being drained is not taken either,
 /// as no request's is ([`drain`]): it is found by the served reference alone, so no reference to
 /// it is taken meanwhile.
@@ -6360,7 +6484,7 @@ async fn delete_applied_content(state: &AppState, warehouse: &Arc<WarehouseHandl
 /// every request on it to end.
 ///
 /// From the mark on, every request that resolves the warehouse is refused, and every reference to
-/// its handle is taken under the registry mutex (see [`resolve_handle`]), so once nothing holds
+/// its handle is taken under the registry mutex (see [`look_up`]), so once nothing holds
 /// the handle but the registry (or single mode's own) and this run, nothing can again. A request
 /// already answered whose body is in memory (an object or a batch) dropped its reference
 /// when the body was read: those bytes already left, and nothing here can call them back.
@@ -6959,7 +7083,7 @@ async fn post_resolve(
 ) -> Response {
     // A request against a warehouse that does not exist is a `404`, like every other
     // endpoint (resolution reads no warehouse state, but the route is warehouse-scoped).
-    if let Err(error) = resolve_warehouse(&state, &params) {
+    if let Err(error) = resolve_warehouse(&state, &params).await {
         return error_response(error);
     }
 
@@ -7137,7 +7261,7 @@ async fn get_bundle(
     headers: HeaderMap,
     Path(params): Path<PathParams>,
 ) -> Response {
-    let warehouse = match resolve_warehouse(&state, &params) {
+    let warehouse = match resolve_warehouse(&state, &params).await {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
     };
@@ -11140,6 +11264,20 @@ mod tests {
     // The live-warehouse cap: letting idle warehouses go
     // ---------------------------------------------------------------------------------
 
+    /// [`resolve_warehouse`] without its waits, for a test with no runtime: no redaction run starts.
+    fn resolve_handle(
+        state: &AppState,
+        params: &PathParams,
+    ) -> Result<Arc<WarehouseHandle>, HandlerError> {
+        match look_up(state, params)? {
+            Lookup::Live(handle) => Ok(handle),
+            Lookup::NotLive(Opening { id, root, gate, .. }) => {
+                let _gate = gate.try_lock().expect("nothing else opens it");
+                open_warehouse(state, &id, root)
+            }
+        }
+    }
+
     /// Makes `root` a bare warehouse: its `.forklift` folder, holding only the marker.
     fn mark_warehouse(root: &std::path::Path) {
         mark_warehouse_as(root, "full");
@@ -11283,7 +11421,7 @@ mod tests {
     /// A warehouse that cannot be served (here: under `gc`, which holds its serve lock) is refused
     /// without letting a live one go for it.
     ///
-    /// Revert: `resolve_warehouse` makes room before serving → the idle `w1` is let go for a
+    /// Revert: `open_warehouse` makes room before serving → the idle `w1` is let go for a
     /// warehouse that is then refused → red.
     #[test]
     fn a_refused_warehouse_costs_no_live_one_its_place() {
@@ -12878,7 +13016,7 @@ mod tests {
         }
 
         // Its first redaction run, which also holds it, ends before the download starts.
-        drop(resolve_warehouse(&state, &warehouse_params("w1")).unwrap());
+        drop(resolve_warehouse(&state, &warehouse_params("w1")).await.unwrap());
         settle(&state, "w1").await;
 
         let response =
@@ -13254,8 +13392,8 @@ mod tests {
         let base = scratch_dir("first-run");
         let state = Arc::new(capped_state(&base, 4, &["w1"]));
 
-        let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
-        drop(resolve_warehouse(&state, &warehouse_params("w1")).unwrap());
+        let handle = resolve_warehouse(&state, &warehouse_params("w1")).await.unwrap();
+        drop(resolve_warehouse(&state, &warehouse_params("w1")).await.unwrap());
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         while handle.redactions_asked.load(Ordering::SeqCst) == 0
             && tokio::time::Instant::now() < deadline
@@ -15602,6 +15740,8 @@ mod tests {
         parcel_object.hash
     }
 
+    #[cfg(unix)]
+    mod opening;
     mod replaced_folder;
 
     /// Deleting a pallet over the protocol, the tombstone it leaves, and what that tombstone
@@ -16461,7 +16601,7 @@ mod tests {
                     .then(|| forklift_core::util::lock_utils::RefLock::acquire().unwrap())
             };
 
-            drop(resolve_warehouse(&state, &warehouse_params("w1")).unwrap());
+            drop(resolve_warehouse(&state, &warehouse_params("w1")).await.unwrap());
             settle(&state, "w1").await;
 
             if held.is_some() {
@@ -16473,7 +16613,7 @@ mod tests {
                         .with_writer(Arc::new(std::fs::File::create(&log).unwrap()))
                         .finish(),
                 );
-                let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
+                let handle = resolve_warehouse(&state, &warehouse_params("w1")).await.unwrap();
                 tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     level_served_copy(
@@ -16498,7 +16638,7 @@ mod tests {
 
                 assert!(!copy.exists(), "{}: nothing is written without the lock", what);
                 // Idle again once its first try found the lock held: what writes the copy is a later one.
-                let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
+                let handle = resolve_warehouse(&state, &warehouse_params("w1")).await.unwrap();
                 let levelling = tokio::spawn(level_served_copy(
                     Arc::clone(&state),
                     handle,
@@ -18677,7 +18817,7 @@ mod tests {
     /// Which function names each storage wrapper is a literal here, so a new site of one is an
     /// edit to this test that has to choose between them: the functions naming `spawn_blocking`,
     /// `scoped_storage_task` and the background `blocking`, none of the last a route handler; the
-    /// request wrappers named by handlers only; `reraise_storage_panic` named only by
+    /// request wrappers named only by handlers and by `resolve_warehouse`, itself named by handlers only; `reraise_storage_panic` named only by
     /// `reported_request_failure`, and its `_when` only by it and [`HeavyPermit::run_when`], so no
     /// handler answers a task's failure itself; and a redaction apply's failure disposed of (`raise` or `reported`) by every
     /// caller of `apply_discharging`. Macro tokens are read too.
@@ -18752,7 +18892,13 @@ mod tests {
             .cloned()
             .collect();
         assert!(
-            !request_wrapped.is_empty() && request_wrapped.is_subset(&handlers),
+            named.by("resolve_warehouse").is_subset(&handlers),
+            "only route handlers resolve a warehouse"
+        );
+        let raising: BTreeSet<String> =
+            handlers.union(&set(&["resolve_warehouse"])).cloned().collect();
+        assert!(
+            !request_wrapped.is_empty() && request_wrapped.is_subset(&raising),
             "only route handlers raise through a request wrapper: {request_wrapped:?}"
         );
 

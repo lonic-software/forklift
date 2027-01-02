@@ -284,9 +284,9 @@ pub(crate) fn served_for_removal() -> Result<bool, String> {
 /// completed by writing the mark. Under the [`RefLock`], so a ref removal in a bay reads the mark
 /// either before it is written (and the server then serves a root without that ref) or after it
 /// (and the removal leaves a tombstone). A root already marked is answered without the lock.
-/// Unless `wait`, the lock is tried, never waited for: the server's multi-root registry calls this
-/// under its mutex, so a bay holding the lock makes the first serve retry rather than stall every
-/// other warehouse.
+/// Unless `wait`, the lock is tried, never waited for: a server of many warehouses opens only so
+/// many at once, so a bay holding the lock refuses the first serve, to be tried again, rather than
+/// hold up the opening of other warehouses.
 ///
 /// # Returns
 /// * `Ok(true)`    - The root is marked.
