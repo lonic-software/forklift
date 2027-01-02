@@ -594,8 +594,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Delete the copies the store keeps of `hash`, withheld as `item`, for the step
     /// [`withheld_deletion_step`](Self::withheld_deletion_step) describes.
     ///
-    /// A hash the chunk ledger holds goes down the recipe's path, whatever its bytes say, and is
-    /// asked about at both the moments below.
+    /// A hash the chunk ledger holds goes down the recipe's path, whatever its bytes say.
     ///
     /// For an item settled while the store lacked the object, it reads the canonical copy's type
     /// before the walk for its keepers and again once the walk is done, whatever it found: a recipe
