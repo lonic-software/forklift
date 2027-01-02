@@ -5910,8 +5910,7 @@ const REBUILD_SLOTS: usize = 1;
 /// outcome the client may safely retry: a retried removal that finds its first try landed is
 /// answered as done ([`already_deleted`]). A batch fetch may wait [`APPLY_WAIT`] and this wait
 /// before its build starts; one whose answer comes past its budget is abandoned, and the client
-/// fetches the rest of that command with loose object requests, while the build it left finishes
-/// here on its permit.
+/// fetches the rest with loose object requests, while the build it left finishes on its permit.
 const HEAVY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const _: () = assert!(APPLY_WAIT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
 const _: () = assert!(HOOK_CLIENT_TIMEOUT.as_secs() + HEAVY_WAIT.as_secs() < DRAIN_WAIT.as_secs());
